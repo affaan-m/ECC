@@ -197,3 +197,13 @@ Changes made only on the base branch after the worktree diverged do not particip
 The probes request plain source diffs with fixed path prefixes and zero inter-hunk
 context. Color, prefix preferences, external diff programs, and text conversions
 remain user settings but do not change the line ranges used for collision scoring.
+
+Live line ranges use the old side of the diff, in the merge-base revision's
+coordinates. An insertion occupies its base position (zero before the first line),
+so added or removed lines do not shift later edits out of alignment across agents.
+Line comparisons are precise only when both working sets use the same base
+revision. Shared files with different revisions, or with just one known revision,
+retain conservative whole-file overlap. New files, deleted files, renames and
+binary edits also retain whole-file treatment. These ranges are advisory signals,
+not a substitute for a three-way merge. Callers that provide their own ranges
+without a base revision keep the existing assumption that their coordinates match.
