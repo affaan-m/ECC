@@ -2139,6 +2139,15 @@ if (gitProbe && gitProbe.status === 0) {
         assert.strictEqual(git(remote, ['rev-parse', 'main']).stdout, remoteHead);
       })) passed++; else failed++;
     }
+    if (test('real Git skips pre-commit hook on git "$SUBCMD" -n 5 and hook blocks it', () => {
+      assert.strictEqual(runHook({ tool_input: { command: 'SUBCMD=commit; git "$SUBCMD" -n 5 -m bypass-proof' } }).code, 2);
+      fs.writeFileSync(path.join(repo, '5'), 'x\n');
+      git(repo, ['add', '5']);
+      const head = git(repo, ['rev-parse', 'HEAD']).stdout;
+      const result = git(repo, [...identity, 'commit', '-n', '5', '-m', 'bypass-proof']);
+      assert.strictEqual(result.status, 0, 'real git -n skips pre-commit hook even with 5');
+      assert.notStrictEqual(git(repo, ['rev-parse', 'HEAD']).stdout, head, 'commit succeeded without hook');
+    })) passed++; else failed++;
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
