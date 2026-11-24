@@ -8,9 +8,9 @@ metadata:
 
 # Verification Loop Skill
 
-A comprehensive verification system for Claude Code sessions.
+Verify the completed work with the project's local checks.
 
-## When to Use
+## When to Activate
 
 Invoke this skill:
 - After completing a feature or significant code change
@@ -20,129 +20,33 @@ Invoke this skill:
 
 ## Verification Phases
 
-### Phase 1: Build Verification
-```bash
-set -o pipefail  # report the build's exit status, not tail's
-# Check if project builds
-npm run build 2>&1 | tail -20
-# OR
-pnpm build 2>&1 | tail -20
-```
+Review the repository's check definitions and use its installed, pinned toolchain. Select commands for the affected project and use the host's native shell. Review changed or unfamiliar scripts before running them. If a required command is missing, report the prerequisite and use the repository's pinned setup only when installation is in scope.
 
-If build fails, STOP and fix before continuing.
+### Phase 1: Build Verification
+
+Run the configured build for the affected package, such as `npm run build` or `pnpm build` when the corresponding script is present. Check its actual exit status before summarizing its output. Stop dependent checks when build fails and report the cause or fix it within the task scope.
 
 ### Phase 2: Type Check
-```bash
-set -o pipefail
-# TypeScript projects
-npx --no-install tsc --noEmit 2>&1 | sed -n '1,30p'
 
-# Python projects
-pyright . 2>&1 | sed -n '1,30p'
-```
-
-Report all type errors. Fix critical ones before continuing.
+Run the repository's configured type-check command, such as `npm run typecheck` when defined. A known, already installed local type checker can be used for the affected modules. Report type errors without downloading a floating tool as a fallback.
 
 ### Phase 3: Lint Check
 
-Use `sed` to limit displayed output while consuming the whole stream. This keeps a
-successful linter from failing on SIGPIPE when `pipefail` is enabled.
-```bash
-set -o pipefail
-# JavaScript/TypeScript
-npm run lint 2>&1 | sed -n '1,30p'
-
-# Python
-ruff check . 2>&1 | sed -n '1,30p'
-```
+Run the configured lint target, such as `npm run lint` or a pinned, installed `ruff` for Python. Report the exit status, relevant diagnostics, and any warnings. Summarize or truncate logs only after saving the status of the original command.
 
 ### Phase 4: Test Suite
 
-Run tests only against local or dedicated test resources. If the test
-configuration points at a shared or production database or API, stop and
-report instead of running it.
-```bash
-set -o pipefail
-# Run tests with coverage
-npm run test -- --coverage 2>&1 | tail -50
-
-# Check coverage threshold
-# Target: 80% minimum
-```
-
-Report:
-- Total tests: X
-- Passed: X
-- Failed: X
-- Coverage: X%
+Run the relevant local test suites and use the project's coverage command and threshold when applicable. Record executed, passed, failed, and skipped tests and measured coverage. Identify checks that were blocked, cached, or found no tests.
 
 ### Phase 5: Security Scan
 
-Print file names and line numbers only, never the matching text: a match may be
-a real secret, and printing it copies it into the session transcript and logs.
-With `--untracked --exclude-standard`, `git grep` searches tracked files and new
-files not yet staged, but skips ignored ones such as `node_modules/` and build
-output. The scan covers only the file types listed below and a few key shapes:
-zero matches do not prove there are no secrets. A dedicated scanner (gitleaks,
-trufflehog) is far more reliable.
-```bash
-# git grep needs a git work tree: outside one, stop rather than report 0 matches
-[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] ||
-  { echo "secret scan NOT run: not a git work tree" >&2; exit 1; }
-cd "$(git rev-parse --show-toplevel)" || exit 1  # scan the whole repository
-# These settings change how git reads the '*.ts' pathspecs below (literally, or
-# top-level files only), which would leave files unscanned
-unset GIT_LITERAL_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_GLOB_PATHSPECS
+Review files in scope for exposed credentials, unsafe logging, and permission changes. Use the project's configured local scanner in redacted or summary mode. For a lightweight Git check, use `git grep --files-with-matches` with the project's patterns and scoped paths. Interpret exit status 1 as no matches and a status greater than 1 as an error.
 
-# Check for secrets (file:line only, first 20, then the total count)
-# git grep exits 1 when nothing matches, which is a success here, also under
-# set -e and pipefail; above 1 is an error and stays a failure
-scan() {
-  git grep --no-color -iE "$@" \
-    '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[A-Za-z0-9_.-]*[]"'\'']*[[:space:]]*[:=]|(^|:)_auth(token)?[[:space:]]*=|BEGIN [A-Z ]*PRIVATE KEY)' \
-    -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.py' '*.json' '*.yml' '*.yaml' \
-       '*.pem' '*.key' '*.env*' '*.npmrc' || [ $? -eq 1 ]
-}
-# No -I: a text file marked -diff or binary in gitattributes counts as binary,
-# and -I would skip it; a binary match is listed as "Binary file X matches".
-# -z ends the file name and the line number with NUL, so names with ":" stay whole
-# (no positional awk fields here: a skill invoked with arguments may replace them)
-# LC_ALL=C: in a UTF-8 locale gawk's "." stops at a non-UTF-8 byte, which would
-# leave the rest of the matched line (part of the secret) in the output
-list() { tr '\000' '\001' | LC_ALL=C awk '{ sub(/\001/, ":"); sub(/\001.*/, ""); print }' | sed -n '1,20p'; }
-# -c prints file:count; the count is the last field even if the name has ":"
-count() { awk -F: '{ n += $NF } END { print n + 0 }'; }
-# Report an error as NOT run, not as 0 matches
-total() {
-  if c=$(scan "$@" -c); then echo "$(printf '%s\n' "$c" | count) match(es) in $where"
-  else echo "secret scan NOT run in $where: git grep failed" >&2; fi
-}
-# "|| :" lets a failed listing continue to total, which reports the error
-scan --untracked --exclude-standard -nz | list || :
-where="the working tree"; total --untracked --exclude-standard
-# The index is what the next commit contains, even if the file was changed since
-scan --cached -nz | list || :
-where="the index"; total --cached
-
-# Check for console.log (-F: a fixed string whatever grep.patternType says);
-# no match (exit 1) is a success, also under pipefail; above 1 is an error
-{ git grep --no-color --untracked --exclude-standard -nzF 'console.log' \
-    -- '*.ts' '*.tsx' '*.js' '*.jsx' ||
-    [ $? -eq 1 ] || echo "console.log check NOT run: git grep failed" >&2; } | list
-```
+Report findings by rule, count, and applicable file location. Keep raw matches and private logs out of the report, tool output, PRs, and external services. Use synthetic examples to explain findings.
 
 ### Phase 6: Diff Review
-```bash
-# Show what changed
-git diff --stat           # unstaged changes
-git diff --staged --stat  # staged changes
-git diff HEAD~1 --name-only
-```
 
-Review each changed file for:
-- Unintended changes
-- Missing error handling
-- Potential edge cases
+Check the diff against the intended base, including staged or unstaged changes in scope. Review unintended changes, missing error handling, and edge cases.
 
 ## Target Acceptance
 
@@ -191,7 +95,7 @@ Set a mental checkpoint:
 - After finishing a component
 - Before moving to next task
 
-Run: /verify
+Use the verification-loop skill, or /verify where the host provides that command.
 ```
 
 ## Integration with Hooks
