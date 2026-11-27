@@ -4,7 +4,6 @@
 const path = require('path');
 const { StringDecoder } = require('string_decoder');
 const fs = require('fs');
-const { spawnSync } = require('child_process');
 const { normalizePluginRootForPlatform } = require('../lib/resolve-ecc-root');
 const { readStdinRaw, resolveMaxStdin } = require('./hook-input');
 const { installHookWatchdog } = require('./hook-watchdog');
@@ -82,44 +81,54 @@ async function main() {
   }
 
   const timeout = resolveTimeout(timeoutValue);
-  const result = spawnSync(
-    process.execPath,
-    [runner, hookId, relScriptPath, profilesCsv || 'minimal,standard,strict'],
-    {
-      input: raw,
-      encoding: 'utf8',
-      env: {
-        ...process.env,
-        CLAUDE_PLUGIN_ROOT: resolvedRoot,
-        ECC_PLUGIN_ROOT: resolvedRoot,
-        ECC_HOOK_INPUT_MAX_BYTES: String(maxStdin),
-        ECC_HOOK_INPUT_TRUNCATED_UPSTREAM: truncated ? '1' : '0',
-        ECC_HOOK_CONTEXT_JSON: JSON.stringify(hookContext),
-        ECC_HOOK_DEADLINE_MS: String(Date.now() + timeout)
-      },
-      cwd: process.cwd(),
-      timeout,
-      maxBuffer: 16 * 1024 * 1024,
-      windowsHide: true
-    }
-  );
 
-  const failed = result.error || result.status === null || result.signal;
-  const stdout = !failed && typeof result.stdout === 'string' && result.stdout !== raw
-    ? result.stdout
-    : '';
-  let stderr = typeof result.stderr === 'string' ? result.stderr : '';
-  let exitCode = Number.isInteger(result.status) ? result.status : 0;
+  // Run run-with-flags.js in this process instead of spawning a second node for it, as
+  // plugin-hook-bootstrap.js does (#3853). It sees the environment the child used to get:
+  // run-with-flags reads ECC_HOOK_INPUT_MAX_BYTES and ECC_HOOK_INPUT_TRUNCATED_UPSTREAM when it
+  // is loaded, and llm-summary and legacy hook spawns read ECC_HOOK_DEADLINE_MS at call time.
+  const deadline = Date.now() + timeout;
+  Object.assign(process.env, {
+    CLAUDE_PLUGIN_ROOT: resolvedRoot,
+    ECC_PLUGIN_ROOT: resolvedRoot,
+    ECC_HOOK_INPUT_MAX_BYTES: String(maxStdin),
+    ECC_HOOK_INPUT_TRUNCATED_UPSTREAM: truncated ? '1' : '0',
+    ECC_HOOK_CONTEXT_JSON: JSON.stringify(hookContext),
+    ECC_HOOK_DEADLINE_MS: String(deadline)
+  });
 
-  if (failed) {
-    const reason = result.error
-      ? result.error.message
-      : result.signal
-        ? `signal ${result.signal}`
-        : 'missing exit status';
-    stderr += `[Hook] lifecycle runner failed for ${hookId}: ${reason}\n`;
+  // The child's spawnSync timeout used to stop an overrunning hook. A watchdog at the lifecycle
+  // deadline now reports an overrun with the same message and exit code. Being a timer, it fires
+  // only while the event loop runs: a run() hook that blocks synchronously finishes first.
+  // Legacy hooks stay hard-bounded, because run-with-flags gives their spawnSync a timeout from
+  // ECC_HOOK_DEADLINE_MS, and the shipped run() hooks bound their own child-process calls.
+  // Parent loss is left to the cli() watchdog (getPpid 1 turns off this one's parent poll).
+  const disarmDeadline = installHookWatchdog({
+    label: `lifecycle hook ${hookId}`,
+    env: { ECC_HOOK_DEADLINE_MS: String(deadline) },
+    getPpid: () => 1,
+    writeStderr: () => {},
+    exit: () => exitAfterFlush('', `[Hook] lifecycle runner failed for ${hookId}: timed out after ${timeout} ms\n`, 1)
+  });
+
+  let stdout = '';
+  let exitCode = 0;
+  let stderr = '';
+  try {
+    const { runHook } = require(runner);
+    const result = await runHook(hookId, relScriptPath, profilesCsv || 'minimal,standard,strict', {
+      raw,
+      truncated,
+      hookContext
+    });
+    stdout = typeof result.stdout === 'string' && result.stdout !== raw ? result.stdout : '';
+    exitCode = Number.isInteger(result.exitCode) ? result.exitCode : 0;
+  } catch (error) {
+    stderr = `[Hook] lifecycle runner failed for ${hookId}: ${error && error.message ? error.message : error}\n`;
     exitCode = 1;
   }
+
+  // The hook has finished: an overdue deadline timer must not add a "timed out" line.
+  disarmDeadline();
 
   exitAfterFlush(stdout, stderr, exitCode);
 }
