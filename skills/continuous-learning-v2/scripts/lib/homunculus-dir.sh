@@ -20,6 +20,12 @@ _clv2_posix_path() {
   case "$1" in
     [A-Za-z]:/*|[A-Za-z]:\\*)
       _clv2_abs=${1//\\//}
+      # Windows resolves "." and ".." lexically and stops ".." at the drive
+      # root (C:/../x is C:\x for Node and Python). In the shell, /C/.. is the
+      # shell's own root, so resolve them here first.
+      case "$_clv2_abs/" in
+        */./*|*/../*) _clv2_win_dots ;;
+      esac
       # Git Bash and MSYS2 mount drives at /x. Cygwin's drive prefix is
       # configurable (/cygdrive by default, /mnt etc. via fstab), so use
       # /proc/cygdrive, which always points at it.
@@ -29,6 +35,27 @@ _clv2_posix_path() {
       esac
       ;;
   esac
+}
+
+# Resolve "." and ".." in the Windows-form _clv2_abs (X:/...), never above
+# the drive root. A trailing slash is kept.
+_clv2_win_dots() {
+  local rest=${_clv2_abs#*:} out= seg trail=
+  case "$rest" in */) trail=/ ;; esac
+  while [ -n "$rest" ]; do
+    seg=${rest%%/*}
+    case "$rest" in */*) rest=${rest#*/} ;; *) rest= ;; esac
+    case "$seg" in
+      ''|.) ;;
+      ..) out=${out%/*} ;;
+      *) out=$out/$seg ;;
+    esac
+  done
+  if [ -n "$out" ]; then
+    _clv2_abs=${_clv2_abs%%:*}:$out$trail
+  else
+    _clv2_abs=${_clv2_abs%%:*}:/
+  fi
 }
 
 _clv2_resolve_homunculus_dir() {

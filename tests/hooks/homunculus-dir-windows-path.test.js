@@ -141,6 +141,38 @@ test('msys: a trailing slash is preserved', () => {
   assert.strictEqual(r.stderr, '');
 });
 
+// Windows resolves "." and ".." in C:/ paths lexically and never climbs above
+// the drive root (C:/../x is C:\x for Node and Python). Unnormalized, the shell
+// form /C/../x would climb to the shell's own root instead.
+for (const ostype of ['msys', 'cygwin']) {
+  const p = drivePrefix[ostype];
+  test(`${ostype}: ".." cannot climb above the drive root`, () => {
+    for (const [value, expected] of [
+      ['C:/../ecc-memory', `${p}/C/ecc-memory`],
+      ['C:\\..\\..\\ecc-memory', `${p}/C/ecc-memory`],
+      ['C:/a/../../ecc-memory', `${p}/C/ecc-memory`],
+      ['C:/..', `${p}/C/`],
+    ]) {
+      const r = resolve({ ostype, strict: true, env: { CLV2_HOMUNCULUS_DIR: value } });
+      assert.strictEqual(r.status, 0, r.stderr);
+      assert.strictEqual(r.stdout, expected, value);
+      assert.strictEqual(r.stderr, '', value);
+    }
+  });
+}
+
+test('msys: "." and ".." inside a Windows-form path resolve as on Windows', () => {
+  for (const [value, expected] of [
+    ['C:/a/../b', '/C/b'],
+    ['C:/a/./b/', '/C/a/b/'],
+    ['D:\\x\\y\\..\\z', '/D/x/z'],
+  ]) {
+    const r = resolve({ ostype: 'msys', env: { CLV2_HOMUNCULUS_DIR: value } });
+    assert.strictEqual(r.stdout, expected, value);
+    assert.strictEqual(r.stderr, '', value);
+  }
+});
+
 test('msys: UNC value \\\\srv\\share is still rejected (pins current behavior)', () => {
   const r = resolve({ ostype: 'msys', env: { CLV2_HOMUNCULUS_DIR: '\\\\srv\\share' } });
   assert.strictEqual(r.stdout, '/home/tester/.local/share/ecc-homunculus');
@@ -191,7 +223,8 @@ if (realWindowsShell) {
     try {
       // The OSTYPE=cygwin pass checks that the /proc/cygdrive form resolves in
       // this shell as well; the Cygwin and MSYS2 runtimes both provide it.
-      const forms = [tmp, tmp.replace(/\\/g, '/')];
+      // C:/../<rest> is C:\<rest> on Windows; the shell must not climb to its own root.
+      const forms = [tmp, tmp.replace(/\\/g, '/'), tmp.replace(/\\/g, '/').replace(/^([A-Za-z]:)/, '$1/..')];
       for (const [form, override] of forms.flatMap((f) => [[f, ''], [f, 'OSTYPE=cygwin\n']])) {
         const script = `${override}source "$LIB"\nd=$(_clv2_resolve_homunculus_dir) || exit 1\ncd "$d" && ${nativePwd}`;
         const r = spawnSync('bash', ['-c', script], {
