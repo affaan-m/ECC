@@ -386,6 +386,9 @@ test('isSameBatchAsDenied: the denied call\'s batch until the transcript shows a
   assert.strictEqual(same(later, 'toolu_bD'), false, 'retry not written yet, the denied call has its result');
   const laterWritten = writeTranscript([start, ...earlier, ...batch, ...results, ...callsOf('msg_b2', ['toolu_bD'])], { pending: false });
   assert.strictEqual(same(laterWritten, 'toolu_bD'), false, 'retry written in a later message');
+  assert.strictEqual(same(later, 'toolu_bE'), false, 'a second call of the unwritten retry message');
+  const afterRetry = writeTranscript([start, ...earlier, ...batch, ...results, ...callsOf('msg_b2', ['toolu_bD']), toolResult('toolu_bD')], { pending: false });
+  assert.strictEqual(same(afterRetry, 'toolu_bF'), false, 'a later edit of the file, after the retry went through');
 
   const movedOn = writeTranscript([start, ...earlier, ...callsOf('msg_other', ['toolu_bX'])], { pending: false });
   assert.strictEqual(same(movedOn, 'toolu_bY'), false, 'a newer message without the denied call');
@@ -396,6 +399,18 @@ test('isSameBatchAsDenied: the denied call\'s batch until the transcript shows a
   for (const bad of [null, 'toolu_bA', {}, { ...denied, call: '' }, { ...denied, call: 5 }, { ...denied, turn: null }, { ...denied, at: 'soon' }, { call: 'toolu_bA', turn: 'PB' }]) {
     assert.strictEqual(same(unwritten, 'toolu_bB', 1500, bad), false, `malformed: ${JSON.stringify(bad)}`);
   }
+});
+
+test('isSameBatchAsDenied: a denied call with a result is answered, even when its message cannot be located', () => {
+  // A host that records no message id: the denied call is never located in a batch.
+  const noMessageId = id => ({ type: 'assistant', uuid: nextUuid(), message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Edit', input: {} }] } });
+  const start = human('go', { promptId: 'PN' });
+  const denied = { call: 'toolu_nA', turn: 'PN', seen: null, at: 1000 };
+  const same = (file, id) => isSameBatchAsDenied(scanCurrentTurn(file, id), { tool_use_id: id }, denied, 1500);
+  const written = [start, noMessageId('toolu_nA'), noMessageId('toolu_nB')];
+  assert.strictEqual(same(writeTranscript(written, { pending: false }), 'toolu_nB'), true, 'no result yet: still the batch of the denied call');
+  const answered = writeTranscript([...written, toolResult('toolu_nA', true), toolResult('toolu_nB', true)], { pending: false });
+  assert.strictEqual(same(answered, 'toolu_nC'), false, 'the retry is not held once the denied call has its result');
 });
 
 // ── scanner wrapper ──

@@ -20,6 +20,7 @@ const {
   getDirGates,
   mergeDirGates,
   capDirGates,
+  isDeniedCall,
   getBatchLocks,
   mergeBatchLocks,
   capBatchLocks
@@ -140,6 +141,21 @@ test('batch locks keep valid { call, turn, seen, at } entries, newest wins on me
   const capped = capBatchLocks(many);
   assert.strictEqual(Object.keys(capped).length, 50);
   assert.ok(!('/p/f0.js' in capped), 'oldest evicted');
+});
+
+test('isDeniedCall accepts only what getBatchLocks reads back unchanged', () => {
+  const denied = { call: 'toolu_1', turn: 'turn-1', seen: 'msg_0' };
+  const long = 'x'.repeat(129);
+  const readBack = entry => getBatchLocks({ batch_locks: { '/p/a.js': { ...entry, at: 10 } } })['/p/a.js'];
+  for (const good of [denied, { ...denied, seen: null }, { ...denied, call: 'x'.repeat(128) }]) {
+    assert.strictEqual(isDeniedCall(good), true, JSON.stringify(good).slice(0, 60));
+    assert.deepStrictEqual({ ...readBack(good) }, { ...good, at: 10 });
+  }
+  const malformed = [null, 'toolu_1', [], {}, { call: 'toolu_1', turn: 'turn-1' }];
+  const outOfShape = [{ call: long }, { call: '' }, { turn: long }, { turn: null }, { seen: long }, { seen: 7 }].map(fields => ({ ...denied, ...fields }));
+  for (const bad of [...malformed, ...outOfShape]) {
+    assert.strictEqual(isDeniedCall(bad), false, JSON.stringify(bad).slice(0, 60));
+  }
 });
 
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);

@@ -87,6 +87,7 @@ const {
   getDirGates,
   mergeDirGates,
   capDirGates,
+  isDeniedCall,
   getBatchLocks,
   mergeBatchLocks,
   capBatchLocks
@@ -2614,7 +2615,9 @@ function gateSingleEdit(ctx) {
 
 /** The pending call as a denial records it; null when it could not be told apart later. */
 function pendingDeniedCall(ctx) {
-  return turnScan().deniedCallFor(ctx.getTurnScan(), ctx.data);
+  const denied = turnScan().deniedCallFor(ctx.getTurnScan(), ctx.data);
+  // Ids the state file would drop on read are not recorded, so no denial promises a lock it cannot keep.
+  return isDeniedCall(denied) ? denied : null;
 }
 
 /** True when the pending call is from the batch of the denied call a gate or lock recorded. */

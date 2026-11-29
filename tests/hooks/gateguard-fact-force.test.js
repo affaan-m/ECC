@@ -4640,6 +4640,30 @@ function runTests() {
       assert.strictEqual(batchRun('Edit', edit, unwritten, 'toolu_op_f').decision, 'deny', 'the untouched lock still holds');
     });
 
+    batchCase('a transcript without message ids holds the batch but not the retry (#4176)', () => {
+      const noMessageId = (id, input) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Edit', input }] } });
+      const a = editInput(target, 'x');
+      const b = editInput(target, 'y');
+      const start = userText('go');
+      assert.strictEqual(batchRun('Edit', a, writeBatchTranscript([start]), 'toolu_ni_a').decision, 'deny', 'first touch');
+      const written = writeBatchTranscript([start, noMessageId('toolu_ni_a', a), noMessageId('toolu_ni_b', b)]);
+      assert.strictEqual(batchRun('Edit', b, written, 'toolu_ni_b').decision, 'deny', 'the denied call has no result yet');
+      const answered = writeBatchTranscript([start, noMessageId('toolu_ni_a', a), noMessageId('toolu_ni_b', b), deniedResults(['toolu_ni_a', 'toolu_ni_b'])]);
+      assert.notStrictEqual(batchRun('Edit', a, answered, 'toolu_ni_c').decision, 'deny', 'the retry passes once the denied call has its result');
+      assert.notStrictEqual(batchRun('Edit', b, answered, 'toolu_ni_d').decision, 'deny', 'the resent sibling passes');
+    });
+
+    batchCase('a tool_use_id the state file would not read back locks nothing, and the denial says so (#4176)', () => {
+      const longId = `toolu_${'x'.repeat(130)}`;
+      const t = writeBatchTranscript([userText('go')]);
+      const first = batchRun('Edit', editInput(target, 'x'), t, longId);
+      assert.strictEqual(first.decision, 'deny');
+      assert.ok(first.reason.includes('may already have been applied'), `unlocked denial keeps the partial-application warning, got: ${first.reason}`);
+      assert.ok(!first.reason.includes('from this batch are denied too'), 'no lock is promised');
+      assert.notStrictEqual(batchRun('Edit', editInput(target, 'y'), t, 'toolu_long_b').decision, 'deny', 'nothing was locked');
+      assert.ok(!('batch_locks' in readBatchState()) || Object.keys(readBatchState().batch_locks).length === 0, 'nothing locked');
+    });
+
     batchCase('MultiEdit and NotebookEdit siblings of a locked file are denied (#3936)', () => {
       const notebook = '/proj-batch/nb/analysis.ipynb';
       const batch = [
