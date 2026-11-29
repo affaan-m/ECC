@@ -5514,6 +5514,24 @@ function runTests() {
     fs.writeFileSync(file, lines.join('\n') + '\n', 'utf8');
     return file;
   };
+  // A denied call ends its assistant message: the model reads the denial and
+  // answers in a new one. Append that result and the next pending call, so the
+  // calls a case makes after a denial are not in the denied call's batch.
+  const advancePastDenial = transcriptPath => {
+    if (!pendingToolUseIds.has(transcriptPath)) return;
+    transcriptSeq += 1;
+    const id = `toolu_pending_${transcriptSeq}`;
+    const records = [
+      toolResultRecord(pendingToolUseIds.get(transcriptPath), true),
+      {
+        type: 'assistant',
+        uuid: nextUuid(),
+        message: { id: `msg_pending_${transcriptSeq}`, role: 'assistant', content: [{ type: 'tool_use', id, name: 'Edit', input: {} }] }
+      }
+    ];
+    fs.appendFileSync(transcriptPath, records.map(r => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    pendingToolUseIds.set(transcriptPath, id);
+  };
   const creditRun = (toolName, toolInput, transcriptPath, env = {}) => {
     const payload = { tool_name: toolName, tool_input: toolInput, cwd: creditRoot };
     if (transcriptPath !== undefined) payload.transcript_path = transcriptPath;
@@ -6288,6 +6306,7 @@ function runTests() {
     siblingOutputs.push(result.stdout);
     const output = parseOutput(result.stdout);
     const hso = output && output.hookSpecificOutput ? output.hookSpecificOutput : {};
+    if (hso.permissionDecision === 'deny') advancePastDenial(transcriptPath);
     return { result, decision: hso.permissionDecision, context: hso.additionalContext || '', reason: hso.permissionDecisionReason || '' };
   };
   const projectWrite = (file_path, transcriptPath, env) => projectRun('Write', { file_path, content: 'x' }, transcriptPath, env);
@@ -6923,6 +6942,7 @@ function runTests() {
     classOutputs.push(result.stdout);
     const output = parseOutput(result.stdout);
     const hso = output && output.hookSpecificOutput ? output.hookSpecificOutput : {};
+    if (hso.permissionDecision === 'deny') advancePastDenial(transcriptPath);
     return { result, decision: hso.permissionDecision, context: hso.additionalContext || '', reason: hso.permissionDecisionReason || '' };
   };
   const classWrite = (rel, t) => classRun('Write', { file_path: classPath(rel), content: 'x' }, t);
