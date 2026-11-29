@@ -117,7 +117,7 @@ function getDirGates(state) {
     .filter(key => isDirGateKey(key) && isDirGateEntry(raw[key]))
     .map(key => {
       const entry = raw[key];
-      return [key, { turn: entry.turn || null, at: entry.at, first: entry.first, ordinal: toCount(entry.ordinal) }];
+      return [key, { turn: entry.turn || null, at: entry.at, first: entry.first, ordinal: toCount(entry.ordinal), ...deniedCallFields(entry) }];
     });
   return nullMap(entries);
 }

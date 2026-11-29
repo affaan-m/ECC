@@ -6463,6 +6463,178 @@ function runTests() {
     assert.strictEqual(retry.context, '', 'already checked: plain allow');
   });
 
+  // --- New siblings in the batch of a denied Write (#4176) ---
+  // A dir gate opened by a denial does not collapse the other new files of that
+  // denial's own batch: the model has not read the denial yet. From any later
+  // message of the turn the gate collapses as before. As in a live session, the
+  // batch is not in the transcript while its hooks run.
+  const batchMessage = (messageId, calls) => ({
+    type: 'assistant',
+    uuid: nextUuid(),
+    message: { id: messageId, role: 'assistant', content: calls.map(([id, name, input]) => ({ type: 'tool_use', id, name, input })) }
+  });
+  const newFileCalls = (prefix, files) => files.map((file_path, i) => [`toolu_${prefix}_${i}`, 'Write', { file_path, content: 'x' }]);
+  const batchCall = ([id, name, input], transcriptPath, { withId = true, env = {} } = {}) => {
+    const payload = { tool_name: name, tool_input: input, cwd: projectRoot, transcript_path: transcriptPath };
+    if (withId) payload.tool_use_id = id;
+    const result = runHook(payload, { ...projectEnv, ...env });
+    siblingOutputs.push(result.stdout);
+    const output = parseOutput(result.stdout);
+    const hso = output && output.hookSpecificOutput ? output.hookSpecificOutput : {};
+    return { result, decision: hso.permissionDecision, context: hso.additionalContext || '', reason: hso.permissionDecisionReason || '' };
+  };
+  const assertSameBatchSiblingDenial = (out, first, label) => {
+    assert.strictEqual(out.decision, 'deny', `${label}: expected deny, got ${out.result.stdout}`);
+    assert.ok(out.reason.includes(`The write of ${first} in this same batch was denied at first touch`), `${label}: ${out.reason}`);
+    assert.ok(!out.reason.includes('\n'), `${label}: one line`);
+    assert.ok(!out.result.stdout.includes('Sibling of'), `${label}: no sibling note`);
+  };
+
+  gateCase('new siblings in the batch of a denied Write are denied, not collapsed; the resend collapses (#4176)', () => {
+    const human = humanRecord('add the e2e runner');
+    const dir = `${projectRoot}/src/e2e`;
+    const files = [`${dir}/runner.js`, `${dir}/launcher.js`, `${dir}/index.js`];
+    const calls = newFileCalls('ns', files);
+    const unwritten = writeTranscript([human], { pending: false });
+
+    assertDeniedNoSibling(batchCall(calls[0], unwritten), 'first new file');
+    assertSameBatchSiblingDenial(batchCall(calls[1], unwritten), files[0], 'second new file, batch not written yet');
+    // The last hook of a batch can run after the message and the first result are written.
+    const written = writeTranscript([human, batchMessage('msg_ns_1', calls), toolResultRecord(calls[1][0], true)], { pending: false });
+    assertSameBatchSiblingDenial(batchCall(calls[2], written), files[0], 'third new file, batch written');
+    let state = readState();
+    assert.strictEqual(state.fact_force_denials, 1, 'a same-batch sibling denial is not a new first-touch denial');
+    assert.ok(!state.sibling_allows, 'nothing collapsed inside the denial batch');
+    assert.ok(!state.checked.includes(stateKey(files[1])), 'a denied sibling is not marked checked');
+    const gate = state.dir_gates[dirGateKey(dir)];
+    assert.strictEqual(gate.call, calls[0][0], 'the dir gate names the denied call');
+    assert.strictEqual(gate.seen, null, 'no assistant message was written when the gate opened');
+
+    // The resend: the denied message and its results are written, the resend is not.
+    const resend = newFileCalls('ns_retry', files);
+    const later = writeTranscript([human, batchMessage('msg_ns_1', calls), ...calls.map(call => toolResultRecord(call[0], true))], {
+      pending: false
+    });
+    assert.notStrictEqual(batchCall(resend[0], later).decision, 'deny', 'the denied file passes on the resend');
+    assertSibling(batchCall(resend[1], later), 'resent second file');
+    assertSibling(batchCall(resend[2], later), 'resent third file');
+    state = readState();
+    assert.strictEqual(state.fact_force_denials, 1, 'still one denial');
+    assert.strictEqual(state.sibling_allows, 2, 'both siblings collapsed on the resend');
+  });
+
+  gateCase('a new sibling from a later message of the same turn still collapses (#4176)', () => {
+    const human = humanRecord('add the e2e runner');
+    const dir = `${projectRoot}/src/e2e-later`;
+    const [first] = newFileCalls('nl_a', [`${dir}/runner.js`]);
+    const [second] = newFileCalls('nl_b', [`${dir}/launcher.js`]);
+    const [third] = newFileCalls('nl_c', [`${dir}/index.js`]);
+    assertDeniedNoSibling(batchCall(first, writeTranscript([human], { pending: false })), 'first new file');
+    const answered = [human, batchMessage('msg_nl_a', [first]), toolResultRecord(first[0], true)];
+    assertSibling(batchCall(second, writeTranscript(answered, { pending: false })), 'sibling from the next message, not written yet');
+    const next = writeTranscript([...answered, batchMessage('msg_nl_b', [second, third])], { pending: false });
+    assertSibling(batchCall(third, next), 'sibling written under the next message');
+  });
+
+  gateCase('without a tool_use_id a new sibling collapses as before (#4176)', () => {
+    const human = humanRecord('add the e2e runner');
+    const dir = `${projectRoot}/src/e2e-no-id`;
+    const calls = newFileCalls('nu', [`${dir}/runner.js`, `${dir}/launcher.js`]);
+    const t = writeTranscript([human], { pending: false });
+    // No tool_use_id on either call.
+    assertDeniedNoSibling(batchCall(calls[0], t, { withId: false }), 'first new file');
+    const gate = readState().dir_gates[dirGateKey(dir)];
+    assert.ok(!('call' in gate) && !('seen' in gate), 'no denied call recorded without a tool_use_id');
+    assertSibling(batchCall(calls[1], t, { withId: false }), 'sibling without tool_use_id');
+
+    clearState();
+    // The gate names the denied call, but the sibling has no tool_use_id.
+    assertDeniedNoSibling(batchCall(calls[0], t), 'first new file, with its id');
+    assertSibling(batchCall(calls[1], t, { withId: false }), 'sibling without tool_use_id after a recorded denial');
+  });
+
+  gateCase('a new file in another directory of the batch gets its own first-touch denial (#4176)', () => {
+    const human = humanRecord('add the e2e runner');
+    const calls = newFileCalls('nd', [`${projectRoot}/src/e2e-a/runner.js`, `${projectRoot}/src/e2e-b/runner.js`]);
+    const t = writeTranscript([human], { pending: false });
+    assertDeniedNoSibling(batchCall(calls[0], t), 'directory a');
+    const other = batchCall(calls[1], t);
+    assertDeniedNoSibling(other, 'directory b');
+    assert.ok(!other.reason.includes('in this same batch was denied'), 'not a same-batch denial');
+    assert.strictEqual(readState().fact_force_denials, 2);
+  });
+
+  gateCase('a dir gate holds its batch only while the denied call is unanswered; a malformed call is ignored (#4176)', () => {
+    const human = humanRecord('add the e2e runner');
+    const dir = `${projectRoot}/src/e2e-gate`;
+    const first = `${dir}/runner.js`;
+    const [call] = newFileCalls('nb', [`${dir}/launcher.js`]);
+    const unwritten = writeTranscript([human], { pending: false });
+    const gate = (fields = {}) => ({
+      checked: [stateKey(first)],
+      last_active: Date.now(),
+      fact_force_denials: 1,
+      dir_gates: { [dirGateKey(dir)]: { turn: human.uuid, at: Date.now(), first, ordinal: 1, call: 'toolu_nb_first', seen: null, ...fields } }
+    });
+    writeState(gate());
+    assertSameBatchSiblingDenial(batchCall(call, unwritten), first, 'a gate opened by an unwritten call');
+
+    for (const bad of [5, '', { id: 'toolu_nb_first' }, ['toolu_nb_first'], null, 'x'.repeat(129)]) {
+      writeState(gate({ call: bad }));
+      assertSibling(batchCall(call, unwritten), `ignored call: ${JSON.stringify(bad).slice(0, 40)}`);
+    }
+    writeState(gate({ seen: 'msg_gone' }));
+    assertSibling(batchCall(call, unwritten), 'the newest message is not the one seen at the denial');
+    writeState(gate({ at: Date.now() - 11 * 60 * 1000 }));
+    assertSibling(batchCall(call, unwritten), 'older than ten minutes');
+    writeState(gate());
+    const movedOn = writeTranscript([human, batchMessage('msg_nb_other', [['toolu_nb_x', 'Read', {}]])], { pending: false });
+    assertSibling(batchCall(call, movedOn), 'a newer message that does not hold the denied call');
+    writeState(gate());
+    const denied = ['toolu_nb_first', 'Write', { file_path: first, content: 'x' }];
+    const answered = writeTranscript([human, batchMessage('msg_nb_1', [denied]), toolResultRecord(denied[0], true)], { pending: false });
+    assertSibling(batchCall(call, answered), 'the denied call has its result and the sibling is not in its message');
+  });
+
+  gateCase('an Edit or another class in the batch of a denied Write is not a directory sibling (#4176)', () => {
+    const human = humanRecord('add the e2e runner');
+    const dir = `${projectRoot}/src/e2e-mixed`;
+    const write = ['toolu_nm_0', 'Write', { file_path: `${dir}/runner.js`, content: 'x' }];
+    const edit = ['toolu_nm_1', 'Edit', { file_path: `${dir}/existing.js`, old_string: 'a', new_string: 'b' }];
+    const prose = ['toolu_nm_2', 'Write', { file_path: `${dir}/README.md`, content: 'x' }];
+    const t = writeTranscript([human], { pending: false });
+    assertDeniedNoSibling(batchCall(write, t), 'new code file');
+    for (const [call, label] of [[edit, 'Edit in the same batch'], [prose, 'prose file in the same batch']]) {
+      const out = batchCall(call, t);
+      assertDeniedNoSibling(out, label);
+      assert.ok(!out.reason.includes('in this same batch was denied'), `${label}: its own first-touch denial`);
+    }
+    assert.strictEqual(readState().fact_force_denials, 3);
+  });
+
+  gateCase('the denial that reaches the cap still holds its batch; a capped first write opens no gate (#4176)', () => {
+    const human = humanRecord('add the e2e runner');
+    const dir = `${projectRoot}/src/e2e-cap`;
+    const files = [`${dir}/runner.js`, `${dir}/launcher.js`];
+    const calls = newFileCalls('nc', files);
+    const t = writeTranscript([human], { pending: false });
+    const capOne = { env: { GATEGUARD_FACT_FORCE_MAX_DENIALS: '1' } };
+    assertDeniedNoSibling(batchCall(calls[0], t, capOne), 'first new file at cap 1');
+    assertSameBatchSiblingDenial(batchCall(calls[1], t, capOne), files[0], 'sibling of the denial that reached the cap');
+    let state = readState();
+    assert.strictEqual(state.fact_force_denials, 1);
+    assert.ok(!state.cap_allows, 'the sibling did not pass by the cap');
+
+    clearState();
+    const capZero = { env: { GATEGUARD_FACT_FORCE_MAX_DENIALS: '0' } };
+    for (const call of calls) {
+      assert.strictEqual(batchCall(call, t, capZero).decision, undefined, 'a capped first touch passes');
+    }
+    state = readState();
+    assert.strictEqual(state.cap_allows, 2);
+    assert.ok(!state.dir_gates || !(dirGateKey(dir) in state.dir_gates), 'a capped pass opens no gate');
+  });
+
   gateCase('a different directory gets its own denial', () => {
     const { transcript } = newTurn('x');
     assertDeniedNoSibling(projectWrite(`${projectRoot}/src/a/one.js`, transcript), 'dir a');

@@ -1874,7 +1874,15 @@ function markCheckedAndCountDenial(key, { cls, dirGate, denied = null, cap = Num
       fact_force_denials: ordinal,
       ...(cls ? { denials_by_class: incrementClassCount(getClassCounts(state, 'denials_by_class'), cls) } : {}),
       ...(dirGate
-        ? { dir_gates: withEntry(getDirGates(state), dirGate.key, { turn: dirGate.turn || null, at: Date.now(), first: dirGate.first, ordinal }) }
+        ? {
+            dir_gates: withEntry(getDirGates(state), dirGate.key, {
+              turn: dirGate.turn || null,
+              at: Date.now(),
+              first: dirGate.first,
+              ordinal,
+              ...(denied ? { call: denied.call, seen: denied.seen } : {})
+            })
+          }
         : {}),
       ...(denied ? { batch_locks: withEntry(getBatchLocks(state), key, { ...denied, at: Date.now() }) } : {})
     };
@@ -2121,6 +2129,15 @@ function batchSiblingWarning(safePath, locked = false) {
   return (
     `If this call was sent in a parallel batch, other edits to ${safePath} from that batch ` +
     'may already have been applied. Re-read the file before building on them.'
+  );
+}
+
+/** see docs/gateguard/design-notes.md#sibling-collapse */
+function sameBatchSiblingGateMsg(filePath, gate) {
+  return (
+    `[Fact-Forcing Gate] The write of ${sanitizePath(gate.first)} in this same batch was denied at first touch, ` +
+    `so the new file ${sanitizePath(filePath)} in the same directory is denied too. ` +
+    'Present the facts that denial asked for, then resend every denied write from this batch.'
   );
 }
 
@@ -2654,6 +2671,12 @@ function firstTouchSingleEdit(ctx, filePath, fileKey) {
     return { additionalContext: trivialNote(filePath), exitCode: 0 };
   }
   const { sibling, dirGate } = newFileCollapse(ctx, filePath, cls, isNewFile, restricted);
+  if (sibling && inDeniedBatch(ctx, sibling)) {
+    // The gate was opened by a denial in this call's own batch, which the model
+    // has not read yet. Nothing is marked checked: the resend collapses.
+    recordDecision('batch-deny', 'same-batch-dir', { target: filePath, cls, sensitive, profile });
+    return denyResult(sameBatchSiblingGateMsg(filePath, sibling), { includeRecoveryHint: false });
+  }
   if (sibling) {
     if (!markCheckedAndCountSibling(fileKey)) {
       return allowWithStateWarning();
