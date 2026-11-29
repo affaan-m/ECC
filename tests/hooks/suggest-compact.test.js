@@ -840,6 +840,62 @@ function runTests() {
   })) passed++;
   else failed++;
 
+  if (test('re-fires after compaction drops the context below the threshold', () => {
+    const ctx = createContextContext();
+    const transcript = writeTranscriptFixture(170000);
+    try {
+      const first = runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript });
+      assert.ok(first.stdout.includes('Context ~170k tokens'), 'First run should fire');
+      // /compact keeps the session id, and the next usage record shows the smaller context.
+      writeTranscriptTokens(transcript, 40000);
+      const compacted = runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript });
+      assert.strictEqual(compacted.stdout.trim(), '', `Below the threshold must stay silent. Got: "${compacted.stdout}"`);
+      writeTranscriptTokens(transcript, 170000);
+      const regrown = runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript });
+      assert.ok(regrown.stdout.includes('Context ~170k tokens'), `Expected a reminder after the context grows back. Got: "${regrown.stdout}"`);
+    } finally {
+      try { fs.unlinkSync(transcript); } catch (_err) { /* ignore */ }
+      ctx.cleanup();
+    }
+  })) passed++;
+  else failed++;
+
+  if (test('keeps the fired bucket when the transcript has no usage record', () => {
+    const ctx = createContextContext();
+    const transcript = writeTranscriptFixture(170000);
+    try {
+      const first = runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript });
+      assert.ok(first.stdout.includes('Context ~170k tokens'), 'First run should fire');
+      fs.writeFileSync(transcript, 'this is not json\n');
+      runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript });
+      writeTranscriptTokens(transcript, 170000);
+      const again = runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript });
+      assert.strictEqual(again.stdout.trim(), '', `A missing usage record must not re-arm the reminder. Got: "${again.stdout}"`);
+    } finally {
+      try { fs.unlinkSync(transcript); } catch (_err) { /* ignore */ }
+      ctx.cleanup();
+    }
+  })) passed++;
+  else failed++;
+
+  if (test('keeps the fired bucket while COMPACT_CONTEXT_THRESHOLD=0 disables the signal', () => {
+    const ctx = createContextContext();
+    const transcript = writeTranscriptFixture(170000);
+    try {
+      const first = runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript });
+      assert.ok(first.stdout.includes('Context ~170k tokens'), 'First run should fire');
+      writeTranscriptTokens(transcript, 40000);
+      runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript }, { COMPACT_CONTEXT_THRESHOLD: '0' });
+      writeTranscriptTokens(transcript, 170000);
+      const again = runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript });
+      assert.strictEqual(again.stdout.trim(), '', `A disabled signal must not re-arm the reminder. Got: "${again.stdout}"`);
+    } finally {
+      try { fs.unlinkSync(transcript); } catch (_err) { /* ignore */ }
+      ctx.cleanup();
+    }
+  })) passed++;
+  else failed++;
+
   if (test('uses the 250k default threshold for [1m] models', () => {
     const ctx = createContextContext();
     const transcript = writeTranscriptFixture(230000, 'claude-opus-4-5[1m]');
