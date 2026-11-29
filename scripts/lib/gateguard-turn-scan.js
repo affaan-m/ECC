@@ -236,22 +236,24 @@ function deniedCallFor(scan, data) {
  * True when the pending call comes from the assistant message of an earlier
  * denied call (`{ call, turn, seen, at }`). The message may not be in the
  * transcript yet, so "not written" counts as the same batch until the
- * transcript shows a newer message.
+ * transcript shows a newer message or the denied call's result.
  */
 function isSameBatchAsDenied(scan, data, denied, now = Date.now()) {
   const pendingId = pendingToolUseId(data);
   if (!pendingId || !isObject(denied) || typeof denied.call !== 'string' || !denied.call) return false;
   if (!isObject(scan) || !(scan.batchIds instanceof Map) || !(scan.resultIds instanceof Set)) return false;
   if (!denied.turn || currentTurnId(scan) !== denied.turn) return false;
+  const answered = scan.resultIds.has(denied.call);
   const deniedMessage = scan.batchIds.get(denied.call);
   if (!deniedMessage) {
+    // Not located: not written yet, or written by a host that records no message id.
     const age = now - denied.at;
     const unchanged = (scan.newestMessageId || null) === (denied.seen || null);
-    return unchanged && age >= 0 && age <= UNWRITTEN_BATCH_MAX_MS;
+    return !answered && unchanged && age >= 0 && age <= UNWRITTEN_BATCH_MAX_MS;
   }
   const pendingMessage = scan.batchIds.get(pendingId);
   if (pendingMessage) return pendingMessage === deniedMessage;
-  return !scan.resultIds.has(denied.call);
+  return !answered;
 }
 
 /** Lazily scans once per hook invocation, shared by every MultiEdit entry. */

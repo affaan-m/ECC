@@ -472,8 +472,9 @@ lock is keyed on the denied call and treats "not written" as the same batch.
   the turn id, and the newest assistant message id in the transcript at that
   moment (`null` at the start of a turn).
 - A later Edit, Write, MultiEdit entry or NotebookEdit of that file in the same
-  turn is denied in three cases: the denied call is not written and the newest
-  assistant message is still `seen` (the batch is streaming); both calls are
+  turn is denied in three cases: the denied call cannot be located, has no
+  `tool_result`, and the newest assistant message is still `seen` (the batch
+  is streaming); both calls are
   written under one message id; or the denied call is written, the pending
   call is not, and the denied call has no `tool_result` yet (the batch is being
   written). The denial is recorded as `batch-deny`. It does not add to
@@ -481,7 +482,9 @@ lock is keyed on the denied call and treats "not written" as the same batch.
   unchanged.
 - A call passes once the transcript shows a later message: the pending call is
   written under another message id, or the denied call has its result and the
-  pending call is not in its message. That is the retry.
+  pending call is not in its message. That is the retry. A denied call whose
+  record carries no message id is never located; its result alone ends the
+  lock, so a host that writes no message ids still gets its retry through.
 - Earlier permitted siblings, such as comment-only edits, are never rolled back.
   Every batch denial keeps a re-read warning; a lock cannot prove the file is unchanged.
 - The newest assistant message is never taken to be the pending call's batch:
@@ -490,6 +493,8 @@ lock is keyed on the denied call and treats "not written" as the same batch.
   the denied call (a host that does not record it), when the turn ends, and
   `UNWRITTEN_BATCH_MAX_MS` (10 minutes) after the denial.
 - With no `tool_use_id`, no transcript or no readable turn, nothing is locked.
+  The same holds for an id the state file would not read back (longer than 128
+  characters): it is not recorded, so no denial promises a lock it cannot keep.
   The denial then keeps the #3136 warning that siblings may already have been
   applied, and that warning is the ceiling.
 - The transcript is read for a checked file only when a lock exists for its
