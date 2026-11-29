@@ -1863,7 +1863,7 @@ function markCheckedWith(key, update) {
   return { ok: saveState(state), value };
 }
 
-function markCheckedAndCountDenial(key, { cls, dirGate, batchId = null, cap = Number.POSITIVE_INFINITY } = {}) {
+function markCheckedAndCountDenial(key, { cls, dirGate, denied = null, cap = Number.POSITIVE_INFINITY } = {}) {
   const { ok, value: denials } = markCheckedWith(key, state => {
     if (getDenialCount(state) >= cap) {
       return { state: { ...state, cap_allows: getCapAllowCount(state) + 1 }, value: null };
@@ -1876,7 +1876,7 @@ function markCheckedAndCountDenial(key, { cls, dirGate, batchId = null, cap = Nu
       ...(dirGate
         ? { dir_gates: withEntry(getDirGates(state), dirGate.key, { turn: dirGate.turn || null, at: Date.now(), first: dirGate.first, ordinal }) }
         : {}),
-      ...(batchId ? { batch_locks: withEntry(getBatchLocks(state), key, { batch: batchId, at: Date.now() }) } : {})
+      ...(denied ? { batch_locks: withEntry(getBatchLocks(state), key, { ...denied, at: Date.now() }) } : {})
     };
     return { state: next, value: ordinal };
   });
@@ -2595,25 +2595,21 @@ function gateSingleEdit(ctx) {
 // --- Same-batch siblings ---
 // see docs/gateguard/design-notes.md#same-batch-siblings
 
-/**
- * Message id of the pending call's batch, only when the pending
- * `tool_use_id` is found in the transcript. No newest-message fallback:
- * a guessed batch could match the retry and deny it forever.
- */
-function pendingBatchId(ctx) {
-  const pendingId = turnScan().pendingToolUseId(ctx.data);
-  if (!pendingId) return null;
-  const scan = ctx.getTurnScan();
-  if (!scan || !(scan.batchIds instanceof Map)) return null;
-  const batch = scan.batchIds.get(pendingId);
-  return typeof batch === 'string' && batch ? batch : null;
+/** The pending call as a denial records it; null when it could not be told apart later. */
+function pendingDeniedCall(ctx) {
+  return turnScan().deniedCallFor(ctx.getTurnScan(), ctx.data);
+}
+
+/** True when the pending call is from the batch of the denied call a gate or lock recorded. */
+function inDeniedBatch(ctx, denied) {
+  return turnScan().isSameBatchAsDenied(ctx.getTurnScan(), ctx.data, denied);
 }
 
 /** Deny a checked file's edit when it comes from the batch whose first touch was denied. */
 function sameBatchDenial(ctx, filePath, fileKey) {
   const locks = getBatchLocks(loadState());
   if (!Object.hasOwn(locks, fileKey)) return null;
-  if (pendingBatchId(ctx) !== locks[fileKey].batch) return null;
+  if (!inDeniedBatch(ctx, locks[fileKey])) return null;
   recordDecision('batch-deny', 'same-batch', { target: filePath, key: fileKey });
   return denyResult(sameBatchGateMsg(filePath), { includeRecoveryHint: false });
 }
@@ -2666,8 +2662,8 @@ function firstTouchSingleEdit(ctx, filePath, fileKey) {
     return { additionalContext: siblingNote(sibling), exitCode: 0 };
   }
   const cap = restricted ? Number.POSITIVE_INFINITY : getMaxDenialBudget();
-  const batchId = pendingBatchId(ctx);
-  const { ok, denials } = markCheckedAndCountDenial(fileKey, { cls, dirGate, batchId, cap });
+  const denied = pendingDeniedCall(ctx);
+  const { ok, denials } = markCheckedAndCountDenial(fileKey, { cls, dirGate, denied, cap });
   if (!ok) {
     return allowWithStateWarning();
   }
@@ -2677,7 +2673,7 @@ function firstTouchSingleEdit(ctx, filePath, fileKey) {
     return rawInput;
   }
   const miss = restricted ? null : findClosestMiss(getTurnScan(), filePath, isNewFile, data);
-  return firstTouchDenial(filePath, { isWrite: toolName === 'Write', denials, cls, sensitive, linked, profile, miss, locked: batchId !== null });
+  return firstTouchDenial(filePath, { isWrite: toolName === 'Write', denials, cls, sensitive, linked, profile, miss, locked: denied !== null });
 }
 
 // --- MultiEdit ---
@@ -2751,8 +2747,8 @@ function firstTouchMultiEdit(ctx, edits, filePath, fileKey, batch) {
     return null;
   }
   const cap = restricted ? Number.POSITIVE_INFINITY : getMaxDenialBudget();
-  const batchId = pendingBatchId(ctx);
-  const { ok, denials } = markCheckedAndCountDenial(fileKey, { cls, batchId, cap });
+  const denied = pendingDeniedCall(ctx);
+  const { ok, denials } = markCheckedAndCountDenial(fileKey, { cls, denied, cap });
   if (!ok) {
     return allowWithStateWarning();
   }
@@ -2762,7 +2758,7 @@ function firstTouchMultiEdit(ctx, edits, filePath, fileKey, batch) {
     return null;
   }
   const miss = restricted ? null : findClosestMiss(getTurnScan(), filePath, false, data);
-  return firstTouchDenial(filePath, { isWrite: false, denials, cls, sensitive, linked, profile, miss, locked: batchId !== null });
+  return firstTouchDenial(filePath, { isWrite: false, denials, cls, sensitive, linked, profile, miss, locked: denied !== null });
 }
 
 // --- Bash / PowerShell ---

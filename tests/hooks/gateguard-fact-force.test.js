@@ -4572,10 +4572,72 @@ function runTests() {
       assert.ok(!('batch_locks' in readBatchState()) || Object.keys(readBatchState().batch_locks).length === 0, 'nothing locked');
 
       clearState();
-      // tool_use_id given but the pending call is not in the transcript yet.
-      const stale = writeBatchTranscript([userText('go')]);
-      assert.strictEqual(batchRun('Edit', batch[0][2], stale, 'toolu_nl_a').decision, 'deny');
-      assert.notStrictEqual(batchRun('Edit', batch[1][2], stale, 'toolu_nl_b').decision, 'deny', 'unlocated sibling passes');
+      // tool_use_id given but no transcript to read the turn from.
+      assert.strictEqual(batchRun('Edit', batch[0][2], '', 'toolu_nl_a').decision, 'deny');
+      assert.notStrictEqual(batchRun('Edit', batch[1][2], '', 'toolu_nl_b').decision, 'deny', 'sibling without a transcript passes');
+      assert.ok(!('batch_locks' in readBatchState()) || Object.keys(readBatchState().batch_locks).length === 0, 'nothing locked');
+    });
+
+    // Claude Code runs a call's hook when its block arrives and writes the
+    // assistant message to the transcript only after the whole message has
+    // streamed. In a live session the batch is therefore not in the transcript
+    // while its hooks run, and the retry's message is not written either.
+    batchCase('a sibling whose batch is not in the transcript yet is denied; the retry passes (#4176)', () => {
+      const batch = [
+        ['toolu_lv_a', 'Edit', editInput(target, 'head')],
+        ['toolu_lv_b', 'Edit', editInput(target, 'body')],
+        ['toolu_lv_c', 'Edit', editInput(target, 'foot')]
+      ];
+      const start = userText('fix the table');
+      const unwritten = writeBatchTranscript([start]);
+      const first = batchRun('Edit', batch[0][2], unwritten, 'toolu_lv_a');
+      assert.strictEqual(first.decision, 'deny', 'first touch is denied');
+      assert.ok(first.reason.includes(`Other edits to ${target} from this batch are denied too`), `locked note expected, got: ${first.reason}`);
+      const second = batchRun('Edit', batch[1][2], unwritten, 'toolu_lv_b');
+      assert.strictEqual(second.decision, 'deny', 'sibling is denied while the batch is unwritten');
+      assert.ok(second.reason.includes('in this same batch was denied at first touch'), second.reason);
+      // The last hook of a batch can run after the message has been written.
+      const written = writeBatchTranscript([start, assistantCalls('msg_lv_1', batch), deniedResults(['toolu_lv_a'])]);
+      assert.strictEqual(batchRun('Edit', batch[2][2], written, 'toolu_lv_c').decision, 'deny', 'sibling is denied once the batch is written');
+      assert.strictEqual(readBatchState().fact_force_denials, 1, 'a same-batch denial is not a new first-touch denial');
+
+      // The retry: the denied message and its results are written, the retry is not.
+      const later = writeBatchTranscript([start, assistantCalls('msg_lv_1', batch), deniedResults(batch.map(call => call[0]))]);
+      assert.notStrictEqual(batchRun('Edit', batch[0][2], later, 'toolu_lv_d').decision, 'deny', 'retry from the next message passes');
+      assert.notStrictEqual(batchRun('Edit', batch[1][2], later, 'toolu_lv_e').decision, 'deny', 'resent sibling passes');
+      assert.strictEqual(readBatchState().fact_force_denials, 1, 'still one denial');
+    });
+
+    batchCase('a denied call that is written without its result still locks its batch (#4176)', () => {
+      const a = ['toolu_tr_a', 'Edit', editInput(target, 'x')];
+      const start = userText('go');
+      assert.strictEqual(batchRun('Edit', a[2], writeBatchTranscript([start]), a[0]).decision, 'deny');
+      const partly = writeBatchTranscript([start, assistantCalls('msg_tr', [a])]);
+      assert.strictEqual(batchRun('Edit', editInput(target, 'y'), partly, 'toolu_tr_b').decision, 'deny', 'no result for the denied call yet');
+    });
+
+    batchCase('an unwritten batch stops locking when the transcript moves on, the turn ends or ten minutes pass (#4176)', () => {
+      const edit = editInput(target, 'x');
+      const start = userText('go');
+      const unwritten = writeBatchTranscript([start]);
+      assert.strictEqual(batchRun('Edit', edit, unwritten, 'toolu_op_a').decision, 'deny', 'first touch');
+      const locked = readBatchState();
+      const key = stateKey(target);
+      assert.strictEqual(locked.batch_locks[key].call, 'toolu_op_a', 'the lock names the denied call');
+      const relock = (overrides = {}) => writeState({ ...locked, batch_locks: { [key]: { ...locked.batch_locks[key], ...overrides } } });
+
+      const movedOn = writeBatchTranscript([start, assistantCalls('msg_op_other', [['toolu_op_x', 'Read', {}]])]);
+      assert.notStrictEqual(batchRun('Edit', edit, movedOn, 'toolu_op_b').decision, 'deny', 'a newer message that does not hold the denied call');
+      relock();
+      assert.notStrictEqual(batchRun('Edit', edit, writeBatchTranscript([start, userText('try again')]), 'toolu_op_c').decision, 'deny', 'another turn');
+      relock({ at: Date.now() - 11 * 60 * 1000 });
+      assert.notStrictEqual(batchRun('Edit', edit, unwritten, 'toolu_op_d').decision, 'deny', 'older than ten minutes');
+      relock({ at: Date.now() + 60 * 1000 });
+      assert.notStrictEqual(batchRun('Edit', edit, unwritten, 'toolu_op_e').decision, 'deny', 'stamped in the future');
+      relock();
+      assert.notStrictEqual(batchRun('Edit', edit, unwritten, '').decision, 'deny', 'no tool_use_id on the later call');
+      relock();
+      assert.strictEqual(batchRun('Edit', edit, unwritten, 'toolu_op_f').decision, 'deny', 'the untouched lock still holds');
     });
 
     batchCase('MultiEdit and NotebookEdit siblings of a locked file are denied (#3936)', () => {
@@ -4621,11 +4683,26 @@ function runTests() {
     batchCase('malformed batch_locks in the state file are ignored (#3936)', () => {
       const key = stateKey(target);
       const t = writeBatchTranscript([userText('go'), assistantCalls('msg_bad', [['toolu_bad', 'Edit', editInput(target, 'x')]])]);
-      for (const bad of [{ batch: 5, at: 1 }, { batch: '', at: 1 }, { batch: 'msg_bad' }, 'msg_bad', null]) {
+      const { scanCurrentTurn } = loadDirectHook();
+      const good = { call: 'toolu_bad', turn: scanCurrentTurn(t, 'toolu_bad').turnId, seen: null, at: Date.now() };
+      writeState({ checked: [key], last_active: Date.now(), fact_force_denials: 1, batch_locks: { [key]: good } });
+      assert.strictEqual(batchRun('Edit', editInput(target, 'x'), t, 'toolu_bad').decision, 'deny', 'a well-formed lock denies');
+      const malformed = [
+        { ...good, call: 5 },
+        { ...good, call: '' },
+        { ...good, call: 'x'.repeat(129) },
+        { ...good, turn: null },
+        { ...good, at: 'soon' },
+        { call: 'toolu_bad', turn: good.turn },
+        { batch: 'msg_bad', at: 1 },
+        'toolu_bad',
+        null
+      ];
+      for (const bad of malformed) {
         writeState({ checked: [key], last_active: Date.now(), fact_force_denials: 1, batch_locks: { [key]: bad } });
         assert.notStrictEqual(batchRun('Edit', editInput(target, 'x'), t, 'toolu_bad').decision, 'deny', `ignored: ${JSON.stringify(bad)}`);
       }
-      writeState({ checked: [key], last_active: Date.now(), fact_force_denials: 1, batch_locks: JSON.parse('{"__proto__":{"batch":"msg_bad","at":1}}') });
+      writeState({ checked: [key], last_active: Date.now(), fact_force_denials: 1, batch_locks: JSON.parse(`{"__proto__":${JSON.stringify(good)}}`) });
       assert.notStrictEqual(batchRun('Edit', editInput(target, 'x'), t, 'toolu_bad').decision, 'deny', 'prototype key ignored');
     });
 

@@ -113,6 +113,7 @@ function scanCurrentTurn(transcriptPath, pendingId = '') {
   const lines = tail.text.split('\n');
   const firstLine = Math.max(tail.truncated ? 1 : 0, lines.length - TRANSCRIPT_SCAN_MAX_LINES);
   const okResultIds = new Set();
+  const resultIds = new Set();
   const toolUses = [];
   const batchIds = new Map();
   let newestMessageId = null;
@@ -121,6 +122,7 @@ function scanCurrentTurn(transcriptPath, pendingId = '') {
     turnId,
     searches: collectTurnSearches(toolUses, okResultIds, pendingId),
     batchIds,
+    resultIds,
     newestMessageId,
     shellCommands: collectShellCommands(toolUses),
     reads: collectTurnReads(toolUses, pendingId)
@@ -145,9 +147,9 @@ function scanCurrentTurn(transcriptPath, pendingId = '') {
     if (record.type === 'user') {
       if (!isToolResultRecord(record)) return finish(recordPromptId(record) || boundaryTurnId(record, line));
       for (const block of recordContent(record)) {
-        if (typeof block.tool_use_id === 'string' && !isErrorToolResult(block)) {
-          okResultIds.add(block.tool_use_id);
-        }
+        if (typeof block.tool_use_id !== 'string') continue;
+        resultIds.add(block.tool_use_id);
+        if (!isErrorToolResult(block)) okResultIds.add(block.tool_use_id);
       }
       continue;
     }
@@ -168,7 +170,7 @@ function scanCurrentTurn(transcriptPath, pendingId = '') {
   if ((tail.truncated || firstLine > 0) && windowPromptIds.size <= 1) {
     return finish(windowPromptIds.size === 1 ? [...windowPromptIds][0] : null);
   }
-  return { turnId: null, searches: [], batchIds: new Map(), newestMessageId: null, shellCommands: [], reads: [] };
+  return { turnId: null, searches: [], batchIds: new Map(), resultIds: new Set(), newestMessageId: null, shellCommands: [], reads: [] };
 }
 
 function collectTurnSearches(toolUsesNewestFirst, okResultIds, pendingId) {
@@ -213,6 +215,43 @@ function excludedBatchId(scan, data) {
   const located = pendingId && scan.batchIds instanceof Map ? scan.batchIds.get(pendingId) : undefined;
   if (located) return located;
   return typeof scan.newestMessageId === 'string' ? scan.newestMessageId : null;
+}
+
+// see docs/gateguard/design-notes.md#same-batch-siblings
+const UNWRITTEN_BATCH_MAX_MS = 10 * 60 * 1000;
+
+/**
+ * The pending call as a first-touch denial records it: its `tool_use_id`, the
+ * turn, and the newest assistant message in the transcript at that moment.
+ * Null when the host gives no `tool_use_id` or the turn cannot be read.
+ */
+function deniedCallFor(scan, data) {
+  const call = pendingToolUseId(data);
+  const turn = currentTurnId(scan);
+  if (!call || !turn) return null;
+  return { call, turn, seen: typeof scan.newestMessageId === 'string' ? scan.newestMessageId : null };
+}
+
+/**
+ * True when the pending call comes from the assistant message of an earlier
+ * denied call (`{ call, turn, seen, at }`). The message may not be in the
+ * transcript yet, so "not written" counts as the same batch until the
+ * transcript shows a newer message.
+ */
+function isSameBatchAsDenied(scan, data, denied, now = Date.now()) {
+  const pendingId = pendingToolUseId(data);
+  if (!pendingId || !isObject(denied) || typeof denied.call !== 'string' || !denied.call) return false;
+  if (!isObject(scan) || !(scan.batchIds instanceof Map) || !(scan.resultIds instanceof Set)) return false;
+  if (!denied.turn || currentTurnId(scan) !== denied.turn) return false;
+  const deniedMessage = scan.batchIds.get(denied.call);
+  if (!deniedMessage) {
+    const age = now - denied.at;
+    const unchanged = (scan.newestMessageId || null) === (denied.seen || null);
+    return unchanged && age >= 0 && age <= UNWRITTEN_BATCH_MAX_MS;
+  }
+  const pendingMessage = scan.batchIds.get(pendingId);
+  if (pendingMessage) return pendingMessage === deniedMessage;
+  return !scan.resultIds.has(denied.call);
 }
 
 /** Lazily scans once per hook invocation, shared by every MultiEdit entry. */
@@ -265,6 +304,7 @@ function currentTurnId(scan) {
 
 module.exports = {
   TRANSCRIPT_SCAN_MAX_LINES,
+  UNWRITTEN_BATCH_MAX_MS,
   SEARCH_TOOL_NAMES,
   SHELL_TOOL_NAMES,
   transcriptPathFor: neverThrows(transcriptPathFor, ''),
@@ -274,6 +314,8 @@ module.exports = {
   isErrorToolResult: neverThrows(isErrorToolResult, false),
   scanCurrentTurn: neverThrows(scanCurrentTurn, null),
   excludedBatchId: neverThrows(excludedBatchId, null),
+  deniedCallFor: neverThrows(deniedCallFor, null),
+  isSameBatchAsDenied: neverThrows(isSameBatchAsDenied, false),
   createTurnScanner: neverThrows(createTurnScanner, () => null),
   currentTurnId: neverThrows(currentTurnId, null),
   searchesMayNameTarget: neverThrows(searchesMayNameTarget, true)
