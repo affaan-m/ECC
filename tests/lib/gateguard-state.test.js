@@ -94,26 +94,36 @@ test('dir gates keep valid class-prefixed entries, newest wins on merge, capped 
   assert.ok(!(dirGateKey('code', '/p/d0') in capped), 'oldest evicted');
 });
 
-test('batch locks keep valid { batch, at } entries, newest wins on merge, capped at 50', () => {
+test('batch locks keep valid { call, turn, seen, at } entries, newest wins on merge, capped at 50', () => {
+  const lock = { call: 'toolu_1', turn: 'turn-1', seen: 'msg_0', at: 10 };
   const locks = getBatchLocks(JSON.parse(JSON.stringify({
     batch_locks: {
-      '/p/a.js': { batch: 'msg_1', at: 10, extra: true },
-      '/p/b.js': { batch: '', at: 10 },
-      '/p/c.js': { batch: 7, at: 10 },
-      '/p/d.js': { batch: 'msg_2', at: 'soon' },
-      '/p/e.js': 'msg_3',
-      constructor: { batch: 'msg_4', at: 10 }
+      '/p/a.js': { ...lock, extra: true },
+      '/p/first.js': { call: 'toolu_2', turn: 'turn-1', at: 10 },
+      '/p/odd-seen.js': { ...lock, seen: 7 },
+      '/p/b.js': { ...lock, call: '' },
+      '/p/c.js': { ...lock, call: 7 },
+      '/p/long.js': { ...lock, call: 'x'.repeat(129) },
+      '/p/d.js': { ...lock, at: 'soon' },
+      '/p/no-turn.js': { ...lock, turn: null },
+      '/p/old-shape.js': { batch: 'msg_1', at: 10 },
+      '/p/e.js': 'toolu_3',
+      constructor: lock
     }
   })));
-  assert.deepStrictEqual(Object.entries(locks), [['/p/a.js', { batch: 'msg_1', at: 10 }]]);
+  assert.deepStrictEqual(Object.entries(locks), [
+    ['/p/a.js', lock],
+    ['/p/first.js', { call: 'toolu_2', seen: null, turn: 'turn-1', at: 10 }],
+    ['/p/odd-seen.js', { ...lock, seen: null }]
+  ]);
   assert.strictEqual(Object.getPrototypeOf(locks), null);
-  assert.deepStrictEqual(Object.keys(getBatchLocks(JSON.parse('{"batch_locks":{"__proto__":{"batch":"m","at":1}}}'))), []);
+  assert.deepStrictEqual(Object.keys(getBatchLocks(JSON.parse(`{"batch_locks":{"__proto__":${JSON.stringify(lock)}}}`))), []);
   assert.deepStrictEqual(Object.keys(getBatchLocks({ batch_locks: [] })), []);
   assert.deepStrictEqual(Object.keys(getBatchLocks(null)), []);
-  assert.strictEqual(mergeBatchLocks(locks, { '/p/a.js': { batch: 'msg_9', at: 20 } })['/p/a.js'].batch, 'msg_9');
-  assert.strictEqual(mergeBatchLocks({ '/p/a.js': { batch: 'msg_9', at: 20 } }, locks)['/p/a.js'].batch, 'msg_9', 'older entry never wins');
+  assert.strictEqual(mergeBatchLocks(locks, { '/p/a.js': { ...lock, call: 'toolu_9', at: 20 } })['/p/a.js'].call, 'toolu_9');
+  assert.strictEqual(mergeBatchLocks({ '/p/a.js': { ...lock, call: 'toolu_9', at: 20 } }, locks)['/p/a.js'].call, 'toolu_9', 'older entry never wins');
   const many = {};
-  for (let i = 0; i < 60; i++) many[`/p/f${i}.js`] = { batch: `msg_${i}`, at: i };
+  for (let i = 0; i < 60; i++) many[`/p/f${i}.js`] = { ...lock, call: `toolu_${i}`, at: i };
   const capped = capBatchLocks(many);
   assert.strictEqual(Object.keys(capped).length, 50);
   assert.ok(!('/p/f0.js' in capped), 'oldest evicted');

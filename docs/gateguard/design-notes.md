@@ -450,21 +450,39 @@ file is left half-edited (#3136). Hooks see calls one at a time, but the
 transcript links each call's `tool_use_id` to its assistant message id, which
 is the batch.
 
-- When the denied call's own `tool_use_id` is in the transcript, the denial
-  records `batch_locks[<file key>] = { batch, at }` in the same state write
-  that marks the file checked.
-- A later Edit, Write, MultiEdit entry or NotebookEdit of that file is denied
-  when its own `tool_use_id` is in the same batch. The denial is recorded as
-  `batch-deny`. It does not add to `fact_force_denials`, so the denial cap and
-  the condensed ordinals are unchanged.
-- A call from any other message passes, including the retry in the next turn.
+Claude Code runs a call's hook when the call's block arrives, and writes the
+assistant message to the transcript only after the whole message has streamed
+(#4176; `claude -p` 2.1.321 writes all of a message's `tool_use` records
+together about 0.1 s after its last block, and each result after that). While
+a batch's hooks run, the batch is usually not in the transcript yet, so the
+lock is keyed on the denied call and treats "not written" as the same batch.
+
+- When the host names the pending call (`tool_use_id`) and the turn can be
+  read, the denial records `batch_locks[<file key>] = { call, turn, seen, at }`
+  in the same state write that marks the file checked: the denied call's id,
+  the turn id, and the newest assistant message id in the transcript at that
+  moment (`null` at the start of a turn).
+- A later Edit, Write, MultiEdit entry or NotebookEdit of that file in the same
+  turn is denied in three cases: the denied call is not written and the newest
+  assistant message is still `seen` (the batch is streaming); both calls are
+  written under one message id; or the denied call is written, the pending
+  call is not, and the denied call has no `tool_result` yet (the batch is being
+  written). The denial is recorded as `batch-deny`. It does not add to
+  `fact_force_denials`, so the denial cap and the condensed ordinals are
+  unchanged.
+- A call passes once the transcript shows a later message: the pending call is
+  written under another message id, or the denied call has its result and the
+  pending call is not in its message. That is the retry.
 - Earlier permitted siblings, such as comment-only edits, are never rolled back.
   Every batch denial keeps a re-read warning; a lock cannot prove the file is unchanged.
-- There is no fallback to the newest assistant message: a guessed batch could
-  match the retry and deny it forever. With no `tool_use_id`, no transcript, or
-  the pending call missing from the transcript, nothing is locked. The denial
-  then keeps the #3136 warning that siblings may already have been applied, and
-  that warning is the ceiling.
+- The newest assistant message is never taken to be the pending call's batch:
+  that guess could match the retry and deny it forever. An unwritten batch
+  stops locking when the transcript shows a newer assistant message without
+  the denied call (a host that does not record it), when the turn ends, and
+  `UNWRITTEN_BATCH_MAX_MS` (10 minutes) after the denial.
+- With no `tool_use_id`, no transcript or no readable turn, nothing is locked.
+  The denial then keeps the #3136 warning that siblings may already have been
+  applied, and that warning is the ceiling.
 - The transcript is read for a checked file only when a lock exists for its
   key.
 
@@ -485,7 +503,7 @@ on read: counters clamp to non-negative integers, maps are null-prototype and
 reject `__proto__`, `constructor` and `prototype` keys, and malformed or
 old-shape entries are dropped. `dir_gates` maps `<class>\u0000<canonicalDir>` to
 `{ turn, at, first, ordinal }` and keeps the 50 newest entries. `batch_locks`
-maps a file key to `{ batch, at }` and keeps the 50 newest entries. Concurrent
+maps a file key to `{ call, turn, seen, at }` and keeps the 50 newest entries. Concurrent
 writers are merged on save (checked keys by union, counts by maximum, gates by
 newest `at`, batch locks by newest `at`). Marking a target checked and recording its event happen in one
 state write, so an event is never half-recorded.
