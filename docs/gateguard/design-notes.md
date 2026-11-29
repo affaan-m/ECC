@@ -441,6 +441,15 @@ instead of a repeat denial.
   The 120 s rule applies only when there is no transcript at all; an unusable
   transcript never collapses.
 - A gate stamped in the future, or not created by a denial, is ignored.
+- A gate does not open for the batch of the denial that created it (#4176). The
+  model has not read that denial yet, so a second new file in the directory
+  would land next to a file that was never written. The gate records the denied
+  call as `call` and `seen`, the way a [same-batch lock](#same-batch-siblings)
+  does, and a new file that the same rule places in that call's batch is denied
+  with `batch-deny` (reason `same-batch-dir`). That denial marks nothing checked
+  and does not add to `fact_force_denials`, so the resend from the next message
+  collapses as usual. A gate without a `call`, a malformed one, or a pending
+  call without a `tool_use_id` collapses as before.
 
 ## Same-batch siblings
 
@@ -502,7 +511,8 @@ The session state file can be edited or corrupted, so every field is validated
 on read: counters clamp to non-negative integers, maps are null-prototype and
 reject `__proto__`, `constructor` and `prototype` keys, and malformed or
 old-shape entries are dropped. `dir_gates` maps `<class>\u0000<canonicalDir>` to
-`{ turn, at, first, ordinal }` and keeps the 50 newest entries. `batch_locks`
+`{ turn, at, first, ordinal }`, with `call` and `seen` when the denied call was
+recorded, and keeps the 50 newest entries. `batch_locks`
 maps a file key to `{ call, turn, seen, at }` and keeps the 50 newest entries. Concurrent
 writers are merged on save (checked keys by union, counts by maximum, gates by
 newest `at`, batch locks by newest `at`). Marking a target checked and recording its event happen in one

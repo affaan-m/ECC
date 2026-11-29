@@ -85,6 +85,19 @@ test('dir gates keep valid class-prefixed entries, newest wins on merge, capped 
     }
   });
   assert.deepStrictEqual(Object.keys(gates), [key]);
+  assert.deepStrictEqual({ ...gates[key] }, { turn: 't1', at: 10, first: '/p/src/a.js', ordinal: 1 }, 'no denied call unless one was recorded');
+  const withDenied = fields => getDirGates({ dir_gates: { [key]: { turn: 't1', at: 10, first: '/p/src/a.js', ordinal: 1, ...fields } } })[key];
+  assert.deepStrictEqual(
+    { ...withDenied({ call: 'toolu_1', seen: 'msg_0' }) },
+    { turn: 't1', at: 10, first: '/p/src/a.js', ordinal: 1, call: 'toolu_1', seen: 'msg_0' },
+    'the denied call and the message seen at the denial are kept'
+  );
+  assert.strictEqual(withDenied({ call: 'toolu_1' }).seen, null, 'a denial before any assistant message');
+  assert.strictEqual(withDenied({ call: 'toolu_1', seen: 7 }).seen, null, 'a malformed seen is read as none');
+  for (const bad of ['', 7, null, { id: 'toolu_1' }, ['toolu_1'], 'x'.repeat(129)]) {
+    const gate = withDenied({ call: bad, seen: 'msg_0' });
+    assert.ok(gate && !('call' in gate) && !('seen' in gate), `malformed call dropped, gate kept: ${JSON.stringify(bad).slice(0, 40)}`);
+  }
   const merged = mergeDirGates(gates, { [key]: { turn: 't2', at: 20, first: '/p/src/b.js', ordinal: 2 } });
   assert.strictEqual(merged[key].turn, 't2');
   const many = {};
