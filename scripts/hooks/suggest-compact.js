@@ -18,9 +18,10 @@
  *   session transcript, compared against a window-scaled token threshold
  *   (COMPACT_CONTEXT_THRESHOLD; default 160k on a 200k window, 250k on 1M),
  *   re-reminding after every COMPACT_CONTEXT_INTERVAL tokens of growth
- *   (default 60k). Tool count is a weak proxy for window pressure — a few
- *   large reads can fill the window in very few calls, and many tiny calls
- *   can cross 50 while the window is barely used.
+ *   (default 60k). Dropping back below the threshold (e.g. after /compact)
+ *   re-arms the reminder. Tool count is a weak proxy for window pressure —
+ *   a few large reads can fill the window in very few calls, and many tiny
+ *   calls can cross 50 while the window is barely used.
  */
 
 const fs = require('fs');
@@ -186,9 +187,14 @@ function buildContextSuggestion(transcriptPath, bucketFile, env) {
 
     const interval = resolveContextInterval(env);
     const bucket = computeContextBucket(usage.tokens, threshold, interval);
-    if (bucket < 0) return null;
-
     const lastBucket = readLastContextBucket(bucketFile);
+    if (bucket < 0) {
+      // Back below the threshold, for example after /compact (which keeps the
+      // session id). Forget the fired bucket so the next growth reminds again.
+      if (lastBucket >= 0) writeFile(bucketFile, '-1');
+      return null;
+    }
+
     if (bucket <= lastBucket) return null;
 
     writeFile(bucketFile, String(bucket));
