@@ -224,28 +224,50 @@ directory.
 
 ## Parallel Batches and Partial Application
 
-The first-touch gate evaluates each tool call independently. When the pending
-call's own `tool_use_id` appears in the transcript, the gate can correlate
-that call with its assistant message and record a same-file batch lock with
-the first-touch denial. Later Edit, Write, MultiEdit entries and NotebookEdit
-calls to that file are denied when their own pending `tool_use_id` identifies
-the same assistant batch. These sibling denials use the `batch-deny` metric
-and do not consume another first-touch denial from the denial budget.
+The first-touch gate evaluates each tool call independently. When the host
+names the pending call (`tool_use_id`) and the turn can be read from the
+transcript, a first-touch denial records that call as a same-file batch lock.
+Later Edit, Write, MultiEdit entries and NotebookEdit calls to that file are
+denied while they belong to the denied call's assistant batch. These sibling
+denials use the `batch-deny` metric and do not consume another first-touch
+denial from the denial budget.
 
-Present the requested facts, then resend every denied edit to that file in a
-new assistant message. A retry in another message keeps the usual checked-file
-behavior. The lock does not make edits to different files transactional, and
-nothing that already applied is rolled back.
+Claude Code runs a call's hook when the call arrives and writes the assistant
+message to the transcript only after the whole message has streamed, so a
+batch is usually not in the transcript while its hooks run. The gate therefore
+counts a later call as the same batch, within the same turn, when:
 
-The correlation requires evidence for the pending call. If its `tool_use_id`
-is absent, the transcript is unavailable, or the pending call cannot be found,
-the gate does not guess the newest assistant message or enforce a batch lock.
-It retains the warning that sibling edits may already have applied. A checked
-file can then pass through without a same-batch denial, so partial application
-remains possible. Treat that warning literally:
+- the denied call is not in the transcript yet and no newer assistant message
+  has appeared since the denial;
+- both calls are written under one assistant message id; or
+- the denied call is written, the later call is not, and the denied call has
+  no result yet.
+
+Once the denied call has its result, a call that is not in its message is the
+retry and passes.
+
+The same evidence covers new files. When a Write of a new file is denied, the
+other new files of that batch that would pass by
+[sibling collapse](#same-turn-sibling-creation-collapse) are denied too, with
+the `batch-deny` metric and reason `same-batch-dir`.
+
+Present the requested facts, then resend every denied call in a new assistant
+message. A retry in another message keeps the usual checked-file behavior. The
+lock does not make edits to different files transactional, and nothing that
+already applied is rolled back.
+
+The gate never takes the newest assistant message to be the pending call's
+batch: that guess could match the retry and deny it forever. A denied call
+that never reaches the transcript stops locking when a newer assistant message
+appears without it, when the turn ends, and ten minutes after the denial. If
+the `tool_use_id` is absent, the transcript is unavailable, or the turn cannot
+be read, nothing is locked. The denial then retains the warning that sibling
+edits may already have applied. A checked file can then pass through without a
+same-batch denial, so partial application remains possible. Treat that warning
+literally:
 
 - Send dependent edits to a not-yet-touched file sequentially when the harness
-  cannot provide pending-call correlation. A definition and its first use, or
+  does not name the pending call. A definition and its first use, or
   an import and its call site, need reliable ordering.
 - After a first-touch denial, present the facts, retry the denied edits, and
   re-read the file before building on anything else from the batch.
@@ -273,9 +295,9 @@ decides in this order; the first rule that applies wins:
    [hard-linked](#hard-linked-targets) target: denied once per path
    unless the parent already gated it. A subagent's retry does not unlock
    the path for the parent.
-3. **Already checked** this session: a same-file edit from the correlated
-   assistant batch denied at first touch is denied again. Other messages,
-   or calls without that correlation evidence, pass the checked-file rule.
+3. **Already checked** this session: a same-file edit from the assistant
+   batch of the call denied at first touch is denied again. Other messages,
+   or calls without a `tool_use_id`, pass the checked-file rule.
 4. **Sensitive or hard-linked target?** — if so, skip straight to the
    denial (step 9).
 5. **Prior-search credit** — allowed with a note.
@@ -528,6 +550,15 @@ would be identical, so only the first is denied:
   missing, unreadable, or yields no turn id means no collapse. A turn-scoped
   gate never matches a call without a turn id, and vice versa; a gate stamped
   in the future is ignored.
+- The window does not open inside the denial's **own assistant batch**. The
+  gate records the denied Write's `tool_use_id`, and a sibling from the same
+  batch (see [Parallel Batches](#parallel-batches-and-partial-application)) is
+  denied in one line (`batch-deny`, reason `same-batch-dir`): the model has not
+  read the first denial yet, so the sibling would land next to a file that was
+  never written. That denial marks nothing checked and consumes no denial
+  budget. Present the facts, then resend every denied Write; from the next
+  message the siblings collapse as above. Without a `tool_use_id` nothing
+  changes.
 - Prior-search credit is checked first. **Edits and MultiEdits are never
   collapsed**, and an existing file is never treated as a sibling.
 
@@ -552,7 +583,7 @@ the sanitized first file per directory):
 | `denials_by_class` | Denials per target class (`code`, `prose`, `test`, …) |
 | `credited_by_class` | Credits per target class |
 | `sibling_allows` | Number of Writes allowed by sibling collapse |
-| `dir_gates` | Per class and directory, the denial that opened a sibling window (turn, time, first file, ordinal); capped at 50 entries |
+| `dir_gates` | Per class and directory, the denial that opened a sibling window (turn, time, first file, ordinal, and the denied call when the host named it); capped at 50 entries |
 | `cap_allows` | Number of first touches passed through by the denial cap (`GATEGUARD_FACT_FORCE_MAX_DENIALS`); these never count as denials |
 | `trivial_allows` | Number of comment or whitespace-only edits passed without the first-touch check; these never mark the file checked |
 | `routine_readonly_passes` | Number of read-only shell commands passed before the routine shell gate fired; these never mark it checked |
@@ -567,9 +598,10 @@ working.
   `GATEGUARD_METRICS` (unset means no metrics). The existing controls are
   unchanged.
 - **Additional denials** apply to a subagent's first touch of a sensitive or
-  hard-linked target, the first NotebookEdit of each notebook, and a same-file
-  sibling in the correlated assistant batch of a first-touch denial. Resend
-  those sibling edits in another message after presenting the facts. The
+  hard-linked target, the first NotebookEdit of each notebook, and, in the
+  assistant batch of a first-touch denial, a same-file sibling or a new file
+  that would otherwise collapse as a directory sibling. Resend
+  those calls in another message after presenting the facts. The
   remaining rules remove denials and never return
   `permissionDecision: "allow"`, so other hooks and permission rules still apply.
 - **Trust limit:** prior-search credit reads the local transcript file,
@@ -635,7 +667,7 @@ file it decided):
 | `tool` | `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `Bash` or `PowerShell` |
 | `class` | Target class, or `null` for shell commands |
 | `decision` | `deny`, `batch-deny`, `credit`, `sibling`, `cap`, `trivial`, `pass-checked`, `pass-exempt`, `pass-subagent`, `routine-deny`, `routine-readonly`, `destructive-deny` or `pass` |
-| `reason` | Short code: `first-touch`, `sensitive`, `hard-linked`, `near-miss:<code>`, `subagent-sensitive`, `subagent-hard-linked`, `prior-search`, `comment-whitespace`, `same-turn-dir`, `max-denials`, `checked`, `exempt-glob`, `claude-settings`, `no-path`, `subagent`, `readonly-git`, `readonly`, `first-command`, `routine-checked`, `routine-disabled`, `destructive`, `destructive-retry`, `same-batch`, `state-error` |
+| `reason` | Short code: `first-touch`, `sensitive`, `hard-linked`, `near-miss:<code>`, `subagent-sensitive`, `subagent-hard-linked`, `prior-search`, `comment-whitespace`, `same-turn-dir`, `max-denials`, `checked`, `exempt-glob`, `claude-settings`, `no-path`, `subagent`, `readonly-git`, `readonly`, `first-command`, `routine-checked`, `routine-disabled`, `destructive`, `destructive-retry`, `same-batch`, `same-batch-dir`, `state-error` |
 | `questions` | Question ids of a first-touch denial; `null` otherwise |
 | `sensitive` | Whether the target is a [sensitive target](#sensitive-targets) |
 | `profile` | Change-profile flags when the profile was computed; `null` otherwise |
