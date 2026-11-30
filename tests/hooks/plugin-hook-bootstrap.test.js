@@ -208,6 +208,62 @@ module.exports.runHook = async (hookId, relScriptPath, profilesCsv, input) => ({
     }
   })) passed++; else failed++;
 
+  const preBashRel = path.join('scripts', 'hooks', 'pre-bash-dispatcher.js');
+  const reportPid = label => `process.stdout.write(JSON.stringify({ ${label}: process.pid }));`;
+
+  if (test('node mode runs pre-bash-dispatcher.js runEntry in-process', () => {
+    const root = createTempDir();
+    try {
+      writeFile(root, preBashRel, `
+module.exports.runEntry = (raw, options) => ({
+  stdout: JSON.stringify({ pid: process.pid, raw, options }),
+  stderr: 'entry-stderr\\n',
+  exitCode: 2,
+});
+`);
+      const result = run(['node', 'scripts/hooks/pre-bash-dispatcher.js'],
+        { root, input: 'payload', env: { ...isolatedBootstrapEnv(root), ECC_HOOK_INPUT_MAX_BYTES: '4096' } });
+      const parsed = JSON.parse(result.stdout);
+
+      assert.strictEqual(result.status, 2, spawnDiagnostic(result));
+      assert.strictEqual(parsed.pid, result.pid, 'runEntry must run in the bootstrap process');
+      assert.deepStrictEqual([parsed.raw, parsed.options], ['payload', { truncated: false, maxStdin: 4096 }]);
+      assert.ok(result.stderr.includes('entry-stderr'), spawnDiagnostic(result));
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
+  if (test('node mode still spawns an allowlisted entry that exports no runEntry', () => {
+    const root = createTempDir();
+    try {
+      writeFile(root, preBashRel, `if (require.main === module) { ${reportPid('child')} }\n`);
+      const result = run(['node', preBashRel], { root, input: 'payload', env: isolatedBootstrapEnv(root) });
+      const parsed = JSON.parse(result.stdout);
+
+      assert.strictEqual(result.status, 0, spawnDiagnostic(result));
+      assert.notStrictEqual(parsed.child, result.pid, 'expected a spawned child');
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
+  if (test('node mode spawns the entry when requiring it in-process throws', () => {
+    const root = createTempDir();
+    try {
+      writeFile(root, preBashRel, `if (require.main !== module) throw new Error('no in-process');\n${reportPid('child')}\n`);
+      const result = run(['node', preBashRel], { root, input: 'payload', env: isolatedBootstrapEnv(root) });
+      const parsed = JSON.parse(result.stdout);
+
+      assert.strictEqual(result.status, 0, spawnDiagnostic(result));
+      assert.notStrictEqual(parsed.child, result.pid, 'expected a spawned child');
+      assert.ok(result.stderr.includes('in-process load of scripts/hooks/pre-bash-dispatcher.js failed (no in-process)'),
+        spawnDiagnostic(result));
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
   if (test('node mode emits empty stdout when child exits cleanly without stdout', () => {
     const root = createTempDir();
     try {
