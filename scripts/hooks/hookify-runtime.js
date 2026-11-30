@@ -27,8 +27,12 @@ const MAX_MESSAGE_CHARS = 8000;
 const MAX_FIELD_CHARS = MAX_STDIN_BYTES;
 const MAX_RULE_EVALUATIONS = 4096;
 const MAX_EVALUATION_MS = 1000;
-const REGEX_TIMEOUT_MS = 25;
+const REGEX_TIMEOUT_MS = 250;
 const REGEX_TEST_SCRIPT = new vm.Script('values.some(value => regex.test(value))');
+// One sandbox per process, created at load: its creation cost (tens of milliseconds in a
+// fresh process) is no longer counted against the per-test time limit.
+const REGEX_CONTEXT = vm.createContext({ regex: null, values: null });
+const TRACKED_RULES_TIMEOUT_MS = 10000;
 const VALID_EVENTS = new Set(['bash', 'file', 'stop', 'prompt', 'all']);
 const VALID_ACTIONS = new Set(['warn', 'block']);
 const VALID_OPERATORS = new Set([
@@ -127,10 +131,14 @@ function compileRegex(pattern) {
 function testRegex(regex, textOrValues) {
   const values = Array.isArray(textOrValues) ? textOrValues : [textOrValues];
   try {
-    return REGEX_TEST_SCRIPT.runInNewContext(
-      { regex, values },
-      { timeout: REGEX_TIMEOUT_MS }
-    );
+    REGEX_CONTEXT.regex = regex;
+    REGEX_CONTEXT.values = values;
+    try {
+      return REGEX_TEST_SCRIPT.runInContext(REGEX_CONTEXT, { timeout: REGEX_TIMEOUT_MS });
+    } finally {
+      REGEX_CONTEXT.regex = null;
+      REGEX_CONTEXT.values = null;
+    }
   } catch (error) {
     if (error && error.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') {
       const timeoutError = new Error('regex evaluation exceeded ' + REGEX_TIMEOUT_MS + 'ms');
@@ -340,7 +348,7 @@ function listTrackedRuleFiles(projectRoot, env = process.env) {
     {
       encoding: 'utf8',
       env,
-      timeout: 2000,
+      timeout: TRACKED_RULES_TIMEOUT_MS,
       windowsHide: true,
       maxBuffer: MAX_RULE_BYTES * MAX_RULES,
     }
@@ -590,6 +598,14 @@ function ruleMatches(rule, input, alias, budget = null, simpleValueCache = null)
   return testSimplePattern(rule.regex, simpleValueCache.get(cacheKey), budget);
 }
 
+function notEvaluated(rule, reason) {
+  return Object.freeze({
+    ...rule,
+    name: rule.name + ' (not evaluated)',
+    message: 'NOT EVALUATED (' + reason + '): the action was blocked as a precaution, not because the rule matched; retrying the same action may succeed.\n\n' + rule.message,
+  });
+}
+
 function renderMatches(rules) {
   const text = TRUST_BOUNDARY + '\n\n' + rules
     .map(rule => '**[' + sanitizeMessage(rule.name) + ']**\n' + rule.message)
@@ -657,7 +673,7 @@ function run(inputOrRaw, options = {}) {
     } catch (error) {
       diagnostics.push(diagnostic(path.basename(rule.sourcePath), error.message));
       if (error.code === 'HOOKIFY_REGEX_TIMEOUT' && rule.action === 'block') {
-        matchedRules.push(rule);
+        matchedRules.push(notEvaluated(rule, 'pattern test exceeded ' + REGEX_TIMEOUT_MS + ' ms'));
         break;
       }
       if (error.code === 'HOOKIFY_EVALUATION_BUDGET'
@@ -665,7 +681,7 @@ function run(inputOrRaw, options = {}) {
         const failClosedRule = loaded.rules.slice(ruleIndex).find(candidate => (
           candidate.action === 'block' && ruleAppliesToInput(candidate, input, alias)
         ));
-        if (failClosedRule) matchedRules.push(failClosedRule);
+        if (failClosedRule) matchedRules.push(notEvaluated(failClosedRule, error.message));
         break;
       }
     }
