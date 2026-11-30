@@ -115,7 +115,7 @@ if (test('an evaluation-budget denial is marked NOT EVALUATED and keeps the rule
       hook_event_name: 'PreToolUse',
       tool_name: 'MultiEdit',
       tool_input: { edits: manyEdits(runtime.MAX_RULE_EVALUATIONS + 1) },
-    });
+    }, { now: () => 0 });
     assert.strictEqual(denial(result), notEvaluatedReason('budget-rule', 'rule evaluation budget exceeded', message));
     assert.match(result.stderr, /rule evaluation budget exceeded/);
   } finally {
