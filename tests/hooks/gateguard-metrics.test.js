@@ -265,6 +265,20 @@ test('records sibling collapse for a second new file in the same directory', () 
   assert.strictEqual(events[1].reason, 'same-turn-dir');
 });
 
+test('records a same-batch denial for a new sibling in the batch of a denied Write', () => {
+  resetState();
+  const files = ['scaffold-epsilon.js', 'scaffold-zeta.js'].map(name => path.join(projectRoot, 'src', 'widgets', name));
+  // As in a live session, the batch is not in the transcript while its hooks run.
+  const transcript = path.join(transcriptDir, 't-batch.jsonl');
+  fs.writeFileSync(transcript, JSON.stringify({ type: 'user', uuid: 'u-batch-0', message: { role: 'user', content: 'fix it' } }) + '\n', 'utf8');
+  const inBatch = index => ({ transcript_path: transcript, tool_use_id: `toolu_batch_${index}` });
+  assert.strictEqual(write(files[0], 'CODE-BODY-PI', inBatch(0)).decision, 'deny');
+  assert.strictEqual(write(files[1], 'CODE-BODY-PI', inBatch(1)).decision, 'deny');
+  const events = readEvents();
+  assert.deepStrictEqual(events.map(e => `${e.decision}/${e.reason}`), ['deny/first-touch', 'batch-deny/same-batch-dir']);
+  assert.deepStrictEqual(events.map(e => e.class), ['code', 'code']);
+});
+
 test('records the denial cap', () => {
   resetState();
   assert.strictEqual(edit(src('capped-eta.js'), 'a', 'b', {}, { GATEGUARD_FACT_FORCE_MAX_DENIALS: '0' }).decision, 'pass');

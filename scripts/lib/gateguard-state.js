@@ -88,6 +88,23 @@ function isDirGateKey(key) {
   return at > 0 && at < key.length - 1 && require('./gateguard-target-class').COLLAPSIBLE_CLASSES.has(key.slice(0, at));
 }
 
+const MAX_CALL_ID_CHARS = 128;
+
+function isCallId(value) {
+  return typeof value === 'string' && value !== '' && value.length <= MAX_CALL_ID_CHARS;
+}
+
+/** True when a denied call (`{ call, turn, seen }`) would be read back from the state file unchanged. */
+function isDeniedCall(denied) {
+  return isPlainObject(denied) && isCallId(denied.call) && isCallId(denied.turn) && (denied.seen === null || isCallId(denied.seen));
+}
+
+/** `call` (the denied call's tool_use_id) and `seen` (newest message id then, or null), kept only when well formed. */
+function deniedCallFields(entry) {
+  if (!isCallId(entry.call)) return {};
+  return { call: entry.call, seen: isCallId(entry.seen) ? entry.seen : null };
+}
+
 function isDirGateEntry(entry) {
   return (
     isPlainObject(entry) &&
@@ -105,7 +122,7 @@ function getDirGates(state) {
     .filter(key => isDirGateKey(key) && isDirGateEntry(raw[key]))
     .map(key => {
       const entry = raw[key];
-      return [key, { turn: entry.turn || null, at: entry.at, first: entry.first, ordinal: toCount(entry.ordinal) }];
+      return [key, { turn: entry.turn || null, at: entry.at, first: entry.first, ordinal: toCount(entry.ordinal), ...deniedCallFields(entry) }];
     });
   return nullMap(entries);
 }
@@ -131,16 +148,16 @@ function capDirGates(gates) {
 const MAX_BATCH_LOCKS = 50;
 
 function isBatchLockEntry(entry) {
-  return isPlainObject(entry) && typeof entry.batch === 'string' && entry.batch !== '' && typeof entry.at === 'number' && Number.isFinite(entry.at);
+  return isPlainObject(entry) && isCallId(entry.call) && isCallId(entry.turn) && typeof entry.at === 'number' && Number.isFinite(entry.at);
 }
 
-/** File key -> { batch, at } for files denied at first touch whose batch was located. */
+/** File key -> { call, turn, seen, at } for files denied at first touch by a call the host named. */
 function getBatchLocks(state) {
   const raw = state && state.batch_locks;
   if (!isPlainObject(raw)) return nullMap([]);
   const entries = Object.keys(raw)
     .filter(key => isSafeKey(key) && isBatchLockEntry(raw[key]))
-    .map(key => [key, { batch: raw[key].batch, at: raw[key].at }]);
+    .map(key => [key, { ...deniedCallFields(raw[key]), turn: raw[key].turn, at: raw[key].at }]);
   return nullMap(entries);
 }
 
@@ -174,6 +191,7 @@ module.exports = {
   getDirGates,
   mergeDirGates,
   capDirGates,
+  isDeniedCall,
   getBatchLocks,
   mergeBatchLocks,
   capBatchLocks

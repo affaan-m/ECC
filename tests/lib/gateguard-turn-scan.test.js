@@ -19,6 +19,9 @@ const {
   isCompactionBoundary,
   scanCurrentTurn,
   excludedBatchId,
+  deniedCallFor,
+  isSameBatchAsDenied,
+  UNWRITTEN_BATCH_MAX_MS,
   createTurnScanner,
   currentTurnId,
   transcriptPathFor
@@ -286,7 +289,7 @@ const MALFORMED_INPUTS = [
 test('every exported function tolerates malformed inputs without throwing', () => {
   const lib = require(libPath);
   const fns = Object.entries(lib).filter(([, fn]) => typeof fn === 'function');
-  assert.ok(fns.length >= 9, `exported functions: ${fns.map(([name]) => name).join(', ')}`);
+  assert.ok(fns.length >= 11, `exported functions: ${fns.map(([name]) => name).join(', ')}`);
   for (const [name, fn] of fns) {
     MALFORMED_INPUTS.forEach((a, i) => {
       MALFORMED_INPUTS.forEach((b, j) => {
@@ -330,6 +333,84 @@ test('excludedBatchId: the pending call message when located, else the newest me
   assert.strictEqual(excludedBatchId(scan, { tool_use_id: pendingId }), `msg_pending_${seq}`);
   assert.strictEqual(excludedBatchId(scan, {}), scan.newestMessageId);
   assert.strictEqual(excludedBatchId(scan, { tool_use_id: 'toolu_unknown' }), `msg_pending_${seq}`, 'unknown id: newest message');
+});
+
+// One record per tool_use block with a shared message id, as Claude Code writes them.
+const callsOf = (messageId, ids) =>
+  ids.map(id => ({ type: 'assistant', uuid: nextUuid(), message: { id: messageId, role: 'assistant', content: [{ type: 'tool_use', id, name: 'Edit', input: {} }] } }));
+
+test('the scan lists every tool_result id, error results included', () => {
+  const t = writeTranscript([human('go'), ...search('toolu_r1', 'Grep', { pattern: 'a' }), toolUse('toolu_r2', 'Edit', {}), toolResult('toolu_r2', true)]);
+  const scan = scanCurrentTurn(t, `toolu_pending_${seq}`);
+  assert.deepStrictEqual([...scan.resultIds].sort(), ['toolu_r1', 'toolu_r2']);
+  assert.deepStrictEqual(scan.searches.map(s => s.name), ['Grep'], 'an error result still credits nothing');
+  assert.deepStrictEqual([...scanCurrentTurn(writeTranscript(['not json'], { pending: false })).resultIds], []);
+});
+
+test('deniedCallFor: the pending id, the turn and the newest message; null without an id or a turn', () => {
+  const first = scanCurrentTurn(writeTranscript([human('go', { promptId: 'PD' })], { pending: false }), 'toolu_d1');
+  assert.deepStrictEqual(deniedCallFor(first, { tool_use_id: 'toolu_d1' }), { call: 'toolu_d1', turn: 'PD', seen: null });
+  const later = scanCurrentTurn(writeTranscript([human('go', { promptId: 'PD' }), ...search('toolu_d0', 'Grep', { pattern: 'a' })], { pending: false }), 'toolu_d1');
+  assert.deepStrictEqual(deniedCallFor(later, { tool_use_id: 'toolu_d1' }), { call: 'toolu_d1', turn: 'PD', seen: 'msg_toolu_d0' });
+  assert.strictEqual(deniedCallFor(first, {}), null, 'no tool_use_id');
+  assert.strictEqual(deniedCallFor(null, { tool_use_id: 'toolu_d1' }), null, 'no transcript');
+  assert.strictEqual(deniedCallFor(scanCurrentTurn(writeTranscript(['not json'], { pending: false })), { tool_use_id: 'toolu_d1' }), null, 'no turn');
+});
+
+test('isSameBatchAsDenied: the denied call\'s batch until the transcript shows a later message', () => {
+  const start = human('go', { promptId: 'PB' });
+  const earlier = search('toolu_b0', 'Grep', { pattern: 'a' });
+  // Claude Code writes a message only after it has streamed in full, so the
+  // denied call is not in the transcript while its batch's hooks run.
+  const unwritten = writeTranscript([start, ...earlier], { pending: false });
+  const denied = { ...deniedCallFor(scanCurrentTurn(unwritten, 'toolu_bA'), { tool_use_id: 'toolu_bA' }), at: 1000 };
+  assert.deepStrictEqual(denied, { call: 'toolu_bA', turn: 'PB', seen: 'msg_toolu_b0', at: 1000 });
+  const same = (file, id, now = 1500, from = denied) => isSameBatchAsDenied(scanCurrentTurn(file, id), { tool_use_id: id }, from, now);
+
+  assert.strictEqual(same(unwritten, 'toolu_bB'), true, 'batch not written yet');
+  assert.strictEqual(same(unwritten, 'toolu_bB', 1000 + UNWRITTEN_BATCH_MAX_MS), true, 'still inside the time bound');
+  assert.strictEqual(same(unwritten, 'toolu_bB', 1001 + UNWRITTEN_BATCH_MAX_MS), false, 'not after the time bound');
+  assert.strictEqual(same(unwritten, 'toolu_bB', 999), false, 'not for a denial stamped in the future');
+
+  const batch = callsOf('msg_b1', ['toolu_bA', 'toolu_bB', 'toolu_bC']);
+  const written = writeTranscript([start, ...earlier, ...batch], { pending: false });
+  assert.strictEqual(same(written, 'toolu_bC'), true, 'both calls written in one message');
+  assert.strictEqual(same(written, 'toolu_bC', 1001 + UNWRITTEN_BATCH_MAX_MS), true, 'a written batch has no time bound');
+  const settling = writeTranscript([start, ...earlier, ...batch, toolResult('toolu_bA', true)], { pending: false });
+  assert.strictEqual(same(settling, 'toolu_bC'), true, 'a late hook of the batch, after the first result');
+  const partly = writeTranscript([start, ...earlier, batch[0]], { pending: false });
+  assert.strictEqual(same(partly, 'toolu_bC'), true, 'denied call written, its result not yet');
+
+  const results = ['toolu_bA', 'toolu_bB', 'toolu_bC'].map(id => toolResult(id, true));
+  const later = writeTranscript([start, ...earlier, ...batch, ...results], { pending: false });
+  assert.strictEqual(same(later, 'toolu_bD'), false, 'retry not written yet, the denied call has its result');
+  const laterWritten = writeTranscript([start, ...earlier, ...batch, ...results, ...callsOf('msg_b2', ['toolu_bD'])], { pending: false });
+  assert.strictEqual(same(laterWritten, 'toolu_bD'), false, 'retry written in a later message');
+  assert.strictEqual(same(later, 'toolu_bE'), false, 'a second call of the unwritten retry message');
+  const afterRetry = writeTranscript([start, ...earlier, ...batch, ...results, ...callsOf('msg_b2', ['toolu_bD']), toolResult('toolu_bD')], { pending: false });
+  assert.strictEqual(same(afterRetry, 'toolu_bF'), false, 'a later edit of the file, after the retry went through');
+
+  const movedOn = writeTranscript([start, ...earlier, ...callsOf('msg_other', ['toolu_bX'])], { pending: false });
+  assert.strictEqual(same(movedOn, 'toolu_bY'), false, 'a newer message without the denied call');
+  const nextTurn = writeTranscript([start, ...earlier, human('again', { promptId: 'PC' })], { pending: false });
+  assert.strictEqual(same(nextTurn, 'toolu_bB'), false, 'another turn');
+  assert.strictEqual(isSameBatchAsDenied(scanCurrentTurn(unwritten, ''), {}, denied, 1500), false, 'no tool_use_id');
+  assert.strictEqual(isSameBatchAsDenied(null, { tool_use_id: 'toolu_bB' }, denied, 1500), false, 'no transcript');
+  for (const bad of [null, 'toolu_bA', {}, { ...denied, call: '' }, { ...denied, call: 5 }, { ...denied, turn: null }, { ...denied, at: 'soon' }, { call: 'toolu_bA', turn: 'PB' }]) {
+    assert.strictEqual(same(unwritten, 'toolu_bB', 1500, bad), false, `malformed: ${JSON.stringify(bad)}`);
+  }
+});
+
+test('isSameBatchAsDenied: a denied call with a result is answered, even when its message cannot be located', () => {
+  // A host that records no message id: the denied call is never located in a batch.
+  const noMessageId = id => ({ type: 'assistant', uuid: nextUuid(), message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Edit', input: {} }] } });
+  const start = human('go', { promptId: 'PN' });
+  const denied = { call: 'toolu_nA', turn: 'PN', seen: null, at: 1000 };
+  const same = (file, id) => isSameBatchAsDenied(scanCurrentTurn(file, id), { tool_use_id: id }, denied, 1500);
+  const written = [start, noMessageId('toolu_nA'), noMessageId('toolu_nB')];
+  assert.strictEqual(same(writeTranscript(written, { pending: false }), 'toolu_nB'), true, 'no result yet: still the batch of the denied call');
+  const answered = writeTranscript([...written, toolResult('toolu_nA', true), toolResult('toolu_nB', true)], { pending: false });
+  assert.strictEqual(same(answered, 'toolu_nC'), false, 'the retry is not held once the denied call has its result');
 });
 
 // ── scanner wrapper ──
