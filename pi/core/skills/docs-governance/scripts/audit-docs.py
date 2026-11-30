@@ -226,7 +226,7 @@ def run_git(
             cwd=root,
             text=True,
             encoding="utf-8",
-            errors="replace",
+            errors="surrogateescape",
             capture_output=True,
             check=False,
             timeout=GIT_TIMEOUT_SECONDS,
