@@ -43,6 +43,51 @@ function runScript(scriptPath, input, env = {}) {
   });
 }
 
+const repoRoot = path.join(__dirname, '..', '..');
+const bootstrap = path.join(repoRoot, 'scripts', 'hooks', 'plugin-hook-bootstrap.js');
+// Developer settings that would change either run's decision.
+const SCRUBBED_ENV = [
+  'ECC_HOOKS_ENABLED', 'ECC_HOOK_PROFILE', 'ECC_DISABLED_HOOKS', 'ECC_HOOK_CONFIG', 'ECC_DRY_RUN',
+  'ECC_GATEGUARD', 'GATEGUARD_DISABLED', 'GATEGUARD_STATE_DIR', 'ECC_HOOK_INPUT_MAX_BYTES',
+  'ECC_HOOK_INPUT_TRUNCATED_UPSTREAM', 'ECC_HOOK_DEADLINE_MS', 'ECC_AGENT_DATA_HOME',
+  'QODER_PLUGIN_ROOT', 'CLAUDE_PLUGIN_ROOT', 'ECC_PLUGIN_ROOT', 'NODE_OPTIONS',
+];
+
+function cleanEnv(env) {
+  const base = { ...process.env };
+  for (const key of SCRUBBED_ENV) delete base[key];
+  const stateDir = fs.mkdtempSync(path.join(ISOLATED_HOME, 'gateguard-'));
+  return { ...base, ...ISOLATED_HOME_ENV, GATEGUARD_STATE_DIR: stateDir, ...env };
+}
+
+// The shipped hooks.json entry: plugin-hook-bootstrap.js runs the dispatcher.
+function runThroughBootstrap(input, env) {
+  return spawnSync('node', [bootstrap, 'node', 'scripts/hooks/pre-bash-dispatcher.js'], {
+    input: JSON.stringify(input),
+    encoding: 'utf8',
+    env: cleanEnv({ ...env, CLAUDE_PLUGIN_ROOT: repoRoot }),
+    timeout: 10000,
+  });
+}
+
+function runDirect(input, env) {
+  return spawnSync('node', [preDispatcher], {
+    input: JSON.stringify(input), encoding: 'utf8', env: cleanEnv(env), timeout: 10000,
+  });
+}
+
+const bashInput = command => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
+
+const EQUIVALENCE_CASES = [
+  ['no-verify block', bashInput('git commit --no-verify -m x'), { ECC_HOOK_PROFILE: 'standard' }, 2],
+  ['GateGuard first-Bash deny', bashInput('ls -la'), { ECC_HOOK_PROFILE: 'standard' }, 0],
+  ['plain allow', bashInput('ls -la'), { ECC_HOOK_PROFILE: 'standard', ECC_GATEGUARD: 'off' }, 0],
+  ['strict push reminder', bashInput('git push origin main'), { ECC_HOOK_PROFILE: 'strict', ECC_GATEGUARD: 'off' }, 0],
+  ['truncated input fails closed', bashInput('ls ' + 'x'.repeat(200)),
+    { ECC_HOOK_PROFILE: 'standard', ECC_HOOK_INPUT_MAX_BYTES: '64' }, 2],
+  ['dispatcher disabled', bashInput('git commit --no-verify -m x'), { ECC_DISABLED_HOOKS: 'pre:bash:dispatcher' }, 0],
+];
+
 function parseHookOutput(stdout) {
   return JSON.parse(stdout);
 }
@@ -166,6 +211,18 @@ function runTests() {
     assert.strictEqual(result.stderr, '', 'Strict-only reminders should stay disabled in minimal profile');
     assert.strictEqual(result.stdout, '', 'Pass-through must emit no stdout, not echo the input event');
   })) passed++; else failed++;
+
+  for (const [label, input, env, expectedStatus] of EQUIVALENCE_CASES) {
+    if (test(`pre dispatcher decides the same through the plugin bootstrap: ${label}`, () => {
+      const direct = runDirect(input, env);
+      const viaBootstrap = runThroughBootstrap(input, env);
+      const detail = JSON.stringify({ direct: [direct.status, direct.stderr], bootstrap: [viaBootstrap.status, viaBootstrap.stderr] });
+
+      assert.strictEqual(direct.status, expectedStatus, detail);
+      assert.strictEqual(viaBootstrap.status, direct.status, detail);
+      assert.strictEqual(viaBootstrap.stdout, direct.stdout, detail);
+    })) passed++; else failed++;
+  }
 
   if (test('post dispatcher writes both bash audit and cost logs in one pass', () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-dispatcher-'));
