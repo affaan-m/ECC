@@ -276,7 +276,7 @@ test('records a same-batch denial for a new sibling in the batch of a denied Wri
   assert.strictEqual(write(files[1], 'CODE-BODY-PI', inBatch(1)).decision, 'deny');
   const events = readEvents();
   assert.deepStrictEqual(events.map(e => `${e.decision}/${e.reason}`), ['deny/first-touch', 'batch-deny/same-batch-dir']);
-  assert.strictEqual(events[1].class, events[0].class);
+  assert.deepStrictEqual(events.map(e => e.class), ['code', 'code']);
 });
 
 test('records the denial cap', () => {

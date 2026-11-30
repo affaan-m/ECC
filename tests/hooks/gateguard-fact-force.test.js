@@ -4490,9 +4490,17 @@ function runTests() {
       const payload = { tool_name: toolName, tool_input: toolInput, cwd: '/proj-batch' };
       if (transcriptPath) payload.transcript_path = transcriptPath;
       if (toolUseId) payload.tool_use_id = toolUseId;
-      const output = parseOutput(runHook(payload, batchEnv).stdout);
+      const result = runHook(payload, batchEnv);
+      const output = parseOutput(result.stdout);
       const hso = output && output.hookSpecificOutput ? output.hookSpecificOutput : {};
-      return { decision: hso.permissionDecision, reason: hso.permissionDecisionReason || '' };
+      return { code: result.code, output, decision: hso.permissionDecision, reason: hso.permissionDecisionReason || '' };
+    };
+    // A hook that timed out or threw prints no denial either, so a pass is a
+    // clean exit with a JSON answer that is not a denial.
+    const assertBatchPass = (run, label) => {
+      assert.strictEqual(run.code, 0, `${label}: exit code ${run.code}`);
+      assert.ok(run.output, `${label}: no JSON answer`);
+      assert.notStrictEqual(run.decision, 'deny', label);
     };
     const readBatchState = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
     const batchCase = (name, fn) => {
@@ -4574,7 +4582,7 @@ function runTests() {
       clearState();
       // tool_use_id given but no transcript to read the turn from.
       assert.strictEqual(batchRun('Edit', batch[0][2], '', 'toolu_nl_a').decision, 'deny');
-      assert.notStrictEqual(batchRun('Edit', batch[1][2], '', 'toolu_nl_b').decision, 'deny', 'sibling without a transcript passes');
+      assertBatchPass(batchRun('Edit', batch[1][2], '', 'toolu_nl_b'), 'sibling without a transcript passes');
       assert.ok(!('batch_locks' in readBatchState()) || Object.keys(readBatchState().batch_locks).length === 0, 'nothing locked');
     });
 
@@ -4603,8 +4611,8 @@ function runTests() {
 
       // The retry: the denied message and its results are written, the retry is not.
       const later = writeBatchTranscript([start, assistantCalls('msg_lv_1', batch), deniedResults(batch.map(call => call[0]))]);
-      assert.notStrictEqual(batchRun('Edit', batch[0][2], later, 'toolu_lv_d').decision, 'deny', 'retry from the next message passes');
-      assert.notStrictEqual(batchRun('Edit', batch[1][2], later, 'toolu_lv_e').decision, 'deny', 'resent sibling passes');
+      assertBatchPass(batchRun('Edit', batch[0][2], later, 'toolu_lv_d'), 'retry from the next message passes');
+      assertBatchPass(batchRun('Edit', batch[1][2], later, 'toolu_lv_e'), 'resent sibling passes');
       assert.strictEqual(readBatchState().fact_force_denials, 1, 'still one denial');
     });
 
@@ -4627,15 +4635,15 @@ function runTests() {
       const relock = (overrides = {}) => writeState({ ...locked, batch_locks: { [key]: { ...locked.batch_locks[key], ...overrides } } });
 
       const movedOn = writeBatchTranscript([start, assistantCalls('msg_op_other', [['toolu_op_x', 'Read', {}]])]);
-      assert.notStrictEqual(batchRun('Edit', edit, movedOn, 'toolu_op_b').decision, 'deny', 'a newer message that does not hold the denied call');
+      assertBatchPass(batchRun('Edit', edit, movedOn, 'toolu_op_b'), 'a newer message that does not hold the denied call');
       relock();
-      assert.notStrictEqual(batchRun('Edit', edit, writeBatchTranscript([start, userText('try again')]), 'toolu_op_c').decision, 'deny', 'another turn');
+      assertBatchPass(batchRun('Edit', edit, writeBatchTranscript([start, userText('try again')]), 'toolu_op_c'), 'another turn');
       relock({ at: Date.now() - 11 * 60 * 1000 });
-      assert.notStrictEqual(batchRun('Edit', edit, unwritten, 'toolu_op_d').decision, 'deny', 'older than ten minutes');
+      assertBatchPass(batchRun('Edit', edit, unwritten, 'toolu_op_d'), 'older than ten minutes');
       relock({ at: Date.now() + 60 * 1000 });
-      assert.notStrictEqual(batchRun('Edit', edit, unwritten, 'toolu_op_e').decision, 'deny', 'stamped in the future');
+      assertBatchPass(batchRun('Edit', edit, unwritten, 'toolu_op_e'), 'stamped in the future');
       relock();
-      assert.notStrictEqual(batchRun('Edit', edit, unwritten, '').decision, 'deny', 'no tool_use_id on the later call');
+      assertBatchPass(batchRun('Edit', edit, unwritten, ''), 'no tool_use_id on the later call');
       relock();
       assert.strictEqual(batchRun('Edit', edit, unwritten, 'toolu_op_f').decision, 'deny', 'the untouched lock still holds');
     });
@@ -4649,8 +4657,8 @@ function runTests() {
       const written = writeBatchTranscript([start, noMessageId('toolu_ni_a', a), noMessageId('toolu_ni_b', b)]);
       assert.strictEqual(batchRun('Edit', b, written, 'toolu_ni_b').decision, 'deny', 'the denied call has no result yet');
       const answered = writeBatchTranscript([start, noMessageId('toolu_ni_a', a), noMessageId('toolu_ni_b', b), deniedResults(['toolu_ni_a', 'toolu_ni_b'])]);
-      assert.notStrictEqual(batchRun('Edit', a, answered, 'toolu_ni_c').decision, 'deny', 'the retry passes once the denied call has its result');
-      assert.notStrictEqual(batchRun('Edit', b, answered, 'toolu_ni_d').decision, 'deny', 'the resent sibling passes');
+      assertBatchPass(batchRun('Edit', a, answered, 'toolu_ni_c'), 'the retry passes once the denied call has its result');
+      assertBatchPass(batchRun('Edit', b, answered, 'toolu_ni_d'), 'the resent sibling passes');
     });
 
     batchCase('a tool_use_id the state file would not read back locks nothing, and the denial says so (#4176)', () => {
@@ -4660,7 +4668,7 @@ function runTests() {
       assert.strictEqual(first.decision, 'deny');
       assert.ok(first.reason.includes('may already have been applied'), `unlocked denial keeps the partial-application warning, got: ${first.reason}`);
       assert.ok(!first.reason.includes('from this batch are denied too'), 'no lock is promised');
-      assert.notStrictEqual(batchRun('Edit', editInput(target, 'y'), t, 'toolu_long_b').decision, 'deny', 'nothing was locked');
+      assertBatchPass(batchRun('Edit', editInput(target, 'y'), t, 'toolu_long_b'), 'nothing was locked');
       assert.ok(!('batch_locks' in readBatchState()) || Object.keys(readBatchState().batch_locks).length === 0, 'nothing locked');
     });
 
@@ -6524,7 +6532,7 @@ function runTests() {
     assertDeniedNoSibling(batchCall(calls[0], unwritten), 'first new file');
     assertSameBatchSiblingDenial(batchCall(calls[1], unwritten), files[0], 'second new file, batch not written yet');
     // The last hook of a batch can run after the message and the first result are written.
-    const written = writeTranscript([human, batchMessage('msg_ns_1', calls), toolResultRecord(calls[1][0], true)], { pending: false });
+    const written = writeTranscript([human, batchMessage('msg_ns_1', calls), toolResultRecord(calls[0][0], true)], { pending: false });
     assertSameBatchSiblingDenial(batchCall(calls[2], written), files[0], 'third new file, batch written');
     let state = readState();
     assert.strictEqual(state.fact_force_denials, 1, 'a same-batch sibling denial is not a new first-touch denial');
@@ -6539,7 +6547,10 @@ function runTests() {
     const later = writeTranscript([human, batchMessage('msg_ns_1', calls), ...calls.map(call => toolResultRecord(call[0], true))], {
       pending: false
     });
-    assert.notStrictEqual(batchCall(resend[0], later).decision, 'deny', 'the denied file passes on the resend');
+    const resent = batchCall(resend[0], later);
+    assert.strictEqual(resent.result.code, 0, `the resend exits 0, got ${resent.result.code}`);
+    assert.ok(parseOutput(resent.result.stdout), 'the resend gets a JSON answer');
+    assert.notStrictEqual(resent.decision, 'deny', 'the denied file passes on the resend');
     assertSibling(batchCall(resend[1], later), 'resent second file');
     assertSibling(batchCall(resend[2], later), 'resent third file');
     state = readState();
