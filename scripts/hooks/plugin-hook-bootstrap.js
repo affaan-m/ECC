@@ -208,6 +208,39 @@ async function runWithFlagsInProcess(rootDir, target, raw, args, options) {
   return withComparisonInput({ status: exitCode, stdout }, Buffer.from(raw, 'utf8'));
 }
 
+// Hook entries that bypass run-with-flags.js but fire on every matching tool
+// call. Each exports runEntry(raw, { truncated, maxStdin }) -> { stdout,
+// stderr, exitCode } and has no module-scope side effects, so it runs here
+// instead of in a second Node process. Listed by path: the bootstrap never
+// require()s an arbitrary target.
+const IN_PROCESS_ENTRIES = new Set(['scripts/hooks/pre-bash-dispatcher.js']);
+
+function loadInProcessEntry(rootDir, relPath) {
+  const key = path.posix.normalize(String(relPath).replace(/\\/g, '/'));
+  if (!IN_PROCESS_ENTRIES.has(key)) return null;
+  try {
+    const { runEntry } = require(resolveTarget(rootDir, relPath));
+    return typeof runEntry === 'function' ? runEntry : null;
+  } catch (error) {
+    writeStderr(`[Hook] bootstrap: in-process load of ${key} failed (${error.message}); spawning it instead\n`);
+    return null;
+  }
+}
+
+// Same environment the spawned child would have read; the truncation flag and
+// limit are passed directly instead of through ECC_HOOK_INPUT_* variables.
+function runEntryInProcess(rootDir, runEntry, raw, options) {
+  ensureAgentDataHomeEnv();
+  process.env.CLAUDE_PLUGIN_ROOT = rootDir;
+  process.env.ECC_PLUGIN_ROOT = rootDir;
+  process.env.ECC_HOOK_INPUT_MAX_BYTES = String(options.maxStdin);
+  const { stdout, stderr, exitCode } = runEntry(raw, {
+    truncated: options.truncated,
+    maxStdin: options.maxStdin,
+  });
+  return withComparisonInput({ status: exitCode, stdout, stderr }, Buffer.from(raw, 'utf8'));
+}
+
 // spawnShell is not used by any hook in the shipped hooks.json configuration
 // (all hooks use 'node' mode). It is provided for third-party plugins that
 // register shell-backed hooks. Plugins should supply .ps1 scripts on Windows
@@ -308,7 +341,10 @@ async function main() {
       const target = resolveTarget(rootDir, relPath);
       result = await runWithFlagsInProcess(rootDir, target, raw, args, { maxStdin, truncated, hookContext });
     } else if (mode === 'node') {
-      result = spawnNode(rootDir, relPath, raw, args, { maxStdin, truncated, hookContext });
+      const runEntry = loadInProcessEntry(rootDir, relPath);
+      result = runEntry
+        ? runEntryInProcess(rootDir, runEntry, raw, { maxStdin, truncated })
+        : spawnNode(rootDir, relPath, raw, args, { maxStdin, truncated, hookContext });
     } else if (mode === 'shell') {
       result = spawnShell(rootDir, relPath, raw, args, { maxStdin, truncated, hookContext });
     } else {
