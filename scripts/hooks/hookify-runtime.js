@@ -602,9 +602,7 @@ function notEvaluated(rule, reason) {
   return Object.freeze({
     ...rule,
     name: rule.name + ' (not evaluated)',
-    message: 'NOT EVALUATED (' + reason + '): the action was blocked as a precaution, '
-      + 'not because the rule matched; retrying the same action may succeed.\n\n'
-      + rule.message,
+    message: 'NOT EVALUATED (' + reason + '): the action was blocked as a precaution, not because the rule matched; retrying the same action may succeed.\n\n' + rule.message,
   });
 }
 
