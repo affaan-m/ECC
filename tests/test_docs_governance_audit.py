@@ -999,6 +999,20 @@ def test_log_history_comparison_survives_non_utf8_committed_log(
     assert "1 working-tree history events differ from HEAD" in result.stdout
 
 
+def test_log_history_comparison_keeps_invalid_bytes_distinct_from_replacement(
+    project: Path,
+) -> None:
+    head = "# LOG\n\n## [2026-01-01] fix | caf".encode("ascii")
+    commit_log_bytes(project, head + b"\xe9 done\n")
+    (project / "PROJECT_LOG.md").write_text(
+        "# LOG\n\n## [2026-01-01] fix | caf\ufffd done\n", encoding="utf-8"
+    )
+    result = run_spine_with_legacy_locale(project)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Traceback" not in result.stderr
+    assert "1 working-tree history events differ from HEAD" in result.stdout
+
+
 def test_log_duplicate_removal_is_detected(project: Path) -> None:
     configure_git(project)
     event = "## [2026-01-01] fix | same event\n"
