@@ -113,6 +113,7 @@ function scanCurrentTurn(transcriptPath, pendingId = '') {
   const lines = tail.text.split('\n');
   const firstLine = Math.max(tail.truncated ? 1 : 0, lines.length - TRANSCRIPT_SCAN_MAX_LINES);
   const okResultIds = new Set();
+  const resultIds = new Set();
   const toolUses = [];
   const batchIds = new Map();
   let newestMessageId = null;
@@ -122,6 +123,10 @@ function scanCurrentTurn(transcriptPath, pendingId = '') {
     searches: collectTurnSearches(toolUses, okResultIds, pendingId),
     batchIds,
     newestMessageId,
+    unresolvedBatchIds: [...new Set(toolUses
+      .filter(({ block, messageId }) =>
+        typeof block.id === 'string' && !resultIds.has(block.id) && typeof messageId === 'string')
+      .map(({ messageId }) => messageId))],
     shellCommands: collectShellCommands(toolUses),
     reads: collectTurnReads(toolUses, pendingId)
   });
@@ -145,8 +150,9 @@ function scanCurrentTurn(transcriptPath, pendingId = '') {
     if (record.type === 'user') {
       if (!isToolResultRecord(record)) return finish(recordPromptId(record) || boundaryTurnId(record, line));
       for (const block of recordContent(record)) {
-        if (typeof block.tool_use_id === 'string' && !isErrorToolResult(block)) {
-          okResultIds.add(block.tool_use_id);
+        if (typeof block.tool_use_id === 'string') {
+          resultIds.add(block.tool_use_id);
+          if (!isErrorToolResult(block)) okResultIds.add(block.tool_use_id);
         }
       }
       continue;
@@ -212,7 +218,10 @@ function excludedBatchId(scan, data) {
   const pendingId = pendingToolUseId(data);
   const located = pendingId && scan.batchIds instanceof Map ? scan.batchIds.get(pendingId) : undefined;
   if (located) return located;
-  return typeof scan.newestMessageId === 'string' ? scan.newestMessageId : null;
+  if (pendingId) return null;
+  return Array.isArray(scan.unresolvedBatchIds) && typeof scan.unresolvedBatchIds[0] === 'string'
+    ? scan.unresolvedBatchIds[0]
+    : null;
 }
 
 /** Lazily scans once per hook invocation, shared by every MultiEdit entry. */
