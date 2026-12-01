@@ -686,8 +686,12 @@ function scanFile(filePath, rootDir, findings) {
     // Require a non-filename character before the indicator so legitimate
     // names that merely end with an IOC filename (e.g. the stock Cursor hook
     // `before-shell-execution.js` vs the payload `execution.js`) do not match.
+    // Indicators that start with a separator (`/nt-`, `@tanstack/setup`)
+    // already delimit themselves; the character before them is the end of a
+    // directory name (`/tmp/nt-...`), so the guard would hide real hits.
+    const needsBoundary = /^[a-z0-9_-]/.test(normalizedIndicator);
     const indicatorPattern = new RegExp(
-      `(?<![a-z0-9_-])${escapeRegExp(normalizedIndicator)}`,
+      `${needsBoundary ? '(?<![a-z0-9_-])' : ''}${escapeRegExp(normalizedIndicator)}`,
       'g',
     );
     let match;
