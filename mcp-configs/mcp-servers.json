@@ -122,6 +122,11 @@
       "url": "https://search.parallel.ai/mcp",
       "description": "Parallel Web Search — LLM-optimized web_search and web_fetch tools that take an objective + queries and return citation-backed excerpts in a single call (replaces multiple keyword searches). Works key-free for anonymous use. For higher rate limits, add a headers block: { \"Authorization\": \"Bearer YOUR_PARALLEL_API_KEY_HERE\" } using a key from platform.parallel.ai."
     },
+    "keenable": {
+      "type": "http",
+      "url": "https://api.keenable.ai/mcp-public",
+      "description": "Keenable web search: search_web_pages returns ranked results with URLs, snippets and publish dates, fetch_page_content returns a page as clean markdown. Works key-free. For higher rate limits, use https://api.keenable.ai/mcp with a headers block: { \"X-API-Key\": \"YOUR_KEENABLE_API_KEY_HERE\" } using a key from keenable.ai."
+    },
     "arcmira": {
       "type": "http",
       "url": "https://mcp.arcmira.com/mcp",
