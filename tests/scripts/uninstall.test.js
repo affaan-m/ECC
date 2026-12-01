@@ -674,6 +674,60 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('keeps a Claude installation in an inherited CLAUDE_CONFIG_DIR untouched', () => {
+    const homeDir = createTempDir('uninstall-home-');
+    const projectRoot = createTempDir('uninstall-project-');
+    const targetRoot = fs.realpathSync(createTempDir('uninstall-external-claude-'));
+
+    try {
+      const statePath = path.join(targetRoot, 'ecc', 'install-state.json');
+      const managedPath = path.join(targetRoot, 'commands', 'plan.md');
+      const content = 'external managed file\n';
+      fs.mkdirSync(path.dirname(managedPath), { recursive: true });
+      fs.writeFileSync(managedPath, content);
+      writeState(statePath, {
+        adapter: { id: 'claude-home', target: 'claude', kind: 'home' },
+        targetRoot,
+        installStatePath: statePath,
+        request: {
+          profile: null,
+          modules: ['commands-core'],
+          includeComponents: [],
+          excludeComponents: [],
+          legacyLanguages: [],
+          legacyMode: false,
+        },
+        resolution: { selectedModules: ['commands-core'], skippedModules: [] },
+        operations: [{
+          kind: 'copy-file',
+          moduleId: 'commands-core',
+          sourceRelativePath: 'commands/plan.md',
+          destinationPath: managedPath,
+          strategy: 'preserve-relative-path',
+          ownership: 'managed',
+          scaffoldOnly: false,
+          contentSha256: crypto.createHash('sha256').update(content).digest('hex'),
+        }],
+        source: {
+          repoVersion: CURRENT_PACKAGE_VERSION,
+          repoCommit: 'abc123',
+          manifestVersion: CURRENT_MANIFEST_VERSION,
+        },
+      });
+      const originalState = fs.readFileSync(statePath, 'utf8');
+
+      const result = run([], { cwd: projectRoot, homeDir, env: { CLAUDE_CONFIG_DIR: targetRoot } });
+      assert.strictEqual(result.code, 0, result.stderr);
+      assert.ok(result.stdout.includes('No ECC install-state files found'), result.stdout);
+      assert.strictEqual(fs.readFileSync(managedPath, 'utf8'), content);
+      assert.strictEqual(fs.readFileSync(statePath, 'utf8'), originalState);
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+      cleanup(targetRoot);
+    }
+  })) passed++; else failed++;
+
   if (test('auto-detects legacy sync-ecc-to-codex.sh install and removes artifacts without touching conversations or unrelated config keys', () => {
     const homeDir = createTempDir('uninstall-legacy-codex-home-');
     const projectRoot = createTempDir('uninstall-legacy-codex-project-');
