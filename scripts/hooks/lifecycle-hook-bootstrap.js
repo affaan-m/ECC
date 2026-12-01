@@ -86,7 +86,8 @@ async function main() {
   // plugin-hook-bootstrap.js does (#3853). It sees the environment the child used to get:
   // run-with-flags reads ECC_HOOK_INPUT_MAX_BYTES and ECC_HOOK_INPUT_TRUNCATED_UPSTREAM when it
   // is loaded, and llm-summary and legacy hook spawns read ECC_HOOK_DEADLINE_MS at call time.
-  const deadline = Date.now() + timeout;
+  const startedAt = Date.now();
+  const deadline = startedAt + timeout;
   Object.assign(process.env, {
     CLAUDE_PLUGIN_ROOT: resolvedRoot,
     ECC_PLUGIN_ROOT: resolvedRoot,
@@ -102,9 +103,13 @@ async function main() {
   // Legacy hooks stay hard-bounded, because run-with-flags gives their spawnSync a timeout from
   // ECC_HOOK_DEADLINE_MS, and the shipped run() hooks bound their own child-process calls.
   // Parent loss is left to the cli() watchdog (getPpid 1 turns off this one's parent poll).
+  // The watchdog ignores a deadline that has already passed, as it must for a stale inherited
+  // one. It is given the instant this deadline was set as its clock, so a budget spent before
+  // this line still arms the timer for the whole timeout instead of the 330 s default.
   const disarmDeadline = installHookWatchdog({
     label: `lifecycle hook ${hookId}`,
     env: { ECC_HOOK_DEADLINE_MS: String(deadline) },
+    now: () => startedAt,
     getPpid: () => 1,
     writeStderr: () => {},
     exit: () => exitAfterFlush('', `[Hook] lifecycle runner failed for ${hookId}: timed out after ${timeout} ms\n`, 1)

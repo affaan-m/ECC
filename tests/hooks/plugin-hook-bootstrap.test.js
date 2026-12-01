@@ -281,6 +281,34 @@ module.exports.runHook = () => new Promise(() => { setInterval(() => {}, 1000); 
     }
   })) passed++; else failed++;
 
+  if (test('lifecycle bootstrap stops a runner whose budget ran out before the watchdog was armed', () => {
+    const root = createTempDir();
+    try {
+      writeFile(root, path.join('scripts', 'hooks', 'run-with-flags.js'), `
+module.exports.runHook = () => new Promise(() => { setInterval(() => {}, 1000); });
+`);
+      // Every clock read lands 5 ms after the last, so the 1 ms budget is always spent by the
+      // time the watchdog is armed, as it is on a slow start.
+      const clock = writeFile(root, 'fast-clock.js', `
+const realNow = Date.now;
+let skew = 0;
+Date.now = () => realNow() + (skew += 5);
+`);
+      const started = Date.now();
+      const result = runLifecycle(['stop:test', 'scripts/hooks/x.js', 'standard', '1'], {
+        root,
+        input: 'payload',
+        env: { NODE_OPTIONS: `--require "${clock.replace(/\\/g, '/')}"` }
+      });
+      const elapsed = Date.now() - started;
+      assert.strictEqual(result.status, 1, spawnDiagnostic(result));
+      assert.ok(elapsed < 15000, `took ${elapsed} ms`);
+      assert.ok(result.stderr.includes('[Hook] lifecycle runner failed for stop:test: timed out after 1 ms'), result.stderr);
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
   if (test('lifecycle bootstrap delivers a late result and notes the overrun', () => {
     const root = createTempDir();
     try {
