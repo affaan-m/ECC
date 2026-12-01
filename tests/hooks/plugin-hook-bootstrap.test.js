@@ -281,6 +281,47 @@ module.exports.runHook = () => new Promise(() => { setInterval(() => {}, 1000); 
     }
   })) passed++; else failed++;
 
+  if (test('lifecycle bootstrap reports a runner that blocks past its timeout and then returns', () => {
+    const root = createTempDir();
+    try {
+      // The deadline timer cannot fire while the runner blocks the event loop, as the shipped
+      // run() hooks do in their child-process calls. The late result must not count as a pass.
+      writeFile(root, path.join('scripts', 'hooks', 'run-with-flags.js'), `
+module.exports.runHook = async () => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
+  return { stdout: 'late', exitCode: 0 };
+};
+`);
+      const result = runLifecycle(['stop:test', 'scripts/hooks/x.js', 'standard', '200'], { root, input: 'payload' });
+      assert.strictEqual(result.status, 1, spawnDiagnostic(result));
+      assert.strictEqual(result.stdout, '');
+      assert.strictEqual(result.stderr, '[Hook] lifecycle runner failed for stop:test: timed out after 200 ms\n');
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
+  if (test('lifecycle bootstrap keeps the runner error when a blocked runner throws after its timeout', () => {
+    const root = createTempDir();
+    try {
+      writeFile(root, path.join('scripts', 'hooks', 'run-with-flags.js'), `
+module.exports.runHook = async () => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
+  throw new Error('boom');
+};
+`);
+      const result = runLifecycle(['stop:test', 'scripts/hooks/x.js', 'standard', '200'], { root, input: 'payload' });
+      assert.strictEqual(result.status, 1, spawnDiagnostic(result));
+      assert.strictEqual(
+        result.stderr,
+        '[Hook] lifecycle runner failed for stop:test: boom\n' +
+          '[Hook] lifecycle runner failed for stop:test: timed out after 200 ms\n'
+      );
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
   if (test('node mode runs target script with plugin root environment', () => {
     const root = createTempDir();
     try {
