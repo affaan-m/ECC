@@ -281,44 +281,54 @@ module.exports.runHook = () => new Promise(() => { setInterval(() => {}, 1000); 
     }
   })) passed++; else failed++;
 
-  if (test('lifecycle bootstrap reports a runner that blocks past its timeout and then returns', () => {
+  if (test('lifecycle bootstrap delivers a late result and notes the overrun', () => {
     const root = createTempDir();
     try {
       // The deadline timer cannot fire while the runner blocks the event loop, as the shipped
-      // run() hooks do in their child-process calls. The late result must not count as a pass.
+      // run() hooks do in their child-process calls, so a late runner gets to return.
       writeFile(root, path.join('scripts', 'hooks', 'run-with-flags.js'), `
 module.exports.runHook = async () => {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
-  return { stdout: 'late', exitCode: 0 };
+  return { stdout: 'late', exitCode: 2 };
 };
 `);
       const result = runLifecycle(['stop:test', 'scripts/hooks/x.js', 'standard', '200'], { root, input: 'payload' });
-      assert.strictEqual(result.status, 1, spawnDiagnostic(result));
-      assert.strictEqual(result.stdout, '');
-      assert.strictEqual(result.stderr, '[Hook] lifecycle runner failed for stop:test: timed out after 200 ms\n');
+      assert.strictEqual(result.status, 2, spawnDiagnostic(result));
+      assert.strictEqual(result.stdout, 'late');
+      assert.strictEqual(result.stderr, '[Hook] lifecycle hook stop:test finished after its 200 ms deadline\n');
     } finally {
       cleanup(root);
     }
   })) passed++; else failed++;
 
-  if (test('lifecycle bootstrap keeps the runner error when a blocked runner throws after its timeout', () => {
-    const root = createTempDir();
+  if (test('lifecycle bootstrap does not lose feedback that plan-canvas-pending drained after the deadline', () => {
+    const stateDir = createTempDir();
+    const projectDir = createTempDir();
     try {
-      writeFile(root, path.join('scripts', 'hooks', 'run-with-flags.js'), `
-module.exports.runHook = async () => {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
-  throw new Error('boom');
-};
-`);
-      const result = runLifecycle(['stop:test', 'scripts/hooks/x.js', 'standard', '200'], { root, input: 'payload' });
-      assert.strictEqual(result.status, 1, spawnDiagnostic(result));
-      assert.strictEqual(
-        result.stderr,
-        '[Hook] lifecycle runner failed for stop:test: boom\n' +
-          '[Hook] lifecycle runner failed for stop:test: timed out after 200 ms\n'
+      const key = 'abcdef012345';
+      const sessionsFile = writeFile(stateDir, 'sessions.json', JSON.stringify({
+        sessions: {
+          [key]: {
+            key, file: path.join(projectDir, 'plan.md'), mode: 'plan', status: 'feedback',
+            updatedAt: '2026-01-01T00:00:00.000Z', pendingFeedback: [{ kind: 'chat', text: 'late feedback' }],
+          },
+        },
+      }));
+      // A 1 ms budget is spent before the real hook runs, so its drain ends after the deadline.
+      const result = runLifecycle(
+        ['stop:plan-canvas-pending', 'scripts/hooks/plan-canvas-pending.js', 'minimal,standard,strict', '1'],
+        {
+          root: path.join(__dirname, '..', '..'),
+          input: JSON.stringify({ hook_event_name: 'Stop', cwd: projectDir }),
+          env: { ECC_PLAN_CANVAS_STATE_DIR: stateDir, ECC_HOOK_PROFILE: 'standard', ECC_DISABLED_HOOKS: '' },
+        }
       );
+      const queued = JSON.parse(fs.readFileSync(sessionsFile, 'utf8')).sessions[key].pendingFeedback.length > 0;
+      const delivered = result.stdout.includes('late feedback');
+      assert.ok(queued || delivered, `feedback neither queued nor delivered: ${spawnDiagnostic(result)}`);
     } finally {
-      cleanup(root);
+      cleanup(stateDir);
+      cleanup(projectDir);
     }
   })) passed++; else failed++;
 

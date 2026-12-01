@@ -98,18 +98,16 @@ async function main() {
 
   // The child's spawnSync timeout used to stop an overrunning hook. A watchdog at the lifecycle
   // deadline now reports an overrun with the same message and exit code. Being a timer, it fires
-  // only while the event loop runs: a run() hook that blocks synchronously finishes first, and
-  // its overrun is reported when it returns (below). Such a hook is no longer cut short.
+  // only while the event loop runs: a run() hook that blocks synchronously finishes first.
   // Legacy hooks stay hard-bounded, because run-with-flags gives their spawnSync a timeout from
   // ECC_HOOK_DEADLINE_MS, and the shipped run() hooks bound their own child-process calls.
   // Parent loss is left to the cli() watchdog (getPpid 1 turns off this one's parent poll).
-  const timeoutLine = `[Hook] lifecycle runner failed for ${hookId}: timed out after ${timeout} ms\n`;
   const disarmDeadline = installHookWatchdog({
     label: `lifecycle hook ${hookId}`,
     env: { ECC_HOOK_DEADLINE_MS: String(deadline) },
     getPpid: () => 1,
     writeStderr: () => {},
-    exit: () => exitAfterFlush('', timeoutLine, 1)
+    exit: () => exitAfterFlush('', `[Hook] lifecycle runner failed for ${hookId}: timed out after ${timeout} ms\n`, 1)
   });
 
   let stdout = '';
@@ -129,14 +127,15 @@ async function main() {
     exitCode = 1;
   }
 
-  // The hook has finished: the deadline timer must not report it a second time.
+  // The hook has finished: an overdue deadline timer must not add a "timed out" line.
   disarmDeadline();
 
-  // A hook that blocked the event loop past the deadline returns before the timer can fire.
-  // Its late result is reported as the overrun it was, as the spawnSync timeout did.
+  // A hook that blocked the event loop past the deadline gets here before the timer could fire.
+  // Its result is still delivered, because the hook may have consumed what it reports:
+  // plan-canvas-pending empties the feedback queue it turns into its Stop response. Only the
+  // overrun is noted.
   if (Date.now() >= deadline) {
-    exitAfterFlush('', `${stderr}${timeoutLine}`, 1);
-    return;
+    stderr += `[Hook] lifecycle hook ${hookId} finished after its ${timeout} ms deadline\n`;
   }
 
   exitAfterFlush(stdout, stderr, exitCode);
