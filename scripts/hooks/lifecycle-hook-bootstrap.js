@@ -104,12 +104,12 @@ async function main() {
   // ECC_HOOK_DEADLINE_MS, and the shipped run() hooks bound their own child-process calls.
   // Parent loss is left to the cli() watchdog (getPpid 1 turns off this one's parent poll).
   // The watchdog ignores a deadline that has already passed, as it must for a stale inherited
-  // one. It is given the instant this deadline was set as its clock, so a budget spent before
-  // this line still arms the timer for the whole timeout instead of the 330 s default.
+  // one. Its clock is held just short of this deadline, so the timer gets what is left of the
+  // budget, and a budget already spent fires it at once instead of after the 330 s default.
   const disarmDeadline = installHookWatchdog({
     label: `lifecycle hook ${hookId}`,
     env: { ECC_HOOK_DEADLINE_MS: String(deadline) },
-    now: () => startedAt,
+    now: () => Math.min(Date.now(), deadline - 1),
     getPpid: () => 1,
     writeStderr: () => {},
     exit: () => exitAfterFlush('', `[Hook] lifecycle runner failed for ${hookId}: timed out after ${timeout} ms\n`, 1)

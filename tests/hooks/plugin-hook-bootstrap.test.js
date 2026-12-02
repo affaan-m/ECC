@@ -287,23 +287,24 @@ module.exports.runHook = () => new Promise(() => { setInterval(() => {}, 1000); 
       writeFile(root, path.join('scripts', 'hooks', 'run-with-flags.js'), `
 module.exports.runHook = () => new Promise(() => { setInterval(() => {}, 1000); });
 `);
-      // Every clock read lands 5 ms after the last, so the 1 ms budget is always spent by the
-      // time the watchdog is armed, as it is on a slow start.
+      // Every clock read lands 9 s after the last, so the 8 s budget is always spent by the time
+      // the watchdog is armed, as it is on a slow start. The runner must be stopped at once:
+      // neither after the 330 s default nor after a fresh 8 s.
       const clock = writeFile(root, 'fast-clock.js', `
 const realNow = Date.now;
 let skew = 0;
-Date.now = () => realNow() + (skew += 5);
+Date.now = () => realNow() + (skew += 9000);
 `);
       const started = Date.now();
-      const result = runLifecycle(['stop:test', 'scripts/hooks/x.js', 'standard', '1'], {
+      const result = runLifecycle(['stop:test', 'scripts/hooks/x.js', 'standard', '8000'], {
         root,
         input: 'payload',
         env: { NODE_OPTIONS: `--require "${clock.replace(/\\/g, '/')}"` }
       });
       const elapsed = Date.now() - started;
       assert.strictEqual(result.status, 1, spawnDiagnostic(result));
-      assert.ok(elapsed < 15000, `took ${elapsed} ms`);
-      assert.ok(result.stderr.includes('[Hook] lifecycle runner failed for stop:test: timed out after 1 ms'), result.stderr);
+      assert.ok(elapsed < 5000, `took ${elapsed} ms`);
+      assert.ok(result.stderr.includes('[Hook] lifecycle runner failed for stop:test: timed out after 8000 ms'), result.stderr);
     } finally {
       cleanup(root);
     }
