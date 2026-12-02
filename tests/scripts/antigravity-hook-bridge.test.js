@@ -9,21 +9,26 @@ const { spawnSync } = require('child_process');
 const { adaptAntigravityInputToEcc } = require('../../scripts/hooks/antigravity-hook-bridge');
 
 const bridgePath = path.resolve(__dirname, '../../scripts/hooks/antigravity-hook-bridge.js');
-async function invoke({ hook = 'pre:edit-write:gateguard-fact-force', mode = 'pre-tool-use', raw = '{}', truncated = false, result = {}, child, readError = false, hookError = false } = {}) {
+async function invoke({ hook = 'pre:edit-write:gateguard-fact-force', mode = 'pre-tool-use', raw = '{}', truncated = false, result = {}, child, readError = false, hookError = false, platform = process.platform, spawnImpl } = {}) {
   let output = '';
   let spawnOptions;
   let hookCalls = 0;
+  const spawnCalls = [];
   const module = { exports: {} };
   const run = () => { hookCalls += 1; if (hookError) throw new Error('hook failed'); return result; };
   const imports = {
+    fs,
+    os,
     path,
-    child_process: { spawnSync: (_file, _args, options) => { spawnOptions = options; return child; } },
+    crypto: require('crypto'),
+    child_process: { spawnSync: (file, args, options) => { spawnOptions = options; spawnCalls.push({ file, args: Array.from(args), options }); return spawnImpl ? spawnImpl(file, args, options) : child; } },
     './bash-hook-dispatcher': { runPreBash: run },
     './gateguard-fact-force': { run },
     './doc-file-warning': { run },
     './post-edit-accumulator': { run },
     './stop-format-typecheck': { run },
-    '../lib/hook-flags': { isHookEnabled: () => true, isDryRun: () => false },
+    '../lib/powershell-destructive-command': { classifyPowerShellDestructiveCommand: () => [] },
+    '../lib/hook-flags': { isHookEnabled: () => true, isDryRun: () => false, readManagedSetupConfig: () => ({}) },
     './hook-input': {
       resolveMaxStdin: () => 1024,
       readStdinRaw: async () => { if (readError) throw new Error('read failed'); return { raw, truncated }; },
@@ -33,15 +38,24 @@ async function invoke({ hook = 'pre:edit-write:gateguard-fact-force', mode = 'pr
   requireStub.main = module;
   vm.runInNewContext(fs.readFileSync(bridgePath, 'utf8'), {
     require: requireStub, module, __dirname: path.dirname(bridgePath),
-    process: { argv: ['node', bridgePath, '--mode', mode, '--hook', hook], env: {}, execPath: process.execPath, stdin: {}, stdout: { write: text => { output += text; } } },
+    process: { argv: ['node', bridgePath, '--mode', mode, '--hook', hook], env: {}, platform, execPath: process.execPath, stdin: {}, stdout: { write: text => { output += text; } } },
   });
   await new Promise(resolve => setImmediate(resolve));
-  return { response: JSON.parse(output), spawnOptions, hookCalls };
+  return { response: JSON.parse(output), spawnOptions, hookCalls, spawnCalls };
 }
 
 async function main() {
-  for (const [native, expected] of [['run_command', 'Bash'], ['write_to_file', 'Write'], ['replace_file_content', 'Edit'], ['multi_replace_file_content', 'Edit']]) {
-    const input = adaptAntigravityInputToEcc({ toolCall: { name: native, args: { CommandLine: 'echo ok', TargetFile: '/tmp/code.js' } } });
+  for (const [native, expected] of [
+    ['run_command', 'Bash'],
+    ['write_to_file', 'Write'],
+    ['write_file', 'Write'],
+    ['replace_file_content', 'Edit'],
+    ['multi_replace_file_content', 'Edit'],
+    ['edit_file', 'Edit'],
+    ['read_file', 'Read'],
+    ['call_mcp_tool', 'mcp__antigravity'],
+  ]) {
+    const input = adaptAntigravityInputToEcc({ toolCall: { name: native, args: { CommandLine: 'echo ok', TargetFile: '/tmp/code.js', Path: '/tmp/code.js' } } });
     assert.strictEqual(input.tool_name, expected);
     assert.strictEqual(input.tool_input.command, 'echo ok');
     assert.strictEqual(input.tool_input.file_path, '/tmp/code.js');
@@ -70,15 +84,67 @@ async function main() {
   assert.strictEqual((await invoke({ mode: 'post-tool-use', hook: 'post:edit:accumulator' })).hookCalls, 1);
   assert.strictEqual((await invoke({ mode: 'post-tool-use', hook: 'post:edit:accumulator', raw: JSON.stringify({ error: 'write failed' }) })).hookCalls, 0);
   assert.deepStrictEqual((await invoke({ mode: 'stop', hook: 'stop:format-typecheck', raw: JSON.stringify({ fullyIdle: false }) })).response, { decision: 'allow' });
+  assert.deepStrictEqual((await invoke({ mode: 'stop', hook: 'stop:format-typecheck', raw: JSON.stringify({ continuation_active: true }), child: { status: 0, stderr: 'Should not run' } })).response, { decision: 'allow' });
+  assert.deepStrictEqual((await invoke({ mode: 'stop', hook: 'stop:cost-tracker', child: { status: 0, stderr: '[CostTracker] logged turn' } })).response, { decision: 'allow' });
+  assert.deepStrictEqual((await invoke({ mode: 'stop', hook: 'stop:session-end', child: { status: 0, stderr: '[SessionEnd] saved' } })).response, { decision: 'allow' });
+  assert.strictEqual((await invoke({ mode: 'session-start', hook: 'session:start', child: { status: 0, stdout: JSON.stringify({ hookSpecificOutput: { additionalContext: 'Session ready' } }) } })).response.decision, 'allow');
+  const health = await invoke({
+    mode: 'session-start', hook: 'config-health:session-start', platform: 'win32',
+    raw: JSON.stringify({ workspacePaths: [os.tmpdir()] }),
+    spawnImpl: (file, args) => {
+      if (file === 'py') return { status: 1, stderr: 'Python launcher unavailable' };
+      if (args.includes('-c')) return { status: 0, stdout: 'python executable' };
+      return { status: 0, stdout: JSON.stringify({ hookSpecificOutput: { additionalContext: 'Configuration healthy' } }) };
+    },
+  });
+  assert.deepStrictEqual(health.response, { decision: 'allow', reason: 'Configuration healthy' });
+  assert.strictEqual(health.spawnCalls.length, 3);
+  assert.strictEqual(health.spawnCalls[0].file, 'py');
+  assert.deepStrictEqual(health.spawnCalls[0].args.slice(0, 2), ['-3', '-c']);
+  assert.strictEqual(health.spawnCalls[1].file, 'python3');
+  assert.strictEqual(health.spawnCalls[2].file, 'python3');
+  assert.strictEqual(health.spawnCalls[2].args[0], path.resolve(__dirname, '../../scripts/config-health.py'));
+  assert.strictEqual(health.spawnCalls[2].args[1], '--startup');
+  assert.strictEqual(health.spawnCalls[2].options.cwd, os.tmpdir());
+  assert.strictEqual(health.spawnCalls[2].options.timeout, 8000);
+  const missingPython = await invoke({
+    mode: 'session-start', hook: 'config-health:session-start', platform: 'win32',
+    spawnImpl: () => ({ status: null, error: new Error('not found') }),
+  });
+  assert.deepStrictEqual(missingPython.response, { decision: 'allow' });
+  assert.deepStrictEqual(missingPython.spawnCalls.map(call => call.file), ['py', 'python3', 'python']);
+  assert.strictEqual((await invoke({ mode: 'pre-invocation', hook: 'pre:context-gate', child: { status: 0, stderr: '' } })).response.decision, 'allow');
+  assert.strictEqual((await invoke({ mode: 'pre-invocation', hook: 'prompt:hookify-runtime', child: { status: 0, stdout: JSON.stringify({ decision: 'block', reason: 'Prompt blocked' }) } })).response.decision, 'deny');
+  assert.strictEqual((await invoke({ mode: 'post-invocation', hook: 'post:invocation' })).response.decision, 'allow');
+  assert.strictEqual((await invoke({ mode: 'post-tool-use', hook: 'post:skill:track', child: { status: 0, stdout: '' } })).response && typeof (await invoke({ mode: 'post-tool-use', hook: 'post:skill:track', child: { status: 0, stdout: '' } })).response, 'object');
+  assert.strictEqual((await invoke({ mode: 'post-tool-use', hook: 'post:quality-gate', child: { status: 0, stderr: '' } })).response && typeof (await invoke({ mode: 'post-tool-use', hook: 'post:quality-gate', child: { status: 0, stderr: '' } })).response, 'object');
   assert.deepStrictEqual((await invoke({ mode: 'stop', hook: 'stop:format-typecheck', child: { status: 0, stderr: '' } })).response, { decision: 'allow' });
   for (const hook of ['stop:check-console-log', 'stop:format-typecheck']) {
     const stop = await invoke({ mode: 'stop', hook, child: { status: 0, stderr: 'Remove console.log' } });
     assert.deepStrictEqual(stop.response, { decision: 'continue', reason: 'Remove console.log' });
   }
+  const { resolveTurnDedupeKey, claimTurnDedupeSlot } = require(bridgePath);
+  assert.strictEqual(adaptAntigravityInputToEcc({ toolCall: { name: 'grep_search', args: {} } }).tool_name, 'Grep');
+  assert.strictEqual(adaptAntigravityInputToEcc({ toolCall: { name: 'find_by_name', args: {} } }).tool_name, 'Glob');
+  assert.strictEqual(adaptAntigravityInputToEcc({ toolCall: { name: 'invoke_subagent', args: {} } }).tool_name, 'Task');
+  assert.strictEqual(adaptAntigravityInputToEcc({ toolCall: { name: 'read_url_content', args: {} } }).tool_name, 'WebFetch');
+  assert.strictEqual(adaptAntigravityInputToEcc({ toolCall: { name: 'search_web', args: {} } }).tool_name, 'WebSearch');
+  assert.strictEqual(resolveTurnDedupeKey('pre-tool-use', 'pre:bash:dispatcher', { conversationId: 'c1', stepIdx: 1 }), null);
+  const startKey = resolveTurnDedupeKey('session-start', 'session:start', { conversationId: 'c1' });
+  assert.ok(startKey);
+  const dedupeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-dedupe-test-'));
+  try {
+    assert.strictEqual(claimTurnDedupeSlot(startKey, dedupeDir), true);
+    assert.strictEqual(claimTurnDedupeSlot(startKey, dedupeDir), false);
+  } finally {
+    fs.rmSync(dedupeDir, { recursive: true, force: true });
+  }
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bridge-'));
   const conversationId = path.basename(root);
   const accumulator = path.join(os.tmpdir(), `ecc-edited-${conversationId}.txt`);
   const target = path.join(root, 'component.js');
+  const setupFile = path.join(root, 'setup.json');
+  fs.writeFileSync(setupFile, JSON.stringify({ hooks: { disabled: ['pre:write:doc-file-warning'] } }));
   const payload = { conversationId, workspacePaths: [root], toolCall: { name: 'multi_replace_file_content', args: { TargetFile: target } } };
   const cli = (mode, hook, input = payload, extraEnv = {}) => {
     const child = spawnSync(process.execPath, [bridgePath, '--mode', mode, '--hook', hook], {
@@ -90,6 +156,15 @@ async function main() {
   };
   try {
     assert.strictEqual(cli('pre-tool-use', 'pre:edit-write:gateguard-fact-force').decision, 'deny');
+    assert.strictEqual(cli('pre-tool-use', 'pre:bash:dispatcher', {
+      conversationId,
+      toolCall: { name: 'run_command', args: { Shell: 'powershell', CommandLine: 'Remove-Item -Recurse -Force ./build' } },
+    }).decision, 'deny');
+    const suppressedBySetup = cli('pre-tool-use', 'pre:write:doc-file-warning', {
+      toolCall: { name: 'write_to_file', args: { TargetFile: path.join(root, 'NOTES.md') } },
+    }, { ECC_HOOK_CONFIG: setupFile });
+    assert.strictEqual(suppressedBySetup.decision, 'allow');
+    assert.strictEqual(suppressedBySetup.reason, undefined);
     const warning = cli('pre-tool-use', 'pre:write:doc-file-warning', { toolCall: { name: 'write_to_file', args: { TargetFile: path.join(root, 'NOTES.md') } } });
     assert.match(warning.reason, /Ad-hoc documentation/);
     assert.strictEqual(cli('pre-tool-use', 'pre:config-protection', payload, { ECC_HOOK_INPUT_MAX_BYTES: '2' }).decision, 'deny');
