@@ -9,7 +9,7 @@ use ratatui::{
 };
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::time::UNIX_EPOCH;
+use std::time::{Instant, UNIX_EPOCH};
 
 use super::widgets::{budget_state, format_currency, format_token_count, BudgetState, TokenMeter};
 use crate::comms;
@@ -175,8 +175,7 @@ pub struct Dashboard {
     active_completion_popup: Option<SessionCompletionSummary>,
     queued_completion_popups: VecDeque<SessionCompletionSummary>,
     session_table_state: TableState,
-    last_cost_metrics_signature: Option<(u64, u128)>,
-    last_tool_activity_signature: Option<(u64, u128)>,
+    metrics_import: MetricsImport,
     last_budget_alert_state: BudgetState,
     last_session_states: HashMap<String, SessionState>,
     last_seen_approval_message_id: Option<i64>,
@@ -530,16 +529,9 @@ impl Dashboard {
     /// Builds the dashboard and hydrates its initial bounded output snapshot.
     pub fn new(db: StateStore, cfg: Config) -> Self {
         let pane_size_percent = configured_pane_size(&cfg, cfg.pane_layout);
-        let initial_cost_metrics_signature = metrics_file_signature(&cfg.cost_metrics_path());
-        let initial_tool_activity_signature =
-            metrics_file_signature(&cfg.tool_activity_metrics_path());
         let _ = db.refresh_session_durations();
-        if initial_cost_metrics_signature.is_some() {
-            let _ = db.sync_cost_tracker_metrics(&cfg.cost_metrics_path());
-        }
-        if initial_tool_activity_signature.is_some() {
-            let _ = db.sync_tool_activity_metrics(&cfg.tool_activity_metrics_path());
-        }
+        let mut metrics_import = MetricsImport::default();
+        metrics_import.refresh(&db, &cfg);
         let sessions = db.list_sessions().unwrap_or_default();
         let session_harnesses = load_session_harnesses(&db, &cfg, &sessions);
         let initial_session_states = sessions
@@ -633,8 +625,7 @@ impl Dashboard {
             active_completion_popup: None,
             queued_completion_popups: VecDeque::new(),
             session_table_state,
-            last_cost_metrics_signature: initial_cost_metrics_signature,
-            last_tool_activity_signature: initial_tool_activity_signature,
+            metrics_import,
             last_budget_alert_state: BudgetState::Normal,
             last_session_states: initial_session_states,
             last_seen_approval_message_id: initial_approval_message_id,
@@ -4034,27 +4025,7 @@ impl Dashboard {
             tracing::warn!("Failed to refresh session durations: {error}");
         }
 
-        let metrics_path = self.cfg.cost_metrics_path();
-        let signature = metrics_file_signature(&metrics_path);
-        if signature != self.last_cost_metrics_signature {
-            self.last_cost_metrics_signature = signature;
-            if signature.is_some() {
-                if let Err(error) = self.db.sync_cost_tracker_metrics(&metrics_path) {
-                    tracing::warn!("Failed to sync cost tracker metrics: {error}");
-                }
-            }
-        }
-
-        let activity_path = self.cfg.tool_activity_metrics_path();
-        let activity_signature = metrics_file_signature(&activity_path);
-        if activity_signature != self.last_tool_activity_signature {
-            self.last_tool_activity_signature = activity_signature;
-            if activity_signature.is_some() {
-                if let Err(error) = self.db.sync_tool_activity_metrics(&activity_path) {
-                    tracing::warn!("Failed to sync tool activity metrics: {error}");
-                }
-            }
-        }
+        self.metrics_import.refresh(&self.db, &self.cfg);
 
         let heartbeat_enforcement = match manager::enforce_session_heartbeats(&self.db, &self.cfg) {
             Ok(outcome) => Some(outcome),
@@ -9477,6 +9448,64 @@ fn format_duration(duration_secs: u64) -> String {
     format!("{hours:02}:{minutes:02}:{seconds:02}")
 }
 
+#[derive(Default)]
+struct MetricsImport {
+    cost: MetricsLog,
+    tool_activity: MetricsLog,
+}
+
+impl MetricsImport {
+    fn refresh(&mut self, db: &StateStore, cfg: &Config) {
+        self.cost
+            .refresh(&cfg.cost_metrics_path(), "cost tracker", |path| {
+                db.sync_cost_tracker_metrics(path)
+            });
+        self.tool_activity
+            .refresh(&cfg.tool_activity_metrics_path(), "tool activity", |path| {
+                db.sync_tool_activity_metrics(path)
+            });
+    }
+}
+
+#[derive(Default)]
+struct MetricsLog {
+    imported_signature: Option<(u64, u128)>,
+    retry_after: Option<Instant>,
+}
+
+impl MetricsLog {
+    fn refresh(
+        &mut self,
+        path: &std::path::Path,
+        label: &str,
+        import: impl FnOnce(&std::path::Path) -> anyhow::Result<()>,
+    ) {
+        let signature = metrics_file_signature(path);
+        if signature.is_none() {
+            *self = Self::default();
+            return;
+        }
+        if signature == self.imported_signature
+            || self
+                .retry_after
+                .is_some_and(|deadline| Instant::now() < deadline)
+        {
+            return;
+        }
+
+        if let Err(error) = import(path) {
+            // An import can update some rows before failing. Only trust the
+            // signature again after a complete replay, and back off between retries.
+            self.imported_signature = None;
+            self.retry_after = Some(Instant::now() + std::time::Duration::from_secs(1));
+            tracing::warn!("Failed to sync {label} metrics: {error}");
+        } else {
+            self.imported_signature = signature;
+            self.retry_after = None;
+        }
+    }
+}
+
 fn metrics_file_signature(path: &std::path::Path) -> Option<(u64, u128)> {
     let metadata = std::fs::metadata(path).ok()?;
     let modified = metadata
@@ -12648,6 +12677,114 @@ diff --git a/src/lib.rs b/src/lib.rs
     }
 
     #[test]
+    fn refresh_retries_unchanged_metrics_after_startup_and_runtime_failures() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("ecc2-metrics-retry-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join("metrics"))?;
+        let cfg = build_config(&root);
+        let db = StateStore::open(&cfg.db_path)?;
+        let mut session =
+            sample_session("retry-session", "claude", SessionState::Running, None, 0, 0);
+        session.metrics = SessionMetrics::default();
+        db.insert_session(&session)?;
+        let connection = rusqlite::Connection::open(&cfg.db_path)?;
+        let count_events = || {
+            connection.query_row(
+                "SELECT COUNT(*) FROM tool_log WHERE session_id = 'retry-session'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+        };
+        let reject_imports = |blocked_event| {
+            format!(
+                "
+            CREATE TRIGGER reject_cost_import BEFORE UPDATE OF input_tokens ON sessions
+            BEGIN SELECT RAISE(ABORT, 'temporary cost import failure'); END;
+            CREATE TRIGGER reject_activity_import BEFORE INSERT ON tool_log
+            WHEN NEW.hook_event_id = 'retry-{blocked_event}'
+            BEGIN SELECT RAISE(ABORT, 'temporary activity import failure'); END;
+        "
+            )
+        };
+        let cost_path = cfg.cost_metrics_path();
+        let activity_path = cfg.tool_activity_metrics_path();
+        let cost_row = "{\"session_id\":\"retry-session\",\"input_tokens\":100,\"output_tokens\":25,\"estimated_cost_usd\":0.1}\n";
+        let activity_row = |id| {
+            format!(
+            "{{\"id\":\"retry-{id}\",\"session_id\":\"retry-session\",\"tool_name\":\"Read\",\"input_summary\":\"Read README.md\",\"file_paths\":[\"README.md\"],\"timestamp\":\"2026-04-09T00:00:00Z\"}}\n"
+        )
+        };
+        let activity_rows = |count| (1..=count).map(activity_row).collect::<String>();
+        fs::write(&cost_path, cost_row.repeat(2))?;
+        fs::write(&activity_path, activity_rows(2))?;
+        connection.execute_batch(&reject_imports(2))?;
+        let mut dashboard = Dashboard::new(db, cfg);
+
+        for expected_calls in [2_u64, 4] {
+            if expected_calls == 4 {
+                // A changed feed starts another import while the database is
+                // temporarily rejecting writes, exercising the runtime path.
+                connection.execute_batch(&reject_imports(4))?;
+                fs::write(&cost_path, cost_row.repeat(4))?;
+                fs::write(&activity_path, activity_rows(4))?;
+                dashboard.refresh();
+            }
+            let previous_calls = expected_calls - 2;
+            assert_eq!(
+                dashboard.sessions[0].metrics.input_tokens,
+                previous_calls * 100
+            );
+            assert_eq!(dashboard.sessions[0].metrics.tool_calls, previous_calls);
+            assert_eq!(count_events()?, (expected_calls - 1) as i64);
+            connection.execute_batch(
+                "DROP TRIGGER reject_cost_import; DROP TRIGGER reject_activity_import;",
+            )?;
+
+            // Keep both JSONL feeds untouched and control the retry window
+            // directly so a slow test machine cannot expire it between steps.
+            let later = Instant::now() + std::time::Duration::from_secs(60);
+            for log in [
+                &mut dashboard.metrics_import.cost,
+                &mut dashboard.metrics_import.tool_activity,
+            ] {
+                assert!(log.retry_after.is_some());
+                log.retry_after = Some(later);
+            }
+            dashboard.refresh();
+            assert_eq!(
+                dashboard.sessions[0].metrics.input_tokens,
+                previous_calls * 100
+            );
+            assert_eq!(dashboard.sessions[0].metrics.tool_calls, previous_calls);
+            let now = Instant::now();
+            dashboard.metrics_import.cost.retry_after = Some(now);
+            dashboard.metrics_import.tool_activity.retry_after = Some(now);
+            dashboard.refresh();
+
+            assert_eq!(
+                dashboard.sessions[0].metrics.input_tokens,
+                expected_calls * 100
+            );
+            assert_eq!(
+                dashboard.sessions[0].metrics.output_tokens,
+                expected_calls * 25
+            );
+            assert_eq!(dashboard.sessions[0].metrics.tool_calls, expected_calls);
+            assert_eq!(dashboard.sessions[0].metrics.files_changed, 1);
+            dashboard.refresh();
+            assert_eq!(
+                count_events()?,
+                expected_calls as i64,
+                "retry must not duplicate tool events"
+            );
+        }
+
+        drop(dashboard);
+        drop(connection);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn refresh_flags_stale_sessions_and_sets_operator_note() {
         let db = StateStore::open(Path::new(":memory:")).unwrap();
         let mut cfg = Config::default();
@@ -15335,8 +15472,7 @@ diff --git a/src/lib.rs b/src/lib.rs
             active_completion_popup: None,
             queued_completion_popups: VecDeque::new(),
             session_table_state,
-            last_cost_metrics_signature: None,
-            last_tool_activity_signature: None,
+            metrics_import: MetricsImport::default(),
             last_budget_alert_state: BudgetState::Normal,
             last_session_states,
             last_seen_approval_message_id: None,
