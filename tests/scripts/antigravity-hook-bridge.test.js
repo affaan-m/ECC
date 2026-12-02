@@ -116,7 +116,28 @@ async function main() {
   assert.strictEqual((await invoke({ mode: 'pre-invocation', hook: 'pre:context-gate', child: { status: 0, stderr: '' } })).response.decision, 'allow');
   assert.strictEqual((await invoke({ mode: 'pre-invocation', hook: 'prompt:hookify-runtime', child: { status: 0, stdout: JSON.stringify({ decision: 'block', reason: 'Prompt blocked' }) } })).response.decision, 'deny');
   assert.strictEqual((await invoke({ mode: 'post-invocation', hook: 'post:invocation' })).response.decision, 'allow');
-  assert.strictEqual((await invoke({ mode: 'post-tool-use', hook: 'post:skill:track', child: { status: 0, stdout: '' } })).response && typeof (await invoke({ mode: 'post-tool-use', hook: 'post:skill:track', child: { status: 0, stdout: '' } })).response, 'object');
+  assert.strictEqual((await invoke({ mode: 'post-tool-use', hook: 'post:skill:track', child: { status: 0, stdout: '' } })).response && typeof (await invoke({ mode: 'post-tool-use', hook: 'post:skill:track', child: { status: 0, stderr: '' } })).response, 'object');
+  const postFeedback = await invoke({
+    mode: 'post-tool-use',
+    hook: 'post:edit:design-quality-check',
+    child: { status: 0, stdout: JSON.stringify({ hookSpecificOutput: { additionalContext: 'Check heading hierarchy' } }), stderr: '' },
+  });
+  assert.deepStrictEqual(postFeedback.response, { reason: 'Check heading hierarchy' });
+  const postBlock = await invoke({
+    mode: 'post-tool-use',
+    hook: 'post:hookify-runtime',
+    child: { status: 0, stdout: JSON.stringify({ decision: 'block', reason: 'Rule violation' }), stderr: '' },
+  });
+  assert.deepStrictEqual(postBlock.response, { decision: 'block', reason: 'Rule violation' });
+  const skillReadTrack = await invoke({
+    mode: 'post-tool-use',
+    hook: 'post:skill:track',
+    raw: JSON.stringify({ toolCall: { name: 'view_file', args: { Path: '/repo/skills/tdd-workflow/SKILL.md' } } }),
+    child: { status: 0, stdout: '', stderr: '' },
+  });
+  const trackedPayload = JSON.parse(skillReadTrack.spawnOptions.input);
+  assert.strictEqual(trackedPayload.tool_name, 'Skill');
+  assert.strictEqual(trackedPayload.tool_input.skill_id, 'tdd-workflow');
   assert.strictEqual((await invoke({ mode: 'post-tool-use', hook: 'post:quality-gate', child: { status: 0, stderr: '' } })).response && typeof (await invoke({ mode: 'post-tool-use', hook: 'post:quality-gate', child: { status: 0, stderr: '' } })).response, 'object');
   assert.deepStrictEqual((await invoke({ mode: 'stop', hook: 'stop:format-typecheck', child: { status: 0, stderr: '' } })).response, { decision: 'allow' });
   for (const hook of ['stop:check-console-log', 'stop:format-typecheck']) {
@@ -156,6 +177,15 @@ async function main() {
   };
   try {
     assert.strictEqual(cli('pre-tool-use', 'pre:edit-write:gateguard-fact-force').decision, 'deny');
+    const eslintConfig = path.join(root, 'eslint.config.js');
+    fs.writeFileSync(eslintConfig, 'module.exports = [];\n');
+    const minimalConfigGuard = cli('pre-tool-use', 'pre:config-protection', {
+      conversationId,
+      workspacePaths: [root],
+      toolCall: { name: 'edit_file', args: { TargetFile: eslintConfig } },
+    }, { ECC_HOOK_PROFILE: 'minimal' });
+    assert.strictEqual(minimalConfigGuard.decision, 'deny');
+    assert.match(minimalConfigGuard.reason, /Modifying eslint\.config\.js is not allowed/);
     assert.strictEqual(cli('pre-tool-use', 'pre:bash:dispatcher', {
       conversationId,
       toolCall: { name: 'run_command', args: { Shell: 'powershell', CommandLine: 'Remove-Item -Recurse -Force ./build' } },

@@ -240,7 +240,7 @@ function buildAntigravityHooksConfig(options = {}) {
     },
     'ecc-skill-tracker': {
       enabled: optEnabled('ecc-skill-tracker', false),
-      PostToolUse: [{ matcher: 'invoke_subagent|Skill', hooks: [cmd('post-tool-use', 'post:skill:track', 5)] }],
+      PostToolUse: [{ matcher: 'Skill|read_file|view_file|invoke_subagent', hooks: [cmd('post-tool-use', 'post:skill:track', 5)] }],
     },
   };
 }

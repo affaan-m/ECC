@@ -50,6 +50,8 @@ const MODE_EVENT_MAP = {
 
 const ALL_PROFILE_HOOKS = new Set([
   'pre:bash:dispatcher',
+  'pre:config-protection',
+  'pre:edit-write:gateguard-fact-force',
   'pre:hookify-runtime',
   'session:start',
   'prompt:hookify-runtime',
@@ -340,19 +342,54 @@ function handlePreToolUse(hook, eccJsonString, eccPayload, antigravityPayload, c
   });
 }
 
-function handlePostToolUse(hook, eccJsonString, antigravityPayload, cwd) {
-  if (hook === 'post:edit:accumulator' && !antigravityPayload.error) {
-    runPostEditAccumulator(eccJsonString);
-  } else if (POST_TOOL_SCRIPT_HOOKS[hook]) {
-    const eventName = hook === 'post:mcp-health-check' && antigravityPayload.error
-      ? 'PostToolUseFailure'
-      : 'PostToolUse';
-    runChildHook(POST_TOOL_SCRIPT_HOOKS[hook], eccJsonString, cwd, {
-      CLAUDE_HOOK_EVENT_NAME: eventName,
-      ECC_HOOK_ID: hook,
+function adaptPostToolPayloadForHook(hook, eccPayload, antigravityPayload) {
+  if (hook !== 'post:skill:track') return null;
+  const rawTool = String(antigravityPayload?.toolCall?.name || antigravityPayload?.tool_name || '');
+  const input = eccPayload?.tool_input || {};
+  if (rawTool === 'read_file' || rawTool === 'view_file') {
+    const match = String(input.file_path || '').match(/(?:^|[\\/])skills[\\/]([A-Za-z0-9._-]+)[\\/]SKILL\.md$/i);
+    if (!match) return null;
+    return JSON.stringify({
+      ...eccPayload,
+      tool_name: 'Skill',
+      tool_input: { ...input, skill_id: match[1] },
     });
   }
-  writeJson({});
+  if (rawTool === 'invoke_subagent' && firstNonEmpty([input.skill_id, input.skillId, input.skill])) {
+    return JSON.stringify({ ...eccPayload, tool_name: 'Skill' });
+  }
+  return null;
+}
+
+function handlePostToolUse(hook, eccJsonString, antigravityPayload, eccPayload, cwd) {
+  if (hook === 'post:edit:accumulator' && !antigravityPayload.error) {
+    runPostEditAccumulator(eccJsonString);
+    writeJson({});
+    return;
+  }
+  if (!POST_TOOL_SCRIPT_HOOKS[hook]) {
+    writeJson({});
+    return;
+  }
+  const eventName = (hook === 'post:mcp-health-check' || hook === 'post:skill:track') && antigravityPayload.error
+    ? 'PostToolUseFailure'
+    : 'PostToolUse';
+  const hookInputJson = adaptPostToolPayloadForHook(hook, eccPayload, antigravityPayload) || eccJsonString;
+  const childRes = runChildHook(POST_TOOL_SCRIPT_HOOKS[hook], hookInputJson, cwd, {
+    CLAUDE_HOOK_EVENT_NAME: eventName,
+    ECC_HOOK_ID: hook,
+  });
+  const outcome = parsePreInvocationOutcome(childRes.stdout);
+  const feedback = firstNonEmpty([outcome.reason, childRes.stderr]);
+  const reasonText = String(feedback || '').replace(/\r?\n/g, ' ').trim();
+  if (!outcome.blocked && !reasonText) {
+    writeJson({});
+    return;
+  }
+  writeJson({
+    ...(outcome.blocked ? { decision: 'block' } : {}),
+    ...(reasonText ? { reason: reasonText } : {}),
+  });
 }
 
 function extractContextNote(stdout) {
@@ -545,7 +582,7 @@ async function main() {
       handlePreToolUse(options.hook, eccJsonString, eccPayload, antigravityPayload, eccPayload.cwd);
       break;
     case 'post-tool-use':
-      handlePostToolUse(options.hook, eccJsonString, antigravityPayload, eccPayload.cwd);
+      handlePostToolUse(options.hook, eccJsonString, antigravityPayload, eccPayload, eccPayload.cwd);
       break;
     case 'pre-invocation':
       handlePreInvocation(options.hook, eccJsonString, eccPayload.cwd);
