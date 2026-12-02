@@ -93,11 +93,13 @@ function buildAntigravityHooksConfig(options = {}) {
     cmd('pre-tool-use', 'pre:config-protection', 5),
   ];
 
+  // Keep warning and stop handlers registered even under minimal installs so
+  // runtime ECC_HOOK_PROFILE overrides remain effective inside the bridge.
   const guardPreToolUse = [
     { matcher: 'run_command', hooks: [cmd('pre-tool-use', 'pre:bash:dispatcher', 15)] },
     { matcher: IDE_WRITE_EDIT_MATCHER, hooks: guardEditHooks },
     { matcher: CLI_WRITE_EDIT_MATCHER, hooks: guardEditHooks },
-    ...(isMinimal ? [] : [{ matcher: WRITE_ONLY_MATCHER, hooks: [cmd('pre-tool-use', 'pre:write:doc-file-warning', 5)] }]),
+    { matcher: WRITE_ONLY_MATCHER, hooks: [cmd('pre-tool-use', 'pre:write:doc-file-warning', 5)] },
   ];
 
   const guardPostToolUse = [
@@ -105,22 +107,16 @@ function buildAntigravityHooksConfig(options = {}) {
       matcher: WRITE_EDIT_MATCHER,
       hooks: [
         cmd('post-tool-use', 'post:edit:accumulator', 10),
-        ...(isMinimal
-          ? []
-          : [
-            cmd('post-tool-use', 'post:edit:console-warn', 5),
-            cmd('post-tool-use', 'post:edit:design-quality-check', 5),
-          ]),
+        cmd('post-tool-use', 'post:edit:console-warn', 5),
+        cmd('post-tool-use', 'post:edit:design-quality-check', 5),
       ],
     },
   ];
 
-  const guardStop = isMinimal
-    ? [cmd('stop', 'stop:check-console-log', 30)]
-    : [
-      cmd('stop', 'stop:format-typecheck', 300),
-      cmd('stop', 'stop:check-console-log', 30),
-    ];
+  const guardStop = [
+    cmd('stop', 'stop:format-typecheck', 300),
+    cmd('stop', 'stop:check-console-log', 30),
+  ];
 
   return {
     'ecc-session-start': {
