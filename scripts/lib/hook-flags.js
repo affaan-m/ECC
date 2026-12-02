@@ -39,7 +39,7 @@ function sanitizeDiagnostic(value) {
     .replace(/[^\x20-\x7E]/g, '?');
 }
 
-function readManagedHookConfig(env = process.env) {
+function readManagedSetupConfig(env = process.env) {
   const pluginRoot = [env.CLAUDE_PLUGIN_ROOT, env.ECC_PLUGIN_ROOT]
     .map(value => typeof value === 'string' ? value.trim() : '')
     .find(Boolean) || '';
@@ -49,10 +49,8 @@ function readManagedHookConfig(env = process.env) {
 
   try {
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
-    return config?.hooks
-      && typeof config.hooks === 'object'
-      && !Array.isArray(config.hooks)
-      ? config.hooks
+    return config && typeof config === 'object' && !Array.isArray(config)
+      ? config
       : {};
   } catch (error) {
     process.stderr.write(`${sanitizeDiagnostic(
@@ -60,6 +58,15 @@ function readManagedHookConfig(env = process.env) {
     )}\n`);
     return {};
   }
+}
+
+function readManagedHookConfig(env = process.env) {
+  const config = readManagedSetupConfig(env);
+  return config?.hooks
+    && typeof config.hooks === 'object'
+    && !Array.isArray(config.hooks)
+    ? config.hooks
+    : {};
 }
 
 function areHooksEnabled(env = process.env, managed = readManagedHookConfig(env)) {
@@ -85,16 +92,24 @@ function getHookProfile(env = process.env, managed = readManagedHookConfig(env))
   return VALID_PROFILES.has(raw) ? raw : 'standard';
 }
 
-function getDisabledHookIds(env = process.env) {
-  const raw = String(env.ECC_DISABLED_HOOKS || '');
-  if (!raw.trim()) return new Set();
+function parseIdList(raw) {
+  if (!raw) return [];
+  const items = Array.isArray(raw) ? raw : String(raw).split(',');
+  return items.map(v => normalizeId(v)).filter(Boolean);
+}
 
-  return new Set(
-    raw
-      .split(',')
-      .map(v => normalizeId(v))
-      .filter(Boolean)
-  );
+function getDisabledHookIds(env = process.env, managed) {
+  const resolvedManaged = managed === undefined ? readManagedHookConfig(env) : managed;
+  const managedDisabled = parseIdList(resolvedManaged?.disabled);
+  const envDisabled = parseIdList(env.ECC_DISABLED_HOOKS);
+  return new Set([...managedDisabled, ...envDisabled]);
+}
+
+function getEnabledHookOverrides(env = process.env, managed) {
+  const resolvedManaged = managed === undefined ? readManagedHookConfig(env) : managed;
+  const managedOverrides = parseIdList(resolvedManaged?.enabledOverrides);
+  const envOverrides = parseIdList(env.ECC_ANTIGRAVITY_ENABLED_HOOKS);
+  return new Set([...managedOverrides, ...envOverrides]);
 }
 
 function parseProfiles(rawProfiles, fallback = ['standard', 'strict']) {
@@ -129,9 +144,14 @@ function isHookEnabled(hookId, options = {}) {
   const id = normalizeId(hookId);
   if (!id) return true;
 
-  const disabled = getDisabledHookIds(env);
+  const disabled = getDisabledHookIds(env, managed);
   if (disabled.has(id)) {
     return false;
+  }
+
+  const enabledOverrides = getEnabledHookOverrides(env, managed);
+  if (enabledOverrides.has(id)) {
+    return true;
   }
 
   const profile = getHookProfile(env, managed);
@@ -143,10 +163,12 @@ module.exports = {
   VALID_PROFILES,
   normalizeId,
   parseBoolean,
+  readManagedSetupConfig,
   readManagedHookConfig,
   areHooksEnabled,
   getHookProfile,
   getDisabledHookIds,
+  getEnabledHookOverrides,
   parseProfiles,
   isHookEnabled,
   isDryRun,
