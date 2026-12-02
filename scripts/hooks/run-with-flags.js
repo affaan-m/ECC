@@ -200,8 +200,8 @@ function buildDryRunPreview(hookId, relScriptPath, profilesCsv, raw) {
 
 /**
  * Runs one hook and returns { stdout, exitCode } instead of exiting, so
- * plugin-hook-bootstrap.js can call it in-process rather than spawning a
- * second Node process per hook.
+ * plugin-hook-bootstrap.js and lifecycle-hook-bootstrap.js can call it
+ * in-process rather than spawning a second Node process per hook.
  */
 async function runHook(hookId, relScriptPath, profilesCsv, { raw, truncated, hookContext }) {
   // Oversized payloads: never echo the truncated string — a JSON document

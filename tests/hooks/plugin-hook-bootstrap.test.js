@@ -46,6 +46,27 @@ function run(args = [], options = {}) {
   });
 }
 
+// Runs lifecycle-hook-bootstrap.js the way the Stop/SessionEnd entries in hooks.json do:
+// <hookId> <relScriptPath> <profilesCsv> <timeoutMs>.
+function runLifecycle(args = [], options = {}) {
+  return spawnSync(process.execPath, [LIFECYCLE_SCRIPT, ...args], {
+    input: options.input || '',
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      CLAUDE_PLUGIN_ROOT: options.root || '',
+      ECC_PLUGIN_ROOT: '',
+      ECC_HOOK_DEADLINE_MS: '',
+      ECC_HOOK_INPUT_MAX_BYTES: '',
+      ECC_HOOK_INPUT_TRUNCATED_UPSTREAM: '',
+      NODE_OPTIONS: '',
+      ...(options.env || {}),
+    },
+    cwd: options.cwd || process.cwd(),
+    timeout: 20000,
+  });
+}
+
 function isolatedBootstrapEnv(root) {
   return {
     HOME: root, USERPROFILE: root, ECC_AGENT_DATA_HOME: path.join(root, 'agent-data'),
@@ -149,6 +170,195 @@ function runTests() {
     );
     assert.strictEqual(resolveTimeout('600000'), 300000);
     assert.strictEqual(resolveTimeout('invalid'), 30000);
+  })) passed++; else failed++;
+
+  if (test('lifecycle bootstrap runs run-with-flags.js in-process instead of spawning a second node', () => {
+    const root = createTempDir();
+    try {
+      writeFile(root, path.join('scripts', 'hooks', 'run-with-flags.js'), `
+module.exports.runHook = async (hookId, relScriptPath, profilesCsv, input) => ({
+  stdout: JSON.stringify({
+    pid: process.pid, hookId, relScriptPath, profilesCsv, raw: input.raw,
+    claudeRoot: process.env.CLAUDE_PLUGIN_ROOT, eccRoot: process.env.ECC_PLUGIN_ROOT,
+    deadline: Number(process.env.ECC_HOOK_DEADLINE_MS),
+  }),
+  exitCode: 2,
+});
+`);
+      const before = Date.now();
+      const result = runLifecycle(['stop:test', 'scripts/hooks/x.js', 'standard', '30000'], { root, input: 'payload' });
+      const after = Date.now();
+      const parsed = JSON.parse(result.stdout);
+
+      assert.strictEqual(result.status, 2, result.stderr);
+      assert.strictEqual(parsed.pid, result.pid, 'run-with-flags ran in a child process');
+      assert.deepStrictEqual(
+        [parsed.hookId, parsed.relScriptPath, parsed.profilesCsv, parsed.raw],
+        ['stop:test', 'scripts/hooks/x.js', 'standard', 'payload']
+      );
+      assert.strictEqual(path.resolve(parsed.claudeRoot), path.resolve(root));
+      assert.strictEqual(path.resolve(parsed.eccRoot), path.resolve(root));
+      // The hook still sees the lifecycle deadline (llm-summary and legacy hooks read it).
+      assert.ok(parsed.deadline >= before + 30000 && parsed.deadline <= after + 30000, `deadline ${parsed.deadline}`);
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
+  if (test('lifecycle bootstrap sets the input env before loading run-with-flags and forwards truncation', () => {
+    const root = createTempDir();
+    try {
+      // run-with-flags.js reads ECC_HOOK_INPUT_MAX_BYTES and ECC_HOOK_INPUT_TRUNCATED_UPSTREAM
+      // when it is loaded, so the stub captures them at module scope too.
+      writeFile(root, path.join('scripts', 'hooks', 'run-with-flags.js'), `
+const loadMax = process.env.ECC_HOOK_INPUT_MAX_BYTES;
+const loadTruncated = process.env.ECC_HOOK_INPUT_TRUNCATED_UPSTREAM;
+module.exports.runHook = async (hookId, relScriptPath, profilesCsv, input) => ({
+  stdout: JSON.stringify({ loadMax, loadTruncated, truncated: input.truncated,
+    hookEventName: input.hookContext.hookEventName, rawLength: input.raw.length }),
+  exitCode: 0,
+});
+`);
+      const payload = JSON.stringify({ hook_event_name: 'Stop', padding: 'x'.repeat(400) });
+      const result = runLifecycle(['stop:test', 'scripts/hooks/x.js', 'standard', '30000'], {
+        root, input: payload, env: { ECC_HOOK_INPUT_MAX_BYTES: '64' },
+      });
+      const parsed = JSON.parse(result.stdout);
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.deepStrictEqual(
+        [parsed.loadMax, parsed.loadTruncated, parsed.truncated, parsed.hookEventName],
+        ['64', '1', true, 'Stop']
+      );
+      assert.ok(parsed.rawLength <= 64, `raw length ${parsed.rawLength}`);
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
+  if (test('lifecycle bootstrap still drops stdout that only echoes the hook input', () => {
+    const root = createTempDir();
+    try {
+      writeFile(root, path.join('scripts', 'hooks', 'run-with-flags.js'), `
+module.exports.runHook = async (hookId, relScriptPath, profilesCsv, input) => ({ stdout: input.raw, exitCode: 0 });
+`);
+      const result = runLifecycle(['stop:test', 'scripts/hooks/x.js', 'standard', '30000'], { root, input: '{"a":1}' });
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.strictEqual(result.stdout, '');
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
+  if (test('lifecycle bootstrap reports a throwing runner as a failed lifecycle runner', () => {
+    const root = createTempDir();
+    try {
+      writeFile(root, path.join('scripts', 'hooks', 'run-with-flags.js'), `
+module.exports.runHook = async () => { throw new Error('boom'); };
+`);
+      const result = runLifecycle(['stop:test', 'scripts/hooks/x.js', 'standard', '30000'], { root, input: 'payload' });
+      assert.strictEqual(result.status, 1, result.stderr);
+      assert.strictEqual(result.stdout, '');
+      assert.ok(result.stderr.includes('[Hook] lifecycle runner failed for stop:test: boom'), result.stderr);
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
+  if (test('lifecycle bootstrap still stops a runner that overruns its timeout', () => {
+    const root = createTempDir();
+    try {
+      writeFile(root, path.join('scripts', 'hooks', 'run-with-flags.js'), `
+module.exports.runHook = () => new Promise(() => { setInterval(() => {}, 1000); });
+`);
+      const started = Date.now();
+      const result = runLifecycle(['stop:test', 'scripts/hooks/x.js', 'standard', '1000'], { root, input: 'payload' });
+      const elapsed = Date.now() - started;
+      assert.strictEqual(result.status, 1, spawnDiagnostic(result));
+      assert.ok(elapsed < 15000, `took ${elapsed} ms`);
+      assert.ok(result.stderr.includes('[Hook] lifecycle runner failed for stop:test: timed out after 1000 ms'), result.stderr);
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
+  if (test('lifecycle bootstrap stops a runner whose budget ran out before the watchdog was armed', () => {
+    const root = createTempDir();
+    try {
+      writeFile(root, path.join('scripts', 'hooks', 'run-with-flags.js'), `
+module.exports.runHook = () => new Promise(() => { setInterval(() => {}, 1000); });
+`);
+      // Every clock read lands 9 s after the last, so the 8 s budget is always spent by the time
+      // the watchdog is armed, as it is on a slow start. The runner must be stopped at once:
+      // neither after the 330 s default nor after a fresh 8 s.
+      const clock = writeFile(root, 'fast-clock.js', `
+const realNow = Date.now;
+let skew = 0;
+Date.now = () => realNow() + (skew += 9000);
+`);
+      const started = Date.now();
+      const result = runLifecycle(['stop:test', 'scripts/hooks/x.js', 'standard', '8000'], {
+        root,
+        input: 'payload',
+        env: { NODE_OPTIONS: `--require "${clock.replace(/\\/g, '/')}"` }
+      });
+      const elapsed = Date.now() - started;
+      assert.strictEqual(result.status, 1, spawnDiagnostic(result));
+      assert.ok(elapsed < 5000, `took ${elapsed} ms`);
+      assert.ok(result.stderr.includes('[Hook] lifecycle runner failed for stop:test: timed out after 8000 ms'), result.stderr);
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
+  if (test('lifecycle bootstrap delivers a late result and notes the overrun', () => {
+    const root = createTempDir();
+    try {
+      // The deadline timer cannot fire while the runner blocks the event loop, as the shipped
+      // run() hooks do in their child-process calls, so a late runner gets to return.
+      writeFile(root, path.join('scripts', 'hooks', 'run-with-flags.js'), `
+module.exports.runHook = async () => {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600);
+  return { stdout: 'late', exitCode: 2 };
+};
+`);
+      const result = runLifecycle(['stop:test', 'scripts/hooks/x.js', 'standard', '200'], { root, input: 'payload' });
+      assert.strictEqual(result.status, 2, spawnDiagnostic(result));
+      assert.strictEqual(result.stdout, 'late');
+      assert.strictEqual(result.stderr, '[Hook] lifecycle hook stop:test finished after its 200 ms deadline\n');
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
+  if (test('lifecycle bootstrap does not lose feedback that plan-canvas-pending drained after the deadline', () => {
+    const stateDir = createTempDir();
+    const projectDir = createTempDir();
+    try {
+      const key = 'abcdef012345';
+      const sessionsFile = writeFile(stateDir, 'sessions.json', JSON.stringify({
+        sessions: {
+          [key]: {
+            key, file: path.join(projectDir, 'plan.md'), mode: 'plan', status: 'feedback',
+            updatedAt: '2026-01-01T00:00:00.000Z', pendingFeedback: [{ kind: 'chat', text: 'late feedback' }],
+          },
+        },
+      }));
+      // A 1 ms budget is spent before the real hook runs, so its drain ends after the deadline.
+      const result = runLifecycle(
+        ['stop:plan-canvas-pending', 'scripts/hooks/plan-canvas-pending.js', 'minimal,standard,strict', '1'],
+        {
+          root: path.join(__dirname, '..', '..'),
+          input: JSON.stringify({ hook_event_name: 'Stop', cwd: projectDir }),
+          env: { ECC_PLAN_CANVAS_STATE_DIR: stateDir, ECC_HOOK_PROFILE: 'standard', ECC_DISABLED_HOOKS: '' },
+        }
+      );
+      const queued = JSON.parse(fs.readFileSync(sessionsFile, 'utf8')).sessions[key].pendingFeedback.length > 0;
+      const delivered = result.stdout.includes('late feedback');
+      assert.ok(queued || delivered, `feedback neither queued nor delivered: ${spawnDiagnostic(result)}`);
+    } finally {
+      cleanup(stateDir);
+      cleanup(projectDir);
+    }
   })) passed++; else failed++;
 
   if (test('node mode runs target script with plugin root environment', () => {
