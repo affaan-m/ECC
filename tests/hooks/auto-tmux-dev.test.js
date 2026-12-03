@@ -98,14 +98,16 @@ function runTests() {
     const env = { ...process.env, TMUX_TMPDIR: tmp };
     delete env.TMUX;
     try {
-      spawnSync('tmux', ['new-session', '-d', '-s', 'app-other', 'sleep 60'], { env });
+      const fixture = spawnSync('tmux', ['new-session', '-d', '-s', 'app-other', 'sleep 60'], { env, encoding: 'utf8' });
+      assert.ok(!fixture.error && fixture.status === 0, `Could not create app-other: ${fixture.error || fixture.stderr}`);
       const hook = spawnSync('node', [script], {
         cwd,
         encoding: 'utf8',
         input: JSON.stringify({ tool_input: { command: 'npm run dev' } }),
       });
       const command = JSON.parse(hook.stdout).tool_input.command;
-      spawnSync('sh', ['-c', command], { cwd, env });
+      const restart = spawnSync('sh', ['-c', command], { cwd, env, encoding: 'utf8' });
+      assert.ok(!restart.error && restart.status === 0, `Rewritten command failed: ${restart.error || restart.stderr}`);
       const other = spawnSync('tmux', ['has-session', '-t', '=app-other'], { env });
       assert.strictEqual(other.status, 0, 'The unrelated app-other session must survive');
     } finally {
