@@ -171,7 +171,7 @@ External HTTP response headers, CDN cache behavior, crawler policies, and disclo
 2. **Session Cookie Hardening (Perimeter Surface):**
    - Every `Set-Cookie` header carrying an authentication or session identifier must include `HttpOnly` and `Secure`.
    - Evaluate `SameSite` and lifetime against the application's architecture:
-     - Default to `SameSite=Lax` (or `Strict`) for first-party flows; only permit `SameSite=None; Secure` when intentional cross-site embedding/federation is required and explicit anti-CSRF tokens or Fetch Metadata (`Sec-Fetch-Site`) checks are enforced.
+     - Default to `SameSite=Lax` (or `Strict`) for first-party flows; only permit `SameSite=None; Secure` when intentional cross-site embedding/federation is required and a CSRF defense is enforced: anti-CSRF tokens (synchronizer or signed, session-bound double-submit), or Fetch Metadata (`Sec-Fetch-Site`) checks with the mandatory `Origin`/`Referer` fallback.
      - Ephemeral browser-session cookies may intentionally omit `Max-Age` and `Expires` so they clear on browser close; persistent cookies must set a bounded `Max-Age` or `Expires` appropriate to the session risk tier.
 
 ### 5. Error Surface & Disclosure Policy Leads (Related to A09 / A10:2025)
