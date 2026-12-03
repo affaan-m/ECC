@@ -30,7 +30,8 @@ iam_role:
     - s3:GetObject  # Only read access
     - s3:ListBucket
   resources:
-    - arn:aws:s3:::my-bucket/*  # Specific bucket only
+    - arn:aws:s3:::my-bucket    # Bucket ARN: s3:ListBucket applies here
+    - arn:aws:s3:::my-bucket/*  # Object ARNs: s3:GetObject applies here
 
 # FAIL: WRONG: Overly broad permissions
 iam_role:
@@ -142,11 +143,13 @@ resource "aws_security_group" "bad" {
 #### CloudWatch/Logging Configuration
 
 ```typescript
-// PASS: CORRECT: Comprehensive logging
-import { CloudWatchLogsClient, CreateLogStreamCommand } from '@aws-sdk/client-cloudwatch-logs';
+// PASS: CORRECT: Comprehensive logging (AWS SDK v3)
+import { CloudWatchLogsClient, PutLogEventsCommand } from '@aws-sdk/client-cloudwatch-logs';
+
+const cloudwatch = new CloudWatchLogsClient({});
 
 const logSecurityEvent = async (event: SecurityEvent) => {
-  await cloudwatch.putLogEvents({
+  await cloudwatch.send(new PutLogEventsCommand({
     logGroupName: '/aws/security/events',
     logStreamName: 'authentication',
     logEvents: [{
@@ -159,7 +162,7 @@ const logSecurityEvent = async (event: SecurityEvent) => {
         // Never log sensitive data
       })
     }]
-  });
+  }));
 };
 ```
 
@@ -188,14 +191,18 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     permissions:
-      contents: read  # Minimal permissions
+      contents: read   # Minimal permissions
+      id-token: write  # Required to request the OIDC token used below
 
     steps:
-      - uses: actions/checkout@v4
+      # Pin actions to a full commit SHA; tags and branches can be moved
+      - uses: actions/checkout@<full-commit-sha>  # v4
+        with:
+          fetch-depth: 0  # Secret scanning needs the commit history
 
       # Scan for secrets
       - name: Secret scanning
-        uses: trufflesecurity/trufflehog@main
+        uses: trufflesecurity/trufflehog@<full-commit-sha>  # never @main
 
       # Dependency audit
       - name: Audit dependencies
@@ -203,7 +210,7 @@ jobs:
 
       # Use OIDC, not long-lived tokens
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@<full-commit-sha>  # v4
         with:
           role-to-assume: arn:aws:iam::123456789:role/GitHubActionsRole
           aws-region: us-east-1
@@ -212,15 +219,18 @@ jobs:
 #### Supply Chain Security
 
 ```json
-// package.json - Use lock files and integrity checks
 {
   "scripts": {
-    "install": "npm ci",  // Use ci for reproducible builds
     "audit": "npm audit --audit-level=moderate",
     "check": "npm outdated"
   }
 }
 ```
+
+- Commit the lock file and run `npm ci` (not `npm install`) in CI for reproducible builds.
+- Do not define a `scripts.install` entry such as `"install": "npm ci"`: `install` is an
+  npm lifecycle script that runs on every install, so it re-invokes itself.
+- Pin CI actions by commit SHA and base images by digest.
 
 #### Verification Steps
 
@@ -330,10 +340,17 @@ Before ANY production cloud deployment:
 # FAIL: WRONG: Public bucket
 aws s3api put-bucket-acl --bucket my-bucket --acl public-read
 
-# PASS: CORRECT: Private bucket with specific access
-aws s3api put-bucket-acl --bucket my-bucket --acl private
+# PASS: CORRECT: Block Public Access on, access granted only by bucket policy
+aws s3api put-public-access-block --bucket my-bucket \
+  --public-access-block-configuration \
+  BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
 aws s3api put-bucket-policy --bucket my-bucket --policy file://policy.json
 ```
+
+New buckets have ACLs disabled by default (Object Ownership `BucketOwnerEnforced`):
+ACLs no longer affect access and requests that set a granting ACL are rejected, so
+`--acl private` is not what keeps a bucket private. Block Public Access and the
+bucket policy are the controls that matter.
 
 ### RDS Public Access
 

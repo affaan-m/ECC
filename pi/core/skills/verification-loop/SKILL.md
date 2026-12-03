@@ -57,6 +57,10 @@ ruff check . 2>&1 | sed -n '1,30p'
 ```
 
 ### Phase 4: Test Suite
+
+Run tests only against local or dedicated test resources. If the test
+configuration points at a shared or production database or API, stop and
+report instead of running it.
 ```bash
 set -o pipefail
 # Run tests with coverage
@@ -73,19 +77,25 @@ Report:
 - Coverage: X%
 
 ### Phase 5: Security Scan
+
+Print file names and line numbers only, never the matching text: a match may be
+a real secret, and printing it copies it into the session transcript and logs.
+`git grep` searches tracked files only, so `node_modules/` and build output are
+skipped.
 ```bash
-# Check for secrets
-grep -rn "sk-" --include="*.ts" --include="*.js" . 2>/dev/null | head -10
-grep -rn "api_key" --include="*.ts" --include="*.js" . 2>/dev/null | head -10
+# Check for secrets (file:line only)
+git grep -nIE '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[[:space:]]*[:=]|BEGIN [A-Z ]*PRIVATE KEY)' \
+  -- '*.ts' '*.tsx' '*.js' '*.jsx' | cut -d: -f1,2 | sort -u | sed -n '1,20p'
 
 # Check for console.log
-grep -rn "console.log" --include="*.ts" --include="*.tsx" src/ 2>/dev/null | head -10
+git grep -n 'console\.log' -- '*.ts' '*.tsx' | cut -d: -f1,2 | sed -n '1,20p'
 ```
 
 ### Phase 6: Diff Review
 ```bash
 # Show what changed
-git diff --stat
+git diff --stat           # unstaged changes
+git diff --staged --stat  # staged changes
 git diff HEAD~1 --name-only
 ```
 

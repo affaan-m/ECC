@@ -44,7 +44,7 @@ if (!apiKey) {
 - [ ] No hardcoded API keys, tokens, or passwords
 - [ ] All secrets in environment variables
 - [ ] `.env.local` in .gitignore
-- [ ] No secrets in git history
+- [ ] No secrets in git history (if one was committed, rotate it: rewriting history alone does not revoke it)
 - [ ] Production secrets in hosting platform (Vercel, Railway)
 
 ### 2. Input Validation
@@ -75,34 +75,41 @@ export async function createUser(input: unknown) {
 ```
 
 #### File Upload Validation
+
+The browser-reported MIME type (`file.type`) and file name are chosen by the
+client and trivially spoofed. Use them only as a UX pre-check; the authoritative
+check runs on the server against the file content.
+
 ```typescript
-function validateFileUpload(file: File) {
-  // Size check (5MB max)
-  const maxSize = 5 * 1024 * 1024
-  if (file.size > maxSize) {
+// Server side, after receiving the upload
+import { fileTypeFromBuffer } from 'file-type'
+
+const MAX_SIZE = 5 * 1024 * 1024 // 5MB
+const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/gif'])
+
+async function validateFileUpload(buf: Buffer): Promise<string> {
+  if (buf.length > MAX_SIZE) {
     throw new Error('File too large (max 5MB)')
   }
 
-  // Type check
-  const allowedTypes = ['image/jpeg', 'image/png', 'image/gif']
-  if (!allowedTypes.includes(file.type)) {
+  // Detect the real type from the content (magic bytes), not from the client
+  const detected = await fileTypeFromBuffer(buf)
+  if (!detected || !ALLOWED_MIME.has(detected.mime)) {
     throw new Error('Invalid file type')
   }
 
-  // Extension check
-  const allowedExtensions = ['.jpg', '.jpeg', '.png', '.gif']
-  const extension = file.name.toLowerCase().match(/\.[^.]+$/)?.[0]
-  if (!extension || !allowedExtensions.includes(extension)) {
-    throw new Error('Invalid file extension')
-  }
-
-  return true
+  // Store under a server-generated name with this extension;
+  // never reuse the client-supplied file name or extension
+  return detected.ext
 }
 ```
 
+Also enforce the size limit at the proxy/framework body limit, so oversized
+uploads are rejected before they are buffered.
+
 #### Verification Steps
 - [ ] All user inputs validated with schemas
-- [ ] File uploads restricted (size, type, extension)
+- [ ] File uploads restricted server-side (size, type detected from content)
 - [ ] No direct use of user input in queries
 - [ ] Whitelist validation (not blacklist)
 - [ ] Error messages don't leak sensitive info
@@ -153,7 +160,7 @@ localStorage.setItem('token', token)
 
 // PASS: CORRECT: httpOnly cookies
 res.setHeader('Set-Cookie',
-  `token=${token}; HttpOnly; Secure; SameSite=Strict; Max-Age=3600`)
+  `token=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=3600`)
 ```
 
 #### Authorization Checks
@@ -164,9 +171,9 @@ export async function deleteUser(userId: string, requesterId: string) {
     where: { id: requesterId }
   })
 
-  if (requester.role !== 'admin') {
+  if (!requester || requester.role !== 'admin') {
     return NextResponse.json(
-      { error: 'Unauthorized' },
+      { error: 'Forbidden' },
       { status: 403 }
     )
   }
@@ -270,13 +277,19 @@ export async function POST(request: Request) {
 #### SameSite Cookies
 ```typescript
 res.setHeader('Set-Cookie',
-  `session=${sessionId}; HttpOnly; Secure; SameSite=Strict`)
+  `session=${sessionId}; HttpOnly; Secure; SameSite=Lax; Path=/`)
 ```
 
+`SameSite=Lax` is the sound default for session cookies. `Strict` also drops the
+cookie on top-level navigation from other sites (users arrive logged out from
+links in e-mail or other sites, and some SSO return flows break), so use it only
+where that is acceptable. `SameSite=None` requires `Secure` and explicit CSRF
+tokens. SameSite is defense in depth, not a replacement for CSRF tokens.
+
 #### Verification Steps
-- [ ] CSRF tokens on state-changing operations
-- [ ] SameSite=Strict on all cookies
-- [ ] Double-submit cookie pattern implemented
+- [ ] CSRF protection on state-changing operations (synchronizer token, double-submit cookie, or Fetch Metadata `Sec-Fetch-Site` checks)
+- [ ] Session cookies `SameSite=Lax` (or `Strict` where cross-site entry is not needed)
+- [ ] No state changes on `GET` requests
 
 ### 7. Rate Limiting
 
@@ -354,22 +367,27 @@ catch (error) {
 ### 9. Blockchain Security (Solana)
 
 #### Wallet Verification
-```typescript
-import { verify } from '@solana/web3.js'
 
-async function verifyWalletOwnership(
-  publicKey: string,
-  signature: string,
-  message: string
-) {
+`@solana/web3.js` does not export a signature `verify` function, and Solana
+public keys are base58 strings, not base64. Verify the Ed25519 signature with a
+dedicated library such as `tweetnacl`:
+
+```typescript
+import { PublicKey } from '@solana/web3.js'
+import nacl from 'tweetnacl'
+
+function verifyWalletOwnership(
+  publicKey: string,   // base58 wallet address
+  signature: string,   // base64-encoded signature sent by the client
+  message: string      // server-issued message including a one-time nonce
+): boolean {
   try {
-    const isValid = verify(
-      Buffer.from(message),
+    return nacl.sign.detached.verify(
+      new TextEncoder().encode(message),
       Buffer.from(signature, 'base64'),
-      Buffer.from(publicKey, 'base64')
+      new PublicKey(publicKey).toBytes()
     )
-    return isValid
-  } catch (error) {
+  } catch {
     return false
   }
 }
@@ -377,7 +395,9 @@ async function verifyWalletOwnership(
 
 #### Transaction Verification
 ```typescript
-async function verifyTransaction(transaction: Transaction) {
+// TransferRequest is your application's own shape (from, to, amount),
+// not the @solana/web3.js Transaction class
+async function verifyTransaction(transaction: TransferRequest) {
   // Verify recipient
   if (transaction.to !== expectedRecipient) {
     throw new Error('Invalid recipient')
@@ -459,12 +479,13 @@ test('requires admin role', async () => {
 test('rejects invalid input', async () => {
   const response = await fetch('/api/users', {
     method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: 'not-an-email' })
   })
   expect(response.status).toBe(400)
 })
 
-// Test rate limiting
+// Test rate limiting (against a test instance, never production)
 test('enforces rate limits', async () => {
   const requests = Array(101).fill(null).map(() =>
     fetch('/api/endpoint')
@@ -496,7 +517,7 @@ Before ANY production deployment:
 - [ ] **Dependencies**: Up to date, no vulnerabilities
 - [ ] **Row Level Security**: Enabled in Supabase
 - [ ] **CORS**: Properly configured
-- [ ] **File Uploads**: Validated (size, type)
+- [ ] **File Uploads**: Validated server-side (size, type detected from content)
 - [ ] **Wallet Signatures**: Verified (if blockchain)
 
 ## Resources

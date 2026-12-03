@@ -166,7 +166,7 @@ External HTTP response headers, CDN cache behavior, crawler policies, and disclo
 ### 4. Crawler Boundary & Session Cookie Leads (Related to A06 / A07:2025)
 
 1. **AI Crawler & Agentic Boundary Governance:**
-   - Verify whether `robots.txt` explicitly defines rules for AI crawlers (`GPTBot`, `ClaudeBot`, `PerplexityBot`, `Google-Extended`, `CCBot`) and whether `/llms.txt` or `/.well-known/agent.json` declares machine-readable usage policies.
+   - Verify whether `robots.txt` explicitly defines rules for AI crawlers (`GPTBot`, `ClaudeBot`, `PerplexityBot`, `Google-Extended`, `CCBot`). Record the presence of `/llms.txt` or `/.well-known/agent.json` as informational only: `llms.txt` is a community proposal for LLM-friendly content, not a usage or access policy, and neither file is enforced by crawlers.
    - Because attackers routinely spoof `User-Agent: ChatGPT-User` or `Googlebot` to bypass naive WAF rules, never trust `User-Agent` strings alone: verify crawlers using **Forward-Confirmed Reverse DNS (FCrDNS)** (`PTR` lookup on the client IP followed by a forward `A`/`AAAA` lookup confirming the IP matches the official domain), official published IP CIDR lists (e.g., OpenAI/Anthropic IP ranges), or cryptographic HTTP message signatures (`RFC 9421` Web Bot Auth).
 2. **Session Cookie Hardening (Perimeter Surface):**
    - Every `Set-Cookie` header carrying an authentication or session identifier must include `HttpOnly` and `Secure`.
@@ -192,7 +192,7 @@ npx @stealthmark/cli@0.1.6 audit https://example.com
 
 ## Remediation Reference (Next.js Headers + Path Denial Middleware)
 
-`next.config.ts` `headers()` attaches response headers only—it does **not** block access to sensitive paths. Pair `next.config.ts` with edge `middleware.ts` (or upstream Nginx/Cloudflare rules) to deny access to hidden repository metadata and lockfiles while preserving intentional public discovery endpoints:
+`next.config.ts` `headers()` attaches response headers only—it does **not** block access to sensitive paths. Pair `next.config.ts` with edge `middleware.ts` (renamed `proxy.ts`, exporting `proxy`, from Next.js 16; check the project's version) or upstream Nginx/Cloudflare rules to deny access to hidden repository metadata and lockfiles while preserving intentional public discovery endpoints:
 
 ```typescript
 // 1) next.config.ts — baseline perimeter response headers & source map hardening
