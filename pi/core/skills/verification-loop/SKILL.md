@@ -84,7 +84,7 @@ a real secret, and printing it copies it into the session transcript and logs.
 skipped.
 ```bash
 # Check for secrets (file:line only)
-git grep -nIE '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[[:space:]]*[:=]|BEGIN [A-Z ]*PRIVATE KEY)' \
+git grep -nIiE '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key["'\'']?[[:space:]]*[:=]|BEGIN [A-Z ]*PRIVATE KEY)' \
   -- '*.ts' '*.tsx' '*.js' '*.jsx' | cut -d: -f1,2 | sort -u | sed -n '1,20p'
 
 # Check for console.log

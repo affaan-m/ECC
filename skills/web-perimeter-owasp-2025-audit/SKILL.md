@@ -192,7 +192,7 @@ npx @stealthmark/cli@0.1.6 audit https://example.com
 
 ## Remediation Reference (Next.js Headers + Path Denial Middleware)
 
-`next.config.ts` `headers()` attaches response headers only—it does **not** block access to sensitive paths. Pair `next.config.ts` with edge `middleware.ts` (renamed `proxy.ts`, exporting `proxy`, from Next.js 16; check the project's version) or upstream Nginx/Cloudflare rules to deny access to hidden repository metadata and lockfiles while preserving intentional public discovery endpoints:
+`next.config.ts` `headers()` attaches response headers only—it does **not** block access to sensitive paths. Pair `next.config.ts` with `middleware.ts` (renamed `proxy.ts`, exporting `proxy` and running on the Node.js runtime, from Next.js 16; check the project's version) or upstream Nginx/Cloudflare rules to deny access to hidden repository metadata and lockfiles while preserving intentional public discovery endpoints:
 
 ```typescript
 // 1) next.config.ts — baseline perimeter response headers & source map hardening
