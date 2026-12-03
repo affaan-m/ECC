@@ -85,6 +85,10 @@ function readStubArgv(argvFile) {
   return fs.existsSync(argvFile) ? fs.readFileSync(argvFile, 'utf8').split('\0').slice(0, -1) : null;
 }
 
+function readIfExists(file) {
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+}
+
 function realpathIfExists(file) {
   return fs.existsSync(file) ? fs.realpathSync(file) : null;
 }
@@ -122,6 +126,7 @@ function runAnalyzeOnce(options = {}) {
       '#!/usr/bin/env bash',
       'if [ "${1:-}" = "--version" ]; then printf \'%s\n\' "${CLAUDE_STUB_VERSION}"; exit 0; fi',
       "printf '%s\\0' \"$@\" > \"${CLAUDE_STUB_ARGV_FILE}\"",
+      "printf '%s' \"${CLAUDE_CODE_DISABLE_AUTO_MEMORY-unset}\" > \"${CLAUDE_STUB_ARGV_FILE}.automem\"",
       "printf '%s\n' \"$$\" > \"${CLAUDE_STUB_PID_FILE}\"",
       "if [ \"${CLAUDE_STUB_IGNORE_TERM:-false}\" = \"true\" ]; then trap '' TERM; fi",
       'if [ "${CLAUDE_STUB_SPAWN_CHILD:-false}" = "true" ]; then',
@@ -190,6 +195,8 @@ function runAnalyzeOnce(options = {}) {
       CLAUDE_STUB_CHILD_PID_FILE: claudeChildPidFile,
       CLAUDE_STUB_ATTACK_FILE: attackFile,
       CLAUDE_STUB_ARGV_FILE: argvFile,
+      // An inherited 0 forces auto memory on; the launch must override it.
+      CLAUDE_CODE_DISABLE_AUTO_MEMORY: '0',
       CLAUDE_STUB_VERSION: claudeVersion,
       OBSERVATIONS_FILE: observationsFile,
       MIN_OBSERVATIONS: '1',
@@ -248,6 +255,7 @@ function runAnalyzeOnce(options = {}) {
     return {
       archivedContents,
       argv: readStubArgv(argvFile),
+      autoMemoryEnv: readIfExists(`${argvFile}.automem`),
       instincts,
       instinctsExists: fs.existsSync(instincts),
       instinctsPhys: realpathIfExists(instincts),
@@ -428,6 +436,15 @@ test('analysis child gets only Read and Write, Write limited to INSTINCTS_DIR', 
   assert.strictEqual(state.argv.indexOf('-p'), state.argv.length - 2, 'the prompt must be the last argument');
   assert.ok(state.instinctsExists, 'INSTINCTS_DIR is created before the launch');
   assert.deepStrictEqual(state.archivedContents, [ORIGINAL_OBSERVATIONS]);
+});
+
+test('analysis child runs with auto memory disabled, even when the caller forces it on', () => {
+  // Auto memory writes need no approval, so dontAsk would not refuse them.
+  // Real CLI 2.1.336 with the launch flags: MEMORY.md was written without
+  // the variable and not written with CLAUDE_CODE_DISABLE_AUTO_MEMORY=1.
+  skipOnWindows();
+  const state = runAnalyzeOnce({ claudeOutput: `${ANALYSIS_COMPLETE_RECORD}\n` });
+  assert.strictEqual(state.autoMemoryEnv, '1');
 });
 
 test('a symlinked INSTINCTS_DIR is allowed by its logical and physical path', () => {
