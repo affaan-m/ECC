@@ -93,11 +93,13 @@ cd "$(git rev-parse --show-toplevel)" || exit 1  # scan the whole repository
 
 # Check for secrets (file:line only, first 20, then the total count)
 scan() {
-  git grep --no-color -IiE "$@" \
+  git grep --no-color -iE "$@" \
     '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[A-Za-z0-9_.-]*[]"'\'']*[[:space:]]*[:=]|(^|:)_auth(token)?[[:space:]]*=|BEGIN [A-Z ]*PRIVATE KEY)' \
     -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.py' '*.json' '*.yml' '*.yaml' \
        '*.pem' '*.key' '*.env*' '*.npmrc'
 }
+# No -I: a text file marked -diff or binary in gitattributes counts as binary,
+# and -I would skip it; a binary match is listed as "Binary file X matches".
 # -z ends the file name and the line number with NUL, so names with ":" stay whole
 # (no positional awk fields here: a skill invoked with arguments may replace them)
 list() { tr '\000' '\001' | awk '{ sub(/\001/, ":"); sub(/\001.*/, ""); print }' | sed -n '1,20p'; }
