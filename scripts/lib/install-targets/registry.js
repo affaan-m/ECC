@@ -1,6 +1,7 @@
 const adalProject = require('./adal-project');
 const antigravityHome = require('./antigravity-home');
 const antigravityProject = require('./antigravity-project');
+const atomcodeHome = require('./atomcode-home');
 const claudeHome = require('./claude-home');
 const claudeProject = require('./claude-project');
 const codebuddyProject = require('./codebuddy-project');
@@ -39,6 +40,7 @@ const ADAPTERS = Object.freeze([
   qwenHome,
   zedProject,
   adalProject,
+  atomcodeHome,
 ]);
 
 function listInstallTargetAdapters() {
