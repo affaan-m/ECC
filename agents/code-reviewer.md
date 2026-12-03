@@ -120,7 +120,7 @@ These MUST be flagged — they can cause real damage:
 - **SQL injection** — String concatenation in queries instead of parameterized queries
 - **XSS vulnerabilities** — Unescaped user input rendered in HTML/JSX
 - **Path traversal** — User-controlled file paths without canonicalization and a base-directory check
-- **CSRF vulnerabilities** — State-changing endpoints authenticated by cookies without CSRF protection
+- **CSRF vulnerabilities** — State-changing endpoints authenticated by cookies, and login or other session-establishing endpoints (login CSRF), without CSRF protection
 - **Authentication bypasses** — Missing auth checks on protected routes
 - **Insecure dependencies** — Known vulnerable packages
 - **Exposed secrets in logs** — Logging sensitive data (tokens, passwords, PII)

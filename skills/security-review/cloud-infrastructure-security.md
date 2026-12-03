@@ -203,6 +203,12 @@ jobs:
       # Scan for secrets
       - name: Secret scanning
         uses: trufflesecurity/trufflehog@<full-commit-sha>  # never @main
+        with:
+          # The action runs the ghcr.io/trufflesecurity/trufflehog:<version>
+          # image, `latest` by default: pin the version too. It has no input
+          # for a digest; to pin by digest, run the image yourself
+          # (docker run ghcr.io/trufflesecurity/trufflehog@sha256:...).
+          version: <x.y.z>
 
       # Dependency audit
       - name: Audit dependencies
@@ -228,8 +234,9 @@ jobs:
 ```
 
 - Commit the lock file and run `npm ci` (not `npm install`) in CI for reproducible builds.
-- Do not define a `scripts.install` entry such as `"install": "npm ci"`: `install` is an
-  npm lifecycle script that runs on every install, so it re-invokes itself.
+- Do not call `npm ci` or `npm install` from a `scripts.install` entry (such as
+  `"install": "npm ci"`): `install` is an npm lifecycle script that runs on every
+  install, so it re-invokes itself.
 - Pin CI actions by commit SHA and base images by digest.
 
 #### Verification Steps
@@ -340,7 +347,7 @@ Before ANY production cloud deployment:
 # FAIL: WRONG: Public bucket
 aws s3api put-bucket-acl --bucket my-bucket --acl public-read
 
-# PASS: CORRECT: Block Public Access on, access granted only by bucket policy
+# PASS: CORRECT: Block Public Access on, access granted by explicit policies
 aws s3api put-public-access-block --bucket my-bucket \
   --public-access-block-configuration \
   BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
@@ -350,7 +357,10 @@ aws s3api put-bucket-policy --bucket my-bucket --policy file://policy.json
 New buckets have ACLs disabled by default (Object Ownership `BucketOwnerEnforced`):
 ACLs no longer affect access and requests that set a granting ACL are rejected, so
 `--acl private` is not what keeps a bucket private. Block Public Access and the
-bucket policy are the controls that matter.
+bucket policy are the controls that matter, but not the only grants: also review
+the IAM policies of identities that can reach the bucket. On existing buckets,
+check Object Ownership and the current ACLs, which can still grant access to
+specific accounts; migrate the grants you need to policies before disabling ACLs.
 
 ### RDS Public Access
 

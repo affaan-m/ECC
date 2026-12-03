@@ -80,15 +80,19 @@ Report:
 
 Print file names and line numbers only, never the matching text: a match may be
 a real secret, and printing it copies it into the session transcript and logs.
-`git grep` searches tracked files only, so `node_modules/` and build output are
-skipped.
+With `--untracked --exclude-standard`, `git grep` searches tracked files and new
+files not yet staged, but skips ignored ones such as `node_modules/` and build
+output.
 ```bash
-# Check for secrets (file:line only)
-git grep -nIiE '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key["'\'']?[[:space:]]*[:=]|BEGIN [A-Z ]*PRIVATE KEY)' \
-  -- '*.ts' '*.tsx' '*.js' '*.jsx' | cut -d: -f1,2 | sort -u | sed -n '1,20p'
+# Check for secrets (file:line only, first 20, then the total count)
+hits=$(git grep --no-color --untracked --exclude-standard -nIiE \
+  '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key["'\'']?[[:space:]]*[:=]|BEGIN [A-Z ]*PRIVATE KEY)' \
+  -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.pem' '*.key' '*.env*' | cut -d: -f1,2 | sort -u)
+printf '%s\n' "$hits" | sed -n '1,20p'
+echo "$(printf '%s' "$hits" | grep -c .) match(es) in total"
 
 # Check for console.log
-git grep -n 'console\.log' -- '*.ts' '*.tsx' | cut -d: -f1,2 | sed -n '1,20p'
+git grep --no-color --untracked --exclude-standard -n 'console\.log' -- '*.ts' '*.tsx' | cut -d: -f1,2 | sed -n '1,20p'
 ```
 
 ### Phase 6: Diff Review

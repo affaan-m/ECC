@@ -392,7 +392,10 @@ git fetch -p
 
 # Delete local branch
 git branch -d feature/user-auth  # Safe delete (only if merged)
-git branch -D feature/user-auth  # Force delete: unmerged commits survive only in the reflog
+# Force delete. It also deletes the branch's reflog, so unmerged commits may
+# not be recoverable: note the tip first (git rev-parse feature/user-auth)
+# or keep a backup (git branch backup/user-auth feature/user-auth)
+git branch -D feature/user-auth
 
 # Delete remote branch
 git push origin --delete feature/user-auth
@@ -651,9 +654,17 @@ npm test || exit 1
 # Check for secrets in added lines only. Match quietly (-q) and report file
 # names, never the matching lines: printing them would echo the secret.
 # A dedicated scanner (gitleaks, trufflehog) is far more reliable.
-if git diff --cached -U0 | grep -qiE '^\+.*(password|api[_-]?key|secret)["'\'']?[[:space:]]*[:=]'; then
-    echo "Possible secret detected in:" >&2
-    git diff --cached --name-only -i -G '(password|api[_-]?key|secret)["'\'']?[[:space:]]*[:=]' >&2
+# --no-color: with color.diff=always the added lines would not start with "+".
+pattern='(password|api[_-]?key|secret)["'\'']?[[:space:]]*[:=]'
+found=0
+while IFS= read -r -d '' f; do
+    if git diff --cached --no-color -U0 -- "$f" | grep -qiE "^\+([^+].*)?$pattern"; then
+        [ "$found" -eq 0 ] && echo "Possible secret detected in:" >&2
+        printf '  %s\n' "$f" >&2
+        found=1
+    fi
+done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+if [ "$found" -ne 0 ]; then
     echo "Commit aborted." >&2
     exit 1
 fi
@@ -670,7 +681,7 @@ npm run test:all || exit 1
 
 # Check for console.log statements added on this branch (removed lines and
 # uncommitted changes do not count)
-if git diff origin/main...HEAD -U0 | grep -qE '^\+.*console\.log'; then
+if git diff --no-color origin/main...HEAD -U0 | grep -qE '^\+.*console\.log'; then
     echo "Remove console.log statements before pushing." >&2
     exit 1
 fi
