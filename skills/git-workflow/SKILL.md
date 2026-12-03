@@ -690,7 +690,7 @@ while IFS= read -r -d '' st && IFS= read -r -d '' f; do
     case $st in R*) IFS= read -r -d '' f; paths+=("$f") ;; esac
     if git --literal-pathspecs diff --cached -M --no-color --no-ext-diff --no-textconv -U0 -- "${paths[@]}" |
         awk -v p="$pattern" -v e="$envread" -v k="$key" '/^diff --git /{h=0} /^@@/{h=1}
-            h && /^\+/ { n = split(tolower($0), s, /[;,][[:space:]]+/)
+            h && /^\+/ { n = split(tolower($(0)), s, /[;,][[:space:]]+/)
                 for (i = 1; i <= n; i++) {
                     if (i == n || s[i + 1] ~ k)
                         sub(p "[[:space:]]*" e "[[:space:]]*[;,]?[[:space:]]*$", "", s[i])
