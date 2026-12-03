@@ -105,8 +105,12 @@ async function validateFileUpload(buf: Buffer): Promise<{ ext: string; data: Buf
   // trailing bytes. Store the re-encoded buffer, never the original upload.
   // limitInputPixels rejects images whose header declares huge dimensions
   // (pixel flood: a small file that decodes to gigabytes of memory).
+  // animated: true keeps every GIF frame (by default only the first is read);
+  // the pixel limit then applies to all frames together.
+  // autoOrient() applies the EXIF orientation before re-encoding drops the tag.
   const format = detected.mime.slice('image/'.length) as 'jpeg' | 'png' | 'gif'
-  const data = await sharp(buf, { limitInputPixels: 4096 * 4096 })
+  const data = await sharp(buf, { limitInputPixels: 4096 * 4096, animated: true })
+    .autoOrient()
     .toFormat(format)
     .toBuffer()
 
@@ -300,10 +304,12 @@ res.setHeader('Set-Cookie',
 `SameSite=Lax` is the sound default for session cookies. `Strict` also drops the
 cookie on top-level navigation from other sites (users arrive logged out from
 links in e-mail or other sites, and some SSO return flows break), so use it only
-where that is acceptable. `SameSite=None` requires `Secure`, and such cookies
-always need one of the CSRF defenses below. SameSite is defense in depth, not a
-replacement for a CSRF defense (synchronizer token, signed double-submit cookie
-bound to the session, or Fetch Metadata `Sec-Fetch-Site` checks with a fallback
+where that is acceptable. `SameSite=None` requires `Secure`. Whatever the
+SameSite value, cookie-authenticated state-changing requests need one of the
+CSRF defenses below (a sibling subdomain is same-site, so `Lax` does not stop
+its requests). SameSite is defense in depth, not a replacement for a CSRF
+defense (synchronizer token, signed double-submit cookie bound to the session,
+or Fetch Metadata `Sec-Fetch-Site` checks with a fallback
 to `Origin`/`Referer` verification for clients that do not send it).
 
 #### Verification Steps

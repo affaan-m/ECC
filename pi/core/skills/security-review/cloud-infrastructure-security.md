@@ -366,9 +366,10 @@ aws s3api put-bucket-policy --bucket my-bucket --policy file://policy.json
 ```
 
 New buckets have ACLs disabled by default (Object Ownership `BucketOwnerEnforced`):
-ACLs no longer affect access and requests that set a granting ACL are rejected, so
-`--acl private` is not what keeps a bucket private. Block Public Access and the
-bucket policy are the controls that matter, but not the only grants: also review
+ACLs no longer affect access and requests that set an ACL are rejected, except
+uploads with `bucket-owner-full-control`, so `--acl private` is not what keeps a
+bucket private. Block Public Access and the bucket policy are the controls that
+matter, but not the only grants: also review
 the IAM policies of identities that can reach the bucket. On existing buckets,
 check Object Ownership and the current ACLs, which can still grant access to
 specific accounts; migrate the grants you need to policies before disabling ACLs.

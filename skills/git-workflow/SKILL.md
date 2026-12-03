@@ -663,18 +663,24 @@ npm test || exit 1
 # --literal-pathspecs: treat the file name literally, not as a pathspec
 # (":name" or "a[1].txt" would otherwise select other files or none).
 # awk skips each diff header (up to its first @@; a type change has two), so an
-# added line that itself starts with "++" is still checked.
-pattern='(password|passwd|secret|token|api[_-]?key)[A-Za-z0-9_.-]*[]"'\'']*[[:space:]]*(:|=>?)'
+# added line that itself starts with "++" is still checked. An assignment whose
+# value is an environment lookup (process.env., os.environ, os.getenv, ENV[,
+# $VAR, ${VAR}) is removed before matching, so it is not reported.
+pattern='(password|passwd|secret|token|api[_-]?key)[a-z0-9_.-]*[]"'\'']*[[:space:]]*(:=?|=>?)'
+envread='"?(process[.]env[.]|os[.]environ|os[.]getenv|env[[]|[$][{a-z_])'
 found=0
 while IFS= read -r -d '' f; do
     if git --literal-pathspecs diff --cached --no-color --no-ext-diff --no-textconv -U0 -- "$f" |
-        awk '/^diff --git /{h=0} /^@@/{h=1} h' | grep -qiE "^\+.*$pattern"; then
+        awk -v p="$pattern" -v e="$envread" '/^diff --git /{h=0} /^@@/{h=1}
+            h && /^\+/ { l = tolower($0); gsub(p "[[:space:]]*" e, "", l); if (l ~ p) m = 1 }
+            END { exit !m }'; then
         [ "$found" -eq 0 ] && echo "Possible secret detected in:" >&2
         printf '  %s\n' "$f" >&2
         found=1
     fi
 done < <(git diff --cached --name-only -z --diff-filter=ACMRT)
 if [ "$found" -ne 0 ]; then
+    # False positive: rename the variable, or check the diff and use --no-verify.
     echo "Commit aborted." >&2
     exit 1
 fi
@@ -692,7 +698,14 @@ npm run test:all || exit 1
 # Check for console.log statements added on this branch (removed lines and
 # uncommitted changes do not count). awk skips each file's header, up to its
 # first @@, so a file named e.g. console.log.ts does not match by its name.
-if git diff --no-color --no-ext-diff --no-textconv origin/main...HEAD -U0 |
+# A failed diff (no origin/main, or no merge base in a shallow clone) blocks
+# the push instead of passing it unchecked.
+if ! changes=$(git diff --no-color --no-ext-diff --no-textconv origin/main...HEAD -U0); then
+    echo "Cannot diff against origin/main: fetch it and the missing history" >&2
+    echo "(e.g. git fetch --unshallow origin), then push again." >&2
+    exit 1
+fi
+if printf '%s\n' "$changes" |
     awk '/^diff --git /{h=0} /^@@/{h=1} h' | grep -qE '^\+.*console\.log'; then
     echo "Remove console.log statements before pushing." >&2
     exit 1
