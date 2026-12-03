@@ -44,9 +44,18 @@ function runTests() {
 
   let passed = 0;
   let failed = 0;
+  let skipped = 0;
 
   // Check if tmux is available for conditional tests
   const tmuxAvailable = spawnSync('which', ['tmux'], { encoding: 'utf8' }).status === 0;
+  // Reports a test that needs a real tmux server as skipped, not passed,
+  // on Windows or without tmux.
+  const testWithTmux = (name, fn) => {
+    if (process.platform === 'win32' || !tmuxAvailable) {
+      console.log(`  - ${name} (skipped: needs tmux, not on Windows)`);
+      skipped++;
+    } else if (test(name, fn)) passed++; else failed++;
+  };
 
   console.log('Dev server detection:');
 
@@ -87,8 +96,7 @@ function runTests() {
     }
   })) passed++; else failed++;
 
-  if (test('restarting the dev session does not kill a session whose name it prefixes', () => {
-    if (process.platform === 'win32' || !tmuxAvailable) return;
+  testWithTmux('restarting the dev session does not kill a session whose name it prefixes', () => {
     // tmux resolves `-t name` to a session that name prefixes when no exact
     // match exists, so `app` would kill `app-other`. A private TMUX_TMPDIR
     // keeps the test off the developer's own tmux server.
@@ -114,7 +122,7 @@ function runTests() {
       spawnSync('tmux', ['kill-server'], { env });
       fs.rmSync(tmp, { recursive: true, force: true });
     }
-  })) passed++; else failed++;
+  });
 
   console.log('\nNon-dev commands (pass-through):');
 
@@ -221,7 +229,7 @@ function runTests() {
   }) ? passed++ : failed++);
 
 
-  console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
+  console.log(`\nResults: Passed: ${passed}, Failed: ${failed}, Skipped: ${skipped}`);
   process.exit(failed > 0 ? 1 : 0);
 }
 
