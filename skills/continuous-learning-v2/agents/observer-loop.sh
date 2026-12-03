@@ -195,6 +195,76 @@ wait_for_claude_analysis() {
   done
 }
 
+# Oldest CLI that honours every flag below safely: before 2.1.314 a settings
+# file excluded with --setting-sources still supplied some settings, and before
+# 2.1.101 --setting-sources without `user` made background cleanup delete
+# conversation history older than 30 days (Claude Code CHANGELOG).
+OBSERVER_MIN_CLAUDE_VERSION="2.1.314"
+
+observer_claude_version_ok() {
+  local reported want got
+  reported="$(claude --version 2>/dev/null | head -n 1)"
+  if [[ ! "$reported" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+    echo "[$(date)] Could not read the claude CLI version (got '${reported}'); skipping analysis" >> "$LOG_FILE"
+    return 1
+  fi
+  got=$(( 10#${BASH_REMATCH[1]} * 1000000000000 + 10#${BASH_REMATCH[2]} * 1000000 + 10#${BASH_REMATCH[3]} ))
+  [[ "$OBSERVER_MIN_CLAUDE_VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]
+  want=$(( 10#${BASH_REMATCH[1]} * 1000000000000 + 10#${BASH_REMATCH[2]} * 1000000 + 10#${BASH_REMATCH[3]} ))
+  if [ "$got" -lt "$want" ]; then
+    echo "[$(date)] claude CLI ${reported} is older than ${OBSERVER_MIN_CLAUDE_VERSION}; skipping analysis" >> "$LOG_FILE"
+    return 1
+  fi
+}
+
+# The analysis child reads observed session text, so it may only write instinct
+# files. Permission rules take an absolute path as `//path`, Write is matched by
+# Edit rules, and an allow rule must match both the logical and the physical
+# path, so both are allowed. A comma, glob or quote character would change the
+# meaning of the rule, and paths under `.claude` are protected (writes there are
+# denied in dontAsk mode), so such directories are refused instead.
+observer_rule_path_safe() {
+  case "$1" in
+    *[,\(\)\*\?\[\]\\\"\']*|*$'\n'*)
+      echo "[$(date)] INSTINCTS_DIR ${1} contains a character not allowed in a permission rule (, ( ) * ? [ ] \\ quote or newline); skipping analysis" >> "$LOG_FILE"
+      return 1 ;;
+  esac
+}
+
+prepare_analysis_scope() {
+  local dir phys project_phys
+  dir="${INSTINCTS_DIR%/}"
+  case "$dir" in
+    /*) ;;
+    *) echo "[$(date)] INSTINCTS_DIR must be an absolute path (got '${INSTINCTS_DIR}'); skipping analysis" >> "$LOG_FILE"; return 1 ;;
+  esac
+  if ! observer_rule_path_safe "$dir"; then
+    return 1
+  fi
+  case "$dir/" in
+    */.claude/*) echo "[$(date)] INSTINCTS_DIR ${dir} is under a protected .claude path the analysis cannot write; run scripts/migrate-homunculus.sh; skipping analysis" >> "$LOG_FILE"; return 1 ;;
+  esac
+  if ! mkdir -p -- "$dir" || ! phys="$(cd -- "$dir" && pwd -P)" || ! project_phys="$(cd -- "$PROJECT_DIR" && pwd -P)"; then
+    echo "[$(date)] Could not resolve INSTINCTS_DIR ${dir} or PROJECT_DIR ${PROJECT_DIR}; skipping analysis" >> "$LOG_FILE"
+    return 1
+  fi
+  case "$phys/" in
+    */.claude/*) echo "[$(date)] INSTINCTS_DIR ${dir} resolves to ${phys}, under a protected .claude path the analysis cannot write; run scripts/migrate-homunculus.sh; skipping analysis" >> "$LOG_FILE"; return 1 ;;
+    "$project_phys"/*) ;;
+    *) echo "[$(date)] INSTINCTS_DIR ${phys} is outside PROJECT_DIR ${project_phys}, where the analysis can read; skipping analysis" >> "$LOG_FILE"; return 1 ;;
+  esac
+  if ! observer_rule_path_safe "$phys"; then
+    return 1
+  fi
+  OBSERVER_EDIT_RULE="Edit(//${dir#/}/**)"
+  OBSERVER_EDIT_RULE_PHYS="Edit(//${phys#/}/**)"
+  OBSERVER_SETTING_SOURCES="${ECC_OBSERVER_SETTING_SOURCES-}"
+  if [ -n "$OBSERVER_SETTING_SOURCES" ] && [[ ! "$OBSERVER_SETTING_SOURCES" =~ ^(user|project|local)(,(user|project|local))*$ ]]; then
+    echo "[$(date)] Ignoring ECC_OBSERVER_SETTING_SOURCES='${OBSERVER_SETTING_SOURCES}' (expected a comma list of user, project, local)" >> "$LOG_FILE"
+    OBSERVER_SETTING_SOURCES=""
+  fi
+}
+
 analyze_observations() {
   if [ ! -f "$OBSERVATIONS_FILE" ]; then
     return
@@ -214,6 +284,10 @@ analyze_observations() {
 
   if ! command -v claude >/dev/null 2>&1; then
     echo "[$(date)] claude CLI not found, skipping analysis" >> "$LOG_FILE"
+    return
+  fi
+
+  if ! observer_claude_version_ok || ! prepare_analysis_scope; then
     return
   fi
 
@@ -392,12 +466,23 @@ PROMPT
   # e.g. ECC_OBSERVER_MODEL=opus for higher-quality instinct extraction. Heavier models are
   # slower — consider raising ECC_OBSERVER_TIMEOUT_SECONDS (default 120s) so the watchdog
   # doesn't kill the analysis mid-run.
+  # Only Read and Write exist in the child, Write is limited to INSTINCTS_DIR,
+  # no MCP server or tool loads, and dontAsk refuses anything else instead of
+  # following the user's default mode. Settings files are skipped unless
+  # ECC_OBSERVER_SETTING_SOURCES names them, because their allow rules would
+  # widen the scope again. Each list flag is followed by another option so it
+  # cannot take the prompt as a value.
   # Job control gives the background Claude command its own process group on
   # Bash, including macOS's Bash 3.2 and Git Bash. That lets timeout/signal
   # cleanup terminate tool subprocesses as well as the direct CLI process.
   set -m
   ECC_SKIP_OBSERVE=1 ECC_HOOK_PROFILE=minimal claude --model "${ECC_OBSERVER_MODEL:-haiku}" --max-turns "$max_turns" --print \
-    --allowedTools "Read,Write" \
+    --tools "Read,Write" \
+    --allowedTools "$OBSERVER_EDIT_RULE" "$OBSERVER_EDIT_RULE_PHYS" \
+    --disallowedTools "mcp__*" \
+    --strict-mcp-config \
+    --setting-sources "$OBSERVER_SETTING_SOURCES" \
+    --permission-mode dontAsk \
     -p "$prompt_content" < /dev/null >&8 2>> "$LOG_FILE" &
   CLAUDE_PID=$!
   CLAUDE_PROCESS_GROUP=1
@@ -452,6 +537,9 @@ PROMPT
 
   if [ "$exit_code" -ne 0 ]; then
     echo "[$(date)] Claude analysis failed (exit $exit_code); retaining observations for retry" >> "$LOG_FILE"
+    if [ -z "$OBSERVER_SETTING_SOURCES" ]; then
+      echo "[$(date)] The analysis runs without settings files; if your API key, provider or proxy comes from settings.json, set ECC_OBSERVER_SETTING_SOURCES=user" >> "$LOG_FILE"
+    fi
     return
   fi
 

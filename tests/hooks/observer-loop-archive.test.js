@@ -72,6 +72,23 @@ const observerLoopPath = path.join(
 const ANALYSIS_COMPLETE_RECORD = '{"status":"analysis_complete"}';
 const ORIGINAL_OBSERVATIONS = '{"a":1}\n{"a":2}\n{"a":3}\n';
 
+function resolveInstinctsDir(instinctsDir, dirs) {
+  return instinctsDir ? instinctsDir(dirs) : path.join(dirs.projectDir, 'instincts');
+}
+
+function settingSourcesEnv(settingSources) {
+  return settingSources === undefined ? {} : { ECC_OBSERVER_SETTING_SOURCES: settingSources };
+}
+
+// The stub writes its argv NUL-separated so an empty argument (--setting-sources "") survives.
+function readStubArgv(argvFile) {
+  return fs.existsSync(argvFile) ? fs.readFileSync(argvFile, 'utf8').split('\0').slice(0, -1) : null;
+}
+
+function realpathIfExists(file) {
+  return fs.existsSync(file) ? fs.realpathSync(file) : null;
+}
+
 /**
  * Source observer-loop.sh in a sandbox and invoke analyze_observations once.
  */
@@ -86,6 +103,9 @@ function runAnalyzeOnce(options = {}) {
     existingLog = '',
     observerTimeoutSeconds = 10,
     probeResultPath = false,
+    claudeVersion = '2.1.336 (Claude Code)',
+    instinctsDir = null,
+    settingSources,
   } = options;
   const sandbox = createTempDir();
 
@@ -100,6 +120,8 @@ function runAnalyzeOnce(options = {}) {
     const claudeStub = path.join(binDir, 'claude');
     fs.writeFileSync(claudeStub, [
       '#!/usr/bin/env bash',
+      'if [ "${1:-}" = "--version" ]; then printf \'%s\n\' "${CLAUDE_STUB_VERSION}"; exit 0; fi',
+      "printf '%s\\0' \"$@\" > \"${CLAUDE_STUB_ARGV_FILE}\"",
       "printf '%s\n' \"$$\" > \"${CLAUDE_STUB_PID_FILE}\"",
       "if [ \"${CLAUDE_STUB_IGNORE_TERM:-false}\" = \"true\" ]; then trap '' TERM; fi",
       'if [ "${CLAUDE_STUB_SPAWN_CHILD:-false}" = "true" ]; then',
@@ -144,6 +166,8 @@ function runAnalyzeOnce(options = {}) {
     const claudePidFile = path.join(projectDir, 'claude-stub.pid');
     const claudeChildPidFile = path.join(projectDir, 'claude-stub-child.pid');
     const attackFile = path.join(projectDir, 'result-path-attack-found');
+    const argvFile = path.join(sandbox, 'claude-argv');
+    const instincts = resolveInstinctsDir(instinctsDir, { projectDir, sandbox });
     fs.writeFileSync(observationsFile, ORIGINAL_OBSERVATIONS);
     if (existingLog) fs.writeFileSync(logFile, existingLog);
 
@@ -165,13 +189,15 @@ function runAnalyzeOnce(options = {}) {
       CLAUDE_STUB_PID_FILE: claudePidFile,
       CLAUDE_STUB_CHILD_PID_FILE: claudeChildPidFile,
       CLAUDE_STUB_ATTACK_FILE: attackFile,
+      CLAUDE_STUB_ARGV_FILE: argvFile,
+      CLAUDE_STUB_VERSION: claudeVersion,
       OBSERVATIONS_FILE: observationsFile,
       MIN_OBSERVATIONS: '1',
       PROJECT_DIR: projectDir,
       LOG_FILE: logFile,
       PROJECT_NAME: 'test-project',
       PROJECT_ID: 'test-project',
-      INSTINCTS_DIR: path.join(projectDir, 'instincts'),
+      INSTINCTS_DIR: instincts,
       CONFIG_DIR: projectDir,
       CLV2_IS_WINDOWS: 'false',
       ECC_OBSERVER_TIMEOUT_SECONDS: String(observerTimeoutSeconds),
@@ -179,6 +205,7 @@ function runAnalyzeOnce(options = {}) {
       ECC_OBSERVER_MAX_TURNS: '20',
       ECC_OBSERVER_MODEL: 'haiku',
       ECC_OBSERVER_ALLOW_WINDOWS: 'false',
+      ...settingSourcesEnv(settingSources),
     };
 
     const startedAt = Date.now();
@@ -220,6 +247,11 @@ function runAnalyzeOnce(options = {}) {
 
     return {
       archivedContents,
+      argv: readStubArgv(argvFile),
+      instincts,
+      instinctsExists: fs.existsSync(instincts),
+      instinctsPhys: realpathIfExists(instincts),
+      projectPhys: fs.realpathSync(projectDir),
       attackFound: fs.existsSync(attackFile),
       claudeStillRunning: processExists(claudePid),
       claudeChildStillRunning: processExists(claudeChildPid),
@@ -366,6 +398,99 @@ test('process and semantic failure guards run before archival', () => {
   assert.ok(archiveIdx !== -1);
   assert.ok(processGuardIdx < archiveIdx);
   assert.ok(semanticGuardIdx < archiveIdx);
+});
+
+console.log('--- analysis scope ---');
+
+function scopeFlags(argv) {
+  const start = argv.indexOf('--tools');
+  return argv.slice(start, argv.indexOf('-p'));
+}
+
+function assertNotLaunched(state, logPattern) {
+  assert.strictEqual(state.argv, null, 'claude must not be launched');
+  assertOriginalBatchIsRetryable(state);
+  assert.deepStrictEqual(state.tempEntries, []);
+  assert.match(state.log, logPattern);
+}
+
+test('analysis child gets only Read and Write, Write limited to INSTINCTS_DIR', () => {
+  skipOnWindows();
+  const state = runAnalyzeOnce({ claudeOutput: `${ANALYSIS_COMPLETE_RECORD}\n` });
+  assert.deepStrictEqual(scopeFlags(state.argv), [
+    '--tools', 'Read,Write',
+    '--allowedTools', `Edit(/${state.instincts}/**)`, `Edit(/${state.instinctsPhys}/**)`,
+    '--disallowedTools', 'mcp__*',
+    '--strict-mcp-config',
+    '--setting-sources', '',
+    '--permission-mode', 'dontAsk',
+  ]);
+  assert.strictEqual(state.argv.indexOf('-p'), state.argv.length - 2, 'the prompt must be the last argument');
+  assert.ok(state.instinctsExists, 'INSTINCTS_DIR is created before the launch');
+  assert.deepStrictEqual(state.archivedContents, [ORIGINAL_OBSERVATIONS]);
+});
+
+test('a symlinked INSTINCTS_DIR is allowed by its logical and physical path', () => {
+  skipOnWindows();
+  const state = runAnalyzeOnce({
+    claudeOutput: `${ANALYSIS_COMPLETE_RECORD}\n`,
+    instinctsDir: ({ projectDir }) => {
+      fs.mkdirSync(path.join(projectDir, 'real-instincts'));
+      fs.symlinkSync(path.join(projectDir, 'real-instincts'), path.join(projectDir, 'instincts-link'));
+      return path.join(projectDir, 'instincts-link');
+    },
+  });
+  const rules = scopeFlags(state.argv).slice(3, 5);
+  assert.deepStrictEqual(rules, [
+    `Edit(/${state.instincts}/**)`,
+    `Edit(/${path.join(state.projectPhys, 'real-instincts')}/**)`,
+  ]);
+});
+
+test('ECC_OBSERVER_SETTING_SOURCES is passed through only when valid', () => {
+  skipOnWindows();
+  const valid = runAnalyzeOnce({ claudeOutput: `${ANALYSIS_COMPLETE_RECORD}\n`, settingSources: 'user,project' });
+  assert.strictEqual(valid.argv[valid.argv.indexOf('--setting-sources') + 1], 'user,project');
+  const invalid = runAnalyzeOnce({ claudeOutput: `${ANALYSIS_COMPLETE_RECORD}\n`, settingSources: 'user;rm' });
+  assert.strictEqual(invalid.argv[invalid.argv.indexOf('--setting-sources') + 1], '');
+  assert.match(invalid.log, /Ignoring ECC_OBSERVER_SETTING_SOURCES/);
+});
+
+test('a failed analysis without settings files logs the opt-in hint', () => {
+  skipOnWindows();
+  const state = runAnalyzeOnce({ claudeExitCode: 1 });
+  assert.match(state.log, /set ECC_OBSERVER_SETTING_SOURCES=user/);
+  const withSettings = runAnalyzeOnce({ claudeExitCode: 1, settingSources: 'user' });
+  assert.doesNotMatch(withSettings.log, /set ECC_OBSERVER_SETTING_SOURCES=user/);
+});
+
+test('a CLI older than 2.1.314 or with an unreadable version is not launched', () => {
+  skipOnWindows();
+  assertNotLaunched(runAnalyzeOnce({ claudeVersion: '2.1.313 (Claude Code)' }), /older than 2\.1\.314/);
+  assertNotLaunched(runAnalyzeOnce({ claudeVersion: 'unknown' }), /Could not read the claude CLI version/);
+  const minimum = runAnalyzeOnce({ claudeVersion: '2.1.314 (Claude Code)', claudeOutput: `${ANALYSIS_COMPLETE_RECORD}\n` });
+  assert.ok(minimum.argv, '2.1.314 itself is accepted');
+});
+
+test('INSTINCTS_DIR that is relative, protected or outside PROJECT_DIR is refused', () => {
+  skipOnWindows();
+  assertNotLaunched(runAnalyzeOnce({ instinctsDir: () => 'instincts' }), /must be an absolute path/);
+  const underClaude = runAnalyzeOnce({ instinctsDir: ({ projectDir }) => path.join(projectDir, '.claude', 'homunculus') });
+  assertNotLaunched(underClaude, /protected \.claude path.*migrate-homunculus/);
+  assert.ok(!underClaude.instinctsExists, 'a refused directory is not created');
+  assertNotLaunched(
+    runAnalyzeOnce({ instinctsDir: ({ sandbox }) => path.join(sandbox, 'elsewhere') }),
+    /outside PROJECT_DIR/
+  );
+});
+
+test('INSTINCTS_DIR with a character that changes the permission rule is refused', () => {
+  skipOnWindows();
+  for (const name of ['a,b', 'a(b', 'a)b', 'a*b', 'a?b', 'a[b', 'a]b', 'a\\b', 'a"b', "a'b", 'a\nb']) {
+    const state = runAnalyzeOnce({ instinctsDir: ({ projectDir }) => path.join(projectDir, name) });
+    assertNotLaunched(state, /character not allowed in a permission rule/);
+    assert.ok(!state.instinctsExists, `${JSON.stringify(name)} must not be created`);
+  }
 });
 
 test('observer-loop.sh has a source guard', () => {
