@@ -83,11 +83,12 @@ check runs on the server against the file content.
 ```typescript
 // Server side, after receiving the upload
 import { fileTypeFromBuffer } from 'file-type'
+import sharp from 'sharp'
 
 const MAX_SIZE = 5 * 1024 * 1024 // 5MB
 const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/gif'])
 
-async function validateFileUpload(buf: Buffer): Promise<string> {
+async function validateFileUpload(buf: Buffer): Promise<{ ext: string; data: Buffer }> {
   if (buf.length > MAX_SIZE) {
     throw new Error('File too large (max 5MB)')
   }
@@ -98,18 +99,27 @@ async function validateFileUpload(buf: Buffer): Promise<string> {
     throw new Error('Invalid file type')
   }
 
+  // Magic bytes are only a first filter: a non-image with a valid signature
+  // passes. Decode the whole image (sharp throws on invalid data; metadata()
+  // reads only the header) and re-encode it, which also drops metadata and
+  // trailing bytes. Store the re-encoded buffer, never the original upload.
+  const format = detected.mime.slice('image/'.length) as 'jpeg' | 'png' | 'gif'
+  const data = await sharp(buf).toFormat(format).toBuffer()
+
   // Store under a server-generated name with this extension;
   // never reuse the client-supplied file name or extension
-  return detected.ext
+  return { ext: detected.ext, data }
 }
 ```
 
 Also enforce the size limit at the proxy/framework body limit, so oversized
-uploads are rejected before they are buffered.
+uploads are rejected before they are buffered. Store uploads outside the web
+root (or serve them from a separate domain), and serve them with the
+`Content-Type` of the detected type and `X-Content-Type-Options: nosniff`.
 
 #### Verification Steps
 - [ ] All user inputs validated with schemas
-- [ ] File uploads restricted server-side (size, type detected from content)
+- [ ] File uploads restricted server-side (size, type detected from content, images decoded and re-encoded)
 - [ ] No direct use of user input in queries
 - [ ] Whitelist validation (not blacklist)
 - [ ] Error messages don't leak sensitive info
@@ -284,10 +294,10 @@ res.setHeader('Set-Cookie',
 cookie on top-level navigation from other sites (users arrive logged out from
 links in e-mail or other sites, and some SSO return flows break), so use it only
 where that is acceptable. `SameSite=None` requires `Secure` and explicit CSRF
-tokens. SameSite is defense in depth, not a replacement for a CSRF defense (token, double-submit cookie, or Fetch Metadata).
+tokens. SameSite is defense in depth, not a replacement for a CSRF defense (token, signed double-submit cookie, or Fetch Metadata).
 
 #### Verification Steps
-- [ ] CSRF protection on state-changing operations (synchronizer token, double-submit cookie, or Fetch Metadata `Sec-Fetch-Site` checks)
+- [ ] CSRF protection on state-changing operations (synchronizer token, double-submit cookie signed and bound to the session, or Fetch Metadata `Sec-Fetch-Site` checks)
 - [ ] Session cookies `SameSite=Lax` (or `Strict` where cross-site entry is not needed)
 - [ ] No state changes on `GET` requests
 

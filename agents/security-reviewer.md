@@ -32,7 +32,10 @@ You are an expert security specialist focused on identifying and remediating vul
 ```bash
 npm audit --audit-level=high
 # eslint-plugin-security rules run only if the project's ESLint config enables
-# them; `--plugin` alone loads the plugin without turning on any rule.
+# them; `--plugin` alone loads the plugin without turning on any rule. Check the
+# config first (e.g. `npx --no-install eslint --print-config <file>` lists the
+# active `security/*` rules); if none are enabled, report the security-plugin
+# scan as unavailable instead of treating a clean run as a pass.
 # --no-install keeps npx from downloading ESLint if it is not installed.
 npx --no-install eslint .
 ```
@@ -40,7 +43,7 @@ npx --no-install eslint .
 ## Review Workflow
 
 ### 1. Initial Scan
-- Run `npm audit`, `eslint-plugin-security`, search for hardcoded secrets
+- Run `npm audit`, `eslint-plugin-security` (only if the ESLint config enables its rules; otherwise report it as not run), search for hardcoded secrets
 - Report a found secret by file:line and kind only; never print its value, not even partially
 - Review high-risk areas: auth, API endpoints, DB queries, file uploads, payments, webhooks
 
