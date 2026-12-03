@@ -52,6 +52,7 @@ Targets:
   openclaw     - Install shared rules/skills/commands into ~/.openclaw/
   adal         - Install shared rules/skills/commands into ./.adal/
   mistral-vibe - Install selected skills into ./.vibe/skills/ (Vibe hooks and agents not configured)
+  atomcode     - Install rules, agents, commands, and skills into ~/.atomcode/
 
 Options:
   --profile <name>    Resolve and install a manifest profile

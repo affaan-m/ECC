@@ -5,7 +5,7 @@ const { getInstallTargetAdapter, planInstallTargetScaffold } = require('./instal
 const { resolveInvocationEnvironment } = require('./invocation-environment');
 
 const DEFAULT_REPO_ROOT = path.join(__dirname, '../..');
-const SUPPORTED_INSTALL_TARGETS = ['claude', 'claude-project', 'cursor', 'antigravity', 'antigravity-home', 'codex', 'copilot', 'gemini', 'opencode', 'codebuddy', 'joycode', 'qwen', 'zed', 'hermes', 'openclaw', 'kimi', 'adal', 'grok', 'mistral-vibe'];
+const SUPPORTED_INSTALL_TARGETS = ['claude', 'claude-project', 'cursor', 'antigravity', 'antigravity-home', 'codex', 'copilot', 'gemini', 'opencode', 'codebuddy', 'joycode', 'qwen', 'zed', 'hermes', 'openclaw', 'kimi', 'adal', 'grok', 'mistral-vibe', 'atomcode'];
 const COMPONENT_FAMILY_PREFIXES = {
   baseline: 'baseline:',
   language: 'lang:',
@@ -114,6 +114,13 @@ const LEGACY_COMPAT_BASE_MODULE_IDS_BY_TARGET = Object.freeze({
     'workflow-quality',
   ],
   adal: [
+    'rules-core',
+    'agents-core',
+    'commands-core',
+    'platform-configs',
+    'workflow-quality',
+  ],
+  atomcode: [
     'rules-core',
     'agents-core',
     'commands-core',
@@ -312,14 +319,36 @@ function assertKnownModuleIds(moduleIds, manifests) {
   }
 }
 
+// An adapter may accept modules it does not declare in their `targets` array
+// (see `acceptsUndeclaredModuleTargets`). Component listings must apply the
+// same rule planning does, or a component the planner installs stays hidden
+// from `--list-components`.
+function adapterForTarget(target) {
+  try {
+    return getInstallTargetAdapter(target);
+  } catch (error) {
+    return null;
+  }
+}
+
+function moduleSupportsTarget(module, target, adapter) {
+  const declared = Array.isArray(module.targets) && module.targets.includes(target);
+  const undeclaredAccepted = adapter?.acceptsUndeclaredModuleTargets === true;
+  if (!declared && !undeclaredAccepted) {
+    return false;
+  }
+  return !adapter || adapter.supportsModule(module, {});
+}
+
 function intersectTargets(modules) {
   if (!Array.isArray(modules) || modules.length === 0) {
     return [];
   }
 
-  return SUPPORTED_INSTALL_TARGETS.filter(target => (
-    modules.every(module => Array.isArray(module.targets) && module.targets.includes(target))
-  ));
+  return SUPPORTED_INSTALL_TARGETS.filter(target => {
+    const adapter = adapterForTarget(target);
+    return modules.every(module => moduleSupportsTarget(module, target, adapter));
+  });
 }
 
 function getComponentModuleIds(component, manifests, target = null) {
