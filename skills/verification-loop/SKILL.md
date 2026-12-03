@@ -82,7 +82,9 @@ Print file names and line numbers only, never the matching text: a match may be
 a real secret, and printing it copies it into the session transcript and logs.
 With `--untracked --exclude-standard`, `git grep` searches tracked files and new
 files not yet staged, but skips ignored ones such as `node_modules/` and build
-output.
+output. The scan covers only the file types listed below and a few key shapes:
+zero matches do not prove there are no secrets. A dedicated scanner (gitleaks,
+trufflehog) is far more reliable.
 ```bash
 # git grep needs a git work tree: outside one, stop rather than report 0 matches
 [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] ||
@@ -97,17 +99,25 @@ scan() {
        '*.pem' '*.key' '*.env*' '*.npmrc'
 }
 # -z ends the file name and the line number with NUL, so names with ":" stay whole
-list() { tr '\000' '\001' | awk -F '\001' '{ print $1 ":" $2 }' | sed -n '1,20p'; }
+# (no positional awk fields here: a skill invoked with arguments may replace them)
+list() { tr '\000' '\001' | awk '{ sub(/\001/, ":"); sub(/\001.*/, ""); print }' | sed -n '1,20p'; }
 # -c prints file:count; the count is the last field even if the name has ":"
 count() { awk -F: '{ n += $NF } END { print n + 0 }'; }
+# git grep exits 1 when nothing matches and above 1 on an error: report an
+# error as NOT run, not as 0 matches
+total() {
+  c=$(scan "$@" -c); rc=$?
+  if [ "$rc" -gt 1 ]; then echo "secret scan NOT run in $where: git grep failed" >&2
+  else echo "$(printf '%s\n' "$c" | count) match(es) in $where"; fi
+}
 scan --untracked --exclude-standard -nz | list
-echo "$(scan --untracked --exclude-standard -c | count) match(es) in the working tree"
+where="the working tree"; total --untracked --exclude-standard
 # The index is what the next commit contains, even if the file was changed since
 scan --cached -nz | list
-echo "$(scan --cached -c | count) match(es) in the index"
+where="the index"; total --cached
 
-# Check for console.log
-git grep --no-color --untracked --exclude-standard -nz 'console\.log' \
+# Check for console.log (-F: a fixed string whatever grep.patternType says)
+git grep --no-color --untracked --exclude-standard -nzF 'console.log' \
   -- '*.ts' '*.tsx' '*.js' '*.jsx' | list
 ```
 

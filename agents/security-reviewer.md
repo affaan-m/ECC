@@ -33,8 +33,9 @@ You are an expert security specialist focused on identifying and remediating vul
 npm audit --audit-level=high
 # eslint-plugin-security rules run only if the project's ESLint config enables
 # them; `--plugin` alone loads the plugin without turning on any rule. Check the
-# config first (e.g. `npx --no-install eslint --print-config <file>` lists the
-# active `security/*` rules); if none are enabled, report the security-plugin
+# config first: `npx --no-install eslint --print-config <file>` prints every
+# resolved rule, disabled ones included, so a `security/*` rule counts only if
+# its severity is not 0 ("off"); if none is enabled, report the security-plugin
 # scan as unavailable instead of treating a clean run as a pass.
 # --no-install keeps npx from downloading ESLint if it is not installed.
 npx --no-install eslint .

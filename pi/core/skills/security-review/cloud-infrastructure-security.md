@@ -201,8 +201,14 @@ jobs:
 
       # Scan for secrets. On push the action scans only the commits after
       # the previous push (github.event.before), not the existing history:
-      # run a full-history baseline once, e.g. in a full clone
-      # `trufflehog git file://. --results=verified,unknown`
+      # run a full-history baseline once, in a full clone. It prints every
+      # secret it finds, so keep the output in a private file outside the
+      # repository and show only detector, commit, file and line:
+      #   f=$(mktemp)  # mode 0600
+      #   trufflehog git file://. --results=verified,unknown --json > "$f"
+      #   jq -r '[.DetectorName, .SourceMetadata.Data.Git.commit,
+      #     .SourceMetadata.Data.Git.file, .SourceMetadata.Data.Git.line] | @tsv' "$f"
+      # then delete the file (rm "$f").
       - name: Secret scanning
         uses: trufflesecurity/trufflehog@<full-commit-sha>  # never @main
         with:
@@ -365,10 +371,12 @@ aws s3api put-bucket-acl --bucket my-bucket --acl public-read
 # If the current bucket policy is public and also grants access to named
 # external accounts, RestrictPublicBuckets cuts off those accounts too: first
 # replace it with a non-public policy that keeps the grants you need.
+# BlockPublicAcls=true rejects uploads that set a public ACL (e.g. public-read):
+# update those clients before enabling it.
+aws s3api put-bucket-policy --bucket my-bucket --policy file://policy.json
 aws s3api put-public-access-block --bucket my-bucket \
   --public-access-block-configuration \
   BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
-aws s3api put-bucket-policy --bucket my-bucket --policy file://policy.json
 ```
 
 New buckets have ACLs disabled by default (Object Ownership `BucketOwnerEnforced`):
