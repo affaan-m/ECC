@@ -221,6 +221,7 @@ def _validate_import_url(source: str) -> str:
             or ip.is_multicast
             or ip.is_reserved
             or ip.is_unspecified
+            or not ip.is_global
         ):
             raise ValueError(f"remote import host resolves to a non-public address: {host}")
 
