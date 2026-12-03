@@ -468,6 +468,9 @@ test('a CLI older than 2.1.314 or with an unreadable version is not launched', (
   skipOnWindows();
   assertNotLaunched(runAnalyzeOnce({ claudeVersion: '2.1.313 (Claude Code)' }), /older than 2\.1\.314/);
   assertNotLaunched(runAnalyzeOnce({ claudeVersion: 'unknown' }), /Could not read the claude CLI version/);
+  for (const version of ['', 'v2.1.336', ' 2.1.336', '2.1', '1.9999999.0', '2.1.99999999999999999999']) {
+    assertNotLaunched(runAnalyzeOnce({ claudeVersion: version }), /Could not read the claude CLI version/);
+  }
   const minimum = runAnalyzeOnce({ claudeVersion: '2.1.314 (Claude Code)', claudeOutput: `${ANALYSIS_COMPLETE_RECORD}\n` });
   assert.ok(minimum.argv, '2.1.314 itself is accepted');
 });
@@ -480,13 +483,53 @@ test('INSTINCTS_DIR that is relative, protected or outside PROJECT_DIR is refuse
   assert.ok(!underClaude.instinctsExists, 'a refused directory is not created');
   assertNotLaunched(
     runAnalyzeOnce({ instinctsDir: ({ sandbox }) => path.join(sandbox, 'elsewhere') }),
-    /outside PROJECT_DIR/
+    /not a subdirectory of PROJECT_DIR/
+  );
+  const outside = runAnalyzeOnce({ instinctsDir: ({ sandbox }) => path.join(sandbox, 'elsewhere') });
+  assert.ok(!outside.instinctsExists, 'a directory outside PROJECT_DIR is not created');
+  const upperCase = runAnalyzeOnce({ instinctsDir: ({ projectDir }) => path.join(projectDir, '.Claude', 'homunculus') });
+  assertNotLaunched(upperCase, /protected \.claude path/);
+});
+
+test('INSTINCTS_DIR equal to PROJECT_DIR or with . or .. segments is refused', () => {
+  skipOnWindows();
+  for (const suffix of ['', '/']) {
+    assertNotLaunched(
+      runAnalyzeOnce({ instinctsDir: ({ projectDir }) => projectDir + suffix }),
+      /not a subdirectory of PROJECT_DIR/
+    );
+  }
+  for (const rel of ['a/../b', 'a/./b', 'a//b', 'a/..', 'a/.']) {
+    const state = runAnalyzeOnce({ instinctsDir: ({ projectDir }) => `${projectDir}/${rel}` });
+    assertNotLaunched(state, /must be a normalized path/);
+  }
+});
+
+test('a symlinked INSTINCTS_DIR whose target is refused is not launched', () => {
+  skipOnWindows();
+  const linkTo = target => ({ projectDir }) => {
+    const real = target(projectDir);
+    fs.mkdirSync(real, { recursive: true });
+    fs.symlinkSync(real, path.join(projectDir, 'instincts-link'));
+    return path.join(projectDir, 'instincts-link');
+  };
+  assertNotLaunched(
+    runAnalyzeOnce({ instinctsDir: linkTo(projectDir => path.join(path.dirname(projectDir), 'elsewhere')) }),
+    /not a subdirectory of PROJECT_DIR/
+  );
+  assertNotLaunched(
+    runAnalyzeOnce({ instinctsDir: linkTo(projectDir => path.join(projectDir, '.claude', 'x')) }),
+    /resolves to .*protected \.claude path/
+  );
+  assertNotLaunched(
+    runAnalyzeOnce({ instinctsDir: linkTo(projectDir => path.join(projectDir, 'a,b')) }),
+    /character not allowed in a permission rule/
   );
 });
 
 test('INSTINCTS_DIR with a character that changes the permission rule is refused', () => {
   skipOnWindows();
-  for (const name of ['a,b', 'a(b', 'a)b', 'a*b', 'a?b', 'a[b', 'a]b', 'a\\b', 'a"b', "a'b", 'a\nb']) {
+  for (const name of ['a,b', 'a(b', 'a)b', 'a*b', 'a?b', 'a[b', 'a]b', 'a\\b', 'a"b', "a'b", 'a\nb', 'a\tb', 'a\rb']) {
     const state = runAnalyzeOnce({ instinctsDir: ({ projectDir }) => path.join(projectDir, name) });
     assertNotLaunched(state, /character not allowed in a permission rule/);
     assert.ok(!state.instinctsExists, `${JSON.stringify(name)} must not be created`);

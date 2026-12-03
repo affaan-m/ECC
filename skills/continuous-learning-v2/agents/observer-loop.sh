@@ -203,8 +203,10 @@ OBSERVER_MIN_CLAUDE_VERSION="2.1.314"
 
 observer_claude_version_ok() {
   local reported want got
-  reported="$(claude --version 2>/dev/null | head -n 1)"
-  if [[ ! "$reported" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+  # Each part is capped at 6 digits so the packed number below cannot collide
+  # or overflow.
+  reported="$(claude --version < /dev/null 2>/dev/null | head -n 1)"
+  if [[ ! "$reported" =~ ^([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})([^0-9]|$) ]]; then
     echo "[$(date)] Could not read the claude CLI version (got '${reported}'); skipping analysis" >> "$LOG_FILE"
     return 1
   fi
@@ -221,12 +223,14 @@ observer_claude_version_ok() {
 # files. Permission rules take an absolute path as `//path`, Write is matched by
 # Edit rules, and an allow rule must match both the logical and the physical
 # path, so both are allowed. A comma, glob or quote character would change the
-# meaning of the rule, and paths under `.claude` are protected (writes there are
-# denied in dontAsk mode), so such directories are refused instead.
+# meaning of the rule, and paths under `.claude` (any letter case, for
+# case-insensitive volumes) are protected (writes there are denied in dontAsk
+# mode), so such directories are refused instead. `.` and `..` segments are
+# refused because mkdir and cd resolve `..` differently across symlinks.
 observer_rule_path_safe() {
   case "$1" in
-    *[,\(\)\*\?\[\]\\\"\']*|*$'\n'*)
-      echo "[$(date)] INSTINCTS_DIR ${1} contains a character not allowed in a permission rule (, ( ) * ? [ ] \\ quote or newline); skipping analysis" >> "$LOG_FILE"
+    *[,\(\)\*\?\[\]\\\"\']*|*[[:cntrl:]]*)
+      echo "[$(date)] INSTINCTS_DIR ${1} contains a character not allowed in a permission rule (, ( ) * ? [ ] \\ quote or control character); skipping analysis" >> "$LOG_FILE"
       return 1 ;;
   esac
 }
@@ -235,6 +239,7 @@ prepare_analysis_scope() {
   local dir phys project_phys
   dir="${INSTINCTS_DIR%/}"
   case "$dir" in
+    */|*//*|*/./*|*/../*|*/.|*/..) echo "[$(date)] INSTINCTS_DIR must be a normalized path (got '${INSTINCTS_DIR}'); skipping analysis" >> "$LOG_FILE"; return 1 ;;
     /*) ;;
     *) echo "[$(date)] INSTINCTS_DIR must be an absolute path (got '${INSTINCTS_DIR}'); skipping analysis" >> "$LOG_FILE"; return 1 ;;
   esac
@@ -242,16 +247,20 @@ prepare_analysis_scope() {
     return 1
   fi
   case "$dir/" in
-    */.claude/*) echo "[$(date)] INSTINCTS_DIR ${dir} is under a protected .claude path the analysis cannot write; run scripts/migrate-homunculus.sh; skipping analysis" >> "$LOG_FILE"; return 1 ;;
+    */.[cC][lL][aA][uU][dD][eE]/*) echo "[$(date)] INSTINCTS_DIR ${dir} is under a protected .claude path the analysis cannot write; run scripts/migrate-homunculus.sh; skipping analysis" >> "$LOG_FILE"; return 1 ;;
+  esac
+  case "$dir" in
+    "${PROJECT_DIR%/}"/?*) ;;
+    *) echo "[$(date)] INSTINCTS_DIR ${dir} is not a subdirectory of PROJECT_DIR ${PROJECT_DIR}, where the analysis can read; skipping analysis" >> "$LOG_FILE"; return 1 ;;
   esac
   if ! mkdir -p -- "$dir" || ! phys="$(cd -- "$dir" && pwd -P)" || ! project_phys="$(cd -- "$PROJECT_DIR" && pwd -P)"; then
     echo "[$(date)] Could not resolve INSTINCTS_DIR ${dir} or PROJECT_DIR ${PROJECT_DIR}; skipping analysis" >> "$LOG_FILE"
     return 1
   fi
   case "$phys/" in
-    */.claude/*) echo "[$(date)] INSTINCTS_DIR ${dir} resolves to ${phys}, under a protected .claude path the analysis cannot write; run scripts/migrate-homunculus.sh; skipping analysis" >> "$LOG_FILE"; return 1 ;;
-    "$project_phys"/*) ;;
-    *) echo "[$(date)] INSTINCTS_DIR ${phys} is outside PROJECT_DIR ${project_phys}, where the analysis can read; skipping analysis" >> "$LOG_FILE"; return 1 ;;
+    */.[cC][lL][aA][uU][dD][eE]/*) echo "[$(date)] INSTINCTS_DIR ${dir} resolves to ${phys}, under a protected .claude path the analysis cannot write; run scripts/migrate-homunculus.sh; skipping analysis" >> "$LOG_FILE"; return 1 ;;
+    "$project_phys"/?*) ;;
+    *) echo "[$(date)] INSTINCTS_DIR ${phys} is not a subdirectory of PROJECT_DIR ${project_phys}, where the analysis can read; skipping analysis" >> "$LOG_FILE"; return 1 ;;
   esac
   if ! observer_rule_path_safe "$phys"; then
     return 1
@@ -287,13 +296,13 @@ analyze_observations() {
     return
   fi
 
-  if ! observer_claude_version_ok || ! prepare_analysis_scope; then
-    return
-  fi
-
   # session-guardian: gate observer cycle (active hours, cooldown, idle detection)
   if ! bash "${SCRIPT_DIR}/session-guardian.sh"; then
     echo "[$(date)] Observer cycle skipped by session-guardian" >> "$LOG_FILE"
+    return
+  fi
+
+  if ! observer_claude_version_ok || ! prepare_analysis_scope; then
     return
   fi
 
