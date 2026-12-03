@@ -214,8 +214,11 @@ function toPreToolUseOutput(rawInput, result) {
   if (JSON.stringify(original) === JSON.stringify(rewritten)) {
     return result.additionalContext ? result : { ...result, output: '' };
   }
-  const hookSpecificOutput = { hookEventName: 'PreToolUse', updatedInput: rewritten };
-  if (result.additionalContext) hookSpecificOutput.additionalContext = result.additionalContext;
+  const hookSpecificOutput = {
+    hookEventName: 'PreToolUse',
+    updatedInput: rewritten,
+    ...(result.additionalContext ? { additionalContext: result.additionalContext } : {}),
+  };
   return { ...result, output: JSON.stringify({ hookSpecificOutput }) };
 }
 
