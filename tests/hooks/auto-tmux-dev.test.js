@@ -166,7 +166,8 @@ function runTests() {
       // Option arity is per manager: npm -d and pnpm -w are boolean flags.
       'npm -d run dev',
       'pnpm -w dev'
-    ]) {
+    // The Windows branch passes any quoted command through unchanged.
+    ].filter(command => process.platform !== 'win32' || !/['"]/.test(command))) {
       (test(`detects a quoted or option-separated dev script: ${command}`, () => {
         const result = runScript({ tool_input: { command } });
         assert.strictEqual(result.code, 0, `Hook exited ${result.code}: ${result.stderr}`);
@@ -179,6 +180,38 @@ function runTests() {
       }) ? passed++ : failed++);
     }
   }
+
+  (test('Windows rewrite leaves a command with shell metacharacters as written', () => {
+    // process.platform is overridden in a child so the Windows branch is covered on every CI OS.
+    const code = `Object.defineProperty(process, 'platform', { value: 'win32' });
+      process.stdout.write(require(${JSON.stringify(script)}).run(process.argv[1]));`;
+    const rewrite = command => JSON.parse(
+      spawnSync('node', ['-e', code, JSON.stringify({ tool_input: { command } })], { encoding: 'utf8' }).stdout
+    ).tool_input.command;
+    assert.match(rewrite('npm run dev'), /^start "DevServer [^"]+" cmd \/\/k "npm run dev"$/);
+    // Git Bash runs `start` as the MSYS2 wrapper `cmd //c start "$@"`, whose argv
+    // serialiser quotes only arguments containing whitespace or '"' (msys2-runtime
+    // winf.cc, linebuf::fromargv). The title must still need quoting after Bash
+    // removes its quotes, or cmd's start takes it as the program to run.
+    const title = spawnSync('bash', ['-c', `start() { printf '%s' "$1"; }; ${rewrite('npm run dev')}`], {
+      encoding: 'utf8'
+    }).stdout;
+    assert.match(title, /^DevServer[ \t]/, `Title ${JSON.stringify(title)} would reach cmd.exe unquoted`);
+    for (const command of [
+      "npm run dev -- --name '$(whoami)'",
+      "npm run dev -- --name '`whoami`'",
+      "npm run dev -- --name 'a & b'",
+      'npm run dev -- --name "%PATH%"',
+      'NODE_ENV=development npm run dev',
+      'command npm run dev',
+      'exec npm run dev',
+      'env npm run dev',
+      'sudo npm run dev',
+      'nohup npm run dev',
+    ]) {
+      assert.strictEqual(rewrite(command), command, `Must not be rewritten: ${command}`);
+    }
+  }) ? passed++ : failed++);
 
   (test('leaves a non-dev command alone', () => {
     for (const command of ['npm run build', 'npm run dev-setup', 'npm test -- --grep dev']) {

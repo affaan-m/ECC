@@ -71,6 +71,63 @@ function runTests() {
     assert.strictEqual(result.stdout, '', `Pass-through must emit empty stdout, got: ${result.stdout}`);
   })) passed++; else failed++;
 
+  if (test('pre dispatcher emits no stdout for a newline-terminated plain command', () => {
+    // Claude Code ends the stdin payload with '\n'. auto-tmux-dev re-serializes
+    // the event without it, which must not count as a rewrite.
+    const input = `${JSON.stringify({ tool_input: { command: 'ls -la' } })}\n`;
+    const result = runScript(preDispatcher, input, { ECC_HOOK_PROFILE: 'standard' });
+    assert.strictEqual(result.status, 0);
+    assert.strictEqual(result.stdout, '', `Pass-through must emit empty stdout, got: ${result.stdout}`);
+  })) passed++; else failed++;
+
+  if (test('pre dispatcher emits a rewritten command as hookSpecificOutput.updatedInput', () => {
+    // auto-tmux-dev rewrites dev-server commands only when tmux is on PATH, so
+    // a stub tmux keeps the test independent of the machine.
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-dispatcher-bin-'));
+    try {
+      const stub = path.join(binDir, 'tmux');
+      fs.writeFileSync(stub, '#!/bin/sh\nexit 0\n');
+      fs.chmodSync(stub, 0o755);
+      const input = `${JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'npm run dev', description: 'start' } })}\n`;
+      const result = runScript(preDispatcher, input, {
+        ECC_HOOK_PROFILE: 'standard',
+        ECC_DISABLED_HOOKS: 'pre:bash:gateguard-fact-force',
+        PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+      });
+      assert.strictEqual(result.status, 0, result.stderr);
+      const output = parseHookOutput(result.stdout);
+      assert.deepStrictEqual(Object.keys(output), ['hookSpecificOutput'], `Expected only hookSpecificOutput, got: ${result.stdout}`);
+      assert.strictEqual(output.hookSpecificOutput.hookEventName, 'PreToolUse');
+      assert.match(output.hookSpecificOutput.updatedInput.command, process.platform === 'win32' ? /^start "DevServer / : /tmux new-session -d/);
+      assert.strictEqual(output.hookSpecificOutput.updatedInput.description, 'start', 'updatedInput replaces the whole input, so other fields must be kept');
+    } finally {
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
+  if (test('pre dispatcher keeps a rewrite when another hook adds context', () => {
+    if (process.platform === 'win32') return; // tmux-reminder is Unix-only
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-dispatcher-bin-'));
+    try {
+      const stub = path.join(binDir, 'tmux');
+      fs.writeFileSync(stub, '#!/bin/sh\nexit 0\n');
+      fs.chmodSync(stub, 0o755);
+      const input = `${JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'npm run dev && npm test' } })}\n`;
+      const result = runScript(preDispatcher, input, {
+        ECC_HOOK_PROFILE: 'strict',
+        ECC_DISABLED_HOOKS: 'pre:bash:gateguard-fact-force',
+        TMUX: '',
+        PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+      });
+      assert.strictEqual(result.status, 0, result.stderr);
+      const output = parseHookOutput(result.stdout).hookSpecificOutput;
+      assert.match(output.updatedInput.command, /tmux new-session -d/, `Rewrite lost: ${result.stdout}`);
+      assert.ok(output.additionalContext.includes('Consider running in tmux'));
+    } finally {
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
   if (test('pre dispatcher fails closed when its configured byte cap truncates input', () => {
     const input = {
       tool_name: 'Bash',
