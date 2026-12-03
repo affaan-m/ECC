@@ -188,7 +188,15 @@ function runTests() {
     const rewrite = command => JSON.parse(
       spawnSync('node', ['-e', code, JSON.stringify({ tool_input: { command } })], { encoding: 'utf8' }).stdout
     ).tool_input.command;
-    assert.match(rewrite('npm run dev'), /^start "DevServer-/);
+    assert.match(rewrite('npm run dev'), /^start "DevServer /);
+    // Git Bash runs `start` as the MSYS2 wrapper `cmd //c start "$@"`, whose argv
+    // serialiser quotes only arguments containing whitespace or '"' (msys2-runtime
+    // winf.cc, linebuf::fromargv). The title must still need quoting after Bash
+    // removes its quotes, or cmd's start takes it as the program to run.
+    const title = spawnSync('bash', ['-c', `start() { printf '%s' "$1"; }; ${rewrite('npm run dev')}`], {
+      encoding: 'utf8'
+    }).stdout;
+    assert.match(title, /^DevServer[ \t]/, `Title ${JSON.stringify(title)} would reach cmd.exe unquoted`);
     for (const command of [
       "npm run dev -- --name '$(whoami)'",
       "npm run dev -- --name '`whoami`'",
