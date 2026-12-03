@@ -442,29 +442,38 @@ async function verifyIncomingPayment(
   // Reject replays: each signature may pay for one order only
   if (await isSignatureUsed(signature)) return false
 
-  const tx = await connection.getParsedTransaction(signature, {
+  // Unparsed form: a parsed transfer does not list the instruction's extra
+  // accounts, where the reference is. Version 1 also returns legacy and v0.
+  const tx = await connection.getTransaction(signature, {
     commitment: 'finalized',
-    maxSupportedTransactionVersion: 0,
+    maxSupportedTransactionVersion: 1,
   })
   if (!tx || !tx.meta || tx.meta.err) return false  // missing, not final, or failed
 
-  // Bind the payment to this order: the order's reference key must be one of
-  // the transaction's accounts. (Alternatively, check the payer,
-  // ix.parsed.info.source, against a wallet already verified for this user.)
-  if (!tx.transaction.message.accountKeys.some((k) => k.pubkey.equals(reference))) {
-    return false
-  }
+  const message = tx.transaction.message
+  const keys = message.getAccountKeys({
+    accountKeysFromLookups: tx.meta.loadedAddresses,  // v0 lookup tables
+  })
 
-  // Top-level System Program transfer to the expected recipient. After this,
-  // store the signature under a unique constraint in the same database
-  // transaction that marks the order paid, so a concurrent replay fails.
-  return tx.transaction.message.instructions.some((ix) =>
-    'parsed' in ix &&
-    ix.programId.equals(SystemProgram.programId) &&
-    ix.parsed.type === 'transfer' &&
-    ix.parsed.info.destination === expectedRecipient.toBase58() &&
-    BigInt(ix.parsed.info.lamports) === expectedLamports
-  )
+  // Top-level System Program transfer to the expected recipient that carries
+  // the order's reference key among its own accounts (from, to, reference...),
+  // so the amount and the reference come from the same instruction.
+  // (Alternatively, check the payer, accounts[0], against a wallet already
+  // verified for this user.) After this, store the signature under a unique
+  // constraint in the same database transaction that marks the order paid, so
+  // a concurrent replay fails.
+  return message.compiledInstructions.some((ix) => {
+    const data = Buffer.from(ix.data)
+    const accounts = ix.accountKeyIndexes.map((i) => keys.get(i))
+    return (
+      keys.get(ix.programIdIndex)?.equals(SystemProgram.programId) === true &&
+      data.length === 12 &&
+      data.readUInt32LE(0) === 2 &&  // SystemInstruction::Transfer
+      data.readBigUInt64LE(4) === expectedLamports &&
+      accounts[1]?.equals(expectedRecipient) === true &&
+      accounts.slice(2).some((k) => k?.equals(reference) === true)
+    )
+  })
 }
 ```
 
@@ -475,8 +484,9 @@ order, and have the payer's wallet add it as a read-only, non-signer account of 
 transfer instruction, as the `reference` field of Solana Pay does. Otherwise a
 client can submit someone else's transfer of the same amount for its own order.
 This uses the `Connection` API of `@solana/web3.js` 1.x (also present in v3);
-with `@solana/kit` the same RPC call is
-`rpc.getTransaction(signature, { encoding: 'jsonParsed', ... }).send()`.
+decoding v1 transactions, active on mainnet since SIMD-0385, needs 1.99 or later.
+With `@solana/kit` the same RPC call is
+`rpc.getTransaction(signature, { encoding: 'json', maxSupportedTransactionVersion: 1, ... }).send()`.
 For SPL token payments check the token program's `transfer`/`transferChecked`
 instruction instead (mint, destination token account, amount).
 

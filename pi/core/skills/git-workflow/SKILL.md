@@ -476,8 +476,9 @@ git log v1.1.0..v1.2.0 --oneline --no-merges
 # Or use conventional-changelog (v8+, installed as a dev dependency; the old
 # conventional-changelog-cli package is deprecated). --no-install (deprecated
 # alias of --no) stops npx from downloading and running a package that is not
-# installed. Run it after bumping the version in package.json: it writes the
-# section for that version and updates the input file in place.
+# installed. Run it after bumping the version in package.json and before
+# creating the release tag: it writes the section for that version and updates
+# the input file in place.
 npx --no-install conventional-changelog -i CHANGELOG.md
 ```
 
@@ -727,15 +728,23 @@ npm run test:all || exit 1
 # Check for console.log statements added on this branch (removed lines and
 # uncommitted changes do not count). awk skips each file's header, up to its
 # first @@, so a file named e.g. console.log.ts does not match by its name.
-# Without origin/main (first push to an empty remote) everything in HEAD is
-# checked, against the empty tree. A failed diff (e.g. no merge base in a
-# shallow clone) blocks the push instead of passing it unchecked.
+# If origin has no branch at all (first push to an empty remote) everything in
+# HEAD is checked, against the empty tree; if it has branches but no main, the
+# push is blocked until the hook names the base branch. A failed diff (e.g. no
+# merge base in a shallow clone) blocks the push instead of passing it unchecked.
 # --text: a file marked -diff or binary in gitattributes is checked too; NUL
 # bytes are dropped (bash cannot hold them in a variable) and awk and grep run
 # with LC_ALL=C, so a line with non-UTF-8 bytes is still matched.
 range=(origin/main...HEAD)
-git rev-parse --verify -q refs/remotes/origin/main >/dev/null ||
+if ! git rev-parse --verify -q refs/remotes/origin/main >/dev/null; then
+    if git for-each-ref --format='%(refname)' refs/remotes/origin |
+        grep -qvx refs/remotes/origin/HEAD; then
+        echo "origin has no main branch: replace origin/main in this hook with" >&2
+        echo "the base branch (e.g. origin/master), then push again." >&2
+        exit 1
+    fi
     range=("$(git hash-object -t tree /dev/null)" HEAD)
+fi
 if ! changes=$(set -o pipefail
         git diff --text --no-color --no-ext-diff --no-textconv "${range[@]}" -U0 |
         tr -d '\000'); then
