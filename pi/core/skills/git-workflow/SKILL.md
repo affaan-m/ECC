@@ -737,10 +737,20 @@ npm run test:all || exit 1
 # with LC_ALL=C, so a line with non-UTF-8 bytes is still matched.
 range=(origin/main...HEAD)
 if ! git rev-parse --verify -q refs/remotes/origin/main >/dev/null; then
+    # grep without -q: with pipefail, -q exiting early would make the writer
+    # fail with SIGPIPE and turn a match into a failed pipeline
     if git for-each-ref --format='%(refname)' refs/remotes/origin |
-        grep -qvx refs/remotes/origin/HEAD; then
+        grep -vx refs/remotes/origin/HEAD >/dev/null; then
         echo "origin has no main branch: replace origin/main in this hook with" >&2
         echo "the base branch (e.g. origin/master), then push again." >&2
+        exit 1
+    fi
+    # No remote-tracking branches: use the empty tree only if origin has none
+    heads=$(git ls-remote --heads origin) ||
+        { echo "Cannot reach origin to check its branches." >&2; exit 1; }
+    if [ -n "$heads" ]; then
+        echo "origin has branches that are not fetched: git fetch origin, then" >&2
+        echo "push again." >&2
         exit 1
     fi
     range=("$(git hash-object -t tree /dev/null)" HEAD)
@@ -754,7 +764,7 @@ if ! changes=$(set -o pipefail
 fi
 if printf '%s\n' "$changes" |
     LC_ALL=C awk '/^diff --git /{h=0} /^@@/{h=1} h' |
-    LC_ALL=C grep -qE '^\+.*console\.log'; then
+    LC_ALL=C grep -E '^\+.*console\.log' >/dev/null; then
     echo "Remove console.log statements before pushing." >&2
     exit 1
 fi
