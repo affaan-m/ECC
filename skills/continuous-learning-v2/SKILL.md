@@ -149,6 +149,23 @@ Existing users with data at `~/.claude/homunculus` can migrate once:
 bash skills/continuous-learning-v2/scripts/migrate-homunculus.sh
 ```
 
+### Observer Analysis Permissions
+
+The background analysis reads observed session text, so the `claude` process it
+starts can only read inside the project directory and write inside its
+instincts directory: built-in tools are limited to Read and Write, MCP servers
+and tools are not loaded, permission mode is `dontAsk`, and your settings files
+are skipped so their allow rules cannot widen that scope. It needs Claude Code
+2.1.314 or newer and skips analysis (keeping the observations) on an older CLI,
+or when the instincts directory is relative or has `.`/`..` segments, is not a
+subdirectory of the project directory, is under a `.claude` path (migrate with
+the script above), or contains one of `, ( ) * ? [ ] \ " '` or a control
+character.
+
+| Env var | Default | Description |
+|---------|---------|-------------|
+| `ECC_OBSERVER_SETTING_SOURCES` | empty | Settings files the analysis loads (`user`, `project`, `local`, comma-separated). Set `user` if your API key, provider or proxy comes from `settings.json`; your allow rules then apply to the analysis too, so Write can reach wherever they allow |
+
 ## Quick Start
 
 ### 1. Enable Observation Hooks
