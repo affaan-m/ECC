@@ -292,13 +292,19 @@ Closes #123
 ### Identify Conflicts
 
 ```bash
-# Check for conflicts before merge
+# Check for conflicts before merge (needs a clean working tree)
 git checkout main
 git merge feature/user-auth --no-commit --no-ff
 
 # If conflicts, Git will show:
 # CONFLICT (content): Merge conflict in src/auth/login.ts
 # Automatic merge failed; fix conflicts and then commit the result.
+
+# If this was only a check, back out (the merge above stays in progress otherwise):
+git merge --abort
+
+# Git 2.38+: test the merge without touching the working tree or index
+git merge-tree --write-tree main feature/user-auth  # exit status 1 = conflicts
 ```
 
 ### Resolve Conflicts
@@ -320,13 +326,16 @@ git status
 # Option 2: Use merge tool
 git mergetool
 
-# Option 3: Accept one side
+# Option 3: Accept one side (discards the other side's changes to that file)
 git checkout --ours src/auth/login.ts    # Keep main version
 git checkout --theirs src/auth/login.ts  # Keep feature version
+# During a rebase the sides are swapped: --ours is the branch being rebased
+# onto (main), --theirs is your commit being replayed.
 
-# After resolving, stage and commit
+# After resolving, stage and continue
 git add src/auth/login.ts
-git commit
+git commit                # during a merge
+# git rebase --continue   # during a rebase
 ```
 
 ### Conflict Prevention Strategies
@@ -372,15 +381,24 @@ poc/graphql-migration
 ### Branch Cleanup
 
 ```bash
-# Delete local branches that are merged
-git branch --merged main | grep -v "^\*\|main" | xargs -n 1 git branch -d
+# List local branches already merged into main, and review the list
+# (--no-column: with column.ui=always the names would come out in columns;
+# lstrip=2: refname:short gives heads/x when a tag x also exists)
+git branch --no-column --merged main --format='%(refname:lstrip=2)' | grep -vxE 'main|master|develop'
+# Then delete the branches you checked, by name
+git branch -d <branch> [<branch>...]
+# (A `grep -v main` filter also skips any branch whose name merely
+# contains "main", such as feature/domain-model.)
 
 # Delete remote-tracking references for deleted remote branches
 git fetch -p
 
 # Delete local branch
 git branch -d feature/user-auth  # Safe delete (only if merged)
-git branch -D feature/user-auth  # Force delete
+# Force delete. It also deletes the branch's reflog, so unmerged commits may
+# not be recoverable: note the tip first (git rev-parse feature/user-auth)
+# or keep a backup (git branch backup/user-auth feature/user-auth)
+git branch -D feature/user-auth
 
 # Delete remote branch
 git push origin --delete feature/user-auth
@@ -455,8 +473,13 @@ git push origin --delete v1.2.0
 # Generate changelog from commits
 git log v1.1.0..v1.2.0 --oneline --no-merges
 
-# Or use conventional-changelog
-npx conventional-changelog -i CHANGELOG.md -s
+# Or use conventional-changelog (v8+, installed as a dev dependency; the old
+# conventional-changelog-cli package is deprecated). --no-install (deprecated
+# alias of --no) stops npx from downloading and running a package that is not
+# installed. Run it after bumping the version in package.json and before
+# creating the release tag: it writes the section for that version and updates
+# the input file in place.
+npx --no-install conventional-changelog -i CHANGELOG.md
 ```
 
 ## Git Configuration
@@ -477,8 +500,11 @@ git config --global pull.rebase true
 # Push behavior (push current branch only)
 git config --global push.default current
 
-# Auto-correct typos
-git config --global help.autocorrect 1
+# Typo correction: suggest the command and ask before running it
+# (`1`/`true` runs the guessed command immediately; older Git versions wait
+# 0.1 s with `1` and reject `true`).
+# `prompt` needs Git 2.34+; older versions reject it, so use `0` (only suggest) there.
+git config --global help.autocorrect prompt
 
 # Better diff algorithm
 git config --global diff.algorithm histogram
@@ -601,7 +627,8 @@ git push origin main
 # Undo last commit (keep changes)
 git reset --soft HEAD~1
 
-# Undo last commit (discard changes)
+# Undo last commit (discard changes) - DESTRUCTIVE: also discards all
+# uncommitted changes in the working tree; check `git status` first
 git reset --hard HEAD~1
 
 # Undo last commit pushed to remote
@@ -633,9 +660,58 @@ npm run lint || exit 1
 # Run tests
 npm test || exit 1
 
-# Check for secrets
-if git diff --cached | grep -E '(password|api_key|secret)'; then
-    echo "Possible secret detected. Commit aborted."
+# Check for secrets in added lines only. awk only sets its exit status; the
+# hook reports file names, never the matching lines: printing them would echo
+# the secret.
+# A dedicated scanner (gitleaks, trufflehog) is far more reliable.
+# --no-color: with color.diff=always the added lines would not start with "+".
+# --no-ext-diff --no-textconv: check the real content, not the output of a
+# configured external diff or textconv filter.
+# --text: a text file marked -diff or binary in gitattributes would otherwise
+# show only "Binary files ... differ" and skip the check (LC_ALL=C: awk reads
+# such content as bytes, without locale warnings).
+# --literal-pathspecs: treat the file name literally, not as a pathspec
+# (":name" or "a[1].txt" would otherwise select other files or none).
+# -M: a renamed file is diffed against its old path, so a pure rename adds no
+# lines (diffed alone, the new path would look like an added file).
+# awk skips each diff header (up to its first @@; a type change has two), so an
+# added line that itself starts with "++" is still checked. An assignment whose
+# whole value is an environment lookup (process.env.X, os.environ["X"],
+# os.environ.get("X"), os.getenv("X"), ENV["X"], ENV.fetch("X"), $VAR, ${VAR})
+# is removed before matching, so it is not reported, but only if the lookup
+# ends the line (optionally with ";" or ","), or is followed by ";" or ",", a
+# space and another key ("a = process.env.A; b = 2", "{ a: process.env.A, b: 1 }").
+# Anything else after the lookup keeps the line reported: a literal fallback
+# (||, ??, or, a second argument, ${VAR:-x}) or text glued to it (${OLD};x).
+pattern='(password|passwd|secret|token|api[_-]?key)[a-z0-9_.-]*[]"'\'']*[[:space:]]*(:=?|=>?)'
+q='["'\'']'
+envread='"?(process[.]env[.][a-z0-9_]+|(os[.]environ|env)[[]'"$q"'[a-z0-9_]+'"$q"'[]]|(os[.]getenv|os[.]environ[.]get|env[.]fetch)[(]'"$q"'[a-z0-9_]+'"$q"'[)]|[$][{][a-z0-9_]+[}]|[$][a-z_][a-z0-9_]*)"?'
+key='^[[:space:]]*'"$q"'?[a-z_][a-z0-9_.-]*'"$q"'?[[:space:]]*(:=?|=)'
+found=0
+# Stop if git cannot list the staged files, rather than check nothing
+git diff --cached --name-only >/dev/null ||
+    { echo "Secret check NOT run: git diff failed." >&2; exit 1; }
+# --name-status -z gives the status, then the path (old and new path for R)
+while IFS= read -r -d '' st && IFS= read -r -d '' f; do
+    paths=("$f")
+    case $st in R*) IFS= read -r -d '' f; paths+=("$f") ;; esac
+    if git --literal-pathspecs diff --cached -M --text --no-color --no-ext-diff --no-textconv -U0 -- "${paths[@]}" |
+        LC_ALL=C awk -v p="$pattern" -v e="$envread" -v k="$key" '/^diff --git /{h=0} /^@@/{h=1}
+            h && /^\+/ { n = split(tolower($(0)), s, /[;,][[:space:]]+/)
+                for (i = 1; i <= n; i++) {
+                    if (i == n || s[i + 1] ~ k)
+                        sub(p "[[:space:]]*" e "[[:space:]]*[;,]?[[:space:]]*$", "", s[i])
+                    if (s[i] ~ p) m = 1
+                } }
+            END { exit !m }'; then
+        [ "$found" -eq 0 ] && echo "Possible secret detected in:" >&2
+        printf '  %s\n' "$f" >&2
+        found=1
+    fi
+done < <(git diff --cached -M --name-status -z --diff-filter=ACMRT)
+if [ "$found" -ne 0 ]; then
+    # False positive: rename the variable, or check the diff and use --no-verify.
+    echo "Commit aborted." >&2
     exit 1
 fi
 ```
@@ -649,9 +725,47 @@ fi
 # Run full test suite
 npm run test:all || exit 1
 
-# Check for console.log statements
-if git diff origin/main | grep -E 'console\.log'; then
-    echo "Remove console.log statements before pushing."
+# Check for console.log statements added on this branch (removed lines and
+# uncommitted changes do not count). awk skips each file's header, up to its
+# first @@, so a file named e.g. console.log.ts does not match by its name.
+# If origin has no branch at all (first push to an empty remote) everything in
+# HEAD is checked, against the empty tree; if it has branches but no main, the
+# push is blocked until the hook names the base branch. A failed diff (e.g. no
+# merge base in a shallow clone) blocks the push instead of passing it unchecked.
+# --text: a file marked -diff or binary in gitattributes is checked too; NUL
+# bytes are dropped (bash cannot hold them in a variable) and awk and grep run
+# with LC_ALL=C, so a line with non-UTF-8 bytes is still matched.
+range=(origin/main...HEAD)
+if ! git rev-parse --verify -q refs/remotes/origin/main >/dev/null; then
+    # grep without -q: with pipefail, -q exiting early would make the writer
+    # fail with SIGPIPE and turn a match into a failed pipeline
+    if git for-each-ref --format='%(refname)' refs/remotes/origin |
+        grep -vx refs/remotes/origin/HEAD >/dev/null; then
+        echo "origin has no main branch: replace origin/main in this hook with" >&2
+        echo "the base branch (e.g. origin/master), then push again." >&2
+        exit 1
+    fi
+    # No remote-tracking branches: use the empty tree only if origin has none
+    heads=$(git ls-remote --heads origin) ||
+        { echo "Cannot reach origin to check its branches." >&2; exit 1; }
+    if [ -n "$heads" ]; then
+        echo "origin has branches that are not fetched: git fetch origin, then" >&2
+        echo "push again." >&2
+        exit 1
+    fi
+    range=("$(git hash-object -t tree /dev/null)" HEAD)
+fi
+if ! changes=$(set -o pipefail
+        git diff --text --no-color --no-ext-diff --no-textconv "${range[@]}" -U0 |
+        tr -d '\000'); then
+    echo "Cannot diff against origin/main: fetch it and the missing history" >&2
+    echo "(e.g. git fetch --unshallow origin), then push again." >&2
+    exit 1
+fi
+if printf '%s\n' "$changes" |
+    LC_ALL=C awk '/^diff --git /{h=0} /^@@/{h=1} h' |
+    LC_ALL=C grep -E '^\+.*console\.log' >/dev/null; then
+    echo "Remove console.log statements before pushing." >&2
     exit 1
 fi
 ```

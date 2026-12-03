@@ -166,12 +166,12 @@ External HTTP response headers, CDN cache behavior, crawler policies, and disclo
 ### 4. Crawler Boundary & Session Cookie Leads (Related to A06 / A07:2025)
 
 1. **AI Crawler & Agentic Boundary Governance:**
-   - Verify whether `robots.txt` explicitly defines rules for AI crawlers (`GPTBot`, `ClaudeBot`, `PerplexityBot`, `Google-Extended`, `CCBot`) and whether `/llms.txt` or `/.well-known/agent.json` declares machine-readable usage policies.
+   - Verify whether `robots.txt` explicitly defines rules for AI crawlers (`GPTBot`, `ClaudeBot`, `PerplexityBot`, `Google-Extended`, `CCBot`). Record the presence of `/llms.txt` or `/.well-known/agent.json` as informational only: `llms.txt` is a community proposal for LLM-friendly content, not a usage or access policy, and neither file is enforced by crawlers.
    - Because attackers routinely spoof `User-Agent: ChatGPT-User` or `Googlebot` to bypass naive WAF rules, never trust `User-Agent` strings alone: verify crawlers using **Forward-Confirmed Reverse DNS (FCrDNS)** (`PTR` lookup on the client IP followed by a forward `A`/`AAAA` lookup confirming the IP matches the official domain), official published IP CIDR lists (e.g., OpenAI/Anthropic IP ranges), or cryptographic HTTP message signatures (`RFC 9421` Web Bot Auth).
 2. **Session Cookie Hardening (Perimeter Surface):**
    - Every `Set-Cookie` header carrying an authentication or session identifier must include `HttpOnly` and `Secure`.
    - Evaluate `SameSite` and lifetime against the application's architecture:
-     - Default to `SameSite=Lax` (or `Strict`) for first-party flows; only permit `SameSite=None; Secure` when intentional cross-site embedding/federation is required and explicit anti-CSRF tokens or Fetch Metadata (`Sec-Fetch-Site`) checks are enforced.
+     - Default to `SameSite=Lax` (or `Strict`) for first-party flows; only permit `SameSite=None; Secure` when intentional cross-site embedding/federation is required. Whatever the `SameSite` value, every cookie-authenticated state-changing operation must enforce a CSRF defense (a sibling subdomain is same-site, so `Lax` does not stop its requests; SameSite is defense in depth): anti-CSRF tokens (synchronizer or signed, session-bound double-submit), or Fetch Metadata (`Sec-Fetch-Site`) checks with the mandatory `Origin`/`Referer` fallback. Flag a Fetch Metadata check that rejects only `cross-site`: sibling subdomains arrive as `same-site`, so it must accept only `same-origin` (and `none` for user-initiated navigations), and `same-site` only if every sibling subdomain is trusted. Endpoints that must accept the intentional cross-site requests (embedding/federation) need a session-bound token instead, since that Fetch Metadata policy rejects them.
      - Ephemeral browser-session cookies may intentionally omit `Max-Age` and `Expires` so they clear on browser close; persistent cookies must set a bounded `Max-Age` or `Expires` appropriate to the session risk tier.
 
 ### 5. Error Surface & Disclosure Policy Leads (Related to A09 / A10:2025)
@@ -192,7 +192,7 @@ npx @stealthmark/cli@0.1.6 audit https://example.com
 
 ## Remediation Reference (Next.js Headers + Path Denial Middleware)
 
-`next.config.ts` `headers()` attaches response headers only—it does **not** block access to sensitive paths. Pair `next.config.ts` with edge `middleware.ts` (or upstream Nginx/Cloudflare rules) to deny access to hidden repository metadata and lockfiles while preserving intentional public discovery endpoints:
+`next.config.ts` `headers()` attaches response headers only—it does **not** block access to sensitive paths. Pair `next.config.ts` with `middleware.ts` (renamed `proxy.ts`, exporting `proxy` and running on the Node.js runtime, from Next.js 16; check the project's version) or upstream Nginx/Cloudflare rules to deny access to hidden repository metadata and lockfiles while preserving intentional public discovery endpoints:
 
 ```typescript
 // 1) next.config.ts — baseline perimeter response headers & source map hardening

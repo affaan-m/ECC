@@ -57,6 +57,10 @@ ruff check . 2>&1 | sed -n '1,30p'
 ```
 
 ### Phase 4: Test Suite
+
+Run tests only against local or dedicated test resources. If the test
+configuration points at a shared or production database or API, stop and
+report instead of running it.
 ```bash
 set -o pipefail
 # Run tests with coverage
@@ -73,19 +77,61 @@ Report:
 - Coverage: X%
 
 ### Phase 5: Security Scan
-```bash
-# Check for secrets
-grep -rn "sk-" --include="*.ts" --include="*.js" . 2>/dev/null | head -10
-grep -rn "api_key" --include="*.ts" --include="*.js" . 2>/dev/null | head -10
 
-# Check for console.log
-grep -rn "console.log" --include="*.ts" --include="*.tsx" src/ 2>/dev/null | head -10
+Print file names and line numbers only, never the matching text: a match may be
+a real secret, and printing it copies it into the session transcript and logs.
+With `--untracked --exclude-standard`, `git grep` searches tracked files and new
+files not yet staged, but skips ignored ones such as `node_modules/` and build
+output. The scan covers only the file types listed below and a few key shapes:
+zero matches do not prove there are no secrets. A dedicated scanner (gitleaks,
+trufflehog) is far more reliable.
+```bash
+# git grep needs a git work tree: outside one, stop rather than report 0 matches
+[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] ||
+  { echo "secret scan NOT run: not a git work tree" >&2; exit 1; }
+cd "$(git rev-parse --show-toplevel)" || exit 1  # scan the whole repository
+
+# Check for secrets (file:line only, first 20, then the total count)
+scan() {
+  git grep --no-color -iE "$@" \
+    '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[A-Za-z0-9_.-]*[]"'\'']*[[:space:]]*[:=]|(^|:)_auth(token)?[[:space:]]*=|BEGIN [A-Z ]*PRIVATE KEY)' \
+    -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.py' '*.json' '*.yml' '*.yaml' \
+       '*.pem' '*.key' '*.env*' '*.npmrc'
+}
+# No -I: a text file marked -diff or binary in gitattributes counts as binary,
+# and -I would skip it; a binary match is listed as "Binary file X matches".
+# -z ends the file name and the line number with NUL, so names with ":" stay whole
+# (no positional awk fields here: a skill invoked with arguments may replace them)
+# LC_ALL=C: in a UTF-8 locale gawk's "." stops at a non-UTF-8 byte, which would
+# leave the rest of the matched line (part of the secret) in the output
+list() { tr '\000' '\001' | LC_ALL=C awk '{ sub(/\001/, ":"); sub(/\001.*/, ""); print }' | sed -n '1,20p'; }
+# -c prints file:count; the count is the last field even if the name has ":"
+count() { awk -F: '{ n += $NF } END { print n + 0 }'; }
+# git grep exits 1 when nothing matches and above 1 on an error: report an
+# error as NOT run, not as 0 matches
+total() {
+  c=$(scan "$@" -c); rc=$?
+  if [ "$rc" -gt 1 ]; then echo "secret scan NOT run in $where: git grep failed" >&2
+  else echo "$(printf '%s\n' "$c" | count) match(es) in $where"; fi
+}
+scan --untracked --exclude-standard -nz | list
+where="the working tree"; total --untracked --exclude-standard
+# The index is what the next commit contains, even if the file was changed since
+scan --cached -nz | list
+where="the index"; total --cached
+
+# Check for console.log (-F: a fixed string whatever grep.patternType says);
+# no match (exit 1) is a success, also under pipefail; above 1 is an error
+{ git grep --no-color --untracked --exclude-standard -nzF 'console.log' \
+    -- '*.ts' '*.tsx' '*.js' '*.jsx'
+  [ $? -le 1 ] || echo "console.log check NOT run: git grep failed" >&2; } | list
 ```
 
 ### Phase 6: Diff Review
 ```bash
 # Show what changed
-git diff --stat
+git diff --stat           # unstaged changes
+git diff --staged --stat  # staged changes
 git diff HEAD~1 --name-only
 ```
 
