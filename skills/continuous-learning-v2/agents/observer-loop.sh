@@ -481,11 +481,15 @@ PROMPT
   # ECC_OBSERVER_SETTING_SOURCES names them, because their allow rules would
   # widen the scope again. Each list flag is followed by another option so it
   # cannot take the prompt as a value.
+  # Auto memory is off for the child: its MEMORY.md writes need no approval, so
+  # dontAsk does not refuse them, and later sessions would load what an
+  # injected observation made it write. The explicit 1 also overrides an
+  # inherited 0, which forces auto memory on (Claude Code env-vars docs).
   # Job control gives the background Claude command its own process group on
   # Bash, including macOS's Bash 3.2 and Git Bash. That lets timeout/signal
   # cleanup terminate tool subprocesses as well as the direct CLI process.
   set -m
-  ECC_SKIP_OBSERVE=1 ECC_HOOK_PROFILE=minimal claude --model "${ECC_OBSERVER_MODEL:-haiku}" --max-turns "$max_turns" --print \
+  ECC_SKIP_OBSERVE=1 ECC_HOOK_PROFILE=minimal CLAUDE_CODE_DISABLE_AUTO_MEMORY=1 claude --model "${ECC_OBSERVER_MODEL:-haiku}" --max-turns "$max_turns" --print \
     --tools "Read,Write" \
     --allowedTools "$OBSERVER_EDIT_RULE" "$OBSERVER_EDIT_RULE_PHYS" \
     --disallowedTools "mcp__*" \
