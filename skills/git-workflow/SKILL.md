@@ -382,7 +382,9 @@ poc/graphql-migration
 
 ```bash
 # List local branches already merged into main, and review the list
-git branch --merged main --format='%(refname:short)' | grep -vxE 'main|master|develop'
+# (--no-column: with column.ui=always the names would come out in columns;
+# lstrip=2: refname:short gives heads/x when a tag x also exists)
+git branch --no-column --merged main --format='%(refname:lstrip=2)' | grep -vxE 'main|master|develop'
 # Then delete the branches you checked, by name
 git branch -d <branch> [<branch>...]
 # (A `grep -v main` filter also skips any branch whose name merely
@@ -498,7 +500,8 @@ git config --global pull.rebase true
 git config --global push.default current
 
 # Typo correction: suggest the command and ask before running it
-# (`1`/`true` runs the guessed command immediately; older Git versions waited 0.1 s).
+# (`1`/`true` runs the guessed command immediately; older Git versions wait
+# 0.1 s with `1` and reject `true`).
 # `prompt` needs Git 2.34+; older versions reject it, so use `0` (only suggest) there.
 git config --global help.autocorrect prompt
 
@@ -656,36 +659,49 @@ npm run lint || exit 1
 # Run tests
 npm test || exit 1
 
-# Check for secrets in added lines only. Match quietly (-q) and report file
-# names, never the matching lines: printing them would echo the secret.
+# Check for secrets in added lines only. awk only sets its exit status; the
+# hook reports file names, never the matching lines: printing them would echo
+# the secret.
 # A dedicated scanner (gitleaks, trufflehog) is far more reliable.
 # --no-color: with color.diff=always the added lines would not start with "+".
 # --no-ext-diff --no-textconv: check the real content, not the output of a
 # configured external diff or textconv filter.
 # --literal-pathspecs: treat the file name literally, not as a pathspec
 # (":name" or "a[1].txt" would otherwise select other files or none).
+# -M: a renamed file is diffed against its old path, so a pure rename adds no
+# lines (diffed alone, the new path would look like an added file).
 # awk skips each diff header (up to its first @@; a type change has two), so an
 # added line that itself starts with "++" is still checked. An assignment whose
 # whole value is an environment lookup (process.env.X, os.environ["X"],
-# os.environ.get("X"), os.getenv("X"), ENV["X"], ENV.fetch("X"), $VAR, ${VAR}),
-# up to the end of the line or a closing ";" or ",", is removed before
-# matching, so it is not reported. A literal fallback after the lookup (||, ??,
-# or, a second argument, ${VAR:-x}) keeps the line reported.
+# os.environ.get("X"), os.getenv("X"), ENV["X"], ENV.fetch("X"), $VAR, ${VAR})
+# is removed before matching, so it is not reported, but only if the lookup
+# ends the line (optionally with ";" or ","), or is followed by ";" or ",", a
+# space and another key ("a = process.env.A; b = 2", "{ a: process.env.A, b: 1 }").
+# Anything else after the lookup keeps the line reported: a literal fallback
+# (||, ??, or, a second argument, ${VAR:-x}) or text glued to it (${OLD};x).
 pattern='(password|passwd|secret|token|api[_-]?key)[a-z0-9_.-]*[]"'\'']*[[:space:]]*(:=?|=>?)'
 q='["'\'']'
 envread='"?(process[.]env[.][a-z0-9_]+|(os[.]environ|env)[[]'"$q"'[a-z0-9_]+'"$q"'[]]|(os[.]getenv|os[.]environ[.]get|env[.]fetch)[(]'"$q"'[a-z0-9_]+'"$q"'[)]|[$][{][a-z0-9_]+[}]|[$][a-z_][a-z0-9_]*)"?'
+key='^[[:space:]]*'"$q"'?[a-z_][a-z0-9_.-]*'"$q"'?[[:space:]]*(:=?|=)'
 found=0
-while IFS= read -r -d '' f; do
-    if git --literal-pathspecs diff --cached --no-color --no-ext-diff --no-textconv -U0 -- "$f" |
-        awk -v p="$pattern" -v e="$envread" '/^diff --git /{h=0} /^@@/{h=1}
-            h && /^\+/ { l = tolower($0) ";"
-                gsub(p "[[:space:]]*" e "[[:space:]]*[;,]", "", l); if (l ~ p) m = 1 }
+# --name-status -z gives the status, then the path (old and new path for R)
+while IFS= read -r -d '' st && IFS= read -r -d '' f; do
+    paths=("$f")
+    case $st in R*) IFS= read -r -d '' f; paths+=("$f") ;; esac
+    if git --literal-pathspecs diff --cached -M --no-color --no-ext-diff --no-textconv -U0 -- "${paths[@]}" |
+        awk -v p="$pattern" -v e="$envread" -v k="$key" '/^diff --git /{h=0} /^@@/{h=1}
+            h && /^\+/ { n = split(tolower($0), s, /[;,][[:space:]]+/)
+                for (i = 1; i <= n; i++) {
+                    if (i == n || s[i + 1] ~ k)
+                        sub(p "[[:space:]]*" e "[[:space:]]*[;,]?[[:space:]]*$", "", s[i])
+                    if (s[i] ~ p) m = 1
+                } }
             END { exit !m }'; then
         [ "$found" -eq 0 ] && echo "Possible secret detected in:" >&2
         printf '  %s\n' "$f" >&2
         found=1
     fi
-done < <(git diff --cached --name-only -z --diff-filter=ACMRT)
+done < <(git diff --cached -M --name-status -z --diff-filter=ACMRT)
 if [ "$found" -ne 0 ]; then
     # False positive: rename the variable, or check the diff and use --no-verify.
     echo "Commit aborted." >&2
@@ -705,9 +721,13 @@ npm run test:all || exit 1
 # Check for console.log statements added on this branch (removed lines and
 # uncommitted changes do not count). awk skips each file's header, up to its
 # first @@, so a file named e.g. console.log.ts does not match by its name.
-# A failed diff (no origin/main, or no merge base in a shallow clone) blocks
-# the push instead of passing it unchecked.
-if ! changes=$(git diff --no-color --no-ext-diff --no-textconv origin/main...HEAD -U0); then
+# Without origin/main (first push to an empty remote) everything in HEAD is
+# checked, against the empty tree. A failed diff (e.g. no merge base in a
+# shallow clone) blocks the push instead of passing it unchecked.
+range=(origin/main...HEAD)
+git rev-parse --verify -q refs/remotes/origin/main >/dev/null ||
+    range=("$(git hash-object -t tree /dev/null)" HEAD)
+if ! changes=$(git diff --no-color --no-ext-diff --no-textconv "${range[@]}" -U0); then
     echo "Cannot diff against origin/main: fetch it and the missing history" >&2
     echo "(e.g. git fetch --unshallow origin), then push again." >&2
     exit 1
