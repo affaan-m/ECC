@@ -127,10 +127,13 @@ function runTests() {
   testWithTmux('restarting the dev session replaces the existing session of that exact name', () => {
     // The prefix case above would still pass if the hook stopped killing
     // sessions at all, so here the old `app` session carries a marker variable
-    // that must be gone after the restart, while `app-other` survives.
+    // that must be gone after the restart, while `app-other` survives. The
+    // fixture dev script keeps the replacement running, so deleting `app`
+    // without starting a new one fails the has-session check.
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-auto-tmux-dev-'));
     const cwd = path.join(tmp, 'app');
     fs.mkdirSync(cwd);
+    fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ name: 'app', scripts: { dev: 'sleep 60' } }));
     const env = { ...process.env, TMUX_TMPDIR: tmp };
     delete env.TMUX;
     try {
@@ -148,6 +151,8 @@ function runTests() {
       const command = JSON.parse(hook.stdout).tool_input.command;
       const restart = spawnSync('sh', ['-c', command], { cwd, env, encoding: 'utf8' });
       assert.ok(!restart.error && restart.status === 0, `Rewritten command failed: ${restart.error || restart.stderr}`);
+      const replacement = spawnSync('tmux', ['has-session', '-t', '=app'], { env });
+      assert.strictEqual(replacement.status, 0, 'A new app session must be running after the restart');
       const marker = spawnSync('tmux', ['show-environment', '-t', '=app', 'ECC_MARKER'], { env, encoding: 'utf8' });
       assert.ok(marker.status !== 0 || marker.stdout.trim() !== 'ECC_MARKER=old', 'The old app session must be replaced');
       const other = spawnSync('tmux', ['has-session', '-t', '=app-other'], { env });
