@@ -157,9 +157,10 @@ instincts directory: built-in tools are limited to Read and Write, MCP servers
 and tools are not loaded, permission mode is `dontAsk`, and your settings files
 are skipped so their allow rules cannot widen that scope. It needs Claude Code
 2.1.314 or newer and skips analysis (keeping the observations) on an older CLI,
-or when the instincts directory is relative, outside the project directory,
-under a `.claude` path (migrate with the script above), or contains one of
-`, ( ) * ? [ ] \ " '` or a newline.
+or when the instincts directory is relative or has `.`/`..` segments, is not a
+subdirectory of the project directory, is under a `.claude` path (migrate with
+the script above), or contains one of `, ( ) * ? [ ] \ " '` or a control
+character.
 
 | Env var | Default | Description |
 |---------|---------|-------------|
