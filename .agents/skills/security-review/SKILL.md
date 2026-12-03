@@ -309,10 +309,14 @@ CSRF defenses below (a sibling subdomain is same-site, so `Lax` does not stop
 its requests). SameSite is defense in depth, not a replacement for a CSRF
 defense (synchronizer token, signed double-submit cookie bound to the session,
 or Fetch Metadata `Sec-Fetch-Site` checks with a fallback
-to `Origin`/`Referer` verification for clients that do not send it).
+to `Origin`/`Referer` verification for clients that do not send it). A Fetch
+Metadata check that rejects only `cross-site` lets sibling subdomains through,
+because their requests arrive as `same-site`: accept state-changing requests
+only with `same-origin` (and `none` for user-initiated navigations), and
+`same-site` only if every sibling subdomain is trusted.
 
 #### Verification Steps
-- [ ] CSRF protection on state-changing operations (synchronizer token, signed double-submit cookie bound to the session, or Fetch Metadata `Sec-Fetch-Site` checks with an `Origin`/`Referer` fallback)
+- [ ] CSRF protection on state-changing operations (synchronizer token, signed double-submit cookie bound to the session, or Fetch Metadata checks accepting only `Sec-Fetch-Site: same-origin`/`none`, `same-site` only if sibling subdomains are trusted, with an `Origin`/`Referer` fallback)
 - [ ] Session cookies `SameSite=Lax` (or `Strict` where cross-site entry is not needed)
 - [ ] No state changes on `GET` requests
 
@@ -404,7 +408,9 @@ import nacl from 'tweetnacl'
 function verifyWalletOwnership(
   publicKey: string,   // base58 wallet address
   signature: string,   // base64-encoded signature sent by the client
-  message: string      // server-issued message including a one-time nonce
+  message: string      // server-issued message with a nonce that is unexpired
+                       // and single-use (compare and delete the stored nonce
+                       // before accepting the signature)
 ): boolean {
   try {
     return nacl.sign.detached.verify(

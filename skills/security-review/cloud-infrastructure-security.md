@@ -199,7 +199,10 @@ jobs:
         with:
           fetch-depth: 0  # Secret scanning needs the commit history
 
-      # Scan for secrets
+      # Scan for secrets. On push the action scans only the commits after
+      # the previous push (github.event.before), not the existing history:
+      # run a full-history baseline once, e.g. in a full clone
+      # `trufflehog git file://. --results=verified,unknown`
       - name: Secret scanning
         uses: trufflesecurity/trufflehog@<full-commit-sha>  # never @main
         with:
@@ -359,6 +362,9 @@ Before ANY production cloud deployment:
 aws s3api put-bucket-acl --bucket my-bucket --acl public-read
 
 # PASS: CORRECT: Block Public Access on, access granted by explicit policies
+# If the current bucket policy is public and also grants access to named
+# external accounts, RestrictPublicBuckets cuts off those accounts too: first
+# replace it with a non-public policy that keeps the grants you need.
 aws s3api put-public-access-block --bucket my-bucket \
   --public-access-block-configuration \
   BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true

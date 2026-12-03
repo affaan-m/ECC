@@ -91,17 +91,24 @@ cd "$(git rev-parse --show-toplevel)" || exit 1  # scan the whole repository
 
 # Check for secrets (file:line only, first 20, then the total count)
 scan() {
-  git grep --no-color --untracked --exclude-standard -IiE "$@" \
-    '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[A-Za-z0-9_.-]*[]"'\'']*[[:space:]]*[:=]|BEGIN [A-Z ]*PRIVATE KEY)' \
-    -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.pem' '*.key' '*.env*'
+  git grep --no-color -IiE "$@" \
+    '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[A-Za-z0-9_.-]*[]"'\'']*[[:space:]]*[:=]|(^|:)_auth(token)?[[:space:]]*=|BEGIN [A-Z ]*PRIVATE KEY)' \
+    -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.py' '*.json' '*.yml' '*.yaml' \
+       '*.pem' '*.key' '*.env*' '*.npmrc'
 }
 # -z ends the file name and the line number with NUL, so names with ":" stay whole
-scan -nz | tr '\000' '\001' | awk -F '\001' '{ print $1 ":" $2 }' | sed -n '1,20p'
+list() { tr '\000' '\001' | awk -F '\001' '{ print $1 ":" $2 }' | sed -n '1,20p'; }
 # -c prints file:count; the count is the last field even if the name has ":"
-echo "$(scan -c | awk -F: '{ n += $NF } END { print n + 0 }') match(es) in total"
+count() { awk -F: '{ n += $NF } END { print n + 0 }'; }
+scan --untracked --exclude-standard -nz | list
+echo "$(scan --untracked --exclude-standard -c | count) match(es) in the working tree"
+# The index is what the next commit contains, even if the file was changed since
+scan --cached -nz | list
+echo "$(scan --cached -c | count) match(es) in the index"
 
 # Check for console.log
-git grep --no-color --untracked --exclude-standard -n 'console\.log' -- '*.ts' '*.tsx' | cut -d: -f1,2 | sed -n '1,20p'
+git grep --no-color --untracked --exclude-standard -nz 'console\.log' \
+  -- '*.ts' '*.tsx' '*.js' '*.jsx' | list
 ```
 
 ### Phase 6: Diff Review
