@@ -387,6 +387,43 @@ if (process.platform !== 'win32') {
 }
 
 if (process.platform !== 'win32') {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-stocktake-large-'));
+  try {
+    const projectSkills = path.join(tempRoot, 'project', '.claude', 'skills');
+    const description = 'Synthetic skill used to exceed the per-argument size limit. '.repeat(10).trim();
+    const names = Array.from({ length: 300 }, (_, index) => `skill-${String(index).padStart(3, '0')}`);
+    for (const name of names) {
+      const skillDir = path.join(projectSkills, name);
+      fs.mkdirSync(skillDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(skillDir, 'SKILL.md'),
+        `---\nname: ${name}\ndescription: ${description}\n---\n# ${name}\n`,
+      );
+    }
+    const env = {
+      SKILL_STOCKTAKE_GLOBAL_DIR: path.join(tempRoot, 'missing-global'),
+      SKILL_STOCKTAKE_PROJECT_DIR: projectSkills,
+      SKILL_STOCKTAKE_OBSERVATIONS: path.join(tempRoot, 'missing-observations.jsonl'),
+    };
+
+    test('scan emits an inventory larger than the 128 KiB per-argument limit', () => {
+      const result = runBash(scanScript, [], env);
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.ok(Buffer.byteLength(result.stdout) > 128 * 1024, 'fixture must exceed one argv entry');
+      const output = JSON.parse(result.stdout);
+      assert.strictEqual(output.scan_summary.project.count, names.length);
+      assert.deepStrictEqual(output.skills.map(skill => skill.name), names);
+      assert.ok(output.skills.every(skill => skill.description === description));
+    });
+  } catch (error) {
+    console.log(`  ✗ large inventory fixture setup: ${error.message}`);
+    failed++;
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
+if (process.platform !== 'win32') {
   const skillSource = fs.readFileSync(path.join(repoRoot, 'skills', 'skill-stocktake', 'SKILL.md'), 'utf8');
   const inventorySection = skillSource.split('### Phase 1')[1].split('### Phase 2')[0];
   const inventoryBlock = inventorySection.match(/```bash\n([\s\S]*?)\n```/)[1];
