@@ -22,6 +22,8 @@ const { resolveWindowsBashCandidates } = require('../../scripts/lib/windows-bash
 const repoRoot = path.join(__dirname, '..', '..');
 const source = fs.readFileSync(path.join(repoRoot, 'scripts', 'release.sh'), 'utf8');
 const VERIFY_MARKER = '# Verify the bumped release surface';
+// Generous: the bump rebuilds pi/core and rewrites two lockfiles.
+const CHILD_TIMEOUT_MS = 180000;
 
 function test(name, fn) {
   try {
@@ -44,7 +46,9 @@ function cleanEnv(extra = {}) {
 }
 
 function run(command, args, cwd, env = cleanEnv()) {
-  const result = spawnSync(command, args, { cwd, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const result = spawnSync(command, args, {
+    cwd, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: CHILD_TIMEOUT_MS,
+  });
   if (result.error) throw result.error;
   return result;
 }
@@ -94,7 +98,8 @@ function copyRepo(target, scratch) {
   );
   mustRun('git', ['config', 'core.hooksPath', hooks], target, env);
   mustRun('git', ['config', 'core.autocrlf', 'false'], target, env);
-  mustRun('git', ['add', '-A'], target, env);
+  // -f: some tracked files (.opencode/package-lock.json) match .gitignore.
+  mustRun('git', ['add', '-A', '-f'], target, env);
   mustRun('git', ['commit', '-q', '--no-gpg-sign', '-m', 'fixture'], target, env);
   return env;
 }
@@ -127,6 +132,12 @@ function runTests() {
 
   const bash = findBash();
   if (!bash) {
+    // Every CI runner has bash; a lookup that breaks there must not pass quietly.
+    if (process.env.CI) {
+      console.log('  ✗ no usable bash on PATH in CI');
+      console.log('\nResults: Passed: 0, Failed: 1');
+      process.exit(1);
+    }
     console.log('  - skipped: no usable bash on PATH');
     console.log('\nResults: Passed: 0, Failed: 0');
     process.exit(0);
@@ -168,6 +179,23 @@ function runTests() {
       assert.ok(bump && bump.status === 0, 'bump did not complete');
       const check = run(process.execPath, ['scripts/build-pi-core.js', '--check'], root, env);
       assert.strictEqual(check.status, 0, `pi/core drifted after the bump:\n${check.stdout}\n${check.stderr}`);
+    })) passed++; else failed++;
+
+    if (test('the release commit stages every file the bump changed', () => {
+      assert.ok(bump && bump.status === 0, 'bump did not complete');
+      const lfSource = source.replace(/\r\n/g, '\n');
+      const addLine = lfSource.match(/^git add (.+)$/m);
+      assert.ok(addLine, 'release.sh should stage the release commit with one git add line');
+      // Expand the git add arguments with release.sh's own path assignments.
+      const assignments = lfSource.match(/^[A-Z][A-Z0-9_]*="[^"]*"$/gm) || [];
+      const listScript = path.join(scratch, 'release-staged.sh');
+      fs.writeFileSync(listScript, `set -eu\n${assignments.join('\n')}\nprintf '%s\\n' ${addLine[1]}\n`);
+      const staged = mustRun(bash, [listScript], root, env).stdout.split('\n').filter(Boolean);
+      const changed = mustRun('git', ['status', '--porcelain', '--untracked-files=all'], root, env).stdout
+        .split('\n').filter(Boolean).map(line => line.slice(3));
+      assert.ok(changed.length > 0, 'the bump should change files');
+      const unstaged = changed.filter(file => !staged.some(entry => file === entry || file.startsWith(`${entry}/`)));
+      assert.deepStrictEqual(unstaged, [], 'release.sh changes files its release commit would leave out');
     })) passed++; else failed++;
 
     if (test('no tracked JSON manifest keeps the old version', () => {
