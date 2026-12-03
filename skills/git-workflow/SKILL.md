@@ -730,16 +730,22 @@ npm run test:all || exit 1
 # Without origin/main (first push to an empty remote) everything in HEAD is
 # checked, against the empty tree. A failed diff (e.g. no merge base in a
 # shallow clone) blocks the push instead of passing it unchecked.
+# --text: a file marked -diff or binary in gitattributes is checked too; NUL
+# bytes are dropped (bash cannot hold them in a variable) and awk and grep run
+# with LC_ALL=C, so a line with non-UTF-8 bytes is still matched.
 range=(origin/main...HEAD)
 git rev-parse --verify -q refs/remotes/origin/main >/dev/null ||
     range=("$(git hash-object -t tree /dev/null)" HEAD)
-if ! changes=$(git diff --text --no-color --no-ext-diff --no-textconv "${range[@]}" -U0); then
+if ! changes=$(set -o pipefail
+        git diff --text --no-color --no-ext-diff --no-textconv "${range[@]}" -U0 |
+        tr -d '\000'); then
     echo "Cannot diff against origin/main: fetch it and the missing history" >&2
     echo "(e.g. git fetch --unshallow origin), then push again." >&2
     exit 1
 fi
 if printf '%s\n' "$changes" |
-    awk '/^diff --git /{h=0} /^@@/{h=1} h' | grep -qE '^\+.*console\.log'; then
+    LC_ALL=C awk '/^diff --git /{h=0} /^@@/{h=1} h' |
+    LC_ALL=C grep -qE '^\+.*console\.log'; then
     echo "Remove console.log statements before pushing." >&2
     exit 1
 fi

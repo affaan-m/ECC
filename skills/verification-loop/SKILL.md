@@ -102,7 +102,9 @@ scan() {
 # and -I would skip it; a binary match is listed as "Binary file X matches".
 # -z ends the file name and the line number with NUL, so names with ":" stay whole
 # (no positional awk fields here: a skill invoked with arguments may replace them)
-list() { tr '\000' '\001' | awk '{ sub(/\001/, ":"); sub(/\001.*/, ""); print }' | sed -n '1,20p'; }
+# LC_ALL=C: in a UTF-8 locale gawk's "." stops at a non-UTF-8 byte, which would
+# leave the rest of the matched line (part of the secret) in the output
+list() { tr '\000' '\001' | LC_ALL=C awk '{ sub(/\001/, ":"); sub(/\001.*/, ""); print }' | sed -n '1,20p'; }
 # -c prints file:count; the count is the last field even if the name has ":"
 count() { awk -F: '{ n += $NF } END { print n + 0 }'; }
 # git grep exits 1 when nothing matches and above 1 on an error: report an
