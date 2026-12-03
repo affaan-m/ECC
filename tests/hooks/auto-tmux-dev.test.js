@@ -188,7 +188,7 @@ function runTests() {
     const rewrite = command => JSON.parse(
       spawnSync('node', ['-e', code, JSON.stringify({ tool_input: { command } })], { encoding: 'utf8' }).stdout
     ).tool_input.command;
-    assert.match(rewrite('npm run dev'), /^start "DevServer /);
+    assert.match(rewrite('npm run dev'), /^start "DevServer [^"]+" cmd \/\/k "npm run dev"$/);
     // Git Bash runs `start` as the MSYS2 wrapper `cmd //c start "$@"`, whose argv
     // serialiser quotes only arguments containing whitespace or '"' (msys2-runtime
     // winf.cc, linebuf::fromargv). The title must still need quoting after Bash
@@ -203,6 +203,11 @@ function runTests() {
       "npm run dev -- --name 'a & b'",
       'npm run dev -- --name "%PATH%"',
       'NODE_ENV=development npm run dev',
+      'command npm run dev',
+      'exec npm run dev',
+      'env npm run dev',
+      'sudo npm run dev',
+      'nohup npm run dev',
     ]) {
       assert.strictEqual(rewrite(command), command, `Must not be rewritten: ${command}`);
     }
