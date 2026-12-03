@@ -666,6 +666,9 @@ npm test || exit 1
 # --no-color: with color.diff=always the added lines would not start with "+".
 # --no-ext-diff --no-textconv: check the real content, not the output of a
 # configured external diff or textconv filter.
+# --text: a text file marked -diff or binary in gitattributes would otherwise
+# show only "Binary files ... differ" and skip the check (LC_ALL=C: awk reads
+# such content as bytes, without locale warnings).
 # --literal-pathspecs: treat the file name literally, not as a pathspec
 # (":name" or "a[1].txt" would otherwise select other files or none).
 # -M: a renamed file is diffed against its old path, so a pure rename adds no
@@ -684,12 +687,15 @@ q='["'\'']'
 envread='"?(process[.]env[.][a-z0-9_]+|(os[.]environ|env)[[]'"$q"'[a-z0-9_]+'"$q"'[]]|(os[.]getenv|os[.]environ[.]get|env[.]fetch)[(]'"$q"'[a-z0-9_]+'"$q"'[)]|[$][{][a-z0-9_]+[}]|[$][a-z_][a-z0-9_]*)"?'
 key='^[[:space:]]*'"$q"'?[a-z_][a-z0-9_.-]*'"$q"'?[[:space:]]*(:=?|=)'
 found=0
+# Stop if git cannot list the staged files, rather than check nothing
+git diff --cached --name-only >/dev/null ||
+    { echo "Secret check NOT run: git diff failed." >&2; exit 1; }
 # --name-status -z gives the status, then the path (old and new path for R)
 while IFS= read -r -d '' st && IFS= read -r -d '' f; do
     paths=("$f")
     case $st in R*) IFS= read -r -d '' f; paths+=("$f") ;; esac
-    if git --literal-pathspecs diff --cached -M --no-color --no-ext-diff --no-textconv -U0 -- "${paths[@]}" |
-        awk -v p="$pattern" -v e="$envread" -v k="$key" '/^diff --git /{h=0} /^@@/{h=1}
+    if git --literal-pathspecs diff --cached -M --text --no-color --no-ext-diff --no-textconv -U0 -- "${paths[@]}" |
+        LC_ALL=C awk -v p="$pattern" -v e="$envread" -v k="$key" '/^diff --git /{h=0} /^@@/{h=1}
             h && /^\+/ { n = split(tolower($(0)), s, /[;,][[:space:]]+/)
                 for (i = 1; i <= n; i++) {
                     if (i == n || s[i + 1] ~ k)
@@ -727,7 +733,7 @@ npm run test:all || exit 1
 range=(origin/main...HEAD)
 git rev-parse --verify -q refs/remotes/origin/main >/dev/null ||
     range=("$(git hash-object -t tree /dev/null)" HEAD)
-if ! changes=$(git diff --no-color --no-ext-diff --no-textconv "${range[@]}" -U0); then
+if ! changes=$(git diff --text --no-color --no-ext-diff --no-textconv "${range[@]}" -U0); then
     echo "Cannot diff against origin/main: fetch it and the missing history" >&2
     echo "(e.g. git fetch --unshallow origin), then push again." >&2
     exit 1
