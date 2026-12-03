@@ -124,6 +124,40 @@ function runTests() {
     }
   });
 
+  testWithTmux('restarting the dev session replaces the existing session of that exact name', () => {
+    // The prefix case above would still pass if the hook stopped killing
+    // sessions at all, so here the old `app` session carries a marker variable
+    // that must be gone after the restart, while `app-other` survives.
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-auto-tmux-dev-'));
+    const cwd = path.join(tmp, 'app');
+    fs.mkdirSync(cwd);
+    const env = { ...process.env, TMUX_TMPDIR: tmp };
+    delete env.TMUX;
+    try {
+      for (const name of ['app', 'app-other']) {
+        const fixture = spawnSync('tmux', ['new-session', '-d', '-s', name, 'sleep 60'], { env, encoding: 'utf8' });
+        assert.ok(!fixture.error && fixture.status === 0, `Could not create ${name}: ${fixture.error || fixture.stderr}`);
+      }
+      const mark = spawnSync('tmux', ['set-environment', '-t', '=app', 'ECC_MARKER', 'old'], { env, encoding: 'utf8' });
+      assert.ok(!mark.error && mark.status === 0, `Could not mark app: ${mark.error || mark.stderr}`);
+      const hook = spawnSync('node', [script], {
+        cwd,
+        encoding: 'utf8',
+        input: JSON.stringify({ tool_input: { command: 'npm run dev' } }),
+      });
+      const command = JSON.parse(hook.stdout).tool_input.command;
+      const restart = spawnSync('sh', ['-c', command], { cwd, env, encoding: 'utf8' });
+      assert.ok(!restart.error && restart.status === 0, `Rewritten command failed: ${restart.error || restart.stderr}`);
+      const marker = spawnSync('tmux', ['show-environment', '-t', '=app', 'ECC_MARKER'], { env, encoding: 'utf8' });
+      assert.ok(marker.status !== 0 || marker.stdout.trim() !== 'ECC_MARKER=old', 'The old app session must be replaced');
+      const other = spawnSync('tmux', ['has-session', '-t', '=app-other'], { env });
+      assert.strictEqual(other.status, 0, 'The unrelated app-other session must survive');
+    } finally {
+      spawnSync('tmux', ['kill-server'], { env });
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   console.log('\nNon-dev commands (pass-through):');
 
   if (test('does not transform npm install', () => {
