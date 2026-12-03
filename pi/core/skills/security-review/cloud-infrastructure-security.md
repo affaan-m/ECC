@@ -222,6 +222,10 @@ jobs:
           # This depends on how the action composes the reference: recheck
           # its action.yml whenever you move the pinned commit SHA.
           version: <x.y.z>@sha256:<digest>
+          # The action already passes --fail; without --fail-on-scan-errors a
+          # scan that could not read the range (e.g. after a force-push) exits
+          # 0 and the deploy job runs. Use a version that has the flag.
+          extra_args: --fail-on-scan-errors
 
       # Dependency audit
       - name: Audit dependencies

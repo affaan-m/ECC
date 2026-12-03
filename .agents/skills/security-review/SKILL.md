@@ -313,7 +313,10 @@ to `Origin`/`Referer` verification for clients that do not send it). A Fetch
 Metadata check that rejects only `cross-site` lets sibling subdomains through,
 because their requests arrive as `same-site`: accept state-changing requests
 only with `same-origin` (and `none` for user-initiated navigations), and
-`same-site` only if every sibling subdomain is trusted.
+`same-site` only if every sibling subdomain is trusted. An endpoint that must
+accept cross-site requests (an embedded or federated flow with `SameSite=None`)
+cannot use this Fetch Metadata policy, which would reject its legitimate
+requests: protect it with a session-bound token.
 
 #### Verification Steps
 - [ ] CSRF protection on state-changing operations (synchronizer token, signed double-submit cookie bound to the session, or Fetch Metadata checks accepting only `Sec-Fetch-Site: same-origin`/`none`, `same-site` only if sibling subdomains are trusted, with an `Origin`/`Referer` fallback)
@@ -484,7 +487,7 @@ order, and have the payer's wallet add it as a read-only, non-signer account of 
 transfer instruction, as the `reference` field of Solana Pay does. Otherwise a
 client can submit someone else's transfer of the same amount for its own order.
 This uses the `Connection` API of `@solana/web3.js` 1.x (also present in v3);
-decoding v1 transactions, active on mainnet since SIMD-0385, needs 1.99 or later.
+decoding v1 transactions (SIMD-0385, active on mainnet), needs 1.99 or later.
 With `@solana/kit` the same RPC call is
 `rpc.getTransaction(signature, { encoding: 'json', maxSupportedTransactionVersion: 1, ... }).send()`.
 For SPL token payments check the token program's `transfer`/`transferChecked`
