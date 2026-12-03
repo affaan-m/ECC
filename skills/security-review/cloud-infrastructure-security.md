@@ -203,11 +203,15 @@ jobs:
       # the previous push (github.event.before), not the existing history:
       # run a full-history baseline once, in a full clone. It prints every
       # secret it finds, so keep the output in a private file outside the
-      # repository and show only detector, commit, file and line:
+      # repository and show only detector, commit, file and line. Without
+      # --fail it exits 0 also when it finds secrets, so any other exit status
+      # is an error (a partial scan with --fail-on-scan-errors): no baseline.
       #   f=$(mktemp)  # mode 0600
-      #   trufflehog git file://. --results=verified,unknown --json > "$f"
-      #   jq -r '[.DetectorName, .SourceMetadata.Data.Git.commit,
-      #     .SourceMetadata.Data.Git.file, .SourceMetadata.Data.Git.line] | @tsv' "$f"
+      #   if trufflehog git file://. --results=verified,unknown --json \
+      #       --fail-on-scan-errors > "$f"; then
+      #     jq -r '[.DetectorName, .SourceMetadata.Data.Git.commit,
+      #       .SourceMetadata.Data.Git.file, .SourceMetadata.Data.Git.line] | @tsv' "$f"
+      #   else echo "trufflehog failed: no baseline, fix and rerun" >&2; fi
       # then delete the file (rm "$f").
       - name: Secret scanning
         uses: trufflesecurity/trufflehog@<full-commit-sha>  # never @main

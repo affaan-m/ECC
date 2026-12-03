@@ -120,9 +120,11 @@ where="the working tree"; total --untracked --exclude-standard
 scan --cached -nz | list
 where="the index"; total --cached
 
-# Check for console.log (-F: a fixed string whatever grep.patternType says)
-git grep --no-color --untracked --exclude-standard -nzF 'console.log' \
-  -- '*.ts' '*.tsx' '*.js' '*.jsx' | list
+# Check for console.log (-F: a fixed string whatever grep.patternType says);
+# no match (exit 1) is a success, also under pipefail; above 1 is an error
+{ git grep --no-color --untracked --exclude-standard -nzF 'console.log' \
+    -- '*.ts' '*.tsx' '*.js' '*.jsx'
+  [ $? -le 1 ] || echo "console.log check NOT run: git grep failed" >&2; } | list
 ```
 
 ### Phase 6: Diff Review
