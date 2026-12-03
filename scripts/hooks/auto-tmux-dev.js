@@ -51,13 +51,15 @@ function run(rawInput) {
 
       if (process.platform === 'win32') {
         // Windows: open in a new cmd window (non-blocking)
-        // Escape double quotes in cmd for cmd /k syntax
-        const escapedCmd = cmd.replace(/"/g, '""');
+        // The line is parsed by Git Bash and then cmd.exe, and no single quoting
+        // protects it from both, so quoted text ($(...), backticks, &, %VAR%)
+        // would become code. Rewrite only commands neither shell interprets.
+        if (!/^[\w@.,:=+/ -]+$/.test(cmd)) return JSON.stringify(input);
         return JSON.stringify({
           ...input,
           tool_input: {
             ...input.tool_input,
-            command: `start "DevServer-${sessionName}" cmd /k "${escapedCmd}"`,
+            command: `start "DevServer-${sessionName}" cmd /k "${cmd}"`,
           },
         });
       } else {
