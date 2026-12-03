@@ -194,6 +194,7 @@ function runTests() {
       "npm run dev -- --name '`whoami`'",
       "npm run dev -- --name 'a & b'",
       'npm run dev -- --name "%PATH%"',
+      'NODE_ENV=development npm run dev',
     ]) {
       assert.strictEqual(rewrite(command), command, `Must not be rewritten: ${command}`);
     }

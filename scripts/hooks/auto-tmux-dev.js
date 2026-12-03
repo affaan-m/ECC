@@ -54,7 +54,9 @@ function run(rawInput) {
         // The line is parsed by Git Bash and then cmd.exe, and no single quoting
         // protects it from both, so quoted text ($(...), backticks, &, %VAR%)
         // would become code. Rewrite only commands neither shell interprets.
-        if (!/^[\w@.,:=+/ -]+$/.test(cmd)) return JSON.stringify(input);
+        // A leading VAR=value prefix is Bash syntax that cmd.exe would run as a
+        // command name, so those commands are left as written too.
+        if (!/^[\w@.,:=+/ -]+$/.test(cmd) || /^\s*\w+=/.test(cmd)) return JSON.stringify(input);
         return JSON.stringify({
           ...input,
           tool_input: {
