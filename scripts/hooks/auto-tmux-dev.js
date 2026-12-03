@@ -68,10 +68,11 @@ function run(rawInput) {
           const escapedCmd = cmd.replace(/'/g, "'\\''");
 
           // Build the transformed command:
-          // 1. Kill existing session (silent if doesn't exist)
+          // 1. Kill existing session (silent if doesn't exist); "=" makes tmux
+          //    match the name exactly instead of killing a session it prefixes
           // 2. Create new detached session with the dev command
           // 3. Echo confirmation message with instructions for viewing logs
-          const transformedCmd = `SESSION="${sessionName}"; tmux kill-session -t "$SESSION" 2>/dev/null || true; tmux new-session -d -s "$SESSION" '${escapedCmd}' && echo "[Hook] Dev server started in tmux session '${sessionName}'. View logs: tmux capture-pane -t ${sessionName} -p -S -100"`;
+          const transformedCmd = `SESSION="${sessionName}"; tmux kill-session -t "=$SESSION" 2>/dev/null || true; tmux new-session -d -s "$SESSION" '${escapedCmd}' && echo "[Hook] Dev server started in tmux session '${sessionName}'. View logs: tmux capture-pane -t ${sessionName} -p -S -100"`;
           return JSON.stringify({
             ...input,
             tool_input: {
