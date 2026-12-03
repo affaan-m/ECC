@@ -188,11 +188,10 @@ on:
     branches: [main]
 
 jobs:
-  deploy:
+  scan:
     runs-on: ubuntu-latest
     permissions:
-      contents: read   # Minimal permissions
-      id-token: write  # Required to request the OIDC token used below
+      contents: read   # Minimal permissions; no OIDC token in this job
 
     steps:
       # Pin actions to a full commit SHA; tags and branches can be moved
@@ -204,15 +203,26 @@ jobs:
       - name: Secret scanning
         uses: trufflesecurity/trufflehog@<full-commit-sha>  # never @main
         with:
-          # The action runs the ghcr.io/trufflesecurity/trufflehog:<version>
-          # image, `latest` by default: pin the version too. It has no input
-          # for a digest; to pin by digest, run the image yourself
-          # (docker run ghcr.io/trufflesecurity/trufflehog@sha256:...).
-          version: <x.y.z>
+          # The action runs the image "${IMAGE}:${VERSION}"
+          # (ghcr.io/trufflesecurity/trufflehog, `latest` by default), so a
+          # version of the form tag@sha256:digest pins the image by digest.
+          # This depends on how the action composes the reference: recheck
+          # its action.yml whenever you move the pinned commit SHA.
+          version: <x.y.z>@sha256:<digest>
 
       # Dependency audit
       - name: Audit dependencies
         run: npm audit --audit-level=high
+
+  deploy:
+    needs: scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write  # Only the deploy job may request the OIDC token
+
+    steps:
+      - uses: actions/checkout@<full-commit-sha>  # v4
 
       # Use OIDC, not long-lived tokens
       - name: Configure AWS credentials

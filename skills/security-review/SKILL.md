@@ -103,8 +103,12 @@ async function validateFileUpload(buf: Buffer): Promise<{ ext: string; data: Buf
   // passes. Decode the whole image (sharp throws on invalid data; metadata()
   // reads only the header) and re-encode it, which also drops metadata and
   // trailing bytes. Store the re-encoded buffer, never the original upload.
+  // limitInputPixels rejects images whose header declares huge dimensions
+  // (pixel flood: a small file that decodes to gigabytes of memory).
   const format = detected.mime.slice('image/'.length) as 'jpeg' | 'png' | 'gif'
-  const data = await sharp(buf).toFormat(format).toBuffer()
+  const data = await sharp(buf, { limitInputPixels: 4096 * 4096 })
+    .toFormat(format)
+    .toBuffer()
 
   // Store under a server-generated name with this extension;
   // never reuse the client-supplied file name or extension
@@ -293,11 +297,14 @@ res.setHeader('Set-Cookie',
 `SameSite=Lax` is the sound default for session cookies. `Strict` also drops the
 cookie on top-level navigation from other sites (users arrive logged out from
 links in e-mail or other sites, and some SSO return flows break), so use it only
-where that is acceptable. `SameSite=None` requires `Secure` and explicit CSRF
-tokens. SameSite is defense in depth, not a replacement for a CSRF defense (token, signed double-submit cookie, or Fetch Metadata).
+where that is acceptable. `SameSite=None` requires `Secure`, and such cookies
+always need one of the CSRF defenses below. SameSite is defense in depth, not a
+replacement for a CSRF defense (synchronizer token, signed double-submit cookie
+bound to the session, or Fetch Metadata `Sec-Fetch-Site` checks with a fallback
+to `Origin`/`Referer` verification for clients that do not send it).
 
 #### Verification Steps
-- [ ] CSRF protection on state-changing operations (synchronizer token, double-submit cookie signed and bound to the session, or Fetch Metadata `Sec-Fetch-Site` checks)
+- [ ] CSRF protection on state-changing operations (synchronizer token, signed double-submit cookie bound to the session, or Fetch Metadata `Sec-Fetch-Site` checks with an `Origin`/`Referer` fallback)
 - [ ] Session cookies `SameSite=Lax` (or `Strict` where cross-site entry is not needed)
 - [ ] No state changes on `GET` requests
 
@@ -404,34 +411,51 @@ function verifyWalletOwnership(
 ```
 
 #### Transaction Verification
+
+Verify an incoming payment against the finalized transaction on chain, never
+against a recipient or amount reported by the client:
+
 ```typescript
-// TransferRequest is your application's own shape (from, to, amount),
-// not the @solana/web3.js Transaction class
-async function verifyTransaction(transaction: TransferRequest) {
-  // Verify recipient
-  if (transaction.to !== expectedRecipient) {
-    throw new Error('Invalid recipient')
-  }
+import { Connection, PublicKey, SystemProgram } from '@solana/web3.js'
 
-  // Verify amount
-  if (transaction.amount > maxAmount) {
-    throw new Error('Amount exceeds limit')
-  }
+async function verifyIncomingPayment(
+  connection: Connection,
+  signature: string,           // transaction signature sent by the client
+  expectedRecipient: PublicKey,
+  expectedLamports: bigint
+): Promise<boolean> {
+  // Reject replays: each signature may pay for one order only
+  if (await isSignatureUsed(signature)) return false
 
-  // Verify user has sufficient balance
-  const balance = await getBalance(transaction.from)
-  if (balance < transaction.amount) {
-    throw new Error('Insufficient balance')
-  }
+  const tx = await connection.getParsedTransaction(signature, {
+    commitment: 'finalized',
+    maxSupportedTransactionVersion: 0,
+  })
+  if (!tx || !tx.meta || tx.meta.err) return false  // missing, not final, or failed
 
-  return true
+  // Top-level System Program transfer to the expected recipient. After this,
+  // store the signature under a unique constraint in the same database
+  // transaction that marks the order paid, so a concurrent replay fails.
+  return tx.transaction.message.instructions.some((ix) =>
+    'parsed' in ix &&
+    ix.programId.equals(SystemProgram.programId) &&
+    ix.parsed.type === 'transfer' &&
+    ix.parsed.info.destination === expectedRecipient.toBase58() &&
+    BigInt(ix.parsed.info.lamports) === expectedLamports
+  )
 }
 ```
 
+`isSignatureUsed` is your own lookup. This uses the `Connection` API of
+`@solana/web3.js` 1.x (also present in v3); with `@solana/kit` the same RPC call
+is `rpc.getTransaction(signature, { encoding: 'jsonParsed', ... }).send()`.
+For SPL token payments check the token program's `transfer`/`transferChecked`
+instruction instead (mint, destination token account, amount).
+
 #### Verification Steps
 - [ ] Wallet signatures verified
-- [ ] Transaction details validated
-- [ ] Balance checks before transactions
+- [ ] Incoming payments verified on the finalized on-chain transaction (recipient, amount, signature not already used)
+- [ ] Outgoing transfers validated server-side (recipient, amount limit, balance)
 - [ ] No blind transaction signing
 
 ### 10. Dependency Security
