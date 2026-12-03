@@ -1244,13 +1244,13 @@ if (
       const merged = fs.readFileSync(configPath, 'utf8');
       const parsed = TOML.parse(merged);
       assert.strictEqual(parsed.mcp_servers['chrome-devtools'].command, 'npx');
-      assert.deepStrictEqual(parsed.mcp_servers['chrome-devtools'].args, ['chrome-devtools-mcp@1.10.1']);
+      assert.deepStrictEqual(parsed.mcp_servers['chrome-devtools'].args, ['chrome-devtools-mcp@1.15.0']);
       const rootMcp = JSON.parse(fs.readFileSync(path.join(repoRoot, '.mcp.json'), 'utf8'));
       const rootPackages = rootMcp.mcpServers['chrome-devtools'].args.filter(arg =>
         arg.startsWith('chrome-devtools-mcp@'));
       assert.deepStrictEqual(rootPackages, parsed.mcp_servers['chrome-devtools'].args,
         'root MCP and generated Codex TOML must use the same connector pin');
-      assert.deepStrictEqual(rootPackages, ['chrome-devtools-mcp@1.10.1']);
+      assert.deepStrictEqual(rootPackages, ['chrome-devtools-mcp@1.15.0']);
       assert.strictEqual(parsed.mcp_servers['chrome-devtools'].startup_timeout_sec, 30);
       // No retired server may be (re-)emitted — exa's url form broke Codex (#2224).
       assert.strictEqual(parsed.mcp_servers.exa, undefined);
@@ -1303,7 +1303,7 @@ if (
       assert.match(refreshed.stdout, /\[update\] mcp_servers\.chrome-devtools/);
       const updated = TOML.parse(fs.readFileSync(configPath, 'utf8'));
       assert.deepStrictEqual(updated.mcp_servers['chrome-devtools'], {
-        command: 'npx', args: ['chrome-devtools-mcp@1.10.1'], startup_timeout_sec: 30,
+        command: 'npx', args: ['chrome-devtools-mcp@1.15.0'], startup_timeout_sec: 30,
       }, 'explicit refresh replaces the whole recommended section, including custom subsettings');
       assert.deepStrictEqual(updated.mcp_servers.user_tool, TOML.parse(original).mcp_servers.user_tool,
         'unrelated user-managed server settings remain untouched');
