@@ -7,6 +7,8 @@
  */
 
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
@@ -82,6 +84,33 @@ function runTests() {
     const output = JSON.parse(result.stdout);
     if (process.platform !== 'win32' && tmuxAvailable) {
       assert.ok(output.tool_input.command.includes('tmux'));
+    }
+  })) passed++; else failed++;
+
+  if (test('restarting the dev session does not kill a session whose name it prefixes', () => {
+    if (process.platform === 'win32' || !tmuxAvailable) return;
+    // tmux resolves `-t name` to a session that name prefixes when no exact
+    // match exists, so `app` would kill `app-other`. A private TMUX_TMPDIR
+    // keeps the test off the developer's own tmux server.
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-auto-tmux-dev-'));
+    const cwd = path.join(tmp, 'app');
+    fs.mkdirSync(cwd);
+    const env = { ...process.env, TMUX_TMPDIR: tmp };
+    delete env.TMUX;
+    try {
+      spawnSync('tmux', ['new-session', '-d', '-s', 'app-other', 'sleep 60'], { env });
+      const hook = spawnSync('node', [script], {
+        cwd,
+        encoding: 'utf8',
+        input: JSON.stringify({ tool_input: { command: 'npm run dev' } }),
+      });
+      const command = JSON.parse(hook.stdout).tool_input.command;
+      spawnSync('sh', ['-c', command], { cwd, env });
+      const other = spawnSync('tmux', ['has-session', '-t', '=app-other'], { env });
+      assert.strictEqual(other.status, 0, 'The unrelated app-other session must survive');
+    } finally {
+      spawnSync('tmux', ['kill-server'], { env });
+      fs.rmSync(tmp, { recursive: true, force: true });
     }
   })) passed++; else failed++;
 
