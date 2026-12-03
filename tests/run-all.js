@@ -184,10 +184,17 @@ function withoutEnvKeys(env, keys, platform = process.platform) {
   return Object.fromEntries(Object.entries(env).filter(([key]) => !dropped.has(normalize(key))));
 }
 
+const HOOK_SWITCH_KEYS = [
+  'ECC_GATEGUARD', 'GATEGUARD_DISABLED', 'GATEGUARD_BASH_ROUTINE_DISABLED',
+  'ECC_HOOKS_ENABLED', 'CLAUDE_PLUGIN_OPTION_HOOKS_ENABLED',
+  'ECC_HOOK_PROFILE', 'CLAUDE_PLUGIN_OPTION_HOOK_PROFILE',
+  'ECC_DISABLED_HOOKS', 'ECC_DRY_RUN',
+];
+
 function childEnvFor() {
   // Git context would leak into fixtures; ONLY and JOBS are runner controls and
   // must not reach suites that spawn the runner themselves.
-  return withoutEnvKeys(process.env, ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX', 'ECC_TEST_ONLY', 'ECC_TEST_JOBS', 'ECC_TEST_SERIAL', 'ECC_TEST_REPORT', ...LOCATION_OVERRIDE_KEYS]);
+  return withoutEnvKeys(process.env, ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX', 'ECC_TEST_ONLY', 'ECC_TEST_JOBS', 'ECC_TEST_SERIAL', 'ECC_TEST_REPORT', ...LOCATION_OVERRIDE_KEYS, ...HOOK_SWITCH_KEYS]);
 }
 
 function runTestFileSync(testFile) {
