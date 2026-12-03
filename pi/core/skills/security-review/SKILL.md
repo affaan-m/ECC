@@ -488,7 +488,7 @@ order, and have the payer's wallet add it as a read-only, non-signer account of 
 transfer instruction, as the `reference` field of Solana Pay does. Otherwise a
 client can submit someone else's transfer of the same amount for its own order.
 This uses the `Connection` API of `@solana/web3.js` 1.x (also present in v3);
-decoding v1 transactions (SIMD-0385, active on mainnet), needs 1.99 or later.
+decoding v1 transactions (SIMD-0385, active on mainnet) needs 1.99 or later.
 With `@solana/kit` the same RPC call is
 `rpc.getTransaction(signature, { encoding: 'json', maxSupportedTransactionVersion: 1, ... }).send()`.
 For SPL token payments check the token program's `transfer`/`transferChecked`
