@@ -1560,7 +1560,7 @@ npm install && bash scripts/sync-ecc-to-codex.sh
 cp .codex/config.toml ~/.codex/config.toml
 ```
 
-La normale sync MCP preserva le impostazioni esistenti dei server e avvisa quando differiscono dalla raccomandazione di ECC. Una voce `chrome-devtools-mcp@latest` esistente resta quindi invariata; aggiornare soltanto il repository non adotta il pin consigliato `chrome-devtools-mcp@1.10.1`. Chi usa già la sync legacy può vedere l'anteprima e applicare esplicitamente l'aggiornamento dal checkout aggiornato di ECC:
+La normale sync MCP preserva le impostazioni esistenti dei server e avvisa quando differiscono dalla raccomandazione di ECC. Una voce `chrome-devtools-mcp@latest` esistente resta quindi invariata; aggiornare soltanto il repository non adotta il pin consigliato `chrome-devtools-mcp@1.15.0`. Chi usa già la sync legacy può vedere l'anteprima e applicare esplicitamente l'aggiornamento dal checkout aggiornato di ECC:
 
 ```bash
 bash scripts/sync-ecc-to-codex.sh --dry-run --update-mcp
