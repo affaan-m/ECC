@@ -284,7 +284,7 @@ res.setHeader('Set-Cookie',
 cookie on top-level navigation from other sites (users arrive logged out from
 links in e-mail or other sites, and some SSO return flows break), so use it only
 where that is acceptable. `SameSite=None` requires `Secure` and explicit CSRF
-tokens. SameSite is defense in depth, not a replacement for CSRF tokens.
+tokens. SameSite is defense in depth, not a replacement for a CSRF defense (token, double-submit cookie, or Fetch Metadata).
 
 #### Verification Steps
 - [ ] CSRF protection on state-changing operations (synchronizer token, double-submit cookie, or Fetch Metadata `Sec-Fetch-Site` checks)

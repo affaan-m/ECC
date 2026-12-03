@@ -491,7 +491,7 @@ git config --global pull.rebase true
 git config --global push.default current
 
 # Typo correction: suggest the command and ask before running it
-# (a number such as 1 runs the guessed command automatically after 0.1s)
+# (`1`/`true` runs the guessed command immediately; older Git versions waited 0.1 s)
 git config --global help.autocorrect prompt
 
 # Better diff algorithm
@@ -651,9 +651,9 @@ npm test || exit 1
 # Check for secrets in added lines only. Match quietly (-q) and report file
 # names, never the matching lines: printing them would echo the secret.
 # A dedicated scanner (gitleaks, trufflehog) is far more reliable.
-if git diff --cached -U0 | grep -qiE '^\+.*(password|api[_-]?key|secret)[[:space:]]*[:=]'; then
+if git diff --cached -U0 | grep -qiE '^\+.*(password|api[_-]?key|secret)["'\'']?[[:space:]]*[:=]'; then
     echo "Possible secret detected in:" >&2
-    git diff --cached --name-only -i -G '(password|api[_-]?key|secret)[[:space:]]*[:=]' >&2
+    git diff --cached --name-only -i -G '(password|api[_-]?key|secret)["'\'']?[[:space:]]*[:=]' >&2
     echo "Commit aborted." >&2
     exit 1
 fi
