@@ -470,9 +470,12 @@ git push origin --delete v1.2.0
 # Generate changelog from commits
 git log v1.1.0..v1.2.0 --oneline --no-merges
 
-# Or use conventional-changelog (with conventional-changelog-cli as a dev dependency;
-# --no-install stops npx from silently downloading a package)
-npx --no-install conventional-changelog -i CHANGELOG.md -s
+# Or use conventional-changelog (v8+, installed as a dev dependency; the old
+# conventional-changelog-cli package is deprecated). --no-install (deprecated
+# alias of --no) stops npx from downloading and running a package that is not
+# installed. Run it after bumping the version in package.json: it writes the
+# section for that version and updates the input file in place.
+npx --no-install conventional-changelog -i CHANGELOG.md
 ```
 
 ## Git Configuration
@@ -655,10 +658,13 @@ npm test || exit 1
 # names, never the matching lines: printing them would echo the secret.
 # A dedicated scanner (gitleaks, trufflehog) is far more reliable.
 # --no-color: with color.diff=always the added lines would not start with "+".
-pattern='(password|api[_-]?key|secret)["'\'']?[[:space:]]*[:=]'
+# --literal-pathspecs: treat the file name literally, not as a pathspec
+# (":name" or "a[1].txt" would otherwise select other files or none).
+pattern='(password|passwd|secret|token|api[_-]?key)[A-Za-z0-9_]*[]"'\'']*[[:space:]]*(:|=>?)'
 found=0
 while IFS= read -r -d '' f; do
-    if git diff --cached --no-color -U0 -- "$f" | grep -qiE "^\+([^+].*)?$pattern"; then
+    if git --literal-pathspecs diff --cached --no-color -U0 -- "$f" |
+        grep -v '^+++ ' | grep -qiE "^\+.*$pattern"; then
         [ "$found" -eq 0 ] && echo "Possible secret detected in:" >&2
         printf '  %s\n' "$f" >&2
         found=1
@@ -681,7 +687,8 @@ npm run test:all || exit 1
 
 # Check for console.log statements added on this branch (removed lines and
 # uncommitted changes do not count)
-if git diff --no-color origin/main...HEAD -U0 | grep -qE '^\+.*console\.log'; then
+if git diff --no-color origin/main...HEAD -U0 | grep -v '^+++ ' |
+    grep -qE '^\+.*console\.log'; then
     echo "Remove console.log statements before pushing." >&2
     exit 1
 fi

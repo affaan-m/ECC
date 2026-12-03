@@ -84,6 +84,11 @@ With `--untracked --exclude-standard`, `git grep` searches tracked files and new
 files not yet staged, but skips ignored ones such as `node_modules/` and build
 output.
 ```bash
+# git grep needs a git work tree: outside one, stop rather than report 0 matches
+[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] ||
+  { echo "secret scan NOT run: not a git work tree" >&2; exit 1; }
+cd "$(git rev-parse --show-toplevel)" || exit 1  # scan the whole repository
+
 # Check for secrets (file:line only, first 20, then the total count)
 hits=$(git grep --no-color --untracked --exclude-standard -nIiE \
   '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key["'\'']?[[:space:]]*[:=]|BEGIN [A-Z ]*PRIVATE KEY)' \
