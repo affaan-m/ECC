@@ -319,14 +319,36 @@ function assertKnownModuleIds(moduleIds, manifests) {
   }
 }
 
+// An adapter may accept modules it does not declare in their `targets` array
+// (see `acceptsUndeclaredModuleTargets`). Component listings must apply the
+// same rule planning does, or a component the planner installs stays hidden
+// from `--list-components`.
+function adapterForTarget(target) {
+  try {
+    return getInstallTargetAdapter(target);
+  } catch (error) {
+    return null;
+  }
+}
+
+function moduleSupportsTarget(module, target, adapter) {
+  const declared = Array.isArray(module.targets) && module.targets.includes(target);
+  const undeclaredAccepted = adapter?.acceptsUndeclaredModuleTargets === true;
+  if (!declared && !undeclaredAccepted) {
+    return false;
+  }
+  return !adapter || adapter.supportsModule(module, {});
+}
+
 function intersectTargets(modules) {
   if (!Array.isArray(modules) || modules.length === 0) {
     return [];
   }
 
-  return SUPPORTED_INSTALL_TARGETS.filter(target => (
-    modules.every(module => Array.isArray(module.targets) && module.targets.includes(target))
-  ));
+  return SUPPORTED_INSTALL_TARGETS.filter(target => {
+    const adapter = adapterForTarget(target);
+    return modules.every(module => moduleSupportsTarget(module, target, adapter));
+  });
 }
 
 function getComponentModuleIds(component, manifests, target = null) {

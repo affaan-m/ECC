@@ -33,12 +33,12 @@ function runTests() {
   let passed = 0;
   let failed = 0;
 
-  if (test('represents all 19 registered targets exactly once across 17 harnesses', () => {
+  if (test('represents all 20 registered targets exactly once across 18 harnesses', () => {
     const catalogTargetIds = HARNESS_CAPABILITIES.flatMap(harness => harness.targetIds);
     const adapterTargetIds = listInstallTargetAdapters().map(adapter => adapter.target);
 
-    assert.strictEqual(HARNESS_CAPABILITIES.length, 17);
-    assert.strictEqual(new Set(catalogTargetIds).size, 19);
+    assert.strictEqual(HARNESS_CAPABILITIES.length, 18);
+    assert.strictEqual(new Set(catalogTargetIds).size, 20);
     assert.deepStrictEqual([...catalogTargetIds].sort(), [...SUPPORTED_INSTALL_TARGETS].sort());
     assert.deepStrictEqual([...catalogTargetIds].sort(), [...adapterTargetIds].sort());
   })) passed++; else failed++;
@@ -210,7 +210,7 @@ function runTests() {
 
     const first = listHarnessCapabilities();
     first.pop();
-    assert.strictEqual(listHarnessCapabilities().length, 17);
+    assert.strictEqual(listHarnessCapabilities().length, 18);
 
     const guided = listGuidedHarnesses();
     guided.reverse();
