@@ -63,6 +63,8 @@ test('install state lives under the AtomCode root', () => {
 test('another harness module is rejected by the target', () => {
   assert.strictEqual(atomcodeAdapter.supportsModule({ id: 'hermes-hooks' }), false);
   assert.strictEqual(atomcodeAdapter.supportsModule({ id: 'config-health' }), false);
+  assert.strictEqual(atomcodeAdapter.supportsModule({ id: 'hooks-runtime' }), false);
+  assert.strictEqual(atomcodeAdapter.supportsModule({ id: 'docs-ja-jp' }), false);
 });
 
 test('shared catalog modules are accepted by the target', () => {
@@ -84,6 +86,63 @@ test('rules module lands under the AtomCode root', () => {
       operation.destinationPath.startsWith(path.join(HOME, '.atomcode') + path.sep),
       `unexpected destination: ${operation.destinationPath}`
     );
+  }
+});
+
+test('planner selects rules-core for atomcode from the real manifest', () => {
+  const { planInstallTargetScaffold } = require(path.join(
+    REPO_ROOT, 'scripts', 'lib', 'install-targets', 'registry'
+  ));
+  const fs = require('fs');
+  const manifests = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, 'manifests', 'install-modules.json'), 'utf8')
+  );
+  const rulesCore = manifests.modules.find(module => module.id === 'rules-core');
+  assert.ok(rulesCore, 'rules-core must exist in the install manifest');
+
+  const plan = planInstallTargetScaffold({
+    target: 'atomcode',
+    repoRoot: REPO_ROOT,
+    homeDir: HOME,
+    modules: [rulesCore],
+  });
+
+  assert.ok(plan.operations.length > 0, 'expected planner operations for rules-core');
+  const atomcodeRoot = path.join(HOME, '.atomcode');
+  for (const operation of plan.operations) {
+    assert.ok(
+      operation.destinationPath.startsWith(atomcodeRoot + path.sep),
+      `unexpected destination: ${operation.destinationPath}`
+    );
+  }
+});
+
+test('planner never plans a foreign harness path for atomcode', () => {
+  const { planInstallTargetScaffold } = require(path.join(
+    REPO_ROOT, 'scripts', 'lib', 'install-targets', 'registry'
+  ));
+  const fs = require('fs');
+  const manifests = JSON.parse(
+    fs.readFileSync(path.join(REPO_ROOT, 'manifests', 'install-modules.json'), 'utf8')
+  );
+  const modules = manifests.modules.filter(module => (
+    ['rules-core', 'agents-core', 'commands-core', 'platform-configs', 'workflow-quality'].includes(module.id)
+  ));
+
+  const operations = atomcodeAdapter.planOperations({
+    repoRoot: REPO_ROOT,
+    homeDir: HOME,
+    modules,
+  });
+
+  const forbidden = ['.agents', 'hooks/hermes', 'hooks\\hermes'];
+  for (const operation of operations) {
+    for (const fragment of forbidden) {
+      assert.ok(
+        !operation.sourceRelativePath.includes(fragment),
+        `planned foreign path: ${operation.sourceRelativePath}`
+      );
+    }
   }
 });
 
