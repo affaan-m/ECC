@@ -166,7 +166,8 @@ function runTests() {
       // Option arity is per manager: npm -d and pnpm -w are boolean flags.
       'npm -d run dev',
       'pnpm -w dev'
-    ]) {
+    // The Windows branch passes any quoted command through unchanged.
+    ].filter(command => process.platform !== 'win32' || !/['"]/.test(command))) {
       (test(`detects a quoted or option-separated dev script: ${command}`, () => {
         const result = runScript({ tool_input: { command } });
         assert.strictEqual(result.code, 0, `Hook exited ${result.code}: ${result.stderr}`);
@@ -179,6 +180,24 @@ function runTests() {
       }) ? passed++ : failed++);
     }
   }
+
+  (test('Windows rewrite leaves a command with shell metacharacters as written', () => {
+    // process.platform is overridden in a child so the Windows branch is covered on every CI OS.
+    const code = `Object.defineProperty(process, 'platform', { value: 'win32' });
+      process.stdout.write(require(${JSON.stringify(script)}).run(process.argv[1]));`;
+    const rewrite = command => JSON.parse(
+      spawnSync('node', ['-e', code, JSON.stringify({ tool_input: { command } })], { encoding: 'utf8' }).stdout
+    ).tool_input.command;
+    assert.match(rewrite('npm run dev'), /^start "DevServer-/);
+    for (const command of [
+      "npm run dev -- --name '$(whoami)'",
+      "npm run dev -- --name '`whoami`'",
+      "npm run dev -- --name 'a & b'",
+      'npm run dev -- --name "%PATH%"',
+    ]) {
+      assert.strictEqual(rewrite(command), command, `Must not be rewritten: ${command}`);
+    }
+  }) ? passed++ : failed++);
 
   (test('leaves a non-dev command alone', () => {
     for (const command of ['npm run build', 'npm run dev-setup', 'npm test -- --grep dev']) {
