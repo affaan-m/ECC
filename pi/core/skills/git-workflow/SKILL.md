@@ -658,18 +658,22 @@ npm test || exit 1
 # names, never the matching lines: printing them would echo the secret.
 # A dedicated scanner (gitleaks, trufflehog) is far more reliable.
 # --no-color: with color.diff=always the added lines would not start with "+".
+# --no-ext-diff --no-textconv: check the real content, not the output of a
+# configured external diff or textconv filter.
 # --literal-pathspecs: treat the file name literally, not as a pathspec
 # (":name" or "a[1].txt" would otherwise select other files or none).
-pattern='(password|passwd|secret|token|api[_-]?key)[A-Za-z0-9_]*[]"'\'']*[[:space:]]*(:|=>?)'
+# awk skips each diff header (up to its first @@; a type change has two), so an
+# added line that itself starts with "++" is still checked.
+pattern='(password|passwd|secret|token|api[_-]?key)[A-Za-z0-9_.-]*[]"'\'']*[[:space:]]*(:|=>?)'
 found=0
 while IFS= read -r -d '' f; do
-    if git --literal-pathspecs diff --cached --no-color -U0 -- "$f" |
-        grep -v '^+++ ' | grep -qiE "^\+.*$pattern"; then
+    if git --literal-pathspecs diff --cached --no-color --no-ext-diff --no-textconv -U0 -- "$f" |
+        awk '/^diff --git /{h=0} /^@@/{h=1} h' | grep -qiE "^\+.*$pattern"; then
         [ "$found" -eq 0 ] && echo "Possible secret detected in:" >&2
         printf '  %s\n' "$f" >&2
         found=1
     fi
-done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+done < <(git diff --cached --name-only -z --diff-filter=ACMRT)
 if [ "$found" -ne 0 ]; then
     echo "Commit aborted." >&2
     exit 1
@@ -686,9 +690,10 @@ fi
 npm run test:all || exit 1
 
 # Check for console.log statements added on this branch (removed lines and
-# uncommitted changes do not count)
-if git diff --no-color origin/main...HEAD -U0 | grep -v '^+++ ' |
-    grep -qE '^\+.*console\.log'; then
+# uncommitted changes do not count). awk skips each file's header, up to its
+# first @@, so a file named e.g. console.log.ts does not match by its name.
+if git diff --no-color --no-ext-diff --no-textconv origin/main...HEAD -U0 |
+    awk '/^diff --git /{h=0} /^@@/{h=1} h' | grep -qE '^\+.*console\.log'; then
     echo "Remove console.log statements before pushing." >&2
     exit 1
 fi

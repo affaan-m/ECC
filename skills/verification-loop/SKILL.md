@@ -90,11 +90,15 @@ output.
 cd "$(git rev-parse --show-toplevel)" || exit 1  # scan the whole repository
 
 # Check for secrets (file:line only, first 20, then the total count)
-hits=$(git grep --no-color --untracked --exclude-standard -nIiE \
-  '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key["'\'']?[[:space:]]*[:=]|BEGIN [A-Z ]*PRIVATE KEY)' \
-  -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.pem' '*.key' '*.env*' | cut -d: -f1,2 | sort -u)
-printf '%s\n' "$hits" | sed -n '1,20p'
-echo "$(printf '%s' "$hits" | grep -c .) match(es) in total"
+scan() {
+  git grep --no-color --untracked --exclude-standard -IiE "$@" \
+    '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[A-Za-z0-9_.-]*[]"'\'']*[[:space:]]*[:=]|BEGIN [A-Z ]*PRIVATE KEY)' \
+    -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.pem' '*.key' '*.env*'
+}
+# -z ends the file name and the line number with NUL, so names with ":" stay whole
+scan -nz | tr '\000' '\001' | awk -F '\001' '{ print $1 ":" $2 }' | sed -n '1,20p'
+# -c prints file:count; the count is the last field even if the name has ":"
+echo "$(scan -c | awk -F: '{ n += $NF } END { print n + 0 }') match(es) in total"
 
 # Check for console.log
 git grep --no-color --untracked --exclude-standard -n 'console\.log' -- '*.ts' '*.tsx' | cut -d: -f1,2 | sed -n '1,20p'
