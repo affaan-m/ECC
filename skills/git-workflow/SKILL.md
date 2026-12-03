@@ -332,9 +332,10 @@ git checkout --theirs src/auth/login.ts  # Keep feature version
 # During a rebase the sides are swapped: --ours is the branch being rebased
 # onto (main), --theirs is your commit being replayed.
 
-# After resolving, stage and commit
+# After resolving, stage and continue
 git add src/auth/login.ts
-git commit
+git commit                # during a merge
+# git rebase --continue   # during a rebase
 ```
 
 ### Conflict Prevention Strategies
@@ -497,7 +498,8 @@ git config --global pull.rebase true
 git config --global push.default current
 
 # Typo correction: suggest the command and ask before running it
-# (`1`/`true` runs the guessed command immediately; older Git versions waited 0.1 s)
+# (`1`/`true` runs the guessed command immediately; older Git versions waited 0.1 s).
+# `prompt` needs Git 2.34+; older versions reject it, so use `0` (only suggest) there.
 git config --global help.autocorrect prompt
 
 # Better diff algorithm
@@ -664,15 +666,20 @@ npm test || exit 1
 # (":name" or "a[1].txt" would otherwise select other files or none).
 # awk skips each diff header (up to its first @@; a type change has two), so an
 # added line that itself starts with "++" is still checked. An assignment whose
-# value is an environment lookup (process.env., os.environ, os.getenv, ENV[,
-# $VAR, ${VAR}) is removed before matching, so it is not reported.
+# whole value is an environment lookup (process.env.X, os.environ["X"],
+# os.environ.get("X"), os.getenv("X"), ENV["X"], ENV.fetch("X"), $VAR, ${VAR}),
+# up to the end of the line or a closing ";" or ",", is removed before
+# matching, so it is not reported. A literal fallback after the lookup (||, ??,
+# or, a second argument, ${VAR:-x}) keeps the line reported.
 pattern='(password|passwd|secret|token|api[_-]?key)[a-z0-9_.-]*[]"'\'']*[[:space:]]*(:=?|=>?)'
-envread='"?(process[.]env[.]|os[.]environ|os[.]getenv|env[[]|[$][{a-z_])'
+q='["'\'']'
+envread='"?(process[.]env[.][a-z0-9_]+|(os[.]environ|env)[[]'"$q"'[a-z0-9_]+'"$q"'[]]|(os[.]getenv|os[.]environ[.]get|env[.]fetch)[(]'"$q"'[a-z0-9_]+'"$q"'[)]|[$][{][a-z0-9_]+[}]|[$][a-z_][a-z0-9_]*)"?'
 found=0
 while IFS= read -r -d '' f; do
     if git --literal-pathspecs diff --cached --no-color --no-ext-diff --no-textconv -U0 -- "$f" |
         awk -v p="$pattern" -v e="$envread" '/^diff --git /{h=0} /^@@/{h=1}
-            h && /^\+/ { l = tolower($0); gsub(p "[[:space:]]*" e, "", l); if (l ~ p) m = 1 }
+            h && /^\+/ { l = tolower($0) ";"
+                gsub(p "[[:space:]]*" e "[[:space:]]*[;,]", "", l); if (l ~ p) m = 1 }
             END { exit !m }'; then
         [ "$found" -eq 0 ] && echo "Possible secret detected in:" >&2
         printf '  %s\n' "$f" >&2
