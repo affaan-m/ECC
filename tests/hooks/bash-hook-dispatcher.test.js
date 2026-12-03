@@ -98,7 +98,7 @@ function runTests() {
       const output = parseHookOutput(result.stdout);
       assert.deepStrictEqual(Object.keys(output), ['hookSpecificOutput'], `Expected only hookSpecificOutput, got: ${result.stdout}`);
       assert.strictEqual(output.hookSpecificOutput.hookEventName, 'PreToolUse');
-      assert.match(output.hookSpecificOutput.updatedInput.command, process.platform === 'win32' ? /^start "DevServer-/ : /tmux new-session -d/);
+      assert.match(output.hookSpecificOutput.updatedInput.command, process.platform === 'win32' ? /^start "DevServer / : /tmux new-session -d/);
       assert.strictEqual(output.hookSpecificOutput.updatedInput.description, 'start', 'updatedInput replaces the whole input, so other fields must be kept');
     } finally {
       fs.rmSync(binDir, { recursive: true, force: true });

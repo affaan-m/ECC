@@ -57,11 +57,14 @@ function run(rawInput) {
         // A leading VAR=value prefix is Bash syntax that cmd.exe would run as a
         // command name, so those commands are left as written too.
         if (!/^[\w@.,:=+/ -]+$/.test(cmd) || /^\s*\w+=/.test(cmd)) return JSON.stringify(input);
+        // Git Bash strips the title quotes, and its `start` wrapper re-quotes only
+        // arguments that contain whitespace, so the title keeps a space: without
+        // quotes cmd's start would run the title as the program.
         return JSON.stringify({
           ...input,
           tool_input: {
             ...input.tool_input,
-            command: `start "DevServer-${sessionName}" cmd /k "${cmd}"`,
+            command: `start "DevServer ${sessionName}" cmd /k "${cmd}"`,
           },
         });
       } else {
