@@ -245,8 +245,9 @@ jobs:
 
 - Commit the lock file and run `npm ci` (not `npm install`) in CI for reproducible builds.
 - Do not call `npm ci` or `npm install` from a `scripts.install` entry (such as
-  `"install": "npm ci"`): `install` is an npm lifecycle script that runs on every
-  install, so it re-invokes itself.
+  `"install": "npm ci"`): `install` is an npm lifecycle script that runs on
+  `npm ci` and on a bare `npm install` (no package arguments), so it re-invokes
+  itself.
 - Pin CI actions by commit SHA and base images by digest.
 
 #### Verification Steps
