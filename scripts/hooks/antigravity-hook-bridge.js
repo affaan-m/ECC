@@ -286,8 +286,11 @@ const PRE_TOOL_BUILTIN_HOOKS = {
 };
 
 function isPowerShellExecution(antigravityPayload) {
-  const shell = String(antigravityPayload?.toolCall?.args?.Shell || '').trim().toLowerCase();
-  return shell === 'powershell' || shell === 'pwsh' || process.platform === 'win32';
+  const shell = String(
+    antigravityPayload?.toolCall?.args?.Shell ?? antigravityPayload?.toolCall?.args?.shell ?? ''
+  ).trim().toLowerCase();
+  if (shell) return shell === 'powershell' || shell === 'pwsh';
+  return process.platform === 'win32';
 }
 
 function maybeRunPowerShellDestructiveGate(hook, eccPayload, antigravityPayload, currentResult, hookOutput) {

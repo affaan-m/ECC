@@ -9,7 +9,7 @@ const { spawnSync } = require('child_process');
 const { adaptAntigravityInputToEcc } = require('../../scripts/hooks/antigravity-hook-bridge');
 
 const bridgePath = path.resolve(__dirname, '../../scripts/hooks/antigravity-hook-bridge.js');
-async function invoke({ hook = 'pre:edit-write:gateguard-fact-force', mode = 'pre-tool-use', raw = '{}', truncated = false, result = {}, child, readError = false, hookError = false, platform = process.platform, spawnImpl } = {}) {
+async function invoke({ hook = 'pre:edit-write:gateguard-fact-force', mode = 'pre-tool-use', raw = '{}', truncated = false, result = {}, child, readError = false, hookError = false, platform = process.platform, spawnImpl, classifyPowerShell = () => [] } = {}) {
   let output = '';
   let spawnOptions;
   let hookCalls = 0;
@@ -27,7 +27,7 @@ async function invoke({ hook = 'pre:edit-write:gateguard-fact-force', mode = 'pr
     './doc-file-warning': { run },
     './post-edit-accumulator': { run },
     './stop-format-typecheck': { run },
-    '../lib/powershell-destructive-command': { classifyPowerShellDestructiveCommand: () => [] },
+    '../lib/powershell-destructive-command': { classifyPowerShellDestructiveCommand: classifyPowerShell },
     '../lib/hook-flags': { isHookEnabled: () => true, isDryRun: () => false, readManagedSetupConfig: () => ({}) },
     './hook-input': {
       resolveMaxStdin: () => 1024,
@@ -151,6 +151,23 @@ async function main() {
   assert.strictEqual(adaptAntigravityInputToEcc({ toolCall: { name: 'read_url_content', args: {} } }).tool_name, 'WebFetch');
   assert.strictEqual(adaptAntigravityInputToEcc({ toolCall: { name: 'search_web', args: {} } }).tool_name, 'WebSearch');
   assert.strictEqual(resolveTurnDedupeKey('pre-tool-use', 'pre:bash:dispatcher', { conversationId: 'c1', stepIdx: 1 }), null);
+  const explicitBashOnWindows = await invoke({
+    hook: 'pre:bash:dispatcher',
+    platform: 'win32',
+    raw: JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: 'rm -r build', Shell: 'bash' } } }),
+    classifyPowerShell: () => ['powershell.remove-item.recurse'],
+    result: { exitCode: 0 },
+  });
+  assert.strictEqual(explicitBashOnWindows.response.decision, 'allow');
+  assert.strictEqual(explicitBashOnWindows.hookCalls, 1);
+  const defaultShellOnWindows = await invoke({
+    hook: 'pre:bash:dispatcher',
+    platform: 'win32',
+    raw: JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: 'rm -r build' } } }),
+    classifyPowerShell: () => ['powershell.remove-item.recurse'],
+    result: { exitCode: 0 },
+  });
+  assert.strictEqual(defaultShellOnWindows.hookCalls, 2);
   const startKey = resolveTurnDedupeKey('session-start', 'session:start', { conversationId: 'c1' });
   assert.ok(startKey);
   const dedupeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-dedupe-test-'));
