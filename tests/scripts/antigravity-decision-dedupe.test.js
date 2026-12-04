@@ -36,3 +36,18 @@ test('post-tool events with different stable IDs retain distinct dedupe keys', (
   assert.equal(firstKey, resolveTurnDedupeKey('post-tool-use', 'post:edit:accumulator', first, {}));
   assert.notEqual(firstKey, resolveTurnDedupeKey('post-tool-use', 'post:edit:accumulator', second, {}));
 });
+
+test('dedupe preferences are isolated from the caller environment', t => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-agy-dedupe-config-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const setup = path.join(root, 'setup.json');
+  fs.writeFileSync(setup, JSON.stringify({ coexistence: { dedupe: false } }));
+  const payload = { conversationId: 'session', toolCall: { id: 'call-1' } };
+  const key = env => resolveTurnDedupeKey('post-tool-use', 'post:observe', payload, env);
+  assert.ok(key({}));
+  assert.equal(key({ ECC_ANTIGRAVITY_HOOK_DEDUPE: '0' }), null);
+  assert.equal(key({ ECC_HOOK_CONFIG: setup }), null);
+});

@@ -148,6 +148,7 @@ for (const workflowPath of workflowPaths) {
     assert.match(verify, /name:\s*ecc-release-artifacts/);
     assert.match(verify, /\$\{\{ steps\.pack\.outputs\.package_file \}\}/);
     assert.match(verify, /tests\/ci\/packed-artifact-lifecycle\.js/);
+    assert.match(verify, /tests\/fixtures\/antigravity-installed-hooks\.js/);
   });
 
   test(`${workflowPath} fails retries when npm already has different bytes`, () => {
@@ -718,8 +719,8 @@ test('packed lifecycle mutates through the fully explicit guided Kimi install', 
 });
 
 test('packed lifecycle validates canonical Antigravity and OpenCode installs', () => {
-  assert.match(lifecycleRunnerSource, /target:\s*'antigravity'/);
-  assert.match(lifecycleRunnerSource, /path\.join\(projectDir, '\.agents'\)/);
+  assert.match(lifecycleRunnerSource, /\['antigravity', path\.join\(projectDir, '\.agents'\)\]/);
+  assert.match(lifecycleRunnerSource, /\['antigravity-home', path\.join\(homeDir, '\.gemini', 'config', 'plugins', 'ecc'\)\]/);
   assert.match(lifecycleRunnerSource, /target:\s*'opencode'/);
   assert.match(lifecycleRunnerSource, /path\.join\(homeDir, '\.config', 'opencode'\)/);
   assert.match(lifecycleRunnerSource, /\['doctor', '--target', options\.target, '--json'\]/);

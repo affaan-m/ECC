@@ -77,6 +77,7 @@ function runTests() {
     const adaptedWrite = adaptAntigravityInputToEcc(writeInput);
     assert.strictEqual(adaptedWrite.tool_name, 'Write');
     assert.strictEqual(adaptedWrite.tool_input.file_path, '/workspace/app/src/index.js');
+    assert.strictEqual(adaptedWrite.tool_input.content, 'console.log("hello");');
 
     const replaceInput = {
       toolCall: {
@@ -91,6 +92,16 @@ function runTests() {
     const adaptedReplace = adaptAntigravityInputToEcc(replaceInput);
     assert.strictEqual(adaptedReplace.tool_name, 'Edit');
     assert.strictEqual(adaptedReplace.tool_input.file_path, '/workspace/app/src/index.js');
+    assert.strictEqual(adaptedReplace.tool_input.old_string, 'hello');
+    assert.strictEqual(adaptedReplace.tool_input.new_string, 'world');
+
+    const multiEdit = adaptAntigravityInputToEcc({
+      toolCall: { name: 'multi_replace_file_content', args: {
+        TargetFile: '/workspace/app/src/index.js',
+        ReplacementChunks: [{ TargetContent: 'hello', ReplacementContent: '' }],
+      } },
+    });
+    assert.deepStrictEqual(multiEdit.tool_input.edits, [{ old_string: 'hello', new_string: '' }]);
   });
 
   test('adaptAntigravityInputToEcc handles malformed or empty payloads safely', () => {
@@ -101,6 +112,8 @@ function runTests() {
     const emptyObjAdapted = adaptAntigravityInputToEcc({});
     assert.strictEqual(emptyObjAdapted.tool_name, '');
     assert.deepStrictEqual(emptyObjAdapted.tool_input, { command: '', file_path: '' });
+    const malformed = adaptAntigravityInputToEcc({ toolCall: { args: ['unexpected'] } });
+    assert.deepStrictEqual(malformed.tool_input, { command: '', file_path: '' });
   });
 
   test('buildAntigravityHooksConfig generates valid Antigravity hooks specification', () => {

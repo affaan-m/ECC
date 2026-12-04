@@ -8,6 +8,7 @@ const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const { spawnSync } = require('child_process');
+const { enabledHooks, createInstalledHookFixture } = require('../fixtures/antigravity-installed-hooks');
 
 const PACKAGE_NAME = 'ecc-universal';
 const HASH_PATTERN = /^[a-f0-9]{64}$/i;
@@ -401,6 +402,7 @@ function runTargetSmoke(options) {
     fs.existsSync(installedSkillPath),
     `${options.target} must install skill-comply from the packed archive`
   );
+  options.verifyInstalled?.();
 
   const doctor = parseJsonOutput(
     options.runCli(['doctor', '--target', options.target, '--json']),
@@ -844,12 +846,43 @@ function runLifecycle(options) {
     assert.strictEqual(statusAfterUninstall.installStateProjection.warningCount, 0);
     assert.strictEqual(statusAfterUninstall.readiness.status, 'ok');
 
-    const antigravityRoot = path.join(projectDir, '.agents');
-    runTargetSmoke({
-      runCli,
-      target: 'antigravity',
-      targetRoot: antigravityRoot,
-    });
+    const antigravityEnvironment = {
+      ...environment, ECC_HOOK_PROFILE: 'minimal', ECC_ANTIGRAVITY_ENABLED_HOOKS: enabledHooks,
+    };
+    for (const [target, targetRoot] of [
+      ['antigravity', path.join(projectDir, '.agents')],
+      ['antigravity-home', path.join(homeDir, '.gemini', 'config', 'plugins', 'ecc')],
+    ]) {
+      runTargetSmoke({
+        runCli: args => runCli(args, { env: antigravityEnvironment }),
+        target,
+        targetRoot,
+        selectionArgs: ['--modules', 'workflow-quality,hooks-runtime', '--enable-hooks'],
+        verifyInstalled() {
+          for (const file of [
+            'scripts/hooks/antigravity-hook-bridge.js',
+            'scripts/hooks/skill-run-tracker.js',
+            'scripts/hooks/plan-canvas-pending.js',
+            'scripts/lib/antigravity-hook-groups.js',
+            'scripts/lib/antigravity-dedupe.js',
+            'scripts/lib/antigravity-mcp-identity.js',
+            'scripts/lib/state-store/file-lock.js',
+            'skills/continuous-learning-v2/agents/observer-lease-expiry.cjs',
+          ]) {
+            const installed = fs.statSync(path.join(targetRoot, file), { throwIfNoEntry: false });
+            assert.ok(installed?.isFile(), `${target} must install ${file}`);
+          }
+
+          const fixture = createInstalledHookFixture({
+            targetRoot, projectRoot: projectDir, home: path.join(tempRoot, `${target}-hook-home`),
+            stateDir: path.join(tempRoot, `${target}-canvas`), environment,
+          });
+          fixture.assertTrackerDisabled();
+          fixture.assertTrackerEffect();
+          fixture.assertCanvasEffect();
+        },
+      });
+    }
     assert.ok(!fs.existsSync(path.join(projectDir, '.agent')));
 
     const opencodeRoot = path.join(homeDir, '.config', 'opencode');
@@ -897,7 +930,8 @@ function runLifecycle(options) {
         'uninstall',
         'status-uninstalled',
         'sentinel-preserved',
-        'antigravity-install-doctor-uninstall',
+        'antigravity-install-hook-effects-doctor-uninstall',
+        'antigravity-home-install-hook-effects-doctor-uninstall',
         'opencode-install-doctor-uninstall',
         'mistral-vibe-skill-install-doctor-uninstall',
       ],
