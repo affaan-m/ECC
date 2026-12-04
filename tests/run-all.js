@@ -160,11 +160,25 @@ let filesPassed = 0;
 let filesFailed = 0;
 const failedFiles = [];
 
+const HOOK_SWITCH_KEYS = [
+  'ECC_GATEGUARD', 'GATEGUARD_DISABLED', 'GATEGUARD_BASH_ROUTINE_DISABLED',
+  'ECC_HOOKS_ENABLED', 'CLAUDE_PLUGIN_OPTION_HOOKS_ENABLED',
+  'ECC_HOOK_PROFILE', 'CLAUDE_PLUGIN_OPTION_HOOK_PROFILE',
+  'ECC_DISABLED_HOOKS', 'ECC_DRY_RUN',
+];
+
 function childEnvFor() {
   const childEnv = { ...process.env };
   // Git context would leak into fixtures; ONLY and JOBS are runner controls and
   // must not reach suites that spawn the runner themselves.
   for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX', 'ECC_TEST_ONLY', 'ECC_TEST_JOBS', 'ECC_TEST_SERIAL', 'ECC_TEST_REPORT']) {
+    delete childEnv[key];
+  }
+  // Hook switches from the developer's own setup (ECC_GATEGUARD=off in
+  // settings.json, a lighter profile, disabled hook ids) would change what the
+  // hook suites see; they expect ECC's defaults and set a switch only when the
+  // case is about it.
+  for (const key of HOOK_SWITCH_KEYS) {
     delete childEnv[key];
   }
   return childEnv;

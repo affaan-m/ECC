@@ -212,6 +212,39 @@ const tests = [
     assert.strictEqual(result.status, 0, result.stdout + result.stderr);
     assertCompleteReport(result, ['nested.test.js']);
   }],
+  ['hook switches from the developer shell cannot reach suite processes', () => {
+    const switches = {
+      ECC_GATEGUARD: 'off',
+      GATEGUARD_DISABLED: '1',
+      GATEGUARD_BASH_ROUTINE_DISABLED: '1',
+      ECC_HOOKS_ENABLED: 'false',
+      CLAUDE_PLUGIN_OPTION_HOOKS_ENABLED: 'false',
+      ECC_HOOK_PROFILE: 'minimal',
+      CLAUDE_PLUGIN_OPTION_HOOK_PROFILE: 'minimal',
+      ECC_DISABLED_HOOKS: 'pre:edit-write:gateguard-fact-force',
+      ECC_DRY_RUN: '1',
+    };
+    const saved = {};
+    for (const key of [...Object.keys(switches), 'ECC_UNRELATED_SENTINEL']) saved[key] = process.env[key];
+    Object.assign(process.env, switches, { ECC_UNRELATED_SENTINEL: 'kept' });
+    try {
+      for (const jobs of [1, 2]) {
+        const result = fixtureRun({
+          'nested.test.js': `const leaked=${JSON.stringify(Object.keys(switches))}.filter(k=>Object.hasOwn(process.env,k));`
+            + "if(leaked.length)throw new Error('hook switches leaked: '+leaked.join(','));"
+            + "if(process.env.ECC_UNRELATED_SENTINEL!=='kept')throw new Error('unrelated variable dropped');"
+            + "console.log('Passed: 1, Failed: 0');",
+        }, { jobs });
+        assert.strictEqual(result.status, 0, `jobs=${jobs}\n${result.stdout}${result.stderr}`);
+        assertCompleteReport(result, ['nested.test.js']);
+      }
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }],
   ['an unwritable report target fails the run even when every suite passes', () => {
     const result = fixtureRun({ 'a.test.js': "console.log('Passed: 1, Failed: 0');" }, { reportDirectory: true });
     assert.strictEqual(result.status, 1, 'report write failure must fail execution integrity');
