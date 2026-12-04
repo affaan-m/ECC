@@ -9,10 +9,9 @@ const {
   normalizeRelativePath,
   withAntigravityRuleTrigger,
 } = require('./helpers');
-const { buildAntigravityHooksConfig } = require('../antigravity-hooks');
+const { buildAntigravityHooksConfig, resolveAntigravityHookInstallPolicy } = require('../antigravity-hooks');
 const { buildAntigravityMcpConfig, planAntigravityMemoryRuntime } = require('../antigravity-mcp');
 const { buildAntigravityPluginManifest } = require('../antigravity-plugin');
-const { getHookProfile } = require('../hook-flags');
 
 const SUPPORTED_SOURCE_PREFIXES = [
   'rules',
@@ -92,10 +91,7 @@ module.exports = createInstallTargetAdapter({
             )];
           }
 
-          if (
-            normalizedSourcePath === 'rules'
-            || normalizedSourcePath.startsWith('rules/')
-          ) {
+          if (/^rules(?:\/|$)/.test(normalizedSourcePath)) {
             return createFlatRuleOperations({
               moduleId: module.id,
               repoRoot,
@@ -160,7 +156,7 @@ module.exports = createInstallTargetAdapter({
             module.id === 'hooks-runtime'
             && normalizedSourcePath === 'hooks'
           ) {
-            const profile = getHookProfile(input.env);
+            const policy = resolveAntigravityHookInstallPolicy(targetRoot, input.env);
             return [
               createManagedScaffoldOperation(module.id, 'package.json', path.join(targetRoot, 'package.json'), 'preserve-relative-path'),
               createManagedOperation({
@@ -172,7 +168,7 @@ module.exports = createInstallTargetAdapter({
                 ownership: 'managed',
                 scaffoldOnly: false,
                 mergePayload: buildAntigravityHooksConfig({
-                  profile,
+                  ...policy,
                   bridgeScript: path.join(targetRoot, 'scripts', 'hooks', 'antigravity-hook-bridge.js'),
                 }),
               }),
@@ -184,7 +180,7 @@ module.exports = createInstallTargetAdapter({
                 strategy: 'merge-json',
                 ownership: 'managed',
                 scaffoldOnly: false,
-                mergePayload: { hooks: { enabled: true, profile } },
+                mergePayload: { hooks: policy.setupHooks },
               }),
             ];
           }

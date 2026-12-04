@@ -7,13 +7,13 @@
 const assert = require('assert');
 const fs = require('fs');
 const http = require('http');
-const https = require('https');
 const os = require('os');
 const path = require('path');
-const { spawn, spawnSync } = require('child_process');
+const { fork, spawn, spawnSync } = require('child_process');
 const { trySymlink } = require('../lib/helpers/symlink-support');
 
 const script = path.join(__dirname, '..', '..', 'scripts', 'hooks', 'mcp-health-check.js');
+const httpFixture = path.join(__dirname, '..', 'fixtures', 'mcp-health-http.cjs');
 
 function test(name, fn) {
   try {
@@ -162,7 +162,8 @@ function writeStalledReadPreload(preloadPath, filePath, markerPath, stallMs) {
 }
 
 function runHook(input, env = {}, options = {}) {
-  const result = spawnSync('node', [script], {
+  const args = options.httpStub ? ['--require', httpFixture, script] : [script];
+  const result = spawnSync(process.execPath, args, {
     input: JSON.stringify(input),
     encoding: 'utf8',
     cwd: options.cwd || process.cwd(),
@@ -225,43 +226,30 @@ function writeRealpathFailurePreload(preloadPath) {
   ].join('\n'));
 }
 
-function waitForHttpReady(urlString, timeoutMs = 5000) {
-  const deadline = Date.now() + timeoutMs;
-  const { protocol } = new URL(urlString);
-  const client = protocol === 'https:' ? https : http;
-
+function startHttpFixture(child) {
   return new Promise((resolve, reject) => {
-    const attempt = () => {
-      const req = client.request(urlString, { method: 'GET' }, res => {
-        res.resume();
-        res.once('end', resolve);
-        res.once('error', error => {
-          if (Date.now() >= deadline) {
-            reject(new Error(`Timed out waiting for ${urlString}: ${error.message}`));
-            return;
-          }
+    const timer = setTimeout(() => reject(new Error('HTTP fixture did not start')), 5000);
+    child.once('message', ({ port, error }) => {
+      clearTimeout(timer);
+      if (error) reject(Object.assign(new Error('HTTP fixture could not listen'), { code: error }));
+      else resolve(port);
+    });
+    child.once('error', error => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
+}
 
-          setTimeout(attempt, 25);
-        });
-      });
-
-      req.setTimeout(250, () => {
-        req.destroy(new Error('timeout'));
-      });
-
-      req.on('error', error => {
-        if (Date.now() >= deadline) {
-          reject(new Error(`Timed out waiting for ${urlString}: ${error.message}`));
-          return;
-        }
-
-        setTimeout(attempt, 25);
-      });
-
-      req.end();
-    };
-
-    attempt();
+function verifyLoopback(origin) {
+  return new Promise((resolve, reject) => {
+    const request = http.get(origin + '/ready', response => {
+      response.resume();
+      response.once('end', resolve);
+      response.once('error', reject);
+    });
+    request.setTimeout(2000, () => request.destroy(new Error('HTTP fixture did not respond')));
+    request.once('error', reject);
   });
 }
 
@@ -284,6 +272,54 @@ function withCacheFixture(fn) {
   } finally {
     cleanupTempDir(dir);
   }
+}
+
+async function runHttpStatusTests() {
+  let passed = 0;
+  let failed = 0;
+  const httpChild = fork(httpFixture, [], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  try {
+    let origin;
+    let httpStub = false;
+    try {
+      origin = 'http://127.0.0.1:' + await startHttpFixture(httpChild);
+      await verifyLoopback(origin);
+    } catch (error) {
+      if (!['EACCES', 'EPERM'].includes(error.code)) throw error;
+      console.log('  Loopback access denied; using synthetic HTTP responses for status cases.');
+      origin = 'http://mcp-health-fixture.invalid';
+      httpStub = true;
+    }
+
+    for (const [status, healthy] of [[400, true], [401, true], [404, true], [406, true], [503, false]]) {
+      const expected = healthy ? 'healthy' : 'unhealthy';
+      if (test('classifies HTTP ' + status + ' as ' + expected, () => {
+        const dir = createTempDir();
+        try {
+          const configPath = path.join(dir, 'claude.json');
+          const statePath = path.join(dir, 'mcp-health.json');
+          writeConfig(configPath, {
+            mcpServers: { fixture: { type: 'http', url: origin + '/mcp/' + status } }
+          });
+          const input = { tool_name: 'mcp__fixture__initialize', tool_input: {} };
+          const result = runHook(input, {
+            CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
+            ECC_MCP_CONFIG_PATH: configPath,
+            ECC_MCP_HEALTH_STATE_PATH: statePath,
+            ECC_MCP_HEALTH_TIMEOUT_MS: '2000'
+          }, { httpStub });
+          assert.strictEqual(result.code, healthy ? 0 : 2, hookFailureDetails(result, statePath));
+          assert.strictEqual(result.stdout.trim(), JSON.stringify(input));
+          assert.strictEqual(readState(statePath).servers.fixture.status, expected);
+        } finally {
+          cleanupTempDir(dir);
+        }
+      })) passed++; else failed++;
+    }
+  } finally {
+    httpChild.kill();
+  }
+  return { passed, failed };
 }
 
 async function runTests() {
@@ -3305,6 +3341,10 @@ require(script).checkHealth(JSON.stringify({tool_name:'mcp__graceClear__ping'}))
       cleanupTempDir(tempDir);
     }
   })) passed++; else failed++;
+
+  const httpResults = await runHttpStatusTests();
+  passed += httpResults.passed;
+  failed += httpResults.failed;
 
   // Windows-only: child_process.spawn cannot resolve .cmd/.bat shims for
   // bare PATH commands without an extension, and Node 18.20+/20.12+ refuse

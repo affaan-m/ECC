@@ -38,6 +38,10 @@
 - [ ] Cross-harness surfaces updated if applicable (for Codex, `.agents/skills/<name>/` plus `agents/openai.yaml`; the Codex frontmatter validator allows only `name`, `description`, `metadata`, `license`, `allowed-tools`, so drop keys like `version` from that copy)
 - [ ] Full gauntlet passes locally (`npm test`)
 
+## If you changed generated Antigravity hooks
+- [ ] Linked applicable review threads to fixes and evidence from the staged install, host fixtures, and packed artifact checks
+- [ ] Linked independent review for changes to shared hook policy or trust boundaries, if applicable
+
 ## Documentation
 - [ ] Updated relevant documentation
 - [ ] Added comments for complex logic

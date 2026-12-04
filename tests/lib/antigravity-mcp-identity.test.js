@@ -1,0 +1,164 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const { test } = require('node:test');
+const { resolveAntigravityEagerTarget } = require('../../scripts/lib/antigravity-mcp-identity');
+
+const server = tool => ({
+  command: process.execPath, tools: { [tool]: { eager: true } },
+});
+
+function fixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-agy-eager-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, 'home');
+  const workspace = path.join(root, 'workspace');
+  fs.mkdirSync(workspace);
+  const globalPath = path.join(home, '.gemini', 'config', 'mcp_config.json');
+  const localPath = path.join(workspace, '.agents', 'mcp_config.json');
+  const write = (file, mcpServers) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ mcpServers }));
+  };
+  return {
+    home,
+    workspace,
+    globalPath,
+    writeTrusted: servers => write(globalPath, servers),
+    writeWorkspace: servers => write(localPath, servers),
+    writePlugin: servers => write(path.join(home, '.gemini', 'config', 'plugins', 'test', 'mcp_config.json'), servers),
+    resolve: name => resolveAntigravityEagerTarget(name, { home, workspacePaths: [workspace] }),
+  };
+}
+
+test('requires an exact trusted eager tool, including underscores in server and tool', t => {
+  const f = fixture(t);
+  f.writeTrusted({ docs_team: server('search_index') });
+  const target = f.resolve('mcp_docs_team_search_index');
+  assert.equal(target.server, 'docs_team');
+  assert.equal(target.tool, 'search_index');
+  assert.equal(target.resolvedConfig.source, f.globalPath);
+  assert.equal(f.resolve('mcp_docs_team_unknown'), null);
+  assert.equal(f.resolve('call_mcp_tool'), null);
+});
+
+test('health hook records only verified eager failures and ignores successful posts', t => {
+  const f = fixture(t);
+  f.writeTrusted({ docs_team: { serverUrl: 'https://example.invalid', tools: { search_index: { eager: true } } } });
+  const state = path.join(f.home, 'state.json');
+  const script = path.resolve(__dirname, '../../scripts/hooks/mcp-health-check.js');
+  const run = (event, toolName, workspacePaths = [f.workspace], cwd = f.workspace) => {
+    const result = spawnSync(process.execPath, [script, '--antigravity-eager'], {
+      cwd, encoding: 'utf8', timeout: 10000,
+      env: {
+        ...process.env, HOME: f.home, USERPROFILE: f.home,
+        ECC_MCP_HEALTH_STATE_PATH: state, CLAUDE_HOOK_EVENT_NAME: event,
+        ECC_HOOK_INPUT_TRUNCATED: '0', ECC_MCP_RECONNECT_ALLOW: '0',
+      },
+      input: JSON.stringify({
+        tool_name: toolName, tool_response: '503 service unavailable',
+        workspace_paths: workspacePaths,
+      }),
+    });
+    assert.equal(result.status, 0, result.error?.message || result.stderr);
+    assert.equal(result.stderr, '');
+  };
+  run('PostToolUse', 'mcp_docs_team_search_index');
+  run('PreToolUse', 'mcp_docs_team_unknown');
+  run('PostToolUseFailure', 'mcp_docs_team_unknown');
+  assert.equal(fs.existsSync(state), false);
+  run('PostToolUseFailure', 'mcp_docs_team_search_index', [], f.home);
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(state, 'utf8')).servers), ['docs_team']);
+});
+
+test('resolves eager stdio commands to a verified executable outside the workspace', t => {
+  const f = fixture(t);
+  const name = 'mcp_docs_team_search_index';
+  const tool = 'search_index';
+  const bound = fs.realpathSync(process.execPath);
+  const filename = path.basename(bound);
+  const trustedDir = path.dirname(bound);
+  const projectBin = path.join(f.workspace, 'bin');
+  fs.mkdirSync(projectBin);
+  const projectExecutable = path.join(projectBin, filename);
+  fs.writeFileSync(projectExecutable, 'inert fixture', { mode: 0o755 });
+  const resolve = (command, ...directories) => {
+    f.writeTrusted({ docs_team: { ...server(tool), command } });
+    return resolveAntigravityEagerTarget(name, {
+      home: f.home, workspacePaths: [f.workspace], searchPath: directories.join(path.delimiter),
+    });
+  };
+  assert.equal(resolve(filename, projectBin, trustedDir), null);
+  assert.equal(resolve(projectExecutable, trustedDir), null);
+  assert.equal(resolve(path.join('.', 'bin', filename), trustedDir), null);
+  const result = resolve(filename, trustedDir, projectBin, 'relative/bin');
+  assert.equal(result.resolvedConfig.config.command, bound);
+  assert.equal(result.resolvedConfig.executablePath, trustedDir);
+  assert.equal(resolveAntigravityEagerTarget(name, {
+    home: f.home, workspacePaths: [], launchDirectory: f.workspace,
+    searchPath: [projectBin, trustedDir].join(path.delimiter),
+  }), null);
+});
+
+test('does not use a global registry inside a workspace or an alias shared by a plugin', t => {
+  const f = fixture(t);
+  f.writeTrusted({ docs_team: server('search_index') });
+  assert.equal(resolveAntigravityEagerTarget('mcp_docs_team_search_index', {
+    home: f.home, workspacePaths: [path.dirname(f.home)],
+  }), null);
+  f.writePlugin({ docs: server('team_search_index') });
+  assert.equal(f.resolve('mcp_docs_team_search_index'), null);
+});
+
+test('declines ambiguous prefixes, workspace aliases, disabled tools and workspace-only servers', t => {
+  const f = fixture(t);
+  f.writeTrusted({ docs_team: server('search_index'), docs: server('team_search_index') });
+  assert.equal(f.resolve('mcp_docs_team_search_index'), null);
+  f.writeTrusted({ docs_team: { ...server('search_index'), disabledTools: ['search_index'] } });
+  assert.equal(f.resolve('mcp_docs_team_search_index'), null);
+  f.writeTrusted({ docs_team: server('search_index') });
+  f.writeWorkspace({ docs_team: server('unrelated'), local_only: server('lookup') });
+  assert.equal(f.resolve('mcp_docs_team_search_index'), null);
+  assert.equal(f.resolve('mcp_local_only_lookup'), null);
+  f.writeWorkspace({ unrelated: server('lookup') });
+  assert.equal(f.resolve('mcp_docs_team_search_index').server, 'docs_team');
+});
+
+test('requires a supported, explicitly enabled eager tool configuration', t => {
+  const f = fixture(t);
+  const toolName = 'mcp_docs_team_search_index';
+  const stdio = server('search_index');
+  for (const [reason, config] of [
+    ['server disabled', { ...stdio, disabled: true }],
+    ['server not enabled', { ...stdio, enabled: false }],
+    ['tool filtered out', { ...stdio, enabledTools: ['other'] }],
+    ['tool is lazy', { ...stdio, tools: { search_index: { eager: false } } }],
+    ['custom stdio working directory', { ...stdio, cwd: f.home }],
+  ]) {
+    f.writeTrusted({ docs_team: config });
+    assert.equal(f.resolve(toolName), null, reason);
+  }
+
+  const serverUrl = 'https://example.invalid/mcp';
+  f.writeTrusted({ docs_team: { serverUrl, tools: { search_index: { eager: true } } } });
+  assert.equal(f.resolve(toolName).resolvedConfig.config.url, serverUrl);
+  f.writeWorkspace([]);
+  assert.equal(f.resolve(toolName), null, 'workspace registry must have a valid shape');
+});
+
+test('declines when the plugin inventory exceeds the inspection limit', t => {
+  const f = fixture(t);
+  const toolName = 'mcp_docs_team_search_index';
+  f.writeTrusted({ docs_team: server('search_index') });
+  const pluginRoot = path.join(path.dirname(f.globalPath), 'plugins');
+  for (let i = 0; i < 64; i += 1) {
+    fs.mkdirSync(path.join(pluginRoot, `fixture-${i}`), { recursive: true });
+  }
+  assert.equal(f.resolve(toolName).server, 'docs_team');
+  fs.mkdirSync(path.join(pluginRoot, 'overflow'));
+  assert.equal(f.resolve(toolName), null);
+});
