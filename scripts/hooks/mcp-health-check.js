@@ -867,6 +867,13 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
   return { rawInput, exitCode: 0, logs };
 }
 
+function handleTruncatedEager(rawInput, eventName) {
+  const allow = eventName !== 'PreToolUse' || shouldFailOpen();
+  emitLogs([`[MCPHealthCheck] Truncated eager MCP input; ${allow ? 'allowing' : 'blocking'} tool call`]);
+  process.stdout.write(rawInput);
+  process.exit(allow ? 0 : 2);
+}
+
 async function main() {
   const { raw: rawInput, truncated } = await readRawStdin();
   const input = safeParse(rawInput) || {};
@@ -874,6 +881,11 @@ async function main() {
   const eventName = process.env.CLAUDE_HOOK_EVENT_NAME || 'PreToolUse';
   const target = eager ? resolveEagerTarget(input, truncated || eventName === 'PostToolUse')
     : extractMcpTarget(input) || (truncated ? extractMcpTargetFromRaw(rawInput) : null);
+
+  if (eager && truncated && !target) {
+    handleTruncatedEager(rawInput, eventName);
+    return;
+  }
 
   if (!target) {
     process.stdout.write(rawInput);

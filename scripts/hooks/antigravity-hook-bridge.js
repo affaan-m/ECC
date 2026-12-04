@@ -275,6 +275,14 @@ function writeFailure(mode, reason) {
   writeJson(mode === 'pre-tool-use' ? { decision: 'deny', reason } : allowResponse(mode));
 }
 
+function validToolDirectory(parsed) {
+  const args = parsed.toolCall?.args || parsed.tool_input || {};
+  if (!args.Cwd && !parsed.cwd && parsed.workspacePaths !== undefined
+      && parsed.workspacePaths !== null && !Array.isArray(parsed.workspacePaths)) return false;
+  const cwd = firstNonEmpty([args.Cwd, parsed.cwd, parsed.workspacePaths?.[0]]);
+  return !cwd || (typeof cwd === 'string' && !cwd.includes('\0'));
+}
+
 async function readParsedInput(mode) {
   const maxStdin = resolveMaxStdin(process.env.ECC_HOOK_INPUT_MAX_BYTES);
   let raw = '';
@@ -296,6 +304,11 @@ async function readParsedInput(mode) {
         && (!isObject(parsed.toolCall)
           || (Object.hasOwn(parsed.toolCall, 'args') && !isObject(parsed.toolCall.args)))) {
       writeFailure(mode, 'ECC hook toolCall and args must be JSON objects');
+      return null;
+    }
+    if (['pre-tool-use', 'post-tool-use'].includes(mode) && !validToolDirectory(parsed)) {
+      process.stderr.write('[ECC] Hook working directory must be a valid string\n');
+      writeFailure(mode, 'ECC hook working directory must be a valid string');
       return null;
     }
     return parsed;
@@ -391,8 +404,12 @@ function runToolChildHook(entry, input, payload, cwd, env) {
     ...JSON.parse(input), cwd: hostCwd, workspace_paths: workspacePaths,
     ...(lazy && { tool_name: name, tool_input: lazy }),
   });
-  const mcpEntry = eager ? { ...entry, args: ['--antigravity-eager'] } : entry;
-  return runChildHook(mcpEntry, mcpInput, hostCwd, env);
+  const mcpEntry = eager ? { ...entry, timeout: 8000, args: ['--antigravity-eager'] } : entry;
+  const requestedTimeout = Number(process.env.ECC_MCP_HEALTH_TIMEOUT_MS);
+  const probeTimeout = Number.isFinite(requestedTimeout) && requestedTimeout >= 0
+    ? Math.min(requestedTimeout, 6000) : 5000;
+  const childEnv = eager ? { ...env, ECC_MCP_HEALTH_TIMEOUT_MS: String(probeTimeout) } : env;
+  return runChildHook(mcpEntry, mcpInput, hostCwd, childEnv);
 }
 
 function isResultDenied(result, hookOutput) {

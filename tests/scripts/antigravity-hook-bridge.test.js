@@ -76,6 +76,8 @@ async function main() {
       }),
     });
     assert.equal(eager.spawnCalls[0].args.at(-1), '--antigravity-eager');
+    assert.ok(eager.spawnOptions.timeout > 5000, 'eager stdio probe must finish before the bridge timeout');
+    assert.ok(eager.spawnOptions.timeout < 10000, 'bridge timeout must leave room before the host timeout');
     assert.equal(eager.spawnOptions.cwd, cwd);
     assert.deepStrictEqual(JSON.parse(eager.spawnOptions.input).workspace_paths, [workspace, cwd]);
     const noWorkspace = await invoke({
@@ -322,7 +324,7 @@ async function main() {
   const cli = (mode, hook, input = payload, extraEnv = {}) => {
     const child = spawnSync(process.execPath, [bridgePath, '--mode', mode, '--hook', hook], {
       input: JSON.stringify(input), encoding: 'utf8',
-      env: { ...process.env, GATEGUARD_STATE_DIR: root, GATEGUARD_DISABLED: '0', GATEGUARD_EXEMPT_PATHS: '', ...extraEnv },
+      env: { ...process.env, ECC_HOOKS_ENABLED: 'true', ECC_DISABLED_HOOKS: '', ECC_HOOK_CONFIG: path.join(root, 'absent.json'), ECC_DRY_RUN: '0', GATEGUARD_STATE_DIR: root, GATEGUARD_DISABLED: '0', GATEGUARD_EXEMPT_PATHS: '', ...extraEnv },
     });
     assert.strictEqual(child.status, 0, child.stderr);
     return JSON.parse(child.stdout);

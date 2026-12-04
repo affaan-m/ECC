@@ -66,6 +66,9 @@ function claimTurnDedupeSlot(key, directory, timestamp) {
     if (error?.code === 'STATE_STORE_BUSY' || (process.platform === 'win32' && error?.code === 'EPERM')) {
       process.stderr.write('[ECC] Advisory dedupe lock unavailable; continuing without deduplication. '
         + 'If this persists, stop all ECC processes and inspect the lock as described in the Antigravity guide.\n');
+    } else {
+      process.stderr.write('[ECC] Advisory deduplication cache unavailable; continuing without deduplication. '
+        + 'Stop ECC processes and inspect ~/.ecc/antigravity-hook-dedupe-v3/claims.json.\n');
     }
     // Cache failure can duplicate advice, but must never suppress fresh work.
   }
