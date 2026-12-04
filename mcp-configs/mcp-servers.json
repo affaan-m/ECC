@@ -228,6 +228,14 @@
       "args": ["-y", "-p", "@mnemosyne_os/mcp@2.4.0", "mnemosyne-mcp"],
       "env": { "MNEMO_VAULTS": "YOUR_APPROVED_VAULT_NAMES", "MNEMO_DEFAULT_VAULT": "" },
       "description": "Opt-in Mnemosyne OS desktop-app memory and dashboard. Replace MNEMO_VAULTS with approved vault names before enabling; the app ingests selected folders into persistent vaults, and memory_ingest can save content for later agents. Vault scope does not restrict session tools, which read local coding-agent transcripts. Review folder and transcript access before enabling. Memory tools use the app at ws://127.0.0.1:7799. Tool results, including private memory and session data, go to the MCP client and its model provider. Version 2.4.0 adds mnemosyne_telegram_send, which uploads a local media or PDF file to the Telegram chat configured in the app, and on macOS mnemosyne_mac_update_install, which downloads the latest GitHub release and replaces the installed app; require client approval for both, or deny them if unused. Not enabled by default."
+    },
+    "memoreal": {
+      "command": "npx",
+      "args": ["-y", "@kolivri/memoreal-mcp@1.1.1"],
+      "env": {
+        "MEMOREAL_API_KEY": "YOUR_MEMOREAL_API_KEY_HERE"
+      },
+      "description": "Opt-in Memoreal Cloud long-term memory and polyglot code intelligence MCP server (32 tools: cross-session recall, call trees, blast-radius impact, dead code, test gaps, and multi-agent handoffs). Replace YOUR_MEMOREAL_API_KEY_HERE with an API key from memoreal.kolivri.com before enabling (optionally set MEMOREAL_NAMESPACE). Stored memories, project docs, and indexed code symbols are sent to memoreal.kolivri.com; review stored memories before use in production agents. Package version is pinned. Not enabled by default."
     }
   },
   "_comments": {
