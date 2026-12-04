@@ -46,7 +46,11 @@ function readScopedHookFile(root, ...segments) {
   const relative = path.relative(canonicalRoot, file);
   if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return '';
   const before = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
-  if (!before?.isFile() || path.relative(file, fs.realpathSync(file))) return '';
+  if (!before) return '';
+  if (!before.isFile() || path.relative(file, fs.realpathSync(file))) {
+    process.stderr.write('Warning: unable to read managed ECC hook config: scoped file is not a regular local file\n');
+    return '';
+  }
 
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
   const fd = fs.openSync(file, flags);
@@ -55,7 +59,10 @@ function readScopedHookFile(root, ...segments) {
     const sameDevice = opened.dev === before.dev
       || (process.platform === 'win32' && (opened.dev === 0n || before.dev === 0n));
     if (!opened.isFile() || opened.ino !== before.ino || !sameDevice
-      || path.relative(file, fs.realpathSync(file))) return '';
+      || path.relative(file, fs.realpathSync(file))) {
+      process.stderr.write('Warning: unable to read managed ECC hook config: scoped file changed during inspection\n');
+      return '';
+    }
     return fs.readFileSync(fd, 'utf8');
   } finally {
     fs.closeSync(fd);
