@@ -212,6 +212,7 @@ function excludedBatchId(scan, data) {
   const pendingId = pendingToolUseId(data);
   const located = pendingId && scan.batchIds instanceof Map ? scan.batchIds.get(pendingId) : undefined;
   if (located) return located;
+  if (pendingId) return null;
   return typeof scan.newestMessageId === 'string' ? scan.newestMessageId : null;
 }
 

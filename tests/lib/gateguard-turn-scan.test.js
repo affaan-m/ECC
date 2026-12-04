@@ -323,13 +323,13 @@ test('scanCurrentTurn skips each malformed record and keeps the rest of the turn
 // ── same-batch exclusion ──
 console.log('\nsame batch:');
 
-test('excludedBatchId: the pending call message when located, else the newest message', () => {
+test('excludedBatchId: a known batch or the newest message when no ID was supplied', () => {
   const t = writeTranscript([human('go'), ...search('toolu_s1', 'Grep', { pattern: 'a' })]);
   const pendingId = `toolu_pending_${seq}`;
   const scan = scanCurrentTurn(t, pendingId);
   assert.strictEqual(excludedBatchId(scan, { tool_use_id: pendingId }), `msg_pending_${seq}`);
   assert.strictEqual(excludedBatchId(scan, {}), scan.newestMessageId);
-  assert.strictEqual(excludedBatchId(scan, { tool_use_id: 'toolu_unknown' }), `msg_pending_${seq}`, 'unknown id: newest message');
+  assert.strictEqual(excludedBatchId(scan, { tool_use_id: 'toolu_unknown' }), null, 'unknown ID has no located batch');
 });
 
 // ── scanner wrapper ──
