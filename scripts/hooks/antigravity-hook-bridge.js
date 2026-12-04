@@ -5,15 +5,14 @@
  * Antigravity Lifecycle Hook Bridge
  *
  * Bridges Google Antigravity's protojson hook contract (stdin/stdout JSON with
- * camelCase keys and { decision, reason } responses) to ECC's internal hook
+ * camelCase keys and event-specific responses) to ECC's internal hook
  * runtime (exit-code/stderr based), matching Claude Code & Codex plugin hooks.
  */
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
-const crypto = require('crypto');
 const { spawnSync } = require('child_process');
+const { performance } = require('node:perf_hooks');
 const { runPreBash } = require('./bash-hook-dispatcher');
 const { run: runGateGuard } = require('./gateguard-fact-force');
 const { run: runDocFileWarning } = require('./doc-file-warning');
@@ -21,6 +20,11 @@ const { run: runPostEditAccumulator } = require('./post-edit-accumulator');
 const { readStdinRaw, resolveMaxStdin } = require('./hook-input');
 const { classifyPowerShellDestructiveCommand } = require('../lib/powershell-destructive-command');
 const { isHookEnabled, isDryRun, readManagedSetupConfig } = require('../lib/hook-flags');
+const {
+  ANTIGRAVITY_CONFIG_HEALTH_TIMEOUT_SECONDS, antigravityGroupForHook, antigravityHookProfiles, isAntigravityEagerMcpName,
+} = require('../lib/antigravity-hook-groups');
+const { refreshAntigravityLease } = require('../lib/observer-sessions');
+const { claimTurnDedupeSlot } = require('../lib/antigravity-dedupe');
 
 const TOOL_NAME_MAP = {
   run_command: 'Bash',
@@ -48,24 +52,6 @@ const MODE_EVENT_MAP = {
   stop: 'Stop',
 };
 
-const ALL_PROFILE_HOOKS = new Set([
-  'pre:bash:dispatcher',
-  'pre:config-protection',
-  'pre:edit-write:gateguard-fact-force',
-  'pre:hookify-runtime',
-  'session:start',
-  'prompt:hookify-runtime',
-  'post:hookify-runtime',
-  'post:ecc-metrics-bridge',
-  'post:bash:dispatcher',
-  'stop:hookify-runtime',
-  'stop:plan-canvas-pending',
-  'stop:session-end',
-  'stop:evaluate-session',
-  'stop:cost-tracker',
-  'session:end:marker',
-]);
-
 const SESSION_START_SCRIPT_HOOKS = {
   'session:start': { script: 'session-start.js', timeout: 10000 },
   'session-start:plan-canvas-sessions': { script: 'plan-canvas-sessions.js', timeout: 10000 },
@@ -92,7 +78,7 @@ const POST_TOOL_SCRIPT_HOOKS = {
   'post:governance-capture': { script: 'governance-capture.js', timeout: 5000 },
   'post:mcp-health-check': { script: 'mcp-health-check.js', timeout: 5000 },
   'post:hookify-runtime': { script: 'hookify-runtime.js', timeout: 5000 },
-  'post:skill:track': { script: 'skill-run-tracker.js', timeout: 5000 },
+  'post:skill:track': { script: 'skill-run-tracker.js', timeout: 5000, runExport: true },
 };
 
 const STOP_SCRIPT_HOOKS = {
@@ -102,9 +88,8 @@ const STOP_SCRIPT_HOOKS = {
   'stop:cost-tracker': { script: 'cost-tracker.js', timeout: 10000 },
   'stop:evaluate-session': { script: 'evaluate-session.js', timeout: 25000 },
   'stop:hookify-runtime': { script: 'hookify-runtime.js', timeout: 10000, args: ['stop'] },
-  'stop:plan-canvas-pending': { script: 'plan-canvas-pending.js', timeout: 15000 },
+  'stop:plan-canvas-pending': { script: 'plan-canvas-pending.js', timeout: 15000, runExport: true },
   'stop:session-end': { script: 'session-end.js', timeout: 15000 },
-  'session:end:marker': { script: 'session-end-marker.js', timeout: 10000 },
 };
 
 // Advisory Stop hooks emit logs/telemetry and must never force an extra turn via decision:'continue'.
@@ -113,19 +98,25 @@ const STOP_ADVISORY_HOOKS = new Set([
   'stop:cost-tracker',
   'stop:evaluate-session',
   'stop:session-end',
-  'session:end:marker',
 ]);
 
-const DEDUPE_TTL_MS = 120000;
 
 function runChildHook(entry, eccJsonString, cwd, extraEnv = {}) {
+  // The bridge has already applied the Antigravity profile and group policy.
+  // Use the shared runner to invoke export-only hooks inside the child process.
+  const runnerArgs = entry.runExport
+    ? [path.join(__dirname, 'run-with-flags.js'), extraEnv.ECC_HOOK_ID,
+      `scripts/hooks/${entry.script}`, 'minimal,standard,strict']
+    : [path.join(__dirname, entry.script), ...(entry.args || [])];
+  const pluginRoot = path.resolve(__dirname, '../..');
+  const runnerEnv = entry.runExport ? { CLAUDE_PLUGIN_ROOT: pluginRoot, ECC_PLUGIN_ROOT: pluginRoot } : {};
   const child = spawnSync(
     process.execPath,
-    [path.join(__dirname, entry.script), ...(entry.args || [])],
+    runnerArgs,
     {
       input: eccJsonString,
       cwd: cwd || undefined,
-      env: { ...process.env, ...extraEnv },
+      env: { ...process.env, ...extraEnv, ...runnerEnv },
       encoding: 'utf8',
       timeout: entry.timeout || 5000,
     }
@@ -137,7 +128,14 @@ function runChildHook(entry, eccJsonString, cwd, extraEnv = {}) {
   };
 }
 
-function resolvePythonExecutable() {
+const CONFIG_HEALTH_STARTUP_MARGIN_MS = 2000;
+const PYTHON_PROBE_TIMEOUT_MS = 2000;
+
+function remainingBudget(deadline) {
+  return Math.floor(deadline - performance.now());
+}
+
+function resolvePythonExecutable(deadline) {
   const candidates = process.platform === 'win32'
     ? [
       { cmd: 'py', args: ['-3'] },
@@ -150,9 +148,12 @@ function resolvePythonExecutable() {
     ];
 
   for (const candidate of candidates) {
+    const timeout = Math.min(PYTHON_PROBE_TIMEOUT_MS, remainingBudget(deadline));
+    if (timeout <= 0) return null;
     const probe = spawnSync(candidate.cmd, [...candidate.args, '-c', 'import sys; print(sys.executable)'], {
       encoding: 'utf8',
-      timeout: 2000,
+      timeout,
+      killSignal: 'SIGKILL',
     });
     if (!probe.error && probe.status === 0 && (probe.stdout || '').trim()) {
       return candidate;
@@ -161,15 +162,18 @@ function resolvePythonExecutable() {
   return null;
 }
 
-function runConfigHealthHook(cwd) {
+function runConfigHealthHook(cwd, deadline) {
   const scriptPath = path.resolve(__dirname, '..', 'config-health.py');
   if (!fs.existsSync(scriptPath)) return '';
-  const python = resolvePythonExecutable();
+  const python = resolvePythonExecutable(deadline);
   if (!python) return '';
+  const timeout = remainingBudget(deadline);
+  if (timeout <= 0) return '';
   const result = spawnSync(python.cmd, [...python.args, scriptPath, '--startup'], {
     cwd: cwd || undefined,
     encoding: 'utf8',
-    timeout: 8000,
+    timeout,
+    killSignal: 'SIGKILL',
   });
   return !result.error && result.status === 0 ? String(result.stdout || '') : '';
 }
@@ -202,6 +206,37 @@ function firstNonEmpty(values) {
   return '';
 }
 
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeFileContent(args, nativeEdit = false) {
+  const content = args.content ?? args.CodeContent ?? args.Content;
+  const oldString = args.old_string ?? args.TargetContent ?? (nativeEdit ? args.Target : undefined);
+  const newString = args.new_string ?? args.ReplacementContent ?? (nativeEdit ? args.Replacement : undefined);
+  return {
+    ...(typeof content === 'string' ? { content } : {}),
+    ...(typeof oldString === 'string' ? { old_string: oldString } : {}),
+    ...(typeof newString === 'string' ? { new_string: newString } : {}),
+  };
+}
+
+function normalizeToolInput(args, toolName) {
+  // In native edit_file the Target field contains the old text, not the path.
+  const nativeEdit = toolName === 'edit_file' && typeof args.Path === 'string';
+  return {
+    ...args,
+    ...normalizeFileContent(args, nativeEdit),
+    ...(Array.isArray(args.ReplacementChunks) && !Array.isArray(args.edits)
+      ? { edits: args.ReplacementChunks.filter(isObject).map(chunk => normalizeFileContent(chunk)) }
+      : {}),
+    command: firstNonEmpty([args.CommandLine, args.command]),
+    file_path: firstNonEmpty([
+      args.TargetFile, args.Path, nativeEdit ? undefined : args.Target, args.file_path, args.path,
+    ]),
+  };
+}
+
 function adaptAntigravityInputToEcc(antigravityData, mode) {
   if (!antigravityData || typeof antigravityData !== 'object') {
     return { tool_name: '', tool_input: {} };
@@ -209,25 +244,22 @@ function adaptAntigravityInputToEcc(antigravityData, mode) {
 
   const toolCall = antigravityData.toolCall || {};
   const toolName = toolCall.name || antigravityData.tool_name || '';
-  const args = toolCall.args || antigravityData.tool_input || {};
-
-  const toolInput = {
-    ...args,
-    command: firstNonEmpty([args.CommandLine, args.command]),
-    file_path: firstNonEmpty([args.TargetFile, args.Path, args.Target, args.file_path, args.path]),
-  };
-  const prompt = firstNonEmpty([antigravityData.prompt, antigravityData.userPrompt, antigravityData.message, args.prompt]);
+  const args = isObject(toolCall.args) ? toolCall.args
+    : isObject(antigravityData.tool_input) ? antigravityData.tool_input : {};
+  const prompt = typeof antigravityData.lastUserInput === 'string' ? antigravityData.lastUserInput
+    : [antigravityData.prompt, antigravityData.userPrompt, antigravityData.message, args.prompt]
+      .find(value => typeof value === 'string' && value.length > 0);
 
   return {
     hook_event_name: MODE_EVENT_MAP[mode] || antigravityData.hook_event_name || '',
     tool_name: mapAntigravityToolName(toolName, args),
-    tool_input: toolInput,
+    tool_input: normalizeToolInput(args, toolName),
     tool_response: antigravityData.toolResult || antigravityData.tool_response || antigravityData.error || undefined,
     session_id: firstNonEmpty([antigravityData.conversationId, antigravityData.session_id]),
     cwd: firstNonEmpty([args.Cwd, antigravityData.cwd, antigravityData.workspacePaths?.[0]]),
     conversation_id: antigravityData.conversationId || '',
     workspace_paths: antigravityData.workspacePaths || [],
-    ...(prompt ? { prompt, user_prompt: prompt } : {}),
+    ...(prompt !== undefined ? { prompt, user_prompt: prompt } : {}),
   };
 }
 
@@ -235,11 +267,12 @@ function writeJson(payload) {
   process.stdout.write(JSON.stringify(payload));
 }
 
+function allowResponse(mode) {
+  return mode === 'pre-tool-use' || mode === 'stop' ? { decision: 'allow' } : {};
+}
+
 function writeFailure(mode, reason) {
-  writeJson({
-    decision: mode === 'pre-tool-use' ? 'deny' : 'allow',
-    ...(mode === 'pre-tool-use' ? { reason } : {}),
-  });
+  writeJson(mode === 'pre-tool-use' ? { decision: 'deny', reason } : allowResponse(mode));
 }
 
 async function readParsedInput(mode) {
@@ -258,6 +291,12 @@ async function readParsedInput(mode) {
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('Invalid hook input');
+    }
+    if (['pre-tool-use', 'post-tool-use'].includes(mode) && Object.hasOwn(parsed, 'toolCall')
+        && (!isObject(parsed.toolCall)
+          || (Object.hasOwn(parsed.toolCall, 'args') && !isObject(parsed.toolCall.args)))) {
+      writeFailure(mode, 'ECC hook toolCall and args must be JSON objects');
+      return null;
     }
     return parsed;
   } catch {
@@ -308,19 +347,52 @@ function maybeRunPowerShellDestructiveGate(hook, eccPayload, antigravityPayload,
   return runGateGuard(JSON.stringify({ ...eccPayload, tool_name: 'PowerShell' }));
 }
 
-function runPreToolHandler(hook, eccJsonString, eccPayload, cwd) {
+function runPreToolHandler(hook, eccJsonString, eccPayload, antigravityPayload, cwd) {
   if (hook === 'pre:powershell:gateguard-fact-force') {
     return runGateGuard(JSON.stringify({ ...eccPayload, tool_name: 'PowerShell' }));
   }
   const builtin = PRE_TOOL_BUILTIN_HOOKS[hook];
   if (builtin) return builtin(eccJsonString);
   if (PRE_TOOL_SCRIPT_HOOKS[hook]) {
-    return runChildHook(PRE_TOOL_SCRIPT_HOOKS[hook], eccJsonString, cwd, {
+    return runToolChildHook(PRE_TOOL_SCRIPT_HOOKS[hook], eccJsonString, antigravityPayload, cwd, {
       CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
       ECC_HOOK_ID: hook,
     });
   }
   return { exitCode: 0, stderr: '' };
+}
+
+function lazyMcpTarget(name, payload) {
+  if (name !== 'call_mcp_tool') return null;
+  const args = payload.toolCall?.args ?? payload.tool_input ?? {};
+  const server = args.ServerName ?? (!payload.toolCall && (args.server ?? args.mcp_server ?? args.connector));
+  const tool = args.ToolName ?? (!payload.toolCall && (args.tool ?? args.mcp_tool));
+  if (typeof server !== 'string' || !server.trim() || Object.hasOwn(Object.prototype, server.trim())
+    || typeof tool !== 'string' || !tool.trim()) return null;
+  return { server: server.trim(), tool: tool.trim() };
+}
+
+function runToolChildHook(entry, input, payload, cwd, env) {
+  if (entry.script !== 'mcp-health-check.js') return runChildHook(entry, input, cwd, env);
+  const name = payload.toolCall?.name || payload.tool_name;
+  const eager = isAntigravityEagerMcpName(name);
+  const lazy = lazyMcpTarget(name, payload);
+  if (!eager && !lazy) return { exitCode: 0, stderr: '', stdout: '' };
+
+  // Only host context determines the MCP workspace and the child working directory.
+  const workspaces = payload.workspacePaths ?? [payload.cwd ?? process.cwd()];
+  const isAbsolutePath = value => typeof value === 'string' && path.isAbsolute(value);
+  if (!Array.isArray(workspaces) || !workspaces.every(isAbsolutePath)) {
+    return { exitCode: 0, stderr: '', stdout: '' };
+  }
+  const hostCwd = isAbsolutePath(payload.cwd) ? payload.cwd : workspaces[0] || process.cwd();
+  const workspacePaths = [...new Set(workspaces)];
+  const mcpInput = JSON.stringify({
+    ...JSON.parse(input), cwd: hostCwd, workspace_paths: workspacePaths,
+    ...(lazy && { tool_name: name, tool_input: lazy }),
+  });
+  const mcpEntry = eager ? { ...entry, args: ['--antigravity-eager'] } : entry;
+  return runChildHook(mcpEntry, mcpInput, hostCwd, env);
 }
 
 function isResultDenied(result, hookOutput) {
@@ -329,7 +401,7 @@ function isResultDenied(result, hookOutput) {
 }
 
 function handlePreToolUse(hook, eccJsonString, eccPayload, antigravityPayload, cwd) {
-  const initialResult = runPreToolHandler(hook, eccJsonString, eccPayload, cwd);
+  const initialResult = runPreToolHandler(hook, eccJsonString, eccPayload, antigravityPayload, cwd);
   const initialOutput = parseHookSpecificOutput(initialResult);
   const result = maybeRunPowerShellDestructiveGate(hook, eccPayload, antigravityPayload, initialResult, initialOutput);
   const hookOutput = result === initialResult ? initialOutput : parseHookSpecificOutput(result);
@@ -378,21 +450,15 @@ function handlePostToolUse(hook, eccJsonString, antigravityPayload, eccPayload, 
     ? 'PostToolUseFailure'
     : 'PostToolUse';
   const hookInputJson = adaptPostToolPayloadForHook(hook, eccPayload, antigravityPayload) || eccJsonString;
-  const childRes = runChildHook(POST_TOOL_SCRIPT_HOOKS[hook], hookInputJson, cwd, {
+  const childRes = runToolChildHook(POST_TOOL_SCRIPT_HOOKS[hook], hookInputJson, antigravityPayload, cwd, {
     CLAUDE_HOOK_EVENT_NAME: eventName,
     ECC_HOOK_ID: hook,
   });
   const outcome = parsePreInvocationOutcome(childRes.stdout);
-  const feedback = firstNonEmpty([outcome.reason, childRes.stderr]);
-  const reasonText = String(feedback || '').replace(/\r?\n/g, ' ').trim();
-  if (!outcome.blocked && !reasonText) {
-    writeJson({});
-    return;
-  }
-  writeJson({
-    ...(outcome.blocked ? { decision: 'block' } : {}),
-    ...(reasonText ? { reason: reasonText } : {}),
-  });
+  const feedback = String(outcome.reason || childRes.stderr).trim();
+  // Antigravity ignores decisions after the tool has already executed.
+  if (feedback) process.stderr.write(`[ECC ${hook}] ${feedback}\n`);
+  writeJson({});
 }
 
 function extractContextNote(stdout) {
@@ -422,6 +488,11 @@ function parsePreInvocationOutcome(stdout) {
   }
 }
 
+function contextResponse(note) {
+  const text = Array.isArray(note) ? note.join('\n') : String(note || '');
+  return text.trim() ? { injectSteps: [{ systemMessage: { systemMessage: text.trim() } }] } : {};
+}
+
 function handlePreInvocation(hook, eccJsonString, cwd) {
   const entry = hook === 'pre:context-gate'
     ? { script: 'context-gate.js', timeout: 8000 }
@@ -429,7 +500,7 @@ function handlePreInvocation(hook, eccJsonString, cwd) {
       ? PRE_TOOL_SCRIPT_HOOKS['pre:hookify-runtime']
       : null);
   if (!entry) {
-    writeJson({ decision: 'allow' });
+    writeJson({});
     return;
   }
   const child = runChildHook(entry, eccJsonString, cwd, {
@@ -437,33 +508,41 @@ function handlePreInvocation(hook, eccJsonString, cwd) {
     ECC_HOOK_ID: hook,
   });
   const outcome = parsePreInvocationOutcome(child.stdout);
-  const reasonText = String(outcome.reason || '').replace(/\r?\n/g, ' ').trim();
-  writeJson({
-    decision: outcome.blocked ? 'deny' : 'allow',
-    ...(reasonText ? { reason: reasonText } : {}),
-  });
+  if (outcome.blocked) {
+    const userMessage = String(outcome.reason).trim() || 'Blocked by ECC prompt hook';
+    writeJson({ terminationBehavior: 'terminate', injectSteps: [{ errorMessage: { userMessage } }] });
+    return;
+  }
+  writeJson(contextResponse(outcome.reason));
 }
 
-function handlePostInvocation() {
-  writeJson({ decision: 'allow' });
-}
-
-function handleSessionStart(hook, eccJsonString, cwd) {
+function handleSessionStart(hook, eccJsonString, cwd, configHealthDeadline) {
   const note = hook === 'config-health:session-start'
-    ? extractContextNote(runConfigHealthHook(cwd))
+    ? extractContextNote(runConfigHealthHook(cwd, configHealthDeadline))
     : (SESSION_START_SCRIPT_HOOKS[hook]
       ? extractContextNote(runChildHook(SESSION_START_SCRIPT_HOOKS[hook], eccJsonString, cwd, {
         CLAUDE_HOOK_EVENT_NAME: 'SessionStart',
+        ECC_OBSERVER_LEASE_HARNESS: 'antigravity',
         ECC_HOOK_ID: hook,
       }).stdout)
       : '');
-  writeJson({
-    decision: 'allow',
-    ...(note ? { reason: String(note).replace(/\r?\n/g, ' ').trim() } : {}),
-  });
+  writeJson(contextResponse(note));
+}
+
+function canvasStopResponse(childRes) {
+  const { blocked, reason } = parsePreInvocationOutcome(childRes.stdout);
+  return childRes.exitCode === 0 && blocked && typeof reason === 'string' && reason.trim()
+    ? { decision: 'continue', reason }
+    : { decision: 'allow' };
 }
 
 function handleStop(hook, eccJsonString, antigravityPayload, cwd) {
+  if (hook === 'stop:observer-lease') {
+    refreshAntigravityLease(antigravityPayload.conversationId || antigravityPayload.session_id, cwd);
+    writeJson({ decision: 'allow' });
+    return;
+  }
+
   if (antigravityPayload.fullyIdle === false || antigravityPayload.continuation_active || antigravityPayload.continuationActive) {
     writeJson({ decision: 'allow' });
     return;
@@ -481,6 +560,11 @@ function handleStop(hook, eccJsonString, antigravityPayload, cwd) {
   });
   if (STOP_ADVISORY_HOOKS.has(hook)) {
     writeJson({ decision: 'allow' });
+    return;
+  }
+
+  if (hook === 'stop:plan-canvas-pending') {
+    writeJson(canvasStopResponse(childRes));
     return;
   }
 
@@ -532,36 +616,28 @@ function resolveTurnDedupeKey(mode, hook, antigravityPayload, env = process.env)
   return turnMarker ? `${mode}:${sessionId}:${turnMarker}:${hook}` : null;
 }
 
-function claimTurnDedupeSlot(dedupeKey, dedupeDir = path.join(os.tmpdir(), 'ecc-ag-hook-dedupe-v1')) {
-  if (!dedupeKey) return true;
-  try {
-    fs.mkdirSync(dedupeDir, { recursive: true });
-    const digest = crypto.createHash('sha256').update(dedupeKey).digest('hex').slice(0, 32);
-    const lockFile = path.join(dedupeDir, `${digest}.lock`);
-    try {
-      const fd = fs.openSync(lockFile, 'wx');
-      fs.closeSync(fd);
-      return true;
-    } catch (err) {
-      if (err.code !== 'EEXIST') return true;
-      const stat = fs.statSync(lockFile);
-      if (Date.now() - stat.mtimeMs < DEDUPE_TTL_MS) {
-        return false;
-      }
-      fs.writeFileSync(lockFile, String(Date.now()));
-      return true;
-    }
-  } catch {
-    return true;
-  }
-}
-
 async function main() {
+  // Leave room within the host deadline for loading the bridge and flushing
+  // its response. Startup input and dedupe also consume the shared budget.
+  const configHealthDeadline = performance.now()
+    + ANTIGRAVITY_CONFIG_HEALTH_TIMEOUT_SECONDS * 1000 - CONFIG_HEALTH_STARTUP_MARGIN_MS;
   const options = parseArgs(process.argv);
-  process.env.ECC_HOOK_CONFIG ||= path.resolve(__dirname, '../../ecc/setup.json');
-  const profiles = ALL_PROFILE_HOOKS.has(options.hook) ? 'minimal,standard,strict' : undefined;
-  if (!isHookEnabled(options.hook, { profiles }) || isDryRun()) {
-    writeJson(options.mode === 'post-tool-use' ? {} : { decision: 'allow' });
+  const targetRoot = path.resolve(__dirname, '../..');
+  const targetSetup = path.join(targetRoot, 'ecc', 'setup.json');
+  const installState = path.join(targetRoot, 'ecc-install-state.json');
+  if (!process.env.ECC_HOOK_CONFIG || fs.lstatSync(targetSetup, { throwIfNoEntry: false })
+    || fs.lstatSync(installState, { throwIfNoEntry: false })) {
+    process.env.ECC_ANTIGRAVITY_HOOK_ROOT = targetRoot;
+  } else {
+    delete process.env.ECC_ANTIGRAVITY_HOOK_ROOT;
+  }
+  const group = antigravityGroupForHook(options.hook);
+  const profiles = group ? antigravityHookProfiles(options.hook) : undefined;
+  const policy = {
+    profiles, optInOnly: profiles?.length === 0, aliases: group ? [group] : [], respectManagedDisable: true,
+  };
+  if (!isHookEnabled(options.hook, policy) || isDryRun()) {
+    writeJson(allowResponse(options.mode));
     return;
   }
 
@@ -570,7 +646,7 @@ async function main() {
 
   const dedupeKey = resolveTurnDedupeKey(options.mode, options.hook, antigravityPayload);
   if (dedupeKey && !claimTurnDedupeSlot(dedupeKey)) {
-    writeJson(options.mode === 'post-tool-use' ? {} : { decision: 'allow' });
+    writeJson(allowResponse(options.mode));
     return;
   }
 
@@ -591,10 +667,10 @@ async function main() {
       handlePreInvocation(options.hook, eccJsonString, eccPayload.cwd);
       break;
     case 'post-invocation':
-      handlePostInvocation();
+      writeJson({});
       break;
     case 'session-start':
-      handleSessionStart(options.hook, eccJsonString, eccPayload.cwd);
+      handleSessionStart(options.hook, eccJsonString, eccPayload.cwd, configHealthDeadline);
       break;
     case 'stop':
       handleStop(options.hook, eccJsonString, antigravityPayload, eccPayload.cwd);

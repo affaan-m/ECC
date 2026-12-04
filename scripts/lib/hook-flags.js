@@ -39,16 +39,44 @@ function sanitizeDiagnostic(value) {
     .replace(/[^\x20-\x7E]/g, '?');
 }
 
+function readScopedHookFile(root, ...segments) {
+  if (!fs.lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return '';
+  const canonicalRoot = fs.realpathSync(root);
+  const file = path.join(canonicalRoot, ...segments);
+  const relative = path.relative(canonicalRoot, file);
+  if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return '';
+  const before = fs.lstatSync(file, { throwIfNoEntry: false, bigint: true });
+  if (!before?.isFile() || path.relative(file, fs.realpathSync(file))) return '';
+
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  const fd = fs.openSync(file, flags);
+  try {
+    const opened = fs.fstatSync(fd, { bigint: true });
+    const sameDevice = opened.dev === before.dev
+      || (process.platform === 'win32' && (opened.dev === 0n || before.dev === 0n));
+    if (!opened.isFile() || opened.ino !== before.ino || !sameDevice
+      || path.relative(file, fs.realpathSync(file))) return '';
+    return fs.readFileSync(fd, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function readManagedSetupConfig(env = process.env) {
+  // The Antigravity bridge passes its installed root through to child hooks.
+  const scope = env.ECC_ANTIGRAVITY_HOOK_ROOT;
   const pluginRoot = [env.CLAUDE_PLUGIN_ROOT, env.ECC_PLUGIN_ROOT]
     .map(value => typeof value === 'string' ? value.trim() : '')
     .find(Boolean) || '';
-  const configPath = String(env.ECC_HOOK_CONFIG || '').trim()
-    || (pluginRoot ? path.join(pluginRoot, 'ecc', 'setup.json') : '');
-  if (!configPath || !fs.existsSync(configPath)) return {};
+  const configPath = scope ? path.join(scope, 'ecc', 'setup.json')
+    : String(env.ECC_HOOK_CONFIG || '').trim()
+      || (pluginRoot ? path.join(pluginRoot, 'ecc', 'setup.json') : '');
+  if (!configPath || (!scope && !fs.existsSync(configPath))) return {};
 
   try {
-    const config = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
+    const text = scope ? readScopedHookFile(scope, 'ecc', 'setup.json') : fs.readFileSync(configPath, 'utf8');
+    if (!text && scope) return {};
+    const config = JSON.parse(text.replace(/^\uFEFF/, ''));
     return config && typeof config === 'object' && !Array.isArray(config)
       ? config
       : {};
@@ -137,22 +165,24 @@ function isDryRun(env = process.env) {
 function isHookEnabled(hookId, options = {}) {
   const env = options.env || process.env;
   const managed = readManagedHookConfig(env);
-  if (!areHooksEnabled(env, managed)) {
+  if (!areHooksEnabled(env, managed) || (options.respectManagedDisable && !parseBoolean(managed.enabled, true))) {
     return false;
   }
 
   const id = normalizeId(hookId);
   if (!id) return true;
+  const ids = [id, ...(options.aliases || []).map(normalizeId).filter(Boolean)];
 
   const disabled = getDisabledHookIds(env, managed);
-  if (disabled.has(id)) {
+  if (ids.some(candidate => disabled.has(candidate))) {
     return false;
   }
 
   const enabledOverrides = getEnabledHookOverrides(env, managed);
-  if (enabledOverrides.has(id)) {
+  if (ids.some(candidate => enabledOverrides.has(candidate))) {
     return true;
   }
+  if (options.optInOnly) return false;
 
   const profile = getHookProfile(env, managed);
   const allowedProfiles = parseProfiles(options.profiles);
@@ -163,6 +193,7 @@ module.exports = {
   VALID_PROFILES,
   normalizeId,
   parseBoolean,
+  readScopedHookFile,
   readManagedSetupConfig,
   readManagedHookConfig,
   areHooksEnabled,

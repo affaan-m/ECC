@@ -142,6 +142,11 @@ has_active_session_leases() {
     return 1
   fi
 
+  # Antigravity has no session-close hook. Its leases expire after 24 hours
+  # without a heartbeat. Leave leases for harnesses with SessionEnd intact.
+  if command -v node >/dev/null 2>&1; then
+    node "$SCRIPT_DIR/observer-lease-expiry.cjs" "$SESSION_LEASE_DIR" 2>/dev/null
+  fi
   find "$SESSION_LEASE_DIR" -type f -name '*.json' -print -quit 2>/dev/null | grep -q .
 }
 

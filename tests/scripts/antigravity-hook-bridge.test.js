@@ -7,10 +7,12 @@ const vm = require('vm');
 const os = require('os');
 const { spawnSync } = require('child_process');
 const { adaptAntigravityInputToEcc } = require('../../scripts/hooks/antigravity-hook-bridge');
+const { buildAntigravityHooksConfig } = require('../../scripts/lib/antigravity-hooks');
 
 const bridgePath = path.resolve(__dirname, '../../scripts/hooks/antigravity-hook-bridge.js');
-async function invoke({ hook = 'pre:edit-write:gateguard-fact-force', mode = 'pre-tool-use', raw = '{}', truncated = false, result = {}, child, readError = false, hookError = false, platform = process.platform, spawnImpl, classifyPowerShell = () => [] } = {}) {
+async function invoke({ hook = 'pre:edit-write:gateguard-fact-force', mode = 'pre-tool-use', raw = '{}', truncated = false, result = {}, child, readError = false, hookError = false, platform = process.platform, spawnImpl, now = () => 0, classifyPowerShell = () => [] } = {}) {
   let output = '';
+  let stderr = '';
   let spawnOptions;
   let hookCalls = 0;
   const spawnCalls = [];
@@ -21,6 +23,7 @@ async function invoke({ hook = 'pre:edit-write:gateguard-fact-force', mode = 'pr
     os,
     path,
     crypto: require('crypto'),
+    'node:perf_hooks': { performance: { now } },
     child_process: { spawnSync: (file, args, options) => { spawnOptions = options; spawnCalls.push({ file, args: Array.from(args), options }); return spawnImpl ? spawnImpl(file, args, options) : child; } },
     './bash-hook-dispatcher': { runPreBash: run },
     './gateguard-fact-force': { run },
@@ -29,6 +32,9 @@ async function invoke({ hook = 'pre:edit-write:gateguard-fact-force', mode = 'pr
     './stop-format-typecheck': { run },
     '../lib/powershell-destructive-command': { classifyPowerShellDestructiveCommand: classifyPowerShell },
     '../lib/hook-flags': { isHookEnabled: () => true, isDryRun: () => false, readManagedSetupConfig: () => ({}) },
+    '../lib/antigravity-hook-groups': require('../../scripts/lib/antigravity-hook-groups'),
+    '../lib/antigravity-dedupe': require('../../scripts/lib/antigravity-dedupe'),
+    '../lib/observer-sessions': require('../../scripts/lib/observer-sessions'),
     './hook-input': {
       resolveMaxStdin: () => 1024,
       readStdinRaw: async () => { if (readError) throw new Error('read failed'); return { raw, truncated }; },
@@ -38,13 +44,88 @@ async function invoke({ hook = 'pre:edit-write:gateguard-fact-force', mode = 'pr
   requireStub.main = module;
   vm.runInNewContext(fs.readFileSync(bridgePath, 'utf8'), {
     require: requireStub, module, __dirname: path.dirname(bridgePath),
-    process: { argv: ['node', bridgePath, '--mode', mode, '--hook', hook], env: {}, platform, execPath: process.execPath, stdin: {}, stdout: { write: text => { output += text; } } },
+    process: {
+      argv: ['node', bridgePath, '--mode', mode, '--hook', hook],
+      env: {}, platform, execPath: process.execPath, cwd: process.cwd, stdin: {},
+      stdout: { write: text => { output += text; } },
+      stderr: { write: text => { stderr += text; } },
+    },
   });
   await new Promise(resolve => setImmediate(resolve));
-  return { response: JSON.parse(output), spawnOptions, hookCalls, spawnCalls };
+  return { response: JSON.parse(output), stderr, spawnOptions, hookCalls, spawnCalls };
 }
 
 async function main() {
+  const mcpConfig = buildAntigravityHooksConfig({ bridgeScript: bridgePath, profile: 'strict', env: {} });
+  for (const [group, event] of [['ecc-mcp-health-pre', 'PreToolUse'], ['ecc-mcp-health-post', 'PostToolUse']]) {
+    const matcher = new RegExp(mcpConfig[group][event][0].matcher);
+    assert.ok(matcher.test('call_mcp_tool'));
+    assert.ok(matcher.test('mcp_docs_team_search_index'));
+    assert.ok(!matcher.test('other_mcp_docs_team_search_index'));
+    assert.ok(!matcher.test('call_mcp_tool_extra'));
+  }
+  const cwd = path.resolve('host-cwd');
+  const workspace = path.resolve('host-workspace');
+  const toolCwd = path.resolve('tool-argument-cwd');
+  for (const [mode, hook] of [['pre-tool-use', 'pre:mcp-health-check'], ['post-tool-use', 'post:mcp-health-check']]) {
+    const child = { status: 0, stdout: '', stderr: '' };
+    const eager = await invoke({
+      mode, hook, child, raw: JSON.stringify({
+        cwd, workspacePaths: [workspace, cwd],
+        toolCall: { name: 'mcp_docs_team_search_index', args: { Cwd: toolCwd } },
+      }),
+    });
+    assert.equal(eager.spawnCalls[0].args.at(-1), '--antigravity-eager');
+    assert.equal(eager.spawnOptions.cwd, cwd);
+    assert.deepStrictEqual(JSON.parse(eager.spawnOptions.input).workspace_paths, [workspace, cwd]);
+    const noWorkspace = await invoke({
+      mode, hook, child, raw: JSON.stringify({
+        cwd, workspacePaths: [],
+        toolCall: { name: 'mcp_docs_team_search_index', args: { Cwd: toolCwd } },
+      }),
+    });
+    assert.deepStrictEqual(JSON.parse(noWorkspace.spawnOptions.input).workspace_paths, []);
+    const lazy = await invoke({
+      mode, hook, child, raw: JSON.stringify({
+        workspacePaths: [workspace],
+        toolCall: { name: 'call_mcp_tool', args: { Cwd: toolCwd, ServerName: 'docs__team', ToolName: 'search_index' } },
+      }),
+    });
+    assert.equal(lazy.spawnCalls[0].args.length, 1);
+    assert.deepStrictEqual(JSON.parse(lazy.spawnOptions.input).tool_input, {
+      server: 'docs__team', tool: 'search_index',
+    });
+    assert.equal(lazy.spawnOptions.cwd, workspace);
+    const legacy = await invoke({
+      mode, hook, child, raw: JSON.stringify({
+        cwd, tool_name: 'call_mcp_tool', tool_input: { server: 'docs_team', tool: 'search_index' },
+      }),
+    });
+    assert.deepStrictEqual(JSON.parse(legacy.spawnOptions.input).tool_input, {
+      server: 'docs_team', tool: 'search_index',
+    });
+    for (const toolCall of [
+      { name: 'write_file', args: { server: 'docs_team' } },
+      { name: 'call_mcp_tool', args: { server: 'docs_team' } },
+      { name: 'call_mcp_tool', args: { ServerName: 'constructor', ToolName: 'search_index' } },
+    ]) {
+      const ignored = await invoke({ mode, hook, child, raw: JSON.stringify({ toolCall }) });
+      assert.equal(ignored.spawnCalls.length, 0);
+      assert.deepStrictEqual(ignored.response, mode === 'pre-tool-use' ? { decision: 'allow' } : {});
+    }
+  }
+  const emptyPrompt = adaptAntigravityInputToEcc({ lastUserInput: '', userPrompt: 'older prompt' });
+  assert.strictEqual(emptyPrompt.prompt, '');
+  assert.strictEqual(emptyPrompt.user_prompt, '');
+  const nativeEdit = adaptAntigravityInputToEcc({
+    toolCall: { name: 'edit_file', args: { Path: 'note.txt', Target: 'before', Replacement: '' } },
+  }).tool_input;
+  assert.strictEqual(nativeEdit.file_path, 'note.txt');
+  assert.strictEqual(nativeEdit.old_string, 'before');
+  assert.strictEqual(nativeEdit.new_string, '');
+  assert.strictEqual(adaptAntigravityInputToEcc({
+    toolCall: { name: 'write_file', args: { Path: 'note.txt', Content: 'after' } },
+  }).tool_input.content, 'after');
   for (const [native, expected] of [
     ['run_command', 'Bash'],
     ['write_to_file', 'Write'],
@@ -87,7 +168,12 @@ async function main() {
   assert.deepStrictEqual((await invoke({ mode: 'stop', hook: 'stop:format-typecheck', raw: JSON.stringify({ continuation_active: true }), child: { status: 0, stderr: 'Should not run' } })).response, { decision: 'allow' });
   assert.deepStrictEqual((await invoke({ mode: 'stop', hook: 'stop:cost-tracker', child: { status: 0, stderr: '[CostTracker] logged turn' } })).response, { decision: 'allow' });
   assert.deepStrictEqual((await invoke({ mode: 'stop', hook: 'stop:session-end', child: { status: 0, stderr: '[SessionEnd] saved' } })).response, { decision: 'allow' });
-  assert.strictEqual((await invoke({ mode: 'session-start', hook: 'session:start', child: { status: 0, stdout: JSON.stringify({ hookSpecificOutput: { additionalContext: 'Session ready' } }) } })).response.decision, 'allow');
+  assert.deepStrictEqual((await invoke({ mode: 'session-start', hook: 'session:start', child: { status: 0, stdout: JSON.stringify({ hookSpecificOutput: { additionalContext: 'Session ready' } }) } })).response, {
+    injectSteps: [{ systemMessage: { systemMessage: 'Session ready' } }],
+  });
+  const hostTimeoutMs = buildAntigravityHooksConfig({
+    bridgeScript: bridgePath, includeConfigHealth: true, env: {},
+  })['ecc-config-health'].SessionStart[0].timeout * 1000;
   const health = await invoke({
     mode: 'session-start', hook: 'config-health:session-start', platform: 'win32',
     raw: JSON.stringify({ workspacePaths: [os.tmpdir()] }),
@@ -97,7 +183,7 @@ async function main() {
       return { status: 0, stdout: JSON.stringify({ hookSpecificOutput: { additionalContext: 'Configuration healthy' } }) };
     },
   });
-  assert.deepStrictEqual(health.response, { decision: 'allow', reason: 'Configuration healthy' });
+  assert.deepStrictEqual(health.response, { injectSteps: [{ systemMessage: { systemMessage: 'Configuration healthy' } }] });
   assert.strictEqual(health.spawnCalls.length, 3);
   assert.strictEqual(health.spawnCalls[0].file, 'py');
   assert.deepStrictEqual(health.spawnCalls[0].args.slice(0, 2), ['-3', '-c']);
@@ -106,29 +192,73 @@ async function main() {
   assert.strictEqual(health.spawnCalls[2].args[0], path.resolve(__dirname, '../../scripts/config-health.py'));
   assert.strictEqual(health.spawnCalls[2].args[1], '--startup');
   assert.strictEqual(health.spawnCalls[2].options.cwd, os.tmpdir());
-  assert.strictEqual(health.spawnCalls[2].options.timeout, 8000);
+  assert.strictEqual(health.spawnCalls[2].options.timeout, hostTimeoutMs - 2000);
+  let elapsed = 0;
+  const slowFallback = await invoke({
+    mode: 'session-start', hook: 'config-health:session-start', platform: 'win32',
+    now: () => elapsed,
+    spawnImpl: (file, args, options) => {
+      if (!args.includes('-c')) {
+        elapsed += options.timeout;
+        return { status: null, error: new Error('health check timed out') };
+      }
+      if (file !== 'python') {
+        elapsed += options.timeout;
+        return { status: null, error: new Error('probe timed out') };
+      }
+      elapsed += 400;
+      return { status: 0, stdout: 'python executable' };
+    },
+  });
+  assert.deepStrictEqual(slowFallback.response, {});
+  assert.strictEqual(slowFallback.spawnCalls.length, 4);
+  assert.deepStrictEqual(slowFallback.spawnCalls.map(call => call.options.timeout), [2000, 2000, 2000, hostTimeoutMs - 6400]);
+  assert.strictEqual(elapsed, hostTimeoutMs - 2000);
+  assert.ok(slowFallback.spawnCalls.every(call => call.options.killSignal === 'SIGKILL'));
+  elapsed = 0;
+  const exhausted = await invoke({
+    mode: 'session-start', hook: 'config-health:session-start', platform: 'win32',
+    now: () => elapsed,
+    spawnImpl: () => {
+      elapsed = hostTimeoutMs - 2000;
+      return { status: 0, stdout: 'Python found after the budget expired' };
+    },
+  });
+  assert.deepStrictEqual(exhausted.response, {});
+  assert.strictEqual(exhausted.spawnCalls.length, 1);
   const missingPython = await invoke({
     mode: 'session-start', hook: 'config-health:session-start', platform: 'win32',
     spawnImpl: () => ({ status: null, error: new Error('not found') }),
   });
-  assert.deepStrictEqual(missingPython.response, { decision: 'allow' });
+  assert.deepStrictEqual(missingPython.response, {});
   assert.deepStrictEqual(missingPython.spawnCalls.map(call => call.file), ['py', 'python3', 'python']);
-  assert.strictEqual((await invoke({ mode: 'pre-invocation', hook: 'pre:context-gate', child: { status: 0, stderr: '' } })).response.decision, 'allow');
-  assert.strictEqual((await invoke({ mode: 'pre-invocation', hook: 'prompt:hookify-runtime', child: { status: 0, stdout: JSON.stringify({ decision: 'block', reason: 'Prompt blocked' }) } })).response.decision, 'deny');
-  assert.strictEqual((await invoke({ mode: 'post-invocation', hook: 'post:invocation' })).response.decision, 'allow');
+  assert.deepStrictEqual((await invoke({ mode: 'pre-invocation', hook: 'pre:context-gate', child: { status: 0, stderr: '' } })).response, {});
+  const promptBlock = await invoke({
+    mode: 'pre-invocation', hook: 'prompt:hookify-runtime',
+    raw: JSON.stringify({ lastUserInput: 'Check this prompt' }),
+    child: { status: 0, stdout: JSON.stringify({ decision: 'block', reason: 'Prompt blocked' }) },
+  });
+  assert.deepStrictEqual(promptBlock.response, {
+    terminationBehavior: 'terminate',
+    injectSteps: [{ errorMessage: { userMessage: 'Prompt blocked' } }],
+  });
+  assert.strictEqual(JSON.parse(promptBlock.spawnOptions.input).prompt, 'Check this prompt');
+  assert.deepStrictEqual((await invoke({ mode: 'post-invocation', hook: 'post:invocation' })).response, {});
   assert.strictEqual((await invoke({ mode: 'post-tool-use', hook: 'post:skill:track', child: { status: 0, stdout: '' } })).response && typeof (await invoke({ mode: 'post-tool-use', hook: 'post:skill:track', child: { status: 0, stderr: '' } })).response, 'object');
   const postFeedback = await invoke({
     mode: 'post-tool-use',
     hook: 'post:edit:design-quality-check',
     child: { status: 0, stdout: JSON.stringify({ hookSpecificOutput: { additionalContext: 'Check heading hierarchy' } }), stderr: '' },
   });
-  assert.deepStrictEqual(postFeedback.response, { reason: 'Check heading hierarchy' });
+  assert.deepStrictEqual(postFeedback.response, {});
+  assert.match(postFeedback.stderr, /Check heading hierarchy/);
   const postBlock = await invoke({
     mode: 'post-tool-use',
     hook: 'post:hookify-runtime',
     child: { status: 0, stdout: JSON.stringify({ decision: 'block', reason: 'Rule violation' }), stderr: '' },
   });
-  assert.deepStrictEqual(postBlock.response, { decision: 'block', reason: 'Rule violation' });
+  assert.deepStrictEqual(postBlock.response, {});
+  assert.match(postBlock.stderr, /Rule violation/);
   const skillReadTrack = await invoke({
     mode: 'post-tool-use',
     hook: 'post:skill:track',
@@ -138,6 +268,11 @@ async function main() {
   const trackedPayload = JSON.parse(skillReadTrack.spawnOptions.input);
   assert.strictEqual(trackedPayload.tool_name, 'Skill');
   assert.strictEqual(trackedPayload.tool_input.skill_id, 'tdd-workflow');
+  assert.deepStrictEqual(skillReadTrack.spawnCalls[0].args, [
+    path.join(path.dirname(bridgePath), 'run-with-flags.js'),
+    'post:skill:track', 'scripts/hooks/skill-run-tracker.js', 'minimal,standard,strict',
+  ]);
+  assert.strictEqual(skillReadTrack.spawnOptions.env.ECC_PLUGIN_ROOT, path.resolve(path.dirname(bridgePath), '../..'));
   assert.strictEqual((await invoke({ mode: 'post-tool-use', hook: 'post:quality-gate', child: { status: 0, stderr: '' } })).response && typeof (await invoke({ mode: 'post-tool-use', hook: 'post:quality-gate', child: { status: 0, stderr: '' } })).response, 'object');
   assert.deepStrictEqual((await invoke({ mode: 'stop', hook: 'stop:format-typecheck', child: { status: 0, stderr: '' } })).response, { decision: 'allow' });
   for (const hook of ['stop:check-console-log', 'stop:format-typecheck']) {
@@ -168,7 +303,7 @@ async function main() {
     result: { exitCode: 0 },
   });
   assert.strictEqual(defaultShellOnWindows.hookCalls, 2);
-  const startKey = resolveTurnDedupeKey('session-start', 'session:start', { conversationId: 'c1' });
+  const startKey = resolveTurnDedupeKey('session-start', 'session:start', { conversationId: 'c1' }, {});
   assert.ok(startKey);
   const dedupeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-dedupe-test-'));
   try {

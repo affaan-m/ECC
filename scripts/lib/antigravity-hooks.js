@@ -3,12 +3,18 @@
 const path = require('path');
 const { shellQuote } = require('./control-pane/actions');
 const {
+  ANTIGRAVITY_CONFIG_HEALTH_TIMEOUT_SECONDS, ANTIGRAVITY_MCP_TOOL_MATCHER, antigravityGroupForHook, antigravityHookProfiles,
+} = require('./antigravity-hook-groups');
+const { validateInstallState } = require('./install-state');
+const {
   areHooksEnabled,
   getDisabledHookIds,
   getEnabledHookOverrides,
   getHookProfile,
   normalizeId,
+  parseBoolean,
   readManagedHookConfig,
+  readScopedHookFile,
 } = require('./hook-flags');
 
 const IDE_WRITE_EDIT_MATCHER = 'write_to_file|replace_file_content|multi_replace_file_content';
@@ -68,33 +74,28 @@ function buildAntigravityHooksConfig(options = {}) {
   const profile = options.profile
     ? getHookProfile({ ...env, ECC_HOOK_PROFILE: options.profile }, managed)
     : getHookProfile(env, managed);
-  const globalEnabled = options.hooksEnabled !== undefined
-    ? Boolean(options.hooksEnabled)
-    : areHooksEnabled(env, managed);
-  const isStrict = profile === 'strict';
-  const isMinimal = profile === 'minimal';
+  const globalEnabled = options.hooksEnabled !== false
+    && parseBoolean(managed.enabled, true) && areHooksEnabled(env, managed);
   const enabledOverrides = parseOverrides(options, env, managed);
   const disabledHooks = parseDisabled(options, env, managed);
-
-  const isDisabled = hookId => !globalEnabled || disabledHooks.has(normalizeId(hookId));
-  const optEnabled = (hookId, strictDefault = false) => (
-    !isDisabled(hookId) && (enabledOverrides.has(normalizeId(hookId)) || (isStrict && strictDefault))
-  );
   const quotedBridgeScript = quoteBridgeScript(bridgeScript);
 
-  const cmd = (mode, hook, timeout) => ({
-    type: 'command',
-    command: `node ${quotedBridgeScript} --mode ${mode} --hook ${hook}`,
-    timeout,
-  });
+  const handlerIds = new WeakMap();
+  const cmd = (mode, hook, timeout) => {
+    const handler = {
+      type: 'command',
+      command: `node ${quotedBridgeScript} --mode ${mode} --hook ${hook}`,
+      timeout,
+    };
+    handlerIds.set(handler, hook);
+    return handler;
+  };
 
   const guardEditHooks = [
     cmd('pre-tool-use', 'pre:edit-write:gateguard-fact-force', 10),
     cmd('pre-tool-use', 'pre:config-protection', 5),
   ];
 
-  // Keep warning and stop handlers registered even under minimal installs so
-  // runtime ECC_HOOK_PROFILE overrides remain effective inside the bridge.
   const guardPreToolUse = [
     { matcher: 'run_command', hooks: [cmd('pre-tool-use', 'pre:bash:dispatcher', 15)] },
     { matcher: IDE_WRITE_EDIT_MATCHER, hooks: guardEditHooks },
@@ -118,105 +119,84 @@ function buildAntigravityHooksConfig(options = {}) {
     cmd('stop', 'stop:check-console-log', 30),
   ];
 
-  return {
+  const groups = {
     'ecc-session-start': {
-      enabled: !isDisabled('ecc-session-start'),
       SessionStart: [
         cmd('session-start', 'session:start', 10),
       ],
+      Stop: [cmd('stop', 'stop:observer-lease', 10)],
     },
     'ecc-plan-canvas-sessions': {
-      enabled: optEnabled('ecc-plan-canvas-sessions', true),
       SessionStart: [
         cmd('session-start', 'session-start:plan-canvas-sessions', 15),
       ],
     },
     ...(options.includeConfigHealth ? {
       'ecc-config-health': {
-        enabled: !isDisabled('ecc-config-health'),
         SessionStart: [
-          cmd('session-start', 'config-health:session-start', 10),
+          cmd('session-start', 'config-health:session-start', ANTIGRAVITY_CONFIG_HEALTH_TIMEOUT_SECONDS),
         ],
       },
     } : {}),
     'ecc-guard': {
-      enabled: !isDisabled('ecc-guard'),
       PreToolUse: guardPreToolUse,
       PostToolUse: guardPostToolUse,
       Stop: guardStop,
     },
     'ecc-session-end': {
-      enabled: !isDisabled('ecc-session-end') && (!isMinimal || enabledOverrides.has('ecc-session-end')),
       Stop: [
         cmd('stop', 'stop:session-end', 15),
-        cmd('stop', 'session:end:marker', 10),
       ],
     },
     'ecc-quality-gate': {
-      enabled: optEnabled('ecc-quality-gate', true),
       PostToolUse: [
         { matcher: WRITE_EDIT_MATCHER, hooks: [cmd('post-tool-use', 'post:quality-gate', 15)] },
         { matcher: 'run_command', hooks: [cmd('post-tool-use', 'post:bash:dispatcher', 10)] },
       ],
     },
     'ecc-cost-tracker': {
-      enabled: optEnabled('ecc-cost-tracker', false),
       Stop: [cmd('stop', 'stop:cost-tracker', 15)],
     },
     'ecc-desktop-notify': {
-      enabled: optEnabled('ecc-desktop-notify', false),
       Stop: [cmd('stop', 'stop:desktop-notify', 15)],
     },
     'ecc-evaluate-session': {
-      enabled: optEnabled('ecc-evaluate-session', false),
       Stop: [cmd('stop', 'stop:evaluate-session', 25)],
     },
     'ecc-context-gate': {
-      enabled: optEnabled('ecc-context-gate', true),
       PreInvocation: [cmd('pre-invocation', 'pre:context-gate', 10)],
     },
     'ecc-hookify-prompt': {
-      enabled: optEnabled('ecc-hookify-prompt', true),
       PreInvocation: [cmd('pre-invocation', 'prompt:hookify-runtime', 10)],
     },
     'ecc-suggest-compact': {
-      enabled: optEnabled('ecc-suggest-compact', true),
       PreToolUse: [{ matcher: WRITE_EDIT_MATCHER, hooks: [cmd('pre-tool-use', 'pre:edit-write:suggest-compact', 10)] }],
     },
     'ecc-hookify-pre': {
-      enabled: optEnabled('ecc-hookify-pre', true),
       PreToolUse: [{ matcher: '.*', hooks: [cmd('pre-tool-use', 'pre:hookify-runtime', 10)] }],
     },
     'ecc-hookify-post': {
-      enabled: optEnabled('ecc-hookify-post', true),
       PostToolUse: [{ matcher: '.*', hooks: [cmd('post-tool-use', 'post:hookify-runtime', 10)] }],
     },
     'ecc-hookify-stop': {
-      enabled: optEnabled('ecc-hookify-stop', true),
       Stop: [cmd('stop', 'stop:hookify-runtime', 15)],
     },
     'ecc-plan-canvas-pending': {
-      enabled: optEnabled('ecc-plan-canvas-pending', false),
       Stop: [cmd('stop', 'stop:plan-canvas-pending', 20)],
     },
     'ecc-observe-pre': {
-      enabled: optEnabled('ecc-observe-pre', false),
       PreToolUse: [{ matcher: '.*', hooks: [cmd('pre-tool-use', 'pre:observe', 10)] }],
     },
     'ecc-observe-post': {
-      enabled: optEnabled('ecc-observe-post', false),
       PostToolUse: [{ matcher: '.*', hooks: [cmd('post-tool-use', 'post:observe', 10)] }],
     },
     'ecc-governance-pre': {
-      enabled: optEnabled('ecc-governance-pre', true),
       PreToolUse: [{ matcher: `run_command|${WRITE_EDIT_MATCHER}`, hooks: [cmd('pre-tool-use', 'pre:governance-capture', 10)] }],
     },
     'ecc-governance-post': {
-      enabled: optEnabled('ecc-governance-post', true),
       PostToolUse: [{ matcher: `run_command|${WRITE_EDIT_MATCHER}`, hooks: [cmd('post-tool-use', 'post:governance-capture', 10)] }],
     },
     'ecc-metrics-context': {
-      enabled: optEnabled('ecc-metrics-context', true),
       PostToolUse: [{
         matcher: WRITE_EDIT_MATCHER,
         hooks: [
@@ -227,20 +207,71 @@ function buildAntigravityHooksConfig(options = {}) {
       }],
     },
     'ecc-mcp-health-pre': {
-      enabled: optEnabled('ecc-mcp-health-pre', true),
-      PreToolUse: [{ matcher: 'call_mcp_tool', hooks: [cmd('pre-tool-use', 'pre:mcp-health-check', 10)] }],
+      PreToolUse: [{ matcher: ANTIGRAVITY_MCP_TOOL_MATCHER, hooks: [cmd('pre-tool-use', 'pre:mcp-health-check', 10)] }],
     },
     'ecc-mcp-health-post': {
-      enabled: optEnabled('ecc-mcp-health-post', true),
-      PostToolUse: [{ matcher: 'call_mcp_tool', hooks: [cmd('post-tool-use', 'post:mcp-health-check', 10)] }],
+      PostToolUse: [{ matcher: ANTIGRAVITY_MCP_TOOL_MATCHER, hooks: [cmd('post-tool-use', 'post:mcp-health-check', 10)] }],
     },
     'ecc-skill-tracker': {
-      enabled: optEnabled('ecc-skill-tracker', false),
       PostToolUse: [{ matcher: 'Skill|read_file|view_file|invoke_subagent', hooks: [cmd('post-tool-use', 'post:skill:track', 5)] }],
+    },
+  };
+
+  return Object.fromEntries(Object.entries(groups).map(([groupId, group]) => {
+    const allows = handler => {
+      const id = handlerIds.get(handler);
+      if (antigravityGroupForHook(id) !== groupId) {
+        throw new Error(`Antigravity hook ${id} is missing its ${groupId} policy mapping`);
+      }
+      return !disabledHooks.has(id) && (antigravityHookProfiles(id).includes(profile) || enabledOverrides.has(groupId) || enabledOverrides.has(id));
+    };
+    const filtered = Object.fromEntries(Object.entries(group).map(([event, entries]) => [
+      event, filterHandlers(entries, allows),
+    ]));
+    const enabled = globalEnabled && !disabledHooks.has(groupId)
+      && Object.values(filtered).some(entries => entries.length > 0);
+    return [groupId, enabled ? { enabled, ...filtered } : { enabled, ...group }];
+  }));
+}
+
+function filterHandlers(entries, allows) {
+  return entries.flatMap(entry => {
+    if (!entry.hooks) return allows(entry) ? [entry] : [];
+    const hooks = entry.hooks.filter(allows);
+    return hooks.length ? [{ ...entry, hooks }] : [];
+  });
+}
+
+function resolveAntigravityHookInstallPolicy(targetRoot, env) {
+  const managed = readManagedHookConfig({ ECC_ANTIGRAVITY_HOOK_ROOT: targetRoot });
+  // A new consented install can restore hooks removed by a prior decline.
+  // A manually disabled setup on an enabled install stays disabled.
+  const receipt = managed.enabled === false && readScopedHookFile(targetRoot, 'ecc-install-state.json');
+  const state = receipt ? JSON.parse(receipt) : null;
+  if (receipt && !validateInstallState(state).valid) throw new Error('Invalid Antigravity install state');
+  const wasDeclined = state?.request.hookConsent === 'declined' && !path.relative(targetRoot, state.target.root);
+  const managedHooks = wasDeclined ? { ...managed, enabled: true } : managed;
+  // Invocation-only disables must not change the registrations written to disk.
+  // The bridge still reads the real environment on each invocation.
+  const installEnv = Object.fromEntries(Object.entries(env).filter(([key]) =>
+    !['ECC_HOOKS_ENABLED', 'CLAUDE_PLUGIN_OPTION_HOOKS_ENABLED', 'ECC_DISABLED_HOOKS'].includes(key)));
+  const hooksEnabled = parseBoolean(managedHooks.enabled, true) && areHooksEnabled(installEnv, managedHooks);
+  const profile = getHookProfile(env, managedHooks);
+  return {
+    env: installEnv,
+    managedHooks,
+    hooksEnabled,
+    profile,
+    setupHooks: {
+      enabled: parseBoolean(managedHooks.enabled, true),
+      profile,
+      enabledOverrides: [...getEnabledHookOverrides(env, managedHooks)],
+      disabled: [...getDisabledHookIds({}, managedHooks)],
     },
   };
 }
 
 module.exports = {
   buildAntigravityHooksConfig,
+  resolveAntigravityHookInstallPolicy,
 };

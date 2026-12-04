@@ -12,12 +12,16 @@ async function invokeStop(child) {
   let output = '';
   const module = { exports: {} };
   const imports = {
+    'node:perf_hooks': require('node:perf_hooks'),
     fs, os: require('os'), path, crypto: require('crypto'),
     child_process: { spawnSync: () => child },
     './bash-hook-dispatcher': {}, './gateguard-fact-force': {},
     './doc-file-warning': {}, './post-edit-accumulator': {},
     '../lib/powershell-destructive-command': {},
     '../lib/hook-flags': { isHookEnabled: () => true, isDryRun: () => false, readManagedSetupConfig: () => ({}) },
+    '../lib/antigravity-hook-groups': require('../../scripts/lib/antigravity-hook-groups'),
+    '../lib/antigravity-dedupe': require('../../scripts/lib/antigravity-dedupe'),
+    '../lib/observer-sessions': require('../../scripts/lib/observer-sessions'),
     './hook-input': { resolveMaxStdin: () => 1024, readStdinRaw: async () => ({ raw: '{}', truncated: false }) },
   };
   const requireStub = name => imports[name];
