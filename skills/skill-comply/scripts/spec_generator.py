@@ -9,7 +9,7 @@ from pathlib import Path
 import yaml
 
 from scripts.parser import ComplianceSpec, parse_spec
-from scripts.utils import extract_yaml
+from scripts.utils import DEFAULT_GEN_TIMEOUT, extract_yaml
 
 PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 
@@ -18,6 +18,7 @@ def generate_spec(
     skill_path: Path,
     model: str = "haiku",
     max_retries: int = 2,
+    timeout: int = DEFAULT_GEN_TIMEOUT,
 ) -> ComplianceSpec:
     """Generate a compliance spec from a skill/rule file.
 
@@ -45,7 +46,7 @@ def generate_spec(
             input=prompt,
             capture_output=True,
             encoding="utf-8",
-            timeout=120,
+            timeout=timeout,
         )
 
         if result.returncode != 0:

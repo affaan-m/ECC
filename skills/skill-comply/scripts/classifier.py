@@ -10,6 +10,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 from scripts.parser import ComplianceSpec, ObservationEvent
+from scripts.utils import DEFAULT_GEN_TIMEOUT
 
 PROMPTS_DIR = Path(__file__).parent.parent / "prompts"
 
@@ -22,6 +23,7 @@ def classify_events(
     spec: ComplianceSpec,
     trace: list[ObservationEvent],
     model: str = "haiku",
+    timeout: int = DEFAULT_GEN_TIMEOUT,
 ) -> dict[str, list[int]]:
     """Classify which tool calls match which compliance steps.
 
@@ -52,7 +54,7 @@ def classify_events(
         input=prompt,
         capture_output=True,
         encoding="utf-8",
-        timeout=60,
+        timeout=timeout,
     )
 
     if result.returncode != 0:
