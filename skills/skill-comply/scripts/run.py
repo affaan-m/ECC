@@ -11,6 +11,7 @@ from typing import Any
 import yaml
 
 from scripts.grader import grade
+from scripts.parser import dump_spec, parse_spec
 from scripts.report import generate_report
 from scripts.runner import run_scenario
 from scripts.scenario_generator import generate_scenarios
@@ -58,6 +59,16 @@ def main() -> None:
         default=None,
         help="Output report path (default: results/<skill-name>.md)",
     )
+    parser.add_argument(
+        "--spec",
+        type=Path,
+        default=None,
+        help=(
+            "Reuse a saved compliance spec instead of generating one. Every run "
+            "that generates a spec saves it beside the report as <report>.spec.yaml; "
+            "runs are comparable only when they share a spec"
+        ),
+    )
 
     parser.add_argument(
         "--max-turns",
@@ -91,9 +102,23 @@ def main() -> None:
     results_dir = Path(__file__).parent.parent / "results"
     results_dir.mkdir(exist_ok=True)
 
-    # Step 1: Generate compliance spec
-    logger.info("[1/4] Generating compliance spec from %s...", args.skill.name)
-    spec = generate_spec(args.skill, model=args.gen_model)
+    skill_name = args.skill.parent.name if args.skill.stem == "SKILL" else args.skill.stem
+    output_path = args.output or results_dir / f"{skill_name}.md"
+
+    # Step 1: Generate compliance spec, or reuse a saved one so runs stay comparable
+    if args.spec is not None:
+        logger.info("[1/4] Reusing compliance spec %s", args.spec)
+        try:
+            spec = parse_spec(args.spec)
+        except (OSError, yaml.YAMLError, KeyError, TypeError) as exc:
+            logger.error("Error: Cannot read compliance spec %s: %s", args.spec, exc)
+            sys.exit(1)
+    else:
+        logger.info("[1/4] Generating compliance spec from %s...", args.skill.name)
+        spec = generate_spec(args.skill, model=args.gen_model)
+        spec_path = output_path.with_suffix(".spec.yaml")
+        dump_spec(spec, spec_path)
+        logger.info("       Spec saved to %s (pass it back with --spec to re-measure the same steps)", spec_path)
     logger.info("       %d steps extracted", len(spec.steps))
 
     # Step 2: Generate scenarios
@@ -144,8 +169,6 @@ def main() -> None:
         logger.info("       %s: %.0f%%", scenario.level_name, result.compliance_rate * 100)
 
     # Step 4: Generate report
-    skill_name = args.skill.parent.name if args.skill.stem == "SKILL" else args.skill.stem
-    output_path = args.output or results_dir / f"{skill_name}.md"
     logger.info("[4/4] Generating report...")
 
     report = generate_report(args.skill, spec, graded_results, scenarios=scenarios)
