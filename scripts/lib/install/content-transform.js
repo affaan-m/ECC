@@ -7,6 +7,7 @@ const { adaptAntigravityAgent } = require('./antigravity-agent');
 const { adaptAntigravityRule } = require('./antigravity-rule');
 const { adaptCopilotAgent } = require('./copilot-agent');
 const { adaptCopilotRule } = require('./copilot-rule');
+const { adaptCursorRule } = require('./cursor-rule');
 const { disableOpenCodeHookPluginRegistration, getDisabledOpenCodePluginContent } = require('./hook-consent');
 
 function rewriteCopilotWorkflowPaths(content, sourceRelativePath) {
@@ -169,6 +170,9 @@ function transformInstallContent(operation, content) {
   }
   if (operation.contentTransform === 'copilot-workflow-paths') {
     return rewriteCopilotWorkflowPaths(content, operation.sourceRelativePath);
+  }
+  if (operation.contentTransform === 'cursor-rule-frontmatter') {
+    return adaptCursorRule(content, operation.sourceRelativePath);
   }
   if (operation.contentTransform === 'copilot-rule-frontmatter') {
     return adaptCopilotRule(content, operation.sourceRelativePath);
