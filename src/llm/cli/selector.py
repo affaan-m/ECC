@@ -116,7 +116,7 @@ def interactive_select(
     if providers is None:
         providers = [
             ("claude", "Anthropic Claude ( Sonnet, Opus, Haiku)"),
-            ("minimax", "MiniMax (M3.1 Flash, M3)"),
+            ("minimax", "MiniMax (M3.1 Flash, M3, M4)"),
             ("openai", "OpenAI GPT (4o, 4o-mini, 3.5-turbo)"),
             ("ollama", "Local Ollama models"),
         ]
@@ -131,6 +131,7 @@ def interactive_select(
             "minimax": [
                 ("MiniMax-M3.1-Flash", "MiniMax M3.1 Flash - Fast reasoning model"),
                 ("MiniMax-M3", "MiniMax M3 - Flexible reasoning model"),
+                ("MiniMax-M4", "MiniMax M4 - Adaptive reasoning model"),
             ],
             "openai": [
                 ("gpt-4o", "GPT-4o - Most capable"),
