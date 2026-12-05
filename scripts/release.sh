@@ -359,6 +359,12 @@ git add "$GROK_MARKETPLACE_JSON"
 git commit -m "chore: pin Grok marketplace to release source"
 node scripts/ci/validate-grok-pin.js --release
 git tag -s "v$VERSION" -m "Release v$VERSION"
+# git tag -s can exit 0 and still leave an unsigned tag when signing fails (e.g. missing key, git 2.43 + ssh format).
+if ! git verify-tag "v$VERSION" >/dev/null 2>&1; then
+  git tag -d "v$VERSION" >/dev/null 2>&1 || true
+  echo "Error: tag v$VERSION is not signed; not pushing" >&2
+  exit 1
+fi
 git push origin main "v$VERSION"
 
 echo "Released v$VERSION"
