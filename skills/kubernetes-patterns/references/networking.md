@@ -24,6 +24,10 @@ spec:
 ```yaml
 # LoadBalancer - external traffic (cloud providers)
 # Separate Service, so the ClusterIP service above keeps port 80 for Ingress.
+# This is a raw TCP forward. Port 443 serves HTTPS only when the cloud
+# provider's TLS annotation terminates TLS with a certificate, or when the
+# backend itself serves TLS. Otherwise, the HTTP backend cannot complete
+# the handshake.
 apiVersion: v1
 kind: Service
 metadata:
