@@ -168,6 +168,14 @@ def test_default_catalog_selection_is_saved_without_changing_current_environment
     assert operator.selection() == [provider, model]
 
 
+def test_minimax_m4_selection_is_saved(
+    operator: Operator, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "stdin", io.StringIO("2\n3\n"))
+    assert interactive_select() == ("minimax", "MiniMax-M4")
+    assert operator.selection() == ["minimax", "MiniMax-M4"]
+
+
 @pytest.mark.parametrize("persist", [False, True])
 def test_custom_catalog_updates_saved_selection_and_optionally_current_process(
     operator: Operator,
