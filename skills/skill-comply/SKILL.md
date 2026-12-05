@@ -55,6 +55,7 @@ uv run python -m scripts.run --fixtures ./fixtures <path>
 | `--timeout S` | 900 | Seconds per scenario; on timeout the partial trace is still graded and a warning is logged |
 | `--gen-timeout S` | 600 | Seconds per `claude -p` call that generates the spec, generates scenarios or classifies a trace; raise it when a generation call raises `TimeoutExpired` |
 | `--fixtures DIR` | none | Copied into each sandbox (links/reparse points rejected, `.git` skipped case-insensitively at any depth) |
+| `--allowed-tools LIST` | `Read,Write,Edit,Bash,Glob,Grep` | Comma-separated tools the agent may use in each scenario. Add `Skill` to measure a routing skill; without it the agent cannot invoke any skill and routing compliance reads 0% |
 
 ### Sandbox
 
