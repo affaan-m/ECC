@@ -25,6 +25,8 @@ function createFixture() {
   git(root, 'init', '--quiet');
   git(root, 'config', 'user.name', 'ECC test');
   git(root, 'config', 'user.email', 'ecc-test@example.invalid');
+  // Pin hooks to the fixture's own .git/hooks so a global core.hooksPath cannot override test hooks.
+  git(root, 'config', 'core.hooksPath', '.git/hooks');
   const validatorPath = path.join(root, 'scripts/ci/validate-grok-pin.js');
   fs.mkdirSync(path.dirname(validatorPath), { recursive: true });
   fs.copyFileSync(path.resolve(__dirname, '../../scripts/ci/validate-grok-pin.js'), validatorPath);
