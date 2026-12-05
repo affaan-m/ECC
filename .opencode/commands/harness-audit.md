@@ -16,6 +16,8 @@ Run a deterministic repository harness audit and return a prioritized scorecard.
 
 ## Deterministic Engine
 
+If a source-only plugin install reports missing `@iarna/toml`, install ECC’s locked production dependencies once with `npm --prefix "<ecc-root>" ci --omit=dev --ignore-scripts`. Replace `<ecc-root>` with the installed ECC directory.
+
 Always run:
 
 ```bash

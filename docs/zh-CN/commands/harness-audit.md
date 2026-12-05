@@ -11,6 +11,8 @@
 
 ## 确定性引擎
 
+如果仅安装插件源码后提示缺少 `@iarna/toml`，请运行一次 `npm --prefix "<ecc-root>" ci --omit=dev --ignore-scripts`，安装锁文件中指定的生产依赖。将 `<ecc-root>` 替换为 ECC 的安装目录。
+
 始终运行：
 
 ```bash
