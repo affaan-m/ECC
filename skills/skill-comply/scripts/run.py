@@ -15,6 +15,7 @@ from scripts.report import generate_report
 from scripts.runner import run_scenario
 from scripts.scenario_generator import generate_scenarios
 from scripts.spec_generator import generate_spec
+from scripts.utils import DEFAULT_GEN_TIMEOUT
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,15 @@ def main() -> None:
         "--gen-model",
         default="haiku",
         help="Model for spec/scenario generation (default: haiku)",
+    )
+    parser.add_argument(
+        "--gen-timeout",
+        type=_positive_int,
+        default=DEFAULT_GEN_TIMEOUT,
+        help=(
+            "Seconds per claude -p call for spec generation, scenario generation "
+            f"and trace classification (default: {DEFAULT_GEN_TIMEOUT})"
+        ),
     )
     parser.add_argument(
         "--dry-run",
@@ -93,7 +103,7 @@ def main() -> None:
 
     # Step 1: Generate compliance spec
     logger.info("[1/4] Generating compliance spec from %s...", args.skill.name)
-    spec = generate_spec(args.skill, model=args.gen_model)
+    spec = generate_spec(args.skill, model=args.gen_model, timeout=args.gen_timeout)
     logger.info("       %d steps extracted", len(spec.steps))
 
     # Step 2: Generate scenarios
@@ -104,7 +114,9 @@ def main() -> None:
         ]
     })
     logger.info("[2/4] Generating scenarios (3 prompt strictness levels)...")
-    scenarios = generate_scenarios(args.skill, spec_yaml, model=args.gen_model)
+    scenarios = generate_scenarios(
+        args.skill, spec_yaml, model=args.gen_model, timeout=args.gen_timeout,
+    )
     logger.info("       %d scenarios generated", len(scenarios))
 
     for s in scenarios:
@@ -139,7 +151,9 @@ def main() -> None:
                 "so compliance may be understated.",
                 scenario.level_name, args.timeout,
             )
-        result = grade(spec, list(run.observations))
+        result = grade(
+            spec, list(run.observations), classifier_timeout=args.gen_timeout,
+        )
         graded_results.append((scenario.level_name, result, list(run.observations)))
         logger.info("       %s: %.0f%%", scenario.level_name, result.compliance_rate * 100)
 
