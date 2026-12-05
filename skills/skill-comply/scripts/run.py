@@ -12,7 +12,7 @@ import yaml
 
 from scripts.grader import grade
 from scripts.report import generate_report
-from scripts.runner import run_scenario
+from scripts.runner import DEFAULT_ALLOWED_TOOLS, run_scenario
 from scripts.scenario_generator import generate_scenarios
 from scripts.spec_generator import generate_spec
 
@@ -77,6 +77,15 @@ def main() -> None:
         default=None,
         help="Directory copied into every scenario sandbox (plans, config, sources)",
     )
+    parser.add_argument(
+        "--allowed-tools",
+        default=DEFAULT_ALLOWED_TOOLS,
+        help=(
+            "Comma-separated tools the agent may use in each scenario "
+            f"(default: {DEFAULT_ALLOWED_TOOLS}). Add Skill to measure whether "
+            "a routing skill is invoked."
+        ),
+    )
 
     args = parser.parse_args()
 
@@ -131,6 +140,7 @@ def main() -> None:
             max_turns=args.max_turns,
             timeout=args.timeout,
             fixtures_dir=args.fixtures,
+            allowed_tools=args.allowed_tools,
         )
         if run.timed_out:
             timed_out_levels += (scenario.level_name,)
