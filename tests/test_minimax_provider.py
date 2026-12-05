@@ -129,6 +129,7 @@ def test_minimax_provider_lists_custom_default_model() -> None:
     assert {model.name for model in provider.list_models()} == {
         MINIMAX_M3_1_FLASH_MODEL,
         MINIMAX_M3_MODEL,
+        "MiniMax-M4",
     }
     assert provider.supports_vision() is False
 
@@ -144,6 +145,7 @@ def test_minimax_provider_matches_recorded_official_contract() -> None:
         for model_name, expected in endpoint["models"].items():
             assert models[model_name].context_window == expected["context_window"]
             assert models[model_name].supports_vision is expected["supports_vision"]
+            assert models[model_name].max_tokens == expected.get("max_tokens")
 
 
 def test_minimax_provider_uses_openai_chat_completions() -> None:
@@ -173,6 +175,56 @@ def test_minimax_provider_uses_openai_chat_completions() -> None:
     }
     assert client.completions.params["extra_body"] == {"thinking": {"type": "disabled"}}
     assert client.completions.params["tools"][0]["type"] == "function"
+
+
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
+@pytest.mark.parametrize("model", ["MiniMax-M4", MINIMAX_M3_1_FLASH_MODEL])
+def test_minimax_adaptive_effort_on_both_protocols(model: str, effort: str) -> None:
+    request = LLMInput(
+        model=model,
+        messages=[Message(role=Role.USER, content="hi")],
+        metadata={"reasoning_effort": effort},
+    )
+    chat = MiniMaxProvider(api_key="test", base_url=MINIMAX_BASE_URL)
+    chat.client = _OpenAIClient()
+    chat.generate(request)
+    assert chat.client.completions.params["reasoning_effort"] == effort
+
+    messages = MiniMaxProvider(api_key="test", base_url=MINIMAX_ANTHROPIC_BASE_URL)
+    messages.client = _AnthropicClient()
+    messages.generate(request)
+    assert messages.client.messages.params["output_config"] == {"effort": effort}
+
+
+def test_minimax_messages_preserves_native_output_config() -> None:
+    provider = MiniMaxProvider(
+        api_key="test", base_url=MINIMAX_ANTHROPIC_BASE_URL, default_model="MiniMax-M4"
+    )
+    provider.client = _AnthropicClient()
+    native = {"format": {"type": "text"}}
+    messages = [Message(role=Role.USER, content="hi")]
+    for config, want in [(native, "low"), ({**native, "effort": "max"}, "max")]:
+        provider.generate(
+            LLMInput(
+                messages=messages,
+                metadata={"reasoning_effort": "low", "output_config": config},
+            )
+        )
+        assert provider.client.messages.params["output_config"] == {
+            **native,
+            "effort": want,
+        }
+    assert "effort" not in native
+    provider.generate(LLMInput(messages=messages))
+    assert "output_config" not in provider.client.messages.params
+    provider.generate(
+        LLMInput(
+            model=MINIMAX_M3_MODEL,
+            messages=messages,
+            metadata={"reasoning_effort": "low"},
+        )
+    )
+    assert "output_config" not in provider.client.messages.params
 
 
 def test_minimax_provider_uses_anthropic_messages() -> None:
