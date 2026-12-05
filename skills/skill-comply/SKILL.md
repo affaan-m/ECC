@@ -50,6 +50,7 @@ uv run python -m scripts.run --fixtures ./fixtures <path>
 
 | Flag | Default | Meaning |
 |---|---|---|
+| `--spec FILE` | none | Reuse a saved compliance spec instead of generating one. Each generated spec is saved beside the report as `<report>.spec.yaml`; two runs are comparable only when they measure the same steps |
 | `--max-turns N` | 30 | Turn cap per scenario |
 | `--timeout S` | 900 | Seconds per scenario; on timeout the partial trace is still graded and a warning is logged |
 | `--fixtures DIR` | none | Copied into each sandbox (links/reparse points rejected, `.git` skipped case-insensitively at any depth) |

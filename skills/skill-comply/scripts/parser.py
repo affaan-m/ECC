@@ -74,6 +74,39 @@ def parse_trace(path: Path) -> list[ObservationEvent]:
     return sorted(events, key=lambda e: e.timestamp)
 
 
+def dump_spec(spec: ComplianceSpec, path: Path) -> None:
+    """Write a compliance spec as YAML that ``parse_spec`` reads back unchanged."""
+    steps = []
+    for step in spec.steps:
+        detector = {"description": step.detector.description}
+        if step.detector.after_step is not None:
+            detector["after_step"] = step.detector.after_step
+        if step.detector.before_step is not None:
+            detector["before_step"] = step.detector.before_step
+        steps.append({
+            "id": step.id,
+            "description": step.description,
+            "required": step.required,
+            "detector": detector,
+        })
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "id": spec.id,
+                "name": spec.name,
+                "source_rule": spec.source_rule,
+                "version": spec.version,
+                "steps": steps,
+                "scoring": {"threshold_promote_to_hook": spec.threshold_promote_to_hook},
+            },
+            sort_keys=False,
+            allow_unicode=True,
+        ),
+        encoding="utf-8",
+    )
+
+
 def parse_spec(path: Path) -> ComplianceSpec:
     """Parse a YAML compliance spec file."""
     if not path.is_file():
