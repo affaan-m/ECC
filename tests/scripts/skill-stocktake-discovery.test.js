@@ -378,6 +378,43 @@ if (process.platform !== 'win32') {
       assert.strictEqual(result.status, 0, result.stderr);
       assert.deepStrictEqual(JSON.parse(result.stdout).map(skill => skill.path), expectedPaths);
     });
+
+    test('quick diff batches jq calls while comparing cached skill paths', () => {
+      const binDir = path.join(tempRoot, 'jq-bin');
+      const callLog = path.join(tempRoot, 'jq-calls.log');
+      fs.mkdirSync(binDir);
+      fs.writeFileSync(callLog, '');
+      const jqResult = spawnSync('bash', ['-c', 'command -v jq'], { encoding: 'utf8' });
+      assert.strictEqual(jqResult.status, 0, jqResult.stderr);
+      const realJq = jqResult.stdout.trim();
+      assert.ok(path.isAbsolute(realJq), 'Resolve real jq before overriding PATH');
+      fs.writeFileSync(path.join(binDir, 'jq'), [
+        '#!/usr/bin/env bash',
+        'printf "%s\\n" jq >> "$ECC_TEST_JQ_CALLS"',
+        'exec "$ECC_TEST_REAL_JQ" "$@"',
+        '',
+      ].join('\n'), { mode: 0o755 });
+      fs.writeFileSync(resultsPath, JSON.stringify({
+        evaluated_at: '2099-01-01T00:00:00Z',
+        skills: [
+          ...expectedPaths.map(skillPath => ({ path: skillPath, mtime: '2000-01-01T00:00:00Z' })),
+          // Legacy arrays can repeat a path. The first evaluation still wins.
+          { path: expectedPaths[0], mtime: fs.statSync(expectedPaths[0]).mtime.toISOString().replace(/\.\d{3}Z$/, 'Z') },
+        ],
+      }));
+      const result = runBash(quickDiffScript, [resultsPath], {
+        ...env,
+        PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+        ECC_TEST_JQ_CALLS: callLog,
+        ECC_TEST_REAL_JQ: realJq,
+      });
+      assert.strictEqual(result.status, 0, result.stderr);
+      const output = JSON.parse(result.stdout);
+      assert.deepStrictEqual(output.map(skill => skill.path), expectedPaths);
+      assert.ok(output.every(skill => skill.is_new === false));
+      const calls = fs.readFileSync(callLog, 'utf8').split('\n').filter(Boolean).length;
+      assert.ok(calls <= 2, `Expected at most 2 jq calls for 12 cached skills, got ${calls}`);
+    });
   } catch (error) {
     console.log(`  ✗ ordering fixture setup: ${error.message}`);
     failed++;
