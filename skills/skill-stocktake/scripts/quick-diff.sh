@@ -64,8 +64,8 @@ tmpdir=$(mktemp -d)
 _cleanup() { rm -rf "$tmpdir"; }
 trap _cleanup EXIT
 
-# Shared counter across process_dir calls — intentionally NOT local
-i=0
+inventory="$tmpdir/inventory"
+: > "$inventory"
 
 process_dir() {
   local dir="$1"
@@ -84,41 +84,40 @@ process_dir() {
   sort_nul_file "$find_out"
 
   while IFS= read -r -d '' file; do
-    local mtime dp is_new record_file
+    local mtime dp
     mtime=$(date -u -r "$file" +%Y-%m-%dT%H:%M:%SZ)
     dp="${file/#$HOME/~}"
-
-    # Compare against the version actually evaluated for this skill. The global
-    # completion time can be later than edits to an earlier evaluation batch.
-    # Older caches without per-skill mtimes retain the completion-time fallback.
-    is_new=$(jq -r --arg path "$dp" --arg mtime "$mtime" '
-      (first(.skills[] | select(.path == $path)) // null) as $cached |
-      if $cached == null then true
-      elif $cached.mtime != null then
-        if $cached.mtime != $mtime then false else empty end
-      elif $mtime > .evaluated_at then false
-      else empty end
-    ' "$RESULTS_JSON")
-    [[ -n "$is_new" ]] || continue
-
-    # Zero-pad record names so the "$tmpdir"/*.json glob below keeps the sorted
-    # discovery order past nine records (unpadded, 10.json sorts before 2.json).
-    printf -v record_file '%s/%08d.json' "$tmpdir" "$i"
-    jq -n \
-      --arg path "$dp" \
-      --arg mtime "$mtime" \
-      --argjson is_new "$is_new" \
-      '{path:$path,mtime:$mtime,is_new:$is_new}' \
-      > "$record_file"
-    i=$((i+1))
-  done < "$find_out"
+    printf '%s\0%s\0' "$dp" "$mtime"
+  done < "$find_out" >> "$inventory"
 }
 
 [[ -d "$GLOBAL_DIR" ]] && process_dir "$GLOBAL_DIR"
 [[ -n "$CWD_SKILLS_DIR" && -d "$CWD_SKILLS_DIR" ]] && process_dir "$CWD_SKILLS_DIR"
 
-if [[ $i -eq 0 ]]; then
+if [[ ! -s "$inventory" ]]; then
   echo "[]"
-else
-  jq -s '.' "$tmpdir"/*.json
+  exit 0
 fi
+
+# Build one index for both scopes. Keep the first matching cache entry as
+# quick-diff did before, including legacy entries with no saved mtime.
+jq --rawfile inventory "$inventory" '
+  .evaluated_at as $evaluated_at |
+  (reduce (.skills[] | objects) as $skill ({};
+    if ($skill.path | type) == "string" and (has($skill.path) | not) then
+      .[$skill.path] = $skill.mtime
+    else . end
+  )) as $cached |
+  ($inventory | split("\u0000")) as $fields |
+  [
+    range(0; $fields | length; 2) as $index |
+    $fields[$index] as $path |
+    $fields[$index + 1] as $mtime |
+    select($mtime != null) |
+    ($cached | has($path) | not) as $is_new |
+    $cached[$path] as $saved_mtime |
+    select($is_new or
+      (if $saved_mtime != null then $mtime != $saved_mtime else $mtime > $evaluated_at end)) |
+    {path: $path, mtime: $mtime, is_new: $is_new}
+  ]
+' "$RESULTS_JSON"
