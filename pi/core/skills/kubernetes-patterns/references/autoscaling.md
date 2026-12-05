@@ -45,9 +45,8 @@ metadata:
   name: my-app-pdb
   namespace: my-namespace
 spec:
-  # HPA can scale down to 2 replicas, so allow one healthy pod to be evicted.
-  # maxUnavailable: 1 is equivalent here.
-  minAvailable: 1
+  # Keep the disruption budget at one pod as the HPA scales up.
+  maxUnavailable: 1
   selector:
     matchLabels:
       app: my-app

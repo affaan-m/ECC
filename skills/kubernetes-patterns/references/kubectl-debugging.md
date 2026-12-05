@@ -76,7 +76,7 @@ A young pod with `RESTARTS 0` may be a new replica or a replacement. Compare its
 # Who evicted what: API server audit log, objectRef.subresource=eviction, verb=create
 # GKE example (Cloud Logging):
 gcloud logging read 'protoPayload.methodName="io.k8s.core.v1.pods.eviction.create"' --freshness=4h \
-  --format='value(timestamp,protoPayload.authenticationInfo.principalEmail,protoPayload.resourceName)'
+  --format='value(timestamp,resource.labels.cluster_name,resource.labels.location,protoPayload.authenticationInfo.principalEmail,protoPayload.resourceName,protoPayload.status.code,protoPayload.status.message)'
 
 # A descheduler CronJob logs the plugin behind each eviction
 kubectl logs -n kube-system job/<descheduler-job> | grep "Evicted pod"
