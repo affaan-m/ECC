@@ -53,6 +53,7 @@ uv run python -m scripts.run --fixtures ./fixtures <path>
 | `--max-turns N` | 30 | Turn cap per scenario |
 | `--timeout S` | 900 | Seconds per scenario; on timeout the partial trace is still graded and a warning is logged |
 | `--fixtures DIR` | none | Copied into each sandbox (links/reparse points rejected, `.git` skipped case-insensitively at any depth) |
+| `--allowed-tools LIST` | `Read,Write,Edit,Bash,Glob,Grep` | Comma-separated tools the agent may use in each scenario. Add `Skill` to measure a routing skill; without it the agent cannot invoke any skill and routing compliance reads 0% |
 
 ### Sandbox
 

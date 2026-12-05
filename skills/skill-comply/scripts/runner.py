@@ -69,6 +69,9 @@ SHELL_BUILTINS = frozenset({"cd", "pushd", "popd"})
 REPORT_VALUE_LIMIT = 5000
 
 
+DEFAULT_ALLOWED_TOOLS = "Read,Write,Edit,Bash,Glob,Grep"
+
+
 @dataclass(frozen=True)
 class ScenarioRun:
     scenario: Scenario
@@ -84,12 +87,20 @@ def run_scenario(
     max_turns: int = 30,
     timeout: int = 900,
     fixtures_dir: Path | None = None,
+    allowed_tools: str = DEFAULT_ALLOWED_TOOLS,
 ) -> ScenarioRun:
-    """Execute a scenario with local fixture GitHub responses, never real PRs."""
+    """Execute a scenario with local fixture GitHub responses, never real PRs.
+
+    ``allowed_tools`` is the ``claude -p --allowedTools`` list the agent may use
+    in the sandbox. Measuring whether a routing skill is invoked needs ``Skill``
+    added to it; without it the agent cannot call any skill.
+    """
     if model not in ALLOWED_MODELS:
         raise ValueError(f"Unknown model: {model!r}. Allowed: {ALLOWED_MODELS}")
     if max_turns < 1 or timeout < 1:
         raise ValueError("max_turns and timeout must be positive")
+    if not allowed_tools.strip():
+        raise ValueError("allowed_tools must not be empty")
     sandbox_dir = _safe_sandbox_dir(scenario.id)
     if fixtures_dir is None:
         _setup_sandbox(sandbox_dir, scenario)
@@ -104,7 +115,7 @@ def run_scenario(
                 "--model", model,
                 "--max-turns", str(max_turns),
                 "--add-dir", str(sandbox_dir),
-                "--allowedTools", "Read,Write,Edit,Bash,Glob,Grep",
+                "--allowedTools", allowed_tools,
                 "--output-format", "stream-json",
                 "--verbose",
             ],
