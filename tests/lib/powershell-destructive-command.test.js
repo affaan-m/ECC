@@ -422,6 +422,36 @@ test('bounds deeply nested encoded commands and reports conservative evidence', 
   expectRules(command, [RULES.SCAN_DEPTH_EXCEEDED]);
 });
 
+function nestInIfBlocks(command, levels) {
+  let nested = command;
+  for (let level = 0; level < levels; level += 1) {
+    nested = `if ($true) { ${nested} }`;
+  }
+  return nested;
+}
+
+test('does not spend the re-parse budget on nested literal containers', () => {
+  expectSafe(
+    'foreach ($f in 1,2) { gci | ForEach-Object { if ($_.Length) { if ($f) { "$($_.Name)" } } } }'
+  );
+  expectSafe(nestInIfBlocks('Get-Content C:/tmp/demo', 32));
+  expectRules(nestInIfBlocks('Remove-Item -Recurse C:/tmp/demo', 32), [RULES.REMOVE_RECURSE]);
+});
+
+test('fails closed when literal containers exceed their own bound', () => {
+  expectRules(nestInIfBlocks('Get-Content C:/tmp/demo', 33), [RULES.SCAN_DEPTH_EXCEEDED]);
+});
+
+test('keeps the re-parse bound for encoded commands wrapped in literal containers', () => {
+  let command = 'Remove-Item -Recurse C:/tmp/demo';
+  for (let depth = 0; depth < 5; depth += 1) {
+    const payload = Buffer.from(command, 'utf16le').toString('base64');
+    command = `pwsh -EncodedCommand ${payload}`;
+  }
+
+  expectRules(nestInIfBlocks(command, 10), [RULES.SCAN_DEPTH_EXCEEDED]);
+});
+
 test('classifies destructive commands in executable PowerShell containers', () => {
   const commands = [
     '& { Remove-Item -Force C:/tmp/demo }',
