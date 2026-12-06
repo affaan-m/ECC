@@ -283,7 +283,7 @@ test('inline resolver copies in commands and hooks match canonical buildInlineRe
 
   // Localized mirrors carry the same resolver; they are not linted by
   // validate-commands but drift here would silently break non-English installs.
-  for (const doc of ['docs/ja-JP/commands/harness-audit.md', 'docs/zh-CN/commands/harness-audit.md']) {
+  for (const doc of ['docs/ja-JP/commands/harness-audit.md', 'docs/zh-CN/commands/harness-audit.md', '.opencode/commands/harness-audit.md']) {
     const text = fs.readFileSync(path.join(__dirname, '..', '..', doc), 'utf8');
     const matches = text.match(/\(function\(\)\{var p=require\(.+?return d\}\)\(\)/g) || [];
     assert.strictEqual(matches.length, 1, `Expected 1 inline resolver in ${doc}`);
@@ -344,7 +344,95 @@ test('inline resolver and hook node -e programs contain no backslashes', () => {
   }
 });
 
-console.log(`Passed: ${passed}`);
+// Plugin-less checkout (#4180 review). resolveEccRoot() must not treat cwd as an
+// ECC root: a hook or command run in a project that ships its own scripts/ tree
+// has to resolve to the install location, never to that project.
+test('resolveEccRoot ignores a cwd that looks like an ECC checkout', () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-cwd-probe-'));
+  try {
+    const project = path.join(temp, 'project');
+    writeFakeCheckout(project, 'scripts/harness-audit.js');
+    fs.mkdirSync(path.join(project, ECC_SKILL_SENTINEL), { recursive: true });
+    fs.writeFileSync(path.join(project, 'scripts/lib/utils.js'), '');
+    const env = commandEnv(temp);
+    const script = "process.stdout.write(require(process.argv[1]).resolveEccRoot({ probe: 'scripts/harness-audit.js' }))";
+    const result = spawnSync(process.execPath,
+      ['-e', script, path.join(__dirname, '../../scripts/lib/resolve-ecc-root.js')],
+      { cwd: project, env, encoding: 'utf8' });
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.strictEqual(result.stdout, path.join(temp, '.claude'));
+  } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+});
+
+// The four-line block for each command: the resolver assignment, the checkout
+// fallback, and the engine call. Run it with the engine call replaced by a
+// print of the resolved root.
+const CHECKOUT_FALLBACK_DOCS = [
+  ['commands/epic-claim.md', 'scripts/github-coordination.js'],
+  ['commands/epic-decompose.md', 'scripts/github-coordination.js'],
+  ['commands/epic-publish.md', 'scripts/github-coordination.js'],
+  ['commands/epic-review.md', 'scripts/github-coordination.js'],
+  ['commands/epic-sync.md', 'scripts/github-coordination.js'],
+  ['commands/epic-unblock.md', 'scripts/github-coordination.js'],
+  ['commands/epic-validate.md', 'scripts/github-coordination.js'],
+  ['commands/harness-audit.md', 'scripts/harness-audit.js'],
+  ['docs/ja-JP/commands/harness-audit.md', 'scripts/harness-audit.js'],
+  ['docs/zh-CN/commands/harness-audit.md', 'scripts/harness-audit.js'],
+  ['.opencode/commands/harness-audit.md', 'scripts/harness-audit.js'],
+];
+
+function writeFakeCheckout(dir, probe) {
+  fs.mkdirSync(path.join(dir, '.claude-plugin'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.claude-plugin', 'plugin.json'), '{}');
+  fs.mkdirSync(path.join(dir, 'scripts', 'lib'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'scripts', 'lib', 'resolve-ecc-root.js'), '');
+  fs.mkdirSync(path.dirname(path.join(dir, probe)), { recursive: true });
+  fs.writeFileSync(path.join(dir, probe), '');
+}
+
+function commandEnv(home) {
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  for (const key of ['CLAUDE_PLUGIN_ROOT', 'CLAUDE_CONFIG_DIR', 'PWD']) delete env[key];
+  return env;
+}
+
+function runResolverBlock(doc, cwd, env) {
+  const fences = doc.split('```bash\n').slice(1).map(part => part.split('```')[0]);
+  const block = fences.find(fence => fence.includes('ECC_ROOT='));
+  assert.ok(block, 'expected a bash block with an ECC_ROOT assignment');
+  const script = block.split('\n').filter(line => !line.startsWith('node ')).join('\n')
+    + '\nprintf "%s" "$ECC_ROOT"\n';
+  const [bash] = resolveWindowsBashCandidates(['bash.exe', 'bash'], { env });
+  const shell = process.platform === 'win32' ? bash : 'bash';
+  return spawnSync(shell, ['-s'], { input: script, env, cwd, encoding: 'utf8' });
+}
+
+for (const [docPath, probe] of CHECKOUT_FALLBACK_DOCS) {
+  const doc = fs.readFileSync(path.join(__dirname, '..', '..', docPath), 'utf8');
+  test(`${docPath} resolves a plain ECC checkout from cwd when nothing is installed`, () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-checkout-fallback-'));
+    try {
+      const checkout = path.join(temp, 'ecc');
+      writeFakeCheckout(checkout, probe);
+      const result = runResolverBlock(doc, checkout, commandEnv(temp));
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.strictEqual(result.stdout, fs.realpathSync(checkout));
+    } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+  });
+  test(`${docPath} does not run a project's own ${probe} when nothing is installed`, () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-project-shadow-'));
+    try {
+      const project = path.join(temp, 'project');
+      fs.mkdirSync(path.dirname(path.join(project, probe)), { recursive: true });
+      fs.writeFileSync(path.join(project, probe), "console.log('WORKSPACE SCRIPT RAN')");
+      const result = runResolverBlock(doc, project, commandEnv(temp));
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.strictEqual(result.stdout, path.join(temp, '.claude'));
+    } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+  });
+}
+
+ console.log(`Passed: ${passed}`);
 console.log(`Failed: ${failed}`);
 
 process.exit(failed > 0 ? 1 : 0);
