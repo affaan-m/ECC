@@ -9,7 +9,8 @@ const { adaptCopilotAgent } = require('./copilot-agent');
 const { adaptCopilotRule } = require('./copilot-rule');
 const { disableOpenCodeHookPluginRegistration, getDisabledOpenCodePluginContent } = require('./hook-consent');
 
-function rewriteCopilotWorkflowPaths(content, sourceRelativePath) {
+function rewriteProjectWorkflowPaths(content, sourceRelativePath,
+  scriptsDirectory = '.github/ecc/scripts', targetName = 'Copilot') {
   if (!/\.md$/i.test(sourceRelativePath)) return content;
   // Commands run from the installed project root. Rewrite only the supported
   // helper entrypoint, leaving unrelated project scripts and URLs untouched.
@@ -24,14 +25,18 @@ function rewriteCopilotWorkflowPaths(content, sourceRelativePath) {
       projectedDetector = true;
       const indent = opening.match(/^[ \t]*/)[0];
       const newline = opening.endsWith('\r\n') ? '\r\n' : '\n';
-      return `${opening}${indent}node .github/ecc/scripts/setup-package-manager.js --detect${newline}${closing}`;
+      return `${opening}${indent}node ${scriptsDirectory}/setup-package-manager.js --detect${newline}${closing}`;
     });
   if (projectedDetector) {
     projected = projected.replace(/^([ \t]*)The resolution lines (?:locate|use)[^\r\n]*$/gm,
-      '$1This Copilot projection runs the detector from the managed .github/ecc/scripts/ closure in the project root. It preserves the project working directory and does not use Claude plugin or home-directory resolution.');
+      `$1This ${targetName} projection runs the detector from the managed ${scriptsDirectory}/ closure in the project root. It preserves the project working directory and does not use Claude plugin or home-directory resolution.`);
+    if (targetName === 'Antigravity') {
+      projected = projected.replace('run the ECC detector by its absolute path:',
+        'run the managed project detector:');
+    }
   }
   return projected.replace(/(^|[\s`"'(])scripts\/setup-package-manager\.js\b/g,
-    '$1.github/ecc/scripts/setup-package-manager.js');
+    `$1${scriptsDirectory}/setup-package-manager.js`);
 }
 
 function formatJson(value) {
@@ -164,11 +169,17 @@ function transformInstallContent(operation, content) {
   if (operation.contentTransform === 'antigravity-rule-frontmatter') {
     return adaptAntigravityRule(content, operation.sourceRelativePath);
   }
+  if (operation.contentTransform === 'antigravity-workflow-paths') {
+    if (!/^skills\/tdd-workflow\/SKILL\.md$/i.test(operation.sourceRelativePath.replace(/\\/g, '/'))) {
+      return content;
+    }
+    return rewriteProjectWorkflowPaths(content, operation.sourceRelativePath, '.agents/ecc/scripts', 'Antigravity');
+  }
   if (operation.contentTransform === 'copilot-agent-frontmatter') {
-    return rewriteCopilotWorkflowPaths(adaptCopilotAgent(content, operation.sourceRelativePath), operation.sourceRelativePath);
+    return rewriteProjectWorkflowPaths(adaptCopilotAgent(content, operation.sourceRelativePath), operation.sourceRelativePath);
   }
   if (operation.contentTransform === 'copilot-workflow-paths') {
-    return rewriteCopilotWorkflowPaths(content, operation.sourceRelativePath);
+    return rewriteProjectWorkflowPaths(content, operation.sourceRelativePath);
   }
   if (operation.contentTransform === 'copilot-rule-frontmatter') {
     return adaptCopilotRule(content, operation.sourceRelativePath);

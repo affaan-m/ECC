@@ -67,6 +67,18 @@ test('antigravity is a supported install target', () => {
   assert.ok(SUPPORTED_INSTALL_TARGETS.includes('antigravity'));
 });
 
+test('single-module planning matches modules and empty selections stay inert', () => {
+  const input = { repoRoot: '/repo', projectRoot: '/project', homeDir: '/home/user' };
+  const module = { id: 'fixture', paths: ['agents/reviewer.md', 'commands/plan.md', 'skills/example/SKILL.md'] };
+  const single = antigravityAdapter.planOperations({ ...input, module });
+  assert.deepStrictEqual(single, antigravityAdapter.planOperations({ ...input, modules: [module] }));
+  assert.strictEqual(single.length, 3);
+  assert.deepStrictEqual(antigravityAdapter.planOperations(input), []);
+  assert.deepStrictEqual(antigravityAdapter.planOperations({ ...input, module: { id: 'empty', paths: null } }), []);
+  assert.strictEqual(antigravityAdapter.supportsModule(), false);
+  assert.strictEqual(antigravityAdapter.supportsModule({ paths: [] }), false);
+});
+
 test('default project agent tools retain the shipped contract without new subagent authority', () => {
   const priorRuntime = process.env.ANTIGRAVITY_RUNTIME;
   try {
@@ -316,6 +328,103 @@ test('plans hook-bridge and runtime helpers when hooks-runtime is selected', () 
   assert.ok(destPaths.includes(path.join('/project', '.agents', 'scripts', 'antigravity', 'hook-bridge.js')));
   assert.ok(destPaths.includes(path.join('/project', '.agents', 'scripts', 'hooks')));
   assert.ok(destPaths.includes(path.join('/project', '.agents', 'scripts', 'lib')));
+});
+
+test('installs only declared detector helpers in the ECC namespace with one CommonJS scope', () => {
+  const operations = planFor([{ id: 'platform-configs', paths: [
+    'scripts/setup-package-manager.js', 'scripts/lib/package-manager.js',
+    'scripts/auto-update.js', '../scripts/setup-package-manager.js',
+  ] }]);
+  assert.strictEqual(operations.length, 3);
+  assert.strictEqual(operations[0].destinationPath,
+    path.join('/project', '.agents', 'ecc', 'scripts', 'setup-package-manager.js'));
+  assert.strictEqual(operations[2].sourceRelativePath, 'manifests/install-assets/commonjs-scripts-package.json');
+});
+
+test('TDD projection supports Windows source paths and CRLF without changing unrelated skills', () => {
+  const { transformInstallContent } = require('../../scripts/lib/install/content-transform');
+  const source = fs.readFileSync(path.join(REPO_ROOT, 'skills/tdd-workflow/SKILL.md'), 'utf8')
+    .replace(/\r?\n/g, '\r\n');
+  const operation = {
+    contentTransform: 'antigravity-workflow-paths',
+    sourceRelativePath: path.win32.join('skills', 'tdd-workflow', 'SKILL.md'),
+  };
+  const actual = transformInstallContent(operation, source);
+  assert.match(actual, /```bash\r\n[ \t]*node \.agents\/ecc\/scripts\/setup-package-manager\.js --detect\r\n/);
+  assert.doesNotMatch(actual, /ECC_ROOT|CLAUDE_PLUGIN_ROOT|by its absolute path/);
+  assert.doesNotMatch(actual, /(?<!\r)\n/);
+  assert.strictEqual(transformInstallContent({ ...operation,
+    sourceRelativePath: 'skills/unrelated/SKILL.md' }, source), source);
+});
+
+test('TDD projection preserves non-Markdown assets and canonical source bytes', () => {
+  const { createManifestInstallPlan, applyInstallPlan } = require('../../scripts/lib/install-executor');
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-antigravity-tdd-assets-'));
+  try {
+    const sourceRoot = path.join(temp, 'source');
+    const detectorPaths = [
+      'scripts/setup-package-manager.js',
+      'scripts/lib/package-manager.js',
+      'scripts/lib/utils.js',
+      'scripts/lib/agent-data-home.js',
+      'scripts/lib/path-safety.js',
+    ];
+    fs.mkdirSync(path.join(sourceRoot, 'manifests/install-assets'), { recursive: true });
+    fs.writeFileSync(path.join(sourceRoot, 'manifests/install-modules.json'), JSON.stringify({
+      version: 1, modules: [{ id: 'fixture', kind: 'skills', paths: ['skills/tdd-workflow', ...detectorPaths],
+        targets: ['antigravity'], dependencies: [] }],
+    }));
+    fs.writeFileSync(path.join(sourceRoot, 'manifests/install-profiles.json'), '{"version":1,"profiles":{}}');
+    fs.writeFileSync(path.join(sourceRoot, 'manifests/install-assets/commonjs-scripts-package.json'), '{"type":"commonjs"}\n');
+    for (const detectorPath of detectorPaths) {
+      const fullPath = path.join(sourceRoot, detectorPath);
+      fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+      fs.writeFileSync(fullPath, `'use strict';\n`);
+    }
+    const skillRoot = path.join(sourceRoot, 'skills/tdd-workflow');
+    fs.mkdirSync(skillRoot, { recursive: true });
+    const source = fs.readFileSync(path.join(REPO_ROOT, 'skills/tdd-workflow/SKILL.md'));
+    const binary = Buffer.from([0, 255, 254, 128, 42]);
+    fs.writeFileSync(path.join(skillRoot, 'SKILL.md'), source);
+    fs.writeFileSync(path.join(skillRoot, 'asset.png'), binary);
+    const plan = createManifestInstallPlan({ sourceRoot, target: 'antigravity', moduleIds: ['fixture'],
+      projectRoot: path.join(temp, 'project'), homeDir: path.join(temp, 'home'), env: {} });
+    applyInstallPlan(plan);
+    const installedSkill = fs.readFileSync(path.join(plan.targetRoot, 'skills/tdd-workflow/SKILL.md'), 'utf8');
+    assert.match(installedSkill, /node \.agents\/ecc\/scripts\/setup-package-manager\.js --detect/);
+    assert.doesNotMatch(installedSkill, /CLAUDE_PLUGIN_ROOT/);
+    assert.deepStrictEqual(fs.readFileSync(path.join(plan.targetRoot, 'skills/tdd-workflow/asset.png')), binary);
+    assert.deepStrictEqual(fs.readFileSync(path.join(skillRoot, 'SKILL.md')), source);
+    assert.ok(!plan.operations.find(operation => operation.sourceRelativePath.endsWith('asset.png')).contentTransform);
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('TDD skill omits workflow path projection unless the complete detector closure is planned', () => {
+  const standalone = planFor([{ id: 'skill-tdd-workflow', paths: ['skills/tdd-workflow'] }]);
+  assert.strictEqual(standalone.length, 1);
+  assert.strictEqual(standalone[0].contentTransform, undefined);
+
+  const partial = planFor([{ id: 'partial', paths: ['skills/tdd-workflow', 'scripts/setup-package-manager.js'] }]);
+  const partialSkill = partial.find(operation => operation.sourceRelativePath === 'skills/tdd-workflow');
+  assert.strictEqual(partialSkill.contentTransform, undefined);
+
+  const complete = planFor([
+    { id: 'workflow-quality', paths: ['skills/tdd-workflow'] },
+    { id: 'platform-configs', paths: ['scripts/setup-package-manager.js', 'scripts/lib/package-manager.js'] },
+    { id: 'shared-script-utils', paths: ['scripts/lib/utils.js', 'scripts/lib/agent-data-home.js', 'scripts/lib/path-safety.js'] },
+  ]);
+  const completeSkill = complete.find(operation => operation.sourceRelativePath === 'skills/tdd-workflow');
+  assert.strictEqual(completeSkill.contentTransform, 'antigravity-workflow-paths');
+  assert.ok(complete.some(operation => operation.destinationPath === path.join('/project', '.agents', 'ecc', 'scripts', 'package.json')));
+
+  const bulkSkills = planFor([
+    { id: 'all-skills', paths: ['skills'] },
+    { id: 'platform-configs', paths: ['scripts/setup-package-manager.js', 'scripts/lib/package-manager.js'] },
+    { id: 'shared-script-utils', paths: ['scripts/lib/utils.js', 'scripts/lib/agent-data-home.js', 'scripts/lib/path-safety.js'] },
+  ]);
+  assert.strictEqual(bulkSkills.find(operation => operation.sourceRelativePath === 'skills').contentTransform, 'antigravity-workflow-paths');
 });
 
 test('Antigravity installs non-Markdown agent assets byte-for-byte while adapting Markdown agents', () => {
