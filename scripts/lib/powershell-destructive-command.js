@@ -74,6 +74,9 @@ const ALIAS_PARAMETER_ABBREVIATIONS = Object.freeze({
   wi: 'whatif', cf: 'confirm', vb: 'verbose', db: 'debug',
 });
 const MAX_SCAN_DEPTH = 4;
+// Literal containers ({...}, $(...)) are substrings of source that is already
+// being scanned, so they do not spend the re-parse budget above.
+const MAX_CONTAINER_DEPTH = 32;
 const MAX_CONTEXT_LENGTH = 4096;
 const DYNAMIC_EXECUTION_MARKER = '__ecc_dynamic_execution__';
 
@@ -1251,6 +1254,7 @@ function createScanState() {
     scannedFunctions: new Set(),
     staticScalars: new Map(),
     aliases: new Map(),
+    containerDepth: 0,
   };
 }
 
@@ -1315,6 +1319,19 @@ function addNestedScan(payload, depth, findings, analysis, options = {}, scanSta
     return;
   }
   scanPowerShell(payload, depth + 1, findings, analysis, options, scanState);
+}
+
+function addContainerScan(payload, depth, findings, analysis, options, state) {
+  if (state.containerDepth >= MAX_CONTAINER_DEPTH) {
+    findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+    return;
+  }
+  state.containerDepth += 1;
+  try {
+    scanPowerShell(payload, depth, findings, analysis, options, state);
+  } finally {
+    state.containerDepth -= 1;
+  }
 }
 
 function staticTokenValue(tokens, index, state, findings, inline = false) {
@@ -2190,7 +2207,7 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   }
   recordInvokedBlockVariables(unquoted, state);
   for (const entry of bodies) {
-    addNestedScan(entry.body, depth, findings, analysis, entry.options, state);
+    addContainerScan(entry.body, depth, findings, analysis, entry.options, state);
   }
 
   for (const statement of parseStatements(outer)) {
