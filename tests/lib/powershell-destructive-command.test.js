@@ -452,6 +452,18 @@ test('keeps the re-parse bound for encoded commands wrapped in literal container
   expectRules(nestInIfBlocks(command, 10), [RULES.SCAN_DEPTH_EXCEEDED]);
 });
 
+test('keeps created script text on the re-parse budget', () => {
+  let command = 'Remove-Item -Recurse C:/tmp/demo';
+  for (let depth = 0; depth < 5; depth += 1) {
+    command = `[scriptblock]::Create('${command.replace(/'/g, "''")}').Invoke()`;
+  }
+  expectRules(command, [RULES.SCAN_DEPTH_EXCEEDED]);
+  expectRules(
+    `$p = '[scriptblock]::Create($p).Invoke(); [scriptblock]::Create($p).Invoke()'; [scriptblock]::Create($p).Invoke()`,
+    [RULES.SCAN_DEPTH_EXCEEDED]
+  );
+});
+
 test('classifies destructive commands in executable PowerShell containers', () => {
   const commands = [
     '& { Remove-Item -Force C:/tmp/demo }',

@@ -856,7 +856,8 @@ function queueCreatedScriptBlock(scan, group, clause, invokedAfter) {
   const scriptText = staticStringResult(group.body) ||
     (scalarReference ? options.staticScalars?.get(scalarReference) : null);
   if (scriptText) {
-    scan.bodies.push({ body: scriptText, options: { executeBareScriptBlocks: true } });
+    // Text recovered from Create('...') is a new script, not a substring of the one being scanned.
+    scan.bodies.push({ body: scriptText, options: { executeBareScriptBlocks: true }, reparse: true });
   }
 }
 
@@ -1254,7 +1255,6 @@ function createScanState() {
     scannedFunctions: new Set(),
     staticScalars: new Map(),
     aliases: new Map(),
-    containerDepth: 0,
   };
 }
 
@@ -1321,17 +1321,19 @@ function addNestedScan(payload, depth, findings, analysis, options = {}, scanSta
   scanPowerShell(payload, depth + 1, findings, analysis, options, scanState);
 }
 
-function addContainerScan(payload, depth, findings, analysis, options, state) {
-  if (state.containerDepth >= MAX_CONTAINER_DEPTH) {
+function addContainerScan(payload, depth, findings, analysis, options, state, containerDepth) {
+  if (containerDepth >= MAX_CONTAINER_DEPTH) {
     findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
     return;
   }
-  state.containerDepth += 1;
-  try {
-    scanPowerShell(payload, depth, findings, analysis, options, state);
-  } finally {
-    state.containerDepth -= 1;
-  }
+  scanPowerShell(
+    payload,
+    depth,
+    findings,
+    analysis,
+    { ...options, containerDepth: containerDepth + 1 },
+    state
+  );
 }
 
 function staticTokenValue(tokens, index, state, findings, inline = false) {
@@ -2206,8 +2208,13 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
     registerDeferredFunction(state, { ...definition, depth });
   }
   recordInvokedBlockVariables(unquoted, state);
+  const containerDepth = options.containerDepth || 0;
   for (const entry of bodies) {
-    addContainerScan(entry.body, depth, findings, analysis, entry.options, state);
+    if (entry.reparse) {
+      addNestedScan(entry.body, depth, findings, analysis, entry.options, state);
+    } else {
+      addContainerScan(entry.body, depth, findings, analysis, entry.options, state, containerDepth);
+    }
   }
 
   for (const statement of parseStatements(outer)) {
