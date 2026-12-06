@@ -88,20 +88,31 @@ function runConfiguredHook(entry, env = {}, input = payload) {
 }
 
 function runSessionStartBootstrapWithMissingRoot(input = payload) {
-  const missingRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-session-start-missing-root-'));
-  fs.rmSync(missingRoot, { recursive: true, force: true });
-  return spawnSync(process.execPath, [sessionStartBootstrap], {
-    input,
-    encoding: 'utf8',
-    cwd: repoRoot,
-    env: {
-      ...process.env,
-      CLAUDE_PLUGIN_ROOT: missingRoot,
-      ECC_PLUGIN_ROOT: missingRoot
-    },
-    timeout: 30000,
-    maxBuffer: 4 * 1024 * 1024
-  });
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-session-start-home-'));
+  const missingRoot = path.join(home, 'missing-plugin');
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    CLAUDE_PLUGIN_ROOT: missingRoot,
+    ECC_PLUGIN_ROOT: missingRoot
+  };
+  delete env.CLAUDE_CONFIG_DIR;
+  delete env.ANTIGRAVITY_PLUGIN_ROOT;
+  delete env.GEMINI_PLUGIN_ROOT;
+
+  try {
+    return spawnSync(process.execPath, [sessionStartBootstrap], {
+      input,
+      encoding: 'utf8',
+      cwd: repoRoot,
+      env,
+      timeout: 30000,
+      maxBuffer: 4 * 1024 * 1024
+    });
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 }
 
 function runSessionStartBootstrapWithLargeOutput(channel, exitCode) {
