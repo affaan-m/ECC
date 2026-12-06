@@ -158,7 +158,7 @@ test('audit and epic command blocks run installed scripts from the current proje
         [project, env, input.replace('${CLAUDE_PLUGIN_ROOT}', () => plugin.replace(/\\/g, '/')), plugin],
         [project, { ...env, CLAUDE_PLUGIN_ROOT: plugin, CLAUDE_CONFIG_DIR: config }, input, plugin],
         [project, { ...env, CLAUDE_CONFIG_DIR: config }, input, config],
-        [checkout, env, input, checkout],
+        [checkout, { ...env, CLAUDE_PLUGIN_ROOT: checkout }, input, checkout],
       ];
       if (command === 'commands/harness-audit.md' || command === '.opencode/commands/harness-audit.md'
           || command === 'commands/epic-claim.md') {
@@ -166,14 +166,14 @@ test('audit and epic command blocks run installed scripts from the current proje
           [project, { ...env, CLAUDE_PLUGIN_ROOT: unknown, CLAUDE_CONFIG_DIR: config }, input, config],
           [project, { ...env, CLAUDE_CONFIG_DIR: config },
             input.replace('${CLAUDE_PLUGIN_ROOT}', () => unknown.replace(/\\/g, '/')), config],
-          [checkout, { ...env, CLAUDE_PLUGIN_ROOT: unknown }, input, checkout],
+          [checkout, { ...env, CLAUDE_CONFIG_DIR: checkout, CLAUDE_PLUGIN_ROOT: unknown }, input, checkout],
           [project, { ...env, ANTIGRAVITY_PLUGIN_ROOT: unknown, GEMINI_PLUGIN_ROOT: plugin }, input, plugin],
           [project, { ...env, GEMINI_PLUGIN_ROOT: unknown, CLAUDE_CONFIG_DIR: cacheConfig }, input, cache],
           [project, { ...env, OPENCODE_CONFIG_DIR: openCodeConfig, XDG_CONFIG_HOME: xdgConfig }, input, openCodeConfig],
           [project, { ...env, XDG_CONFIG_HOME: xdgConfig }, input, xdgInstall],
           [project, { ...env, HOME: openCodeHome, USERPROFILE: openCodeHome }, input, defaultInstall],
-          [claudeProject, env, input, projectInstall],
-          [projectSubdirectory, { ...env, CLAUDE_PROJECT_DIR: claudeProject }, input, projectInstall],
+          [claudeProject, { ...env, CLAUDE_PLUGIN_ROOT: projectInstall }, input, projectInstall],
+          [projectSubdirectory, { ...env, CLAUDE_PLUGIN_ROOT: projectInstall }, input, projectInstall],
         );
       }
       if (process.platform === 'win32' && command === 'commands/harness-audit.md') {
@@ -184,6 +184,14 @@ test('audit and epic command blocks run installed scripts from the current proje
           [project, { ...env, XDG_CONFIG_HOME: toGitBash(xdgConfig) }, input, xdgInstall],
         );
       }
+      if (command === '.opencode/commands/harness-audit.md') {
+        cases.push(
+          [project, { ...env, CLAUDE_CONFIG_DIR: cacheConfig,
+            OPENCODE_CONFIG_DIR: openCodeConfig }, input, openCodeConfig],
+          [project, { ...env, CLAUDE_CONFIG_DIR: cacheConfig,
+            HOME: openCodeHome, USERPROFILE: openCodeHome }, input, defaultInstall],
+        );
+      }
       for (const [cwd, runEnv, program, root] of cases) {
         const result = spawnSync(shell, ['-s'], { input: program, env: runEnv, cwd, encoding: 'utf8' });
         assert.strictEqual(result.status, 0, `${command} from ${root}: ${result.stderr}`);
@@ -192,12 +200,41 @@ test('audit and epic command blocks run installed scripts from the current proje
       const missing = spawnSync(shell, ['-s'], { input, env, cwd: project, encoding: 'utf8' });
       assert.strictEqual(missing.status, 1, command);
       assert.match(missing.stderr, /ECC command script not found/, command);
-      const locator = buildInlineResolve({ probe: `scripts/${script}.js`, command: true });
+      const locator = buildInlineResolve({ probe: `scripts/${script}.js`, command: true,
+        host: command.startsWith('.opencode/') ? 'opencode' : undefined });
+      assert.doesNotMatch(locator, /CLAUDE_PROJECT_DIR|install-state|process\.cwd/);
+      assert.doesNotMatch(block, /ECC_ROOT="\$PWD"/);
       assert.ok(block.includes(locator), command);
       assert.doesNotMatch(locator, /[!\\]/, `${command} must survive shell quoting and history expansion`);
     }
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('command discovery skips inaccessible cache entries and keeps checking', () => {
+  const vm = require('node:vm');
+  const p = path.posix;
+  const first = '/home/test/.claude/plugins/cache/ecc';
+  const second = '/home/test/.claude/plugins/cache/everything-claude-code';
+  const root = second + '/ecc/current';
+  for (const code of ['EACCES', 'EPERM', 'ENOTDIR', 'ENOENT']) {
+    const fakeFs = {
+      statSync: file => ({ isFile: () => file === root + '/scripts/harness-audit.js' }),
+      readFileSync: () => '',
+      readdirSync(dir) {
+        if (dir === first + '/unreadable') throw Object.assign(new Error(code), { code });
+        const entries = { [first]: ['unreadable'], [second]: ['ecc'], [second + '/ecc']: ['current'] };
+        return (entries[dir] || []).map(name => ({ name, isDirectory: () => true }));
+      },
+    };
+    const result = vm.runInNewContext(buildInlineResolve({ probe: 'scripts/harness-audit.js',
+      command: true }), {
+      process: { env: {} },
+      require: name => ({ path: p, fs: fakeFs, os: { homedir: () => '/home/test',
+        platform: () => 'linux' } }[name]),
+    });
+    assert.strictEqual(result, root, code);
   }
 });
 

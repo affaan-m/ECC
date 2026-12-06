@@ -216,23 +216,25 @@ function buildInlineResolve(options = {}) {
   const command = options?.command && probePath;
   const probeArg = probePath ? `{probe:${probePath}}` : '';
   const inspect = command
-    ? `function N(x){if(o.platform()==='win32'&&x.charAt(0)==='/'&&x.charAt(1).match(/[A-Za-z]/)&&(x.length===2||x.charAt(2)==='/'))return x.charAt(1).toUpperCase()+':/'+x.slice(3);return x}`
+    ? `function N(x){if(o.platform()==='win32'&&x.charAt(0)==='/'&&/^[A-Za-z]$/.test(x.charAt(1))&&(x.length===2||x.charAt(2)==='/'))return x.charAt(1).toUpperCase()+':/'+x.slice(3);return x}`
       + `function F(x){try{return f.statSync(x).isFile()}catch(_){return false}}`
       + `function L(x){x=(x||'').trim();if(x==='')return null;x=p.resolve(N(x));return F(p.join(x,${probePath}))?x:null}`
     : `function L(x){try{return require(p.join(x,'scripts','lib','resolve-ecc-root')).resolveEccRoot(${probeArg})}catch(_){return null}}`;
+  const openCode = `var x=(process.env.OPENCODE_CONFIG_DIR||'').trim(),z=N((process.env.XDG_CONFIG_HOME||'').trim()),oc=x||(z?p.join(z,'opencode'):p.join(o.homedir(),'.config','opencode'));`;
   const first = command
-    ? `var r=L(process.env.CLAUDE_PLUGIN_ROOT)||L(process.env.ANTIGRAVITY_PLUGIN_ROOT)||L(process.env.GEMINI_PLUGIN_ROOT)||L(d)||L(p.join(o.homedir(),'.gemini','config','plugins','ecc'));if(r)return r;`
+    ? openCode
+      + `var r=L(process.env.CLAUDE_PLUGIN_ROOT)||L(process.env.ANTIGRAVITY_PLUGIN_ROOT)||L(process.env.GEMINI_PLUGIN_ROOT);if(r)return r;`
+      + (options.host === 'opencode' ? `r=L(oc);if(r)return r;` : `if(x){r=L(oc);if(r)return r}`)
+      + `r=L(d)||L(p.join(o.homedir(),'.gemini','config','plugins','ecc'));if(r)return r;`
     : 'var r=L(d);if(r)return r;';
-  const fallback = command
-    ? `var x=(process.env.OPENCODE_CONFIG_DIR||'').trim(),z=N((process.env.XDG_CONFIG_HOME||'').trim());r=L(x||(z?p.join(z,'opencode'):p.join(o.homedir(),'.config','opencode')));if(r)return r;`
-      + `var a=N((process.env.CLAUDE_PROJECT_DIR||'').trim())||process.cwd(),q=p.join(a,'.claude');return F(p.join(q,'ecc','install-state.json'))||F(p.join(q,'scripts','lib','resolve-ecc-root.js'))?L(q)||'':''`
-    : 'return d';
+  const fallback = command ? "return L(oc)||''" : 'return d';
+  const skipCacheErrors = command ? "['ENOENT','ENOTDIR','EACCES','EPERM'].includes(e.code)" : "e.code==='ENOENT'";
   return `(function(){var p=require('path'),f=require('fs'),o=require('os');${command ? '' : "var e=process.env.CLAUDE_PLUGIN_ROOT;if(e&&e.trim())return e.trim();"}`
     + `var d=(process.env.CLAUDE_CONFIG_DIR||'').trim()||p.join(o.homedir(),'.claude');`
     + `if(d==='~')d=o.homedir();else if(d.charAt(0)==='~'&&(d.charAt(1)==='/'||d.charCodeAt(1)===92))d=p.join(o.homedir(),d.slice(2));`
     + `${wslConversion}d=p.resolve(${command ? 'N(d)' : 'd'});${inspect}${first}`
     + `var s=['ecc','ecc@ecc','marketplaces/ecc','everything-claude-code','everything-claude-code@everything-claude-code','marketplaces/everything-claude-code'];for(var i=0;i<s.length;i++){r=L(p.join(d,'plugins',s[i]));if(r)return r}`
-    + `function D(x){try{return f.readdirSync(x,{withFileTypes:true}).filter(function(z){return z.isDirectory()}).map(function(z){return z.name})}catch(e){if(e.code==='ENOENT')return [];throw e}}`
+    + `function D(x){try{return f.readdirSync(x,{withFileTypes:true}).filter(function(z){return z.isDirectory()}).map(function(z){return z.name})}catch(e){if(${skipCacheErrors})return [];throw e}}`
     + `var g=['ecc','everything-claude-code'];for(var j=0;j<g.length;j++){var c=p.join(d,'plugins','cache',g[j]);var O=D(c);for(var k=0;k<O.length;k++){var q=p.join(c,O[k]);var V=D(q);for(var m=0;m<V.length;m++){r=L(p.join(q,V[m]));if(r)return r}}}`
     + `${fallback}})()`;
 }

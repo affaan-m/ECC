@@ -32,3 +32,20 @@ covers the reviewer-reported pre-existing-install condition without inspecting o
 changing a real installation. No new workflow, permission change, or bypass is
 proposed. The ECC Tools app's ability to publish its separate GitHub Check still
 depends on the repository owner's app configuration.
+
+## Follow-up: command discovery and OpenCode dependencies
+
+- The affected commands use configured host roots, not files in the audited
+  project or its working directory as proof of an installation. A checkout or
+  project install still runs when the caller explicitly sets the trusted root.
+- The OpenCode command prefers its active OpenCode install over older Claude
+  caches. Discovery skips cache entries that are missing or inaccessible,
+  while unexpected filesystem failures are still reported.
+- The copied OpenCode config manifest does not declare `@iarna/toml`. In an
+  isolated copied OpenCode layout, the documented command successfully
+  returned an audit scorecard when `NODE_PATH` pointed to dependencies
+  installed with ECC's own lockfile.
+
+Local Linux results after these changes: command suite 22/22, resolver 36/36,
+hook suite 59/59, all 99 command files validated, and IOC scanner passed
+(48 files inspected). These are local results, not hosted CI.
