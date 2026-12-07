@@ -2217,6 +2217,8 @@ The short version:
 - **Security Guide:** [Security Guide](./the-security-guide.md) | [Thread](https://x.com/affaan/status/2033263813387223421)
 - **Follow:** [@affaan](https://x.com/affaan)
 
+- [CISA KEV and NVD CVE Vulnerability MCP](https://mcpstamp.com/free-servers/cisa-kev-nvd-cve-vulnerability-mcp/) - Zero-key MCP server for querying CISA Known Exploited Vulnerabilities and NVD CVE advisories in agent workflows.
+
 ## License
 
 MIT. Use it freely, adapt it to your workflow, and contribute back when you can.
