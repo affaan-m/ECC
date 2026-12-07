@@ -167,11 +167,129 @@ function run() {
     assert.match(result.stderr, /npm ci must include --ignore-scripts/);
   })) passed++; else failed++;
 
+  if (test('preserves CRLF line numbers after comments are stripped', () => {
+    const workflow = `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          # keep this comment\n          npm ci\n`.replace(/\n/g, '\r\n');
+    const result = runValidator({ 'crlf-unsafe.yml': workflow });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to reject npm ci');
+    assert.match(result.stderr, /crlf-unsafe\.yml:10 - .*npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('does not treat a hash inside a shell word as a comment', () => {
+    const result = runValidator({
+      'hash-in-word.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo foo#bar && npm ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to detect npm ci after a literal hash');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('preserves hashes after escaped parentheses', () => {
+    const result = runValidator({
+      'escaped-paren-hash.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci \\(## --ignore-scripts\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('ignores command substitutions inside shell comments', () => {
+    const result = runValidator({
+      'commented-substitution.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          # $(npm ci)\n          echo safe\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('detects installs after escaped whitespace before a literal hash', () => {
+    const result = runValidator({
+      'escaped-space-hash.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          echo foo\\ #$(npm ci)\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to inspect the executable substitution');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('does not accept an install flag hidden in process substitution comments', () => {
+    const result = runValidator({
+      'process-substitution-comment.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci < <(# --ignore-scripts\n            :\n          )\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected process-substitution comments not to satisfy the install guard');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('inspects executable process substitutions', () => {
+    const result = runValidator({
+      'unsafe-process-substitution.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo <(npm ci)\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to inspect process substitution commands');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('does not treat process-substitution text in double quotes as executable', () => {
+    const result = runValidator({
+      'quoted-process-substitution.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo "<(npm ci)"\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('still inspects command substitutions inside double quotes', () => {
+    const result = runValidator({
+      'quoted-command-substitution.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo "$(npm ci)"\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to inspect command substitution');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('joins split install command names across line continuations', () => {
+    const result = runValidator({
+      'continued-install.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm \\\n            ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to detect continued npm ci');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('does not scan comments after a line continuation as shell code', () => {
+    const result = runValidator({
+      'continued-comment.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          echo safe \\\n          # $(npm ci)\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('inspects command substitutions in unquoted heredocs', () => {
+    const result = runValidator({
+      'unsafe-heredoc-substitution.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cat <<EOF\n          $(npm ci)\n          EOF\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to inspect executable heredoc expansion');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('does not scan command substitutions in quoted heredocs', () => {
+    const result = runValidator({
+      'safe-quoted-heredoc.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cat <<'EOF'\n          $(npm ci)\n          EOF\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('does not parse ordinary heredoc body lines as shell commands', () => {
+    const result = runValidator({
+      'safe-heredoc-text.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cat <<EOF\n          npm ci\n          EOF\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
   if (test('allows package-manager installs with lifecycle scripts disabled', () => {
     const result = runValidator({
       'safe-install.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci --ignore-scripts\n          pnpm install --ignore-scripts --no-frozen-lockfile\n          yarn install --mode=skip-build\n          bun install --ignore-scripts\n`,
     });
     assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('handles quoted separators and requires an actual install option token', () => {
+    const safe = runValidator({
+      'safe-quoted-separator.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci --prefix 'packages/a;b' --ignore-scripts\n`,
+    });
+    assert.strictEqual(safe.status, 0, safe.stderr || safe.stdout);
+
+    const unsafe = runValidator({
+      'unsafe-quoted-option.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci --prefix 'tmp --ignore-scripts'\n`,
+    });
+    assert.notStrictEqual(unsafe.status, 0, 'Expected validator to reject an option-like substring in a quoted path');
+    assert.match(unsafe.stderr, /npm ci must include --ignore-scripts/);
   })) passed++; else failed++;
 
   if (test('rejects pnpm, yarn, and bun installs that run lifecycle scripts', () => {
@@ -197,6 +315,19 @@ function run() {
       'safe-write-checkout.yml': `name: Safe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          persist-credentials: false\n      - run: npm ci --ignore-scripts\n`,
     });
     assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('accepts inline checkout with mappings and rejects fake settings in env scalars', () => {
+    const safe = runValidator({
+      'safe-inline-checkout.yml': `name: Safe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with: { persist-credentials: false }\n      - run: npm ci --ignore-scripts\n`,
+    });
+    assert.strictEqual(safe.status, 0, safe.stderr || safe.stdout);
+
+    const unsafe = runValidator({
+      'fake-env-setting.yml': `name: Unsafe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        env:\n          NOTES: |\n            - note\n            persist-credentials: false\n      - run: npm ci --ignore-scripts\n`,
+    });
+    assert.notStrictEqual(unsafe.status, 0, 'Expected validator to ignore credential settings in env text');
+    assert.match(unsafe.stderr, /workflows with write permissions must disable checkout credential persistence/);
   })) passed++; else failed++;
 
   // `permissions: write-all` is GitHub Actions' shorthand for granting every
@@ -278,6 +409,90 @@ function run() {
       'safe-audit.yml': `name: Safe\non:\n  push:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm audit signatures\n          npm audit --audit-level=high\n`,
     });
     assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('rejects npm install and shorthand aliases without ignore-scripts', () => {
+    const result = runValidator({
+      'unsafe-install-aliases.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install\n      - run: npm i\n      - run: pnpm i\n      - run: bun i\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on install aliases without ignore-scripts');
+    assert.match(result.stderr, /npm install must include --ignore-scripts/);
+    assert.match(result.stderr, /pnpm install must include --ignore-scripts/);
+    assert.match(result.stderr, /bun install must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('rejects unguarded install before chained command with ignore-scripts', () => {
+    const result = runValidator({
+      'unsafe-chained-install.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci && npm ci --ignore-scripts\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to flag first command in chain');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('rejects commented-out security mitigations', () => {
+    const result = runValidator({
+      'commented-mitigations.yml': `name: Unsafe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          # persist-credentials: false\n      - run: npm ci # --ignore-scripts\n      # npm audit signatures\n      - run: npm audit --audit-level=high\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on commented mitigations');
+    assert.match(result.stderr, /workflows with write permissions must disable checkout credential persistence/);
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+    assert.match(result.stderr, /npm audit must also verify registry signatures/);
+  })) passed++; else failed++;
+
+  if (test('detects untrusted ref even when checkout step contains bullet inside block scalar', () => {
+    const result = runValidator({
+      'scalar-bullet-checkout.yml': `name: Unsafe\non:\n  pull_request_target:\n    branches: [main]\njobs:\n  inspect:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        env:\n          NOTES: |\n            - bullet one\n            - bullet two\n        with:\n          ref: \${{ github.event.pull_request.head.sha }}\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected checkout step to not split early on bullet');
+    assert.match(result.stderr, /pull_request_target must not checkout an untrusted pull_request head ref\/repository/);
+    assert.match(result.stderr, /pull_request\.head\.sha/);
+  })) passed++; else failed++;
+
+  if (test('dedented job boundary does not leak credentials into preceding checkout step', () => {
+    const result = runValidator({
+      'dedented-job.yml': `name: Unsafe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  first:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n  second:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "persist-credentials: false"\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected checkout in first job to fail without persist-credentials: false');
+    assert.match(result.stderr, /workflows with write permissions must disable checkout credential persistence/);
+  })) passed++; else failed++;
+
+  if (test('rejects install commands prefixed by shell assignments or env', () => {
+    const result = runValidator({
+      'prefixed-installs.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: CI=true npm ci\n      - run: env CI=true npm ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected prefixed install commands to require --ignore-scripts');
+    assert.strictEqual((result.stderr.match(/npm ci must include --ignore-scripts/g) || []).length, 2);
+  })) passed++; else failed++;
+
+  if (test('checks prefixed installs and executable command substitutions', () => {
+    const result = runValidator({
+      'nested-installs.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: if true; then CI=true npm ci; fi\n      - run: echo "$(npm ci)"\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected both nested and then-prefixed installs to be rejected');
+    assert.strictEqual((result.stderr.match(/npm ci must include --ignore-scripts/g) || []).length, 2);
+  })) passed++; else failed++;
+
+  if (test('allows command substitutions whose install disables lifecycle scripts', () => {
+    const result = runValidator({
+      'safe-nested-install.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo "$(npm ci --ignore-scripts)"\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('does not accept an install flag hidden in a shell substitution comment', () => {
+    const result = runValidator({
+      'substitution-comment.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci $(# --ignore-scripts\n            :\n          )\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected substitution comments not to satisfy the install guard');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('checks each parsed checkout rather than pairing checkout lists by index', () => {
+    const result = runValidator({
+      'quoted-checkout-key.yml': `name: Unsafe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - "uses": actions/checkout@v4\n        with:\n          persist-credentials: false\n      - uses: actions/checkout@v4\n      - run: npm ci --ignore-scripts\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected the second checkout to fail credential validation');
+    assert.match(result.stderr, /workflows with write permissions must disable checkout credential persistence/);
   })) passed++; else failed++;
 
   console.log(`\nPassed: ${passed}`);
