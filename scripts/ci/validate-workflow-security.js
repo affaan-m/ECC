@@ -150,14 +150,15 @@ function splitShellCommands(script) {
   for (let i = 0; i < script.length; i++) {
     const char = script[i];
     if (escaped) {
-      word += char;
       escaped = false;
-      atWordStart = false;
+      if (char !== '\n' && char !== '\r') {
+        word += char;
+        atWordStart = false;
+      }
       continue;
     }
     if (char === '\\' && !inSingleQuote) {
       escaped = true;
-      atWordStart = false;
       continue;
     }
     if (char === "'" && !inDoubleQuote) {
@@ -212,12 +213,11 @@ function splitShellCommandsDeep(script) {
     const char = script[i];
     if (escaped) {
       escaped = false;
-      atWordStart = false;
+      if (char !== '\n' && char !== '\r') atWordStart = false;
       continue;
     }
     if (char === '\\' && !inSingleQuote) {
       escaped = true;
-      atWordStart = false;
       continue;
     }
     if (char === "'" && !inDoubleQuote) {
@@ -257,6 +257,7 @@ function splitShellCommandsDeep(script) {
       (char !== '$' && char !== '<' && char !== '>')
       || script[i + 1] !== '('
       || inSingleQuote
+      || (char !== '$' && inDoubleQuote)
     ) continue;
 
     let depth = 1;

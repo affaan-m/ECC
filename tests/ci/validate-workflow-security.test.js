@@ -220,6 +220,36 @@ function run() {
     assert.match(result.stderr, /npm ci must include --ignore-scripts/);
   })) passed++; else failed++;
 
+  if (test('does not treat process-substitution text in double quotes as executable', () => {
+    const result = runValidator({
+      'quoted-process-substitution.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo "<(npm ci)"\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('still inspects command substitutions inside double quotes', () => {
+    const result = runValidator({
+      'quoted-command-substitution.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo "$(npm ci)"\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to inspect command substitution');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('joins split install command names across line continuations', () => {
+    const result = runValidator({
+      'continued-install.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm \\\n            ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to detect continued npm ci');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('does not scan comments after a line continuation as shell code', () => {
+    const result = runValidator({
+      'continued-comment.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          echo safe \\\n          # $(npm ci)\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
   if (test('allows package-manager installs with lifecycle scripts disabled', () => {
     const result = runValidator({
       'safe-install.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci --ignore-scripts\n          pnpm install --ignore-scripts --no-frozen-lockfile\n          yarn install --mode=skip-build\n          bun install --ignore-scripts\n`,
