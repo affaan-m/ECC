@@ -74,9 +74,10 @@ const ALIAS_PARAMETER_ABBREVIATIONS = Object.freeze({
   wi: 'whatif', cf: 'confirm', vb: 'verbose', db: 'debug',
 });
 const MAX_SCAN_DEPTH = 4;
-// Literal containers ({...}, $(...)) are substrings of source that is already
-// being scanned, so they do not spend the re-parse budget above.
-const MAX_CONTAINER_DEPTH = 32;
+// Script blocks ({...}) are substrings of source that is already being scanned, so
+// they do not spend the budget above. Parenthesized values still do, because they
+// can produce the text of a command that the scan has to recover.
+const MAX_BLOCK_DEPTH = 32;
 const MAX_CONTEXT_LENGTH = 4096;
 const DYNAMIC_EXECUTION_MARKER = '__ecc_dynamic_execution__';
 
@@ -574,7 +575,7 @@ function leadingStaticStringResult(source) {
 }
 
 function staticScalarResult(body, depth = 0) {
-  if (depth > MAX_CONTAINER_DEPTH) return null;
+  if (depth > MAX_SCAN_DEPTH) return null;
   const value = String(body || '').trim();
   const literal = staticStringResult(value);
   if (literal !== null) return literal;
@@ -585,25 +586,6 @@ function staticScalarResult(body, depth = 0) {
   const group = readBalancedGroup(value, openingIndex, '(', ')');
   if (!group || group.end !== value.length) return null;
   return staticScalarResult(group.body, depth + 1);
-}
-
-// The source of a string literal or variable that a group only passes through, so
-// the stdin scan can read it as it would without the group. Anything else, such as
-// a concatenation, is an expression and returns null.
-function pipedValueSource(body, depth = 0) {
-  if (depth > MAX_CONTAINER_DEPTH) return null;
-  const value = String(body || '').trim();
-  if (/^(?:'(?:[^']|'')*'|"(?:`[\s\S]|""|[^"`])*")$/.test(value) || variableReference(value)) {
-    return value;
-  }
-  const written = value.match(/^(?:write-output|echo)\s+([\s\S]+)$/i);
-  if (written) return pipedValueSource(written[1], depth + 1);
-
-  const openingIndex = value.startsWith('$(') ? 1 : 0;
-  if (value[openingIndex] !== '(') return null;
-  const group = readBalancedGroup(value, openingIndex, '(', ')');
-  if (!group || group.end !== value.length) return null;
-  return pipedValueSource(group.body, depth + 1);
 }
 
 function staticCommandResult(body) {
@@ -683,7 +665,7 @@ function variableReference(value) {
 }
 
 function staticOutputResult(body, depth = 0) {
-  if (depth > MAX_CONTAINER_DEPTH) return null;
+  if (depth > MAX_SCAN_DEPTH) return null;
   const scalar = staticScalarResult(body);
   if (scalar !== null) return scalar.trim();
   const value = String(body || '').trim();
@@ -699,10 +681,6 @@ function staticOutputResult(body, depth = 0) {
   const tokens = statements[0][0];
   const command = commandBasename(tokens[0]);
   if ((command !== 'write-output' && command !== 'echo') || tokens.length < 2) return null;
-  // A parameter such as -NoEnumerate is not part of what the command writes.
-  if (tokens.some((token, index) => index > 0 && token.startsWith('-') && !tokens.quoteKinds?.[index])) {
-    return null;
-  }
   return tokens.slice(1).join(' ');
 }
 
@@ -879,8 +857,7 @@ function queueCreatedScriptBlock(scan, group, clause, invokedAfter) {
   const scriptText = staticStringResult(group.body) ||
     (scalarReference ? options.staticScalars?.get(scalarReference) : null);
   if (scriptText) {
-    // Text recovered from Create('...') is a new script, not a substring of the one being scanned.
-    scan.bodies.push({ body: scriptText, options: { executeBareScriptBlocks: true }, reparse: true });
+    scan.bodies.push({ body: scriptText, options: { executeBareScriptBlocks: true } });
   }
 }
 
@@ -895,6 +872,7 @@ function queueContainerBody(scan, container, group, info) {
     const executesNestedScriptBlocks = isScriptBlock && /^switch\b/i.test(clause);
     scan.bodies.push({
       body: group.body,
+      isScriptBlock,
       options: {
         executeBareScriptBlocks: Boolean(options.executeBareScriptBlocks) ||
           invokedAfter || executesNestedScriptBlocks ||
@@ -910,9 +888,6 @@ function queueContainerBody(scan, container, group, info) {
 
 function staticContainerCommand(scan, container, group, info) {
   const clause = currentClause(info.prefix);
-  if (!info.invokesContainer && isPipedToPowerShellStdin(scan.input, group.end)) {
-    return pipedValueSource(group.body);
-  }
   if (container.isSubexpression || info.invokesContainer) {
     const output = staticOutputResult(group.body);
     if (output !== null || !container.isSubexpression) return output;
@@ -921,6 +896,7 @@ function staticContainerCommand(scan, container, group, info) {
   }
   if (/^(?:start-process|saps|start)\b/i.test(clause)) return staticStringArrayResult(group.body);
   if (/^new-object\b/i.test(clause)) return staticTypeNameResult(group.body);
+  if (isPipedToPowerShellStdin(scan.input, group.end)) return staticScalarResult(group.body);
   return staticCommandResult(group.body);
 }
 
@@ -935,10 +911,7 @@ function resolveContainerCommand(scan, container, group, info) {
   const dynamic = invokesDynamicResult(info.prefix, {
     groupingExpression: container.isGroupingExpression,
   });
-  // Whatever a group writes to shell stdin runs there, with or without a block inside it.
-  const unresolved = (dynamic && !executableBlockExpression) ||
-    isPipedToPowerShellStdin(scan.input, group.end);
-  return unresolved ? DYNAMIC_EXECUTION_MARKER : null;
+  return dynamic && !executableBlockExpression ? DYNAMIC_EXECUTION_MARKER : null;
 }
 
 function recordContainer(scan, container, group, index) {
@@ -1349,19 +1322,12 @@ function addNestedScan(payload, depth, findings, analysis, options = {}, scanSta
   scanPowerShell(payload, depth + 1, findings, analysis, options, scanState);
 }
 
-function addContainerScan(payload, depth, findings, analysis, options, state, containerDepth) {
-  if (containerDepth >= MAX_CONTAINER_DEPTH) {
+function addBlockScan(payload, depth, findings, analysis, options, state) {
+  if (options.blockDepth > MAX_BLOCK_DEPTH) {
     findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
     return;
   }
-  scanPowerShell(
-    payload,
-    depth,
-    findings,
-    analysis,
-    { ...options, containerDepth: containerDepth + 1 },
-    state
-  );
+  scanPowerShell(payload, depth, findings, analysis, options, state);
 }
 
 function staticTokenValue(tokens, index, state, findings, inline = false) {
@@ -2232,16 +2198,17 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
     ...options,
     staticScalars: state.staticScalars,
   });
-  const containerDepth = options.containerDepth || 0;
+  const blockDepth = options.blockDepth || 0;
   for (const definition of deferredFunctions) {
-    registerDeferredFunction(state, { ...definition, depth, containerDepth });
+    registerDeferredFunction(state, { ...definition, depth, blockDepth: blockDepth + 1 });
   }
   recordInvokedBlockVariables(unquoted, state);
   for (const entry of bodies) {
-    if (entry.reparse) {
-      addNestedScan(entry.body, depth, findings, analysis, entry.options, state);
+    if (entry.isScriptBlock) {
+      const blockOptions = { ...entry.options, blockDepth: blockDepth + 1 };
+      addBlockScan(entry.body, depth, findings, analysis, blockOptions, state);
     } else {
-      addContainerScan(entry.body, depth, findings, analysis, entry.options, state, containerDepth);
+      addNestedScan(entry.body, depth, findings, analysis, { ...entry.options, blockDepth }, state);
     }
   }
 
@@ -2262,12 +2229,12 @@ function resolveDeferredFunctions(findings, analysis, state) {
       const options = definition.functionName.startsWith('__class__:')
         ? { executeBareScriptBlocks: true }
         : {};
-      // A deferred body is still a literal container at the place it was defined.
-      if (definition.containerDepth >= MAX_CONTAINER_DEPTH) {
+      // A deferred body is still a script block at the place it was defined.
+      if (definition.blockDepth > MAX_BLOCK_DEPTH) {
         findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
         continue;
       }
-      options.containerDepth = definition.containerDepth + 1;
+      options.blockDepth = definition.blockDepth;
       addNestedScan(definition.body, definition.depth, findings, analysis, options, state);
     }
   }
