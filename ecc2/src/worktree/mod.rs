@@ -1442,10 +1442,41 @@ fn is_symlink_to(path: &Path, target: &Path) -> Result<bool> {
 
     let linked = fs::read_link(path)
         .with_context(|| format!("Failed to read dependency cache link {}", path.display()))?;
-    Ok(linked == target)
+    Ok(strip_verbatim_prefix(&linked) == strip_verbatim_prefix(target))
+}
+
+/// On Windows `fs::read_link` reports absolute link targets in verbatim form
+/// (`\\?\C:\...`); drop that prefix so they compare equal to ordinary paths.
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
 }
 
 fn remove_symlink(path: &Path) -> Result<()> {
+    // Windows directory symlinks and junctions can only be removed as
+    // directories; `remove_dir` deletes the link, never the target's contents.
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        let is_dir_link = fs::symlink_metadata(path)
+            .map(|metadata| metadata.file_type().is_symlink_dir())
+            .unwrap_or(false);
+        if is_dir_link {
+            return fs::remove_dir(path).with_context(|| {
+                format!("Failed to remove dependency cache link {}", path.display())
+            });
+        }
+    }
+
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::IsADirectory => fs::remove_dir(path)
@@ -1462,7 +1493,35 @@ fn create_dir_symlink(src: &Path, dst: &Path) -> std::io::Result<()> {
 
 #[cfg(windows)]
 fn create_dir_symlink(src: &Path, dst: &Path) -> std::io::Result<()> {
-    std::os::windows::fs::symlink_dir(src, dst)
+    // Directory symlinks need Developer Mode or elevation on Windows. Without
+    // either, fall back to a directory junction, which any user can create and
+    // which std reports as a symlink for `is_symlink` / `read_link`.
+    const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+    match std::os::windows::fs::symlink_dir(src, dst) {
+        Err(error) if error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) => {
+            create_dir_junction(src, dst)
+        }
+        result => result,
+    }
+}
+
+#[cfg(windows)]
+fn create_dir_junction(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let output = std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("mklink")
+        .arg("/J")
+        .arg(dst)
+        .arg(src)
+        .output()?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "mklink /J failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )))
+    }
 }
 
 pub fn diff_patch_preview_for_paths(
@@ -1692,6 +1751,7 @@ mod tests {
         fs::create_dir_all(&repo)?;
 
         run_git(&repo, &["init", "-b", "main"])?;
+        crate::test_support::normalize_test_repo_line_endings(&repo)?;
         run_git(&repo, &["config", "user.email", "ecc@example.com"])?;
         run_git(&repo, &["config", "user.name", "ECC"])?;
         fs::write(repo.join("README.md"), "hello\n")?;
@@ -2571,22 +2631,14 @@ mod tests {
         fs::create_dir_all(&bin_dir)?;
         let gh_path = bin_dir.join("gh");
         let args_path = root.join("gh-args.txt");
-        fs::write(
+        let gh_path = crate::test_support::write_fixture_script(
             &gh_path,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nprintf '%s\\n' 'https://github.com/example/repo/pull/123'\n",
-                args_path.display()
+                crate::test_support::shell_path(&args_path)
             ),
+            crate::test_support::FixtureInterpreter::PosixShell,
         )?;
-        let mut perms = fs::metadata(&gh_path)?.permissions();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            perms.set_mode(0o755);
-            fs::set_permissions(&gh_path, perms)?;
-        }
-        #[cfg(not(unix))]
-        fs::set_permissions(&gh_path, perms)?;
 
         let worktree = WorktreeInfo {
             path: repo.clone(),
@@ -2657,22 +2709,14 @@ mod tests {
         fs::create_dir_all(&bin_dir)?;
         let gh_path = bin_dir.join("gh");
         let args_path = root.join("gh-args-options.txt");
-        fs::write(
+        let gh_path = crate::test_support::write_fixture_script(
             &gh_path,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nprintf '%s\\n' 'https://github.com/example/repo/pull/456'\n",
-                args_path.display()
+                crate::test_support::shell_path(&args_path)
             ),
+            crate::test_support::FixtureInterpreter::PosixShell,
         )?;
-        let mut perms = fs::metadata(&gh_path)?.permissions();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            perms.set_mode(0o755);
-            fs::set_permissions(&gh_path, perms)?;
-        }
-        #[cfg(not(unix))]
-        fs::set_permissions(&gh_path, perms)?;
 
         let worktree = WorktreeInfo {
             path: repo.clone(),
@@ -2843,7 +2887,7 @@ mod tests {
 
         let target = worktree.path.join("target");
         assert!(fs::symlink_metadata(&target)?.file_type().is_symlink());
-        assert_eq!(fs::read_link(&target)?, repo.join("target"));
+        assert!(is_symlink_to(&target, &repo.join("target"))?);
 
         remove(&worktree)?;
         let _ = fs::remove_dir_all(root);

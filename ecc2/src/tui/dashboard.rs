@@ -10153,6 +10153,11 @@ mod tests {
         assert_eq!(parsed.reviewers, vec!["alice", "bob"]);
     }
 
+    // Unix-only: this test shadows `gh` by prepending a fake script to PATH. On
+    // Windows, `Command::new("gh")` only resolves `gh.exe`, so the fake would be
+    // skipped and a real GitHub CLI on PATH would run instead. The underlying
+    // `create_draft_pr_with_gh` flow is covered cross-platform in `worktree`.
+    #[cfg(unix)]
     #[test]
     fn submit_pr_prompt_passes_custom_metadata_to_gh() -> Result<()> {
         let temp_root =
@@ -15384,7 +15389,8 @@ diff --git a/src/lib.rs b/src/lib.rs
 
     fn init_git_repo(path: &Path) -> Result<()> {
         fs::create_dir_all(path)?;
-        run_git(path, &["init", "-q"])?;
+        run_git(path, &["init", "-q", "-b", "main"])?;
+        crate::test_support::normalize_test_repo_line_endings(path)?;
         run_git(path, &["config", "user.name", "ECC Tests"])?;
         run_git(path, &["config", "user.email", "ecc-tests@example.com"])?;
         // Keep fixtures hermetic: a global core.hooksPath (e.g. identity-checking
