@@ -196,6 +196,30 @@ function run() {
     assert.strictEqual(result.status, 0, result.stderr || result.stdout);
   })) passed++; else failed++;
 
+  if (test('detects installs after escaped whitespace before a literal hash', () => {
+    const result = runValidator({
+      'escaped-space-hash.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          echo foo\\ #$(npm ci)\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to inspect the executable substitution');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('does not accept an install flag hidden in process substitution comments', () => {
+    const result = runValidator({
+      'process-substitution-comment.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci < <(# --ignore-scripts\n            :\n          )\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected process-substitution comments not to satisfy the install guard');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('inspects executable process substitutions', () => {
+    const result = runValidator({
+      'unsafe-process-substitution.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo <(npm ci)\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to inspect process substitution commands');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
   if (test('allows package-manager installs with lifecycle scripts disabled', () => {
     const result = runValidator({
       'safe-install.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci --ignore-scripts\n          pnpm install --ignore-scripts --no-frozen-lockfile\n          yarn install --mode=skip-build\n          bun install --ignore-scripts\n`,

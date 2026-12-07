@@ -173,7 +173,10 @@ function splitShellCommands(script) {
     if (!inSingleQuote && !inDoubleQuote) {
       if (
         char === '#'
-        && (atWordStart || (script[i - 1] === '(' && script[i - 2] === '$'))
+        && (
+          atWordStart
+          || (script[i - 1] === '(' && ['$','<','>'].includes(script[i - 2]))
+        )
       ) {
         while (i < script.length && script[i] !== '\n') i++;
         pushCommand();
@@ -203,36 +206,58 @@ function splitShellCommandsDeep(script) {
   let inSingleQuote = false;
   let inDoubleQuote = false;
   let escaped = false;
+  let atWordStart = true;
 
   for (let i = 0; i < script.length - 1; i++) {
     const char = script[i];
     if (escaped) {
       escaped = false;
+      atWordStart = false;
       continue;
     }
     if (char === '\\' && !inSingleQuote) {
       escaped = true;
+      atWordStart = false;
       continue;
     }
     if (char === "'" && !inDoubleQuote) {
       inSingleQuote = !inSingleQuote;
+      atWordStart = false;
       continue;
     }
     if (char === '"' && !inSingleQuote) {
       inDoubleQuote = !inDoubleQuote;
+      atWordStart = false;
       continue;
     }
     if (
       char === '#'
       && !inSingleQuote
       && !inDoubleQuote
-      && (i === 0 || /\s/.test(script[i - 1])
-        || (script[i - 1] === '(' && script[i - 2] === '$'))
+      && (
+        atWordStart
+        || (script[i - 1] === '(' && ['$','<','>'].includes(script[i - 2]))
+      )
     ) {
       while (i < script.length && script[i] !== '\n') i++;
+      atWordStart = true;
       continue;
     }
-    if (char !== '$' || script[i + 1] !== '(' || inSingleQuote) continue;
+    if (/\s/.test(char) || char === ';' || char === '&' || char === '|') {
+      atWordStart = true;
+    } else if (
+      char === '$'
+      || ((char === '<' || char === '>') && script[i + 1] === '(')
+    ) {
+      atWordStart = false;
+    } else {
+      atWordStart = false;
+    }
+    if (
+      (char !== '$' && char !== '<' && char !== '>')
+      || script[i + 1] !== '('
+      || inSingleQuote
+    ) continue;
 
     let depth = 1;
     let nestedSingle = false;
