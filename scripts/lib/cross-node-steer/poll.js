@@ -16,8 +16,7 @@ async function runNode(agent, loadSessions, { intervalMs = 3000, signal, onError
       }
       const hb = await agent.heartbeat();
       if (hb.reason === 'unknown node' || hb.needs_registration) {
-        const expected = hb.needs_registration ? agent.node_epoch : null;
-        const rejoin = await agent.register({ if_epoch: expected, if_generation: hb.generation });
+        const rejoin = await agent.register({ if_epoch: agent.node_epoch, if_generation: hb.generation });
         if (!rejoin.ok) throw new Error('rejoin refused');
       } else if (!hb.ok) {
         retired = hb.reason === 'stale incarnation';

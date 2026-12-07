@@ -82,6 +82,8 @@ test('poll loop rejoins a restarted hub and yields the ID to a newer process', a
   const port = server.address().port;
   const nodeOptions = { enabled: true, node_id: 'a', url: 'http://127.0.0.1:' + port };
   const node = new NodeAgent(nodeOptions);
+  const retired = new NodeAgent(nodeOptions);
+  await retired.register();
   const first = await node.register();
   await new Promise(resolve => server.close(resolve));
   server = createServer(options);
@@ -91,6 +93,7 @@ test('poll loop rejoins a restarted hub and yields the ID to a newer process', a
     fs.rmSync(stateDir, { recursive: true, force: true });
   });
 
+  await assert.rejects(runNode(retired, () => [], { onError: assert.fail }), /stale incarnation/);
   const controller = new AbortController();
   await runNode(node, () => { controller.abort(); return []; }, { signal: controller.signal, onError: assert.fail });
   assert.ok(node.node_epoch > first.node_epoch);
