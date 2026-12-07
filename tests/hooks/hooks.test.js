@@ -3706,7 +3706,7 @@ async function runTests() {
       const shellCommand = [`source "${toBashPath(detectProjectPath)}" >/dev/null 2>&1`, 'printf "%s\\n" "${CLV2_PYTHON_CMD:-}"'].join('; ');
 
       const shell = process.platform === 'win32' ? 'bash' : 'bash';
-      const proc = spawn(shell, ['-lc', shellCommand], {
+      const proc = spawn(shell, ['-c', shellCommand], {
         env: { ...process.env, ...ISOLATED_HOME_ENV },
         stdio: ['ignore', 'pipe', 'pipe']
       });
@@ -3746,7 +3746,7 @@ async function runTests() {
 
         const shellCommand = [`cd "${toBashPath(repoDir)}"`, `source "${toBashPath(detectProjectPath)}" >/dev/null 2>&1`, 'printf "%s\\n" "$PROJECT_ID"', 'printf "%s\\n" "$PROJECT_DIR"'].join('; ');
 
-        const proc = spawn('bash', ['-lc', shellCommand], {
+        const proc = spawn('bash', ['-c', shellCommand], {
           env: {
             ...process.env,
             HOME: homeDir,

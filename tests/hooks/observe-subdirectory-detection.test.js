@@ -181,7 +181,7 @@ test('git rev-parse fails cleanly outside a repo when discovery is bounded', () 
   try {
     const result = spawnSync(
       'bash',
-      ['-lc', 'git -C "$TARGET_DIR" rev-parse --show-toplevel 2>/dev/null || echo ""'],
+      ['-c', 'git -C "$TARGET_DIR" rev-parse --show-toplevel 2>/dev/null || echo ""'],
       {
         encoding: 'utf8',
         env: {
