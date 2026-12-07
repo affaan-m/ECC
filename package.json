@@ -577,7 +577,7 @@
     "@iarna/toml": "2.2.5",
     "ajv": "8.20.0",
     "js-yaml": "5.5.0",
-    "sql.js": "1.16.0",
+    "sql.js": "1.17.0",
     "zod": "4.6.7"
   },
   "pi": {
@@ -593,17 +593,17 @@
   },
   "devDependencies": {
     "@eslint/js": "9.39.2",
-    "@opencode-ai/plugin": "1.4.3",
-    "@types/node": "26.6.6",
-    "@x402/core": "2.31.0",
-    "@x402/evm": "2.31.0",
-    "@x402/express": "2.31.0",
+    "@opencode-ai/plugin": "1.4.17",
+    "@types/node": "26.6.11",
+    "@x402/core": "2.33.0",
+    "@x402/evm": "2.33.0",
+    "@x402/express": "2.33.0",
     "c8": "11.0.0",
-    "eslint": "10.15.0",
+    "eslint": "10.16.0",
     "express": "4.22.3",
-    "globals": "17.14.0",
+    "globals": "17.15.0",
     "jsonc-parser": "3.3.1",
-    "markdownlint-cli": "0.50.0",
+    "markdownlint-cli": "0.50.1",
     "typescript": "6.0.3"
   },
   "engines": {
