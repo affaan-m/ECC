@@ -167,6 +167,14 @@ function run() {
     assert.match(result.stderr, /npm ci must include --ignore-scripts/);
   })) passed++; else failed++;
 
+  if (test('does not treat a hash inside a shell word as a comment', () => {
+    const result = runValidator({
+      'hash-in-word.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo foo#bar && npm ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to detect npm ci after a literal hash');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
   if (test('allows package-manager installs with lifecycle scripts disabled', () => {
     const result = runValidator({
       'safe-install.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci --ignore-scripts\n          pnpm install --ignore-scripts --no-frozen-lockfile\n          yarn install --mode=skip-build\n          bun install --ignore-scripts\n`,

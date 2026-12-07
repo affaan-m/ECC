@@ -99,7 +99,12 @@ function stripComments(source) {
         if (backslashes % 2 === 0) {
           inDoubleQuote = !inDoubleQuote;
         }
-      } else if (char === '#' && !inSingleQuote && !inDoubleQuote) {
+      } else if (
+        char === '#'
+        && !inSingleQuote
+        && !inDoubleQuote
+        && (i === 0 || /\s/.test(line[i - 1]))
+      ) {
         commentStart = i;
         break;
       }
