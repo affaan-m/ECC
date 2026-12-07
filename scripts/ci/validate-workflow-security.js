@@ -171,7 +171,7 @@ function splitShellCommands(script) {
       continue;
     }
     if (!inSingleQuote && !inDoubleQuote) {
-      if (char === '#' && atWordStart) {
+      if (char === '#' && (atWordStart || script[i - 1] === '(')) {
         while (i < script.length && script[i] !== '\n') i++;
         pushCommand();
         continue;
@@ -268,7 +268,7 @@ function extractCheckoutSteps(source) {
       startLine: block.startLine,
       text: block.lines.join('\n'),
     }))
-    .filter(block => /uses:\s*['"]?actions\/checkout@/m.test(block.text));
+    .filter(block => /["']?uses["']?:\s*['"]?actions\/checkout@/m.test(block.text));
 }
 
 function findViolations(filePath, source) {
@@ -329,8 +329,9 @@ function findViolations(filePath, source) {
   }
 
   if (WRITE_PERMISSION_PATTERN.test(cleanSource) || WRITE_ALL_PATTERN.test(cleanSource)) {
-    for (const [index, step] of checkoutSteps.entries()) {
-      const parsedStep = parsedSteps.filter(item => /^actions\/checkout@/.test(item?.uses || ''))[index];
+    const parsedCheckoutSteps = parsedSteps.filter(item => /^actions\/checkout@/.test(item?.uses || ''));
+    for (const [index, parsedStep] of parsedCheckoutSteps.entries()) {
+      const step = checkoutSteps[index];
       const persistCredentials = parsedStep?.with?.['persist-credentials'];
       if (persistCredentials !== false && persistCredentials !== 'false') {
         violations.push({
@@ -338,7 +339,7 @@ function findViolations(filePath, source) {
           event: 'write-permission checkout',
           description: 'workflows with write permissions must disable checkout credential persistence',
           expression: 'actions/checkout without persist-credentials: false',
-          line: step.startLine,
+          line: step?.startLine || 1,
         });
       }
     }
@@ -365,12 +366,19 @@ function findViolations(filePath, source) {
     let commandSearchOffset = firstLineIndex >= 0 ? firstLineIndex : scriptSearchOffset;
     for (const words of splitShellCommands(script)) {
       for (const installRule of UNSAFE_INSTALL_PATTERNS) {
+        let commandOffset = 0;
+        while (/^[A-Za-z_][A-Za-z0-9_]*=.*/.test(words[commandOffset] || '')) commandOffset++;
+        if (words[commandOffset]?.toLowerCase() === 'env') {
+          commandOffset++;
+          while (/^[A-Za-z_][A-Za-z0-9_]*=.*/.test(words[commandOffset] || '')) commandOffset++;
+        }
+        const commandWords = words.slice(commandOffset);
         const matchesCommand = installRule.command.every((part, index) => {
-          const actual = words[index]?.toLowerCase();
+          const actual = commandWords[index]?.toLowerCase();
           return Array.isArray(part) ? part.includes(actual) : part === actual;
         });
-        if (matchesCommand && !words.slice(installRule.command.length).includes(installRule.safeOption)) {
-          const expression = words.slice(0, installRule.command.length).join(' ');
+        if (matchesCommand && !commandWords.slice(installRule.command.length).includes(installRule.safeOption)) {
+          const expression = commandWords.slice(0, installRule.command.length).join(' ');
           const commandIndex = cleanSource.indexOf(expression, commandSearchOffset);
           if (commandIndex >= 0) commandSearchOffset = commandIndex + expression.length;
           violations.push({

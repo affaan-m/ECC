@@ -360,9 +360,33 @@ function run() {
 
   if (test('dedented job boundary does not leak credentials into preceding checkout step', () => {
     const result = runValidator({
-      'dedented-job.yml': `name: Unsafe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  first:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n  second:\n    runs-on: ubuntu-latest\n    steps:\n      - run: persist-credentials: false\n`,
+      'dedented-job.yml': `name: Unsafe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  first:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n  second:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "persist-credentials: false"\n`,
     });
     assert.notStrictEqual(result.status, 0, 'Expected checkout in first job to fail without persist-credentials: false');
+    assert.match(result.stderr, /workflows with write permissions must disable checkout credential persistence/);
+  })) passed++; else failed++;
+
+  if (test('rejects install commands prefixed by shell assignments or env', () => {
+    const result = runValidator({
+      'prefixed-installs.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: CI=true npm ci\n      - run: env CI=true npm ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected prefixed install commands to require --ignore-scripts');
+    assert.strictEqual((result.stderr.match(/npm ci must include --ignore-scripts/g) || []).length, 2);
+  })) passed++; else failed++;
+
+  if (test('does not accept an install flag hidden in a shell substitution comment', () => {
+    const result = runValidator({
+      'substitution-comment.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci $(# --ignore-scripts\n            :\n          )\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected substitution comments not to satisfy the install guard');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('checks each parsed checkout rather than pairing checkout lists by index', () => {
+    const result = runValidator({
+      'quoted-checkout-key.yml': `name: Unsafe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - "uses": actions/checkout@v4\n        with:\n          persist-credentials: false\n      - uses: actions/checkout@v4\n      - run: npm ci --ignore-scripts\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected the second checkout to fail credential validation');
     assert.match(result.stderr, /workflows with write permissions must disable checkout credential persistence/);
   })) passed++; else failed++;
 
