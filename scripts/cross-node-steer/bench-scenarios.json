@@ -1,0 +1,17 @@
+{
+  "repetitions": 20,
+  "seed": 1313,
+  "leaseMs": 1000,
+  "rangeLength": 10,
+  "approachOffset": 6,
+  "disjointOffset": 100,
+  "stages": [
+    "register-disjoint",
+    "partial-overlap-ta",
+    "full-overlap-ra",
+    "duplicate-and-reorder",
+    "drop-rejoin",
+    "import-linked",
+    "restart"
+  ]
+}
