@@ -1384,6 +1384,32 @@ function runTests() {
     passed++;
   else failed++;
 
+  // --- Test 15b: full denials say that facts stated before the denial are not counted (#4242) ---
+  const PRIOR_FACTS_RETRY_LINE =
+    'Facts stated before this denial, including in the message that sent this call, are not counted. ' +
+    'Present the facts in your reply now, then retry the same operation.';
+  const fullDenialCases = [
+    ['Write', () => runHook({ tool_name: 'Write', tool_input: { file_path: 'src/new_module.py', content: 'x = 1\n' } })],
+    ['Edit', () => runHook({ tool_name: 'Edit', tool_input: { file_path: 'src/existing.py', old_string: 'a', new_string: 'b' } })],
+    ['routine Bash', () => runBashHook({ tool_name: 'Bash', tool_input: { command: 'npm test' } })],
+    ['destructive Bash', () => runBashHook({ tool_name: 'Bash', tool_input: { command: 'rm -rf /tmp/demo' } })],
+    ['routine PowerShell', () => runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: 'npm test' } })]
+  ];
+  for (const [label, run] of fullDenialCases) {
+    clearState();
+    if (
+      test(`${label} denial says facts stated before it are not counted and how to retry`, () => {
+        const output = parseOutput(run().stdout);
+        assert.ok(output && output.hookSpecificOutput, `${label} should be denied`);
+        assert.strictEqual(output.hookSpecificOutput.permissionDecision, 'deny');
+        const reason = output.hookSpecificOutput.permissionDecisionReason;
+        assert.ok(reason.includes(PRIOR_FACTS_RETRY_LINE), `${label}: expected the explicit retry line, got:\n${reason}`);
+      })
+    )
+      passed++;
+    else failed++;
+  }
+
   // --- Test 16: MultiEdit gates first unchecked file ---
   clearState();
   if (
@@ -4732,7 +4758,7 @@ function runTests() {
   // --- Questions by target class ---
   const CLASS_ENV = { CLAUDE_PROJECT_DIR: '/proj-classes' };
   const QUOTE_LINE = "Quote the user's current instruction verbatim";
-  const RETRY_LINE = 'Present the facts, then retry the same operation.';
+  const RETRY_LINE = 'Facts stated before this denial, including in the message that sent this call, are not counted. Present the facts in your reply now, then retry the same operation.';
   const classDenialReason = (toolName, file_path, env = {}) => {
     const tool_input = toolName === 'MultiEdit'
       ? { edits: [{ file_path, old_string: 'a', new_string: 'b' }] }
@@ -4824,7 +4850,7 @@ function runTests() {
         '',
         'If this call was sent in a parallel batch, other edits to src/a.py from that batch may already have been applied. Re-read the file before building on them.',
         '',
-        'Present the facts, then retry the same operation.',
+        'Facts stated before this denial, including in the message that sent this call, are not counted. Present the facts in your reply now, then retry the same operation.',
         ''
       ].join('\n');
       assert.ok(writeReason.startsWith(expectedWrite), 'code Write block unchanged');
@@ -4841,7 +4867,7 @@ function runTests() {
         '',
         'If this call was sent in a parallel batch, other edits to src/b.py from that batch may already have been applied. Re-read the file before building on them.',
         '',
-        'Present the facts, then retry the same operation.',
+        'Facts stated before this denial, including in the message that sent this call, are not counted. Present the facts in your reply now, then retry the same operation.',
         ''
       ].join('\n');
       assert.ok(editReason.startsWith(expectedEdit), 'code Edit block unchanged');
@@ -7422,7 +7448,7 @@ function runTests() {
     clearState();
     const full = sensRun('Edit', { file_path: sensAbs('src/auth/full.py'), old_string: 'a', new_string: 'b' });
     sensAssertDenied(full, 'full');
-    assert.ok(full.reason.includes(`${sensLine}\n\nPresent the facts, then retry the same operation.`), full.reason);
+    assert.ok(full.reason.includes(`${sensLine}\n\nFacts stated before this denial, including in the message that sent this call, are not counted. Present the facts in your reply now, then retry the same operation.`), full.reason);
     clearState();
     const ordinary = sensRun('Edit', { file_path: sensAbs('src/author.py'), old_string: 'a', new_string: 'b' });
     assert.strictEqual(ordinary.decision, 'deny');
