@@ -465,6 +465,26 @@ test('does not treat an unevaluated expression as the command it produces', () =
   }
 });
 
+test('does not drop a value that a group passes to shell stdin', () => {
+  const assign = "$payload='Remove-Item -Recurse C:/tmp/demo'; ";
+  for (const source of [
+    '($payload)',
+    '$($payload)',
+    '(((((($payload))))))',
+    '$(Write-Output $payload)',
+    '(Write-Output "$payload")',
+  ]) {
+    expectRules(`${assign}${source} | pwsh -Command -`, [RULES.REMOVE_RECURSE]);
+  }
+  expectRules('$($payload) | pwsh -Command -', [RULES.DYNAMIC_EXECUTION]);
+  expectRules('$(Get-Content C:/tmp/demo.ps1) | pwsh -Command -', [RULES.DYNAMIC_EXECUTION]);
+  expectRules("$(if ($true) { 'Remove-Item -Recurse C:/tmp/demo' }) | pwsh -Command -", [
+    RULES.DYNAMIC_EXECUTION,
+  ]);
+  expectSafe("(Write-Output 'Get-Date') | pwsh -Command -");
+  expectSafe("$payload='Remove-Item -Recurse C:/tmp/demo'; ('$payload') | pwsh -Command -");
+});
+
 test('counts a deferred script block against the container bound where it is defined', () => {
   const body = '$f = { Get-Content C:/tmp/demo }; & $f';
   expectSafe(nestInIfBlocks(body, 31));

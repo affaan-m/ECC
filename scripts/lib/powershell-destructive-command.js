@@ -587,18 +587,23 @@ function staticScalarResult(body, depth = 0) {
   return staticScalarResult(group.body, depth + 1);
 }
 
-// The quoted source of a string that is only wrapped in grouping parentheses.
-// Anything else, such as a concatenation, is an expression and returns null.
-function groupedStringLiteral(body, depth = 0) {
+// The source of a string literal or variable that a group only passes through, so
+// the stdin scan can read it as it would without the group. Anything else, such as
+// a concatenation, is an expression and returns null.
+function pipedValueSource(body, depth = 0) {
   if (depth > MAX_CONTAINER_DEPTH) return null;
   const value = String(body || '').trim();
-  if (/^(?:'(?:[^']|'')*'|"(?:`[\s\S]|""|[^"`])*")$/.test(value)) return value;
+  if (/^(?:'(?:[^']|'')*'|"(?:`[\s\S]|""|[^"`])*")$/.test(value) || variableReference(value)) {
+    return value;
+  }
+  const written = value.match(/^(?:write-output|echo)\s+([\s\S]+)$/i);
+  if (written) return pipedValueSource(written[1], depth + 1);
 
   const openingIndex = value.startsWith('$(') ? 1 : 0;
   if (value[openingIndex] !== '(') return null;
   const group = readBalancedGroup(value, openingIndex, '(', ')');
   if (!group || group.end !== value.length) return null;
-  return groupedStringLiteral(group.body, depth + 1);
+  return pipedValueSource(group.body, depth + 1);
 }
 
 function staticCommandResult(body) {
@@ -905,9 +910,8 @@ function queueContainerBody(scan, container, group, info) {
 
 function staticContainerCommand(scan, container, group, info) {
   const clause = currentClause(info.prefix);
-  // Keep the quotes so the stdin scan expands variables as it does without parentheses.
   if (!info.invokesContainer && isPipedToPowerShellStdin(scan.input, group.end)) {
-    return groupedStringLiteral(group.body);
+    return pipedValueSource(group.body);
   }
   if (container.isSubexpression || info.invokesContainer) {
     const output = staticOutputResult(group.body);
@@ -930,8 +934,11 @@ function resolveContainerCommand(scan, container, group, info) {
   );
   const dynamic = invokesDynamicResult(info.prefix, {
     groupingExpression: container.isGroupingExpression,
-  }) || (/['"]/.test(group.body) && isPipedToPowerShellStdin(scan.input, group.end));
-  return dynamic && !executableBlockExpression ? DYNAMIC_EXECUTION_MARKER : null;
+  });
+  // Whatever a group writes to shell stdin runs there, with or without a block inside it.
+  const unresolved = (dynamic && !executableBlockExpression) ||
+    isPipedToPowerShellStdin(scan.input, group.end);
+  return unresolved ? DYNAMIC_EXECUTION_MARKER : null;
 }
 
 function recordContainer(scan, container, group, index) {
