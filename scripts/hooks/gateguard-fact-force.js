@@ -2101,6 +2101,14 @@ const READ_ONLY_GIT_SUBCOMMANDS = new Map([
 
 // --- Gate messages ---
 
+// Closing line of every full fact-forcing denial. The gate never reads the
+// assistant's text, so facts written before a denial, even in the message
+// that sent the call, do not count. Saying so keeps agents from writing
+// them once in advance and again after the denial (#4242).
+const RETRY_LINE =
+  'Facts stated before this denial, including in the message that sent this call, are not counted. ' +
+  'Present the facts in your reply now, then retry the same operation.';
+
 /**
  * Batch-consistency note (#3136, #3936). A first-touch denial marks the
  * file checked so the retry passes. When the pending call's batch is found
@@ -2150,7 +2158,7 @@ function firstTouchGateMsg(filePath, isWrite, cls, profile, locked = false) {
     '',
     batchSiblingWarning(safe, locked),
     '',
-    'Present the facts, then retry the same operation.'
+    RETRY_LINE
   ].join('\n');
 }
 
@@ -2176,7 +2184,6 @@ function condensedGateMsg(action, filePath, ordinal, { cls = 'code', targetNote 
 
 const SENSITIVE_TARGET_NOTE = 'Sensitive target: prior-search credit, sibling collapse, and the denial cap do not apply.';
 const HARD_LINKED_TARGET_NOTE = 'Hard-linked target: prior-search credit, sibling collapse, and the denial cap do not apply.';
-const RETRY_LINE = 'Present the facts, then retry the same operation.';
 
 function withNoteBeforeRetry(message, note) {
   if (!note) return message;
@@ -2226,7 +2233,7 @@ function destructiveBashMsg() {
     '2. Write a one-line rollback procedure',
     "3. Quote the user's current instruction verbatim",
     '',
-    'Present the facts, then retry the same operation.'
+    RETRY_LINE
   ].join('\n');
 }
 
@@ -2240,7 +2247,7 @@ function routineShellMsg(toolName) {
     '1. The current user request in one sentence',
     '2. What this specific command verifies or produces',
     '',
-    'Present the facts, then retry the same operation.'
+    RETRY_LINE
   ].join('\n');
 }
 
