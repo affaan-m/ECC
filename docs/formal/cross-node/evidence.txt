@@ -1,0 +1,506 @@
+target=receiver exit=0
+Model checking completed. No error has been found.
+304 states generated, 71 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 7.
+target=rx-no-node exit=12
+Error: Invariant RxFreshNode is violated.
+State 1: <Initial predicate>
+/\ epoch = 0
+/\ localNode = 1
+/\ stage = 0
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = 0
+/\ delayed = {}
+/\ incarnation = 0
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 2: <RxNext line 166, col 11 to line 166, col 40 of module EccSteerNodes>
+/\ epoch = 0
+/\ localNode = 1
+/\ stage = 0
+/\ accepted = "NONE"
+/\ issued = 1
+/\ winner = 0
+/\ delayed = {}
+/\ incarnation = 0
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 3: <RxNext line 166, col 11 to line 166, col 40 of module EccSteerNodes>
+/\ epoch = 0
+/\ localNode = 1
+/\ stage = 0
+/\ accepted = "NONE"
+/\ issued = 1
+/\ winner = 0
+/\ delayed = {[n |-> 1, e |-> 1]}
+/\ incarnation = 0
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 4: <RxNext line 166, col 11 to line 166, col 40 of module EccSteerNodes>
+/\ epoch = 0
+/\ localNode = 2
+/\ stage = 0
+/\ accepted = "NONE"
+/\ issued = 1
+/\ winner = 0
+/\ delayed = {[n |-> 1, e |-> 1]}
+/\ incarnation = 0
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 5: <RxNext line 166, col 11 to line 166, col 40 of module EccSteerNodes>
+/\ epoch = 0
+/\ localNode = 2
+/\ stage = 0
+/\ accepted = "OLD_NODE"
+/\ issued = 1
+/\ winner = 0
+/\ delayed = {[n |-> 1, e |-> 1]}
+/\ incarnation = 0
+/\ seen = 1
+/\ packet = {}
+/\ observation = "NONE"
+61 states generated, 33 distinct states found, 18 states left on queue.
+target=rx-no-pair exit=12
+Error: Invariant RxOrdered is violated.
+State 1: <Initial predicate>
+/\ epoch = 0
+/\ localNode = 1
+/\ stage = 0
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = 0
+/\ delayed = {}
+/\ incarnation = 0
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 2: <RxNext line 166, col 11 to line 166, col 40 of module EccSteerNodes>
+/\ epoch = 0
+/\ localNode = 1
+/\ stage = 0
+/\ accepted = "NONE"
+/\ issued = 1
+/\ winner = 0
+/\ delayed = {}
+/\ incarnation = 0
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 3: <RxNext line 166, col 11 to line 166, col 40 of module EccSteerNodes>
+/\ epoch = 0
+/\ localNode = 1
+/\ stage = 0
+/\ accepted = "NONE"
+/\ issued = 1
+/\ winner = 0
+/\ delayed = {[n |-> 1, e |-> 1]}
+/\ incarnation = 0
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 4: <RxNext line 166, col 11 to line 166, col 40 of module EccSteerNodes>
+/\ epoch = 0
+/\ localNode = 1
+/\ stage = 0
+/\ accepted = "NONE"
+/\ issued = 2
+/\ winner = 0
+/\ delayed = {[n |-> 1, e |-> 1]}
+/\ incarnation = 0
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 5: <RxNext line 166, col 11 to line 166, col 40 of module EccSteerNodes>
+/\ epoch = 0
+/\ localNode = 1
+/\ stage = 0
+/\ accepted = "NEW"
+/\ issued = 2
+/\ winner = 0
+/\ delayed = {[n |-> 1, e |-> 1]}
+/\ incarnation = 0
+/\ seen = 2
+/\ packet = {}
+/\ observation = "NONE"
+State 6: <RxNext line 166, col 11 to line 166, col 40 of module EccSteerNodes>
+/\ epoch = 0
+/\ localNode = 1
+/\ stage = 0
+/\ accepted = "OLD_PAIR"
+/\ issued = 2
+/\ winner = 0
+/\ delayed = {[n |-> 1, e |-> 1]}
+/\ incarnation = 0
+/\ seen = 1
+/\ packet = {}
+/\ observation = "NONE"
+128 states generated, 57 distinct states found, 26 states left on queue.
+target=no-node exit=12
+Error: Invariant FreshNode is violated.
+State 1: <Initial predicate>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "DOWN" @@ pro :> "DOWN")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 0 @@ pro :> 0)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 2: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "REGISTERED" @@ pro :> "DOWN")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 0)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 3: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "DOWN")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 0)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 4: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "DOWN")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 0)
+/\ seen = 0
+/\ packet = {[agent |-> a, nodeEpoch |-> 1, versions |-> ({a, b} :> 0 @@ {a, c} :> 0)]}
+/\ observation = "NONE"
+State 5: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "REGISTERED" @@ pro :> "DOWN")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 2 @@ pro :> 0)
+/\ seen = 0
+/\ packet = {[agent |-> a, nodeEpoch |-> 1, versions |-> ({a, b} :> 0 @@ {a, c} :> 0)]}
+/\ observation = "NONE"
+State 6: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "DOWN")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 2 @@ pro :> 0)
+/\ seen = 0
+/\ packet = {[agent |-> a, nodeEpoch |-> 1, versions |-> ({a, b} :> 0 @@ {a, c} :> 0)]}
+/\ observation = "NONE"
+State 7: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "DOWN")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 2 @@ pro :> 0)
+/\ seen = 0
+/\ packet = {[agent |-> a, nodeEpoch |-> 1, versions |-> ({a, b} :> 0 @@ {a, c} :> 0)]}
+/\ observation = "OLD_NODE"
+933 states generated, 348 distinct states found, 224 states left on queue.
+target=no-pair exit=12
+Error: Invariant FreshPair is violated.
+State 1: <Initial predicate>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "DOWN" @@ pro :> "DOWN")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 0 @@ pro :> 0)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 2: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "REGISTERED" @@ pro :> "DOWN")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 0)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 3: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "DOWN")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 0)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 4: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "REGISTERED")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 1)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 5: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "PUBLISHED")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 1)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 6: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "PUBLISHED")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 1)
+/\ seen = 0
+/\ packet = {[agent |-> a, nodeEpoch |-> 1, versions |-> ({a, b} :> 0 @@ {a, c} :> 0)]}
+/\ observation = "NONE"
+State 7: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 1 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "PUBLISHED")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> a @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 1)
+/\ seen = 0
+/\ packet = {[agent |-> a, nodeEpoch |-> 1, versions |-> ({a, b} :> 0 @@ {a, c} :> 0)]}
+/\ observation = "NONE"
+State 8: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 1 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "PUBLISHED")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> a @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 1)
+/\ seen = 0
+/\ packet = {[agent |-> a, nodeEpoch |-> 1, versions |-> ({a, b} :> 0 @@ {a, c} :> 0)]}
+/\ observation = "OLD_PAIR"
+2919 states generated, 1016 distinct states found, 704 states left on queue.
+target=no-fence exit=12
+Error: Invariant YielderOff is violated.
+State 1: <Initial predicate>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "DOWN" @@ pro :> "DOWN")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 0 @@ pro :> 0)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 2: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "REGISTERED" @@ pro :> "DOWN")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 0)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 3: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "DOWN")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 0)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 4: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "REGISTERED")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 1)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 5: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "PUBLISHED")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 1)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 6: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 1 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "PUBLISHED")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> a @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 1)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 7: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 1 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "PUBLISHED")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> a @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 1)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "YIELDER"
+710 states generated, 264 distinct states found, 158 states left on queue.
+target=holder exit=12
+Error: Invariant HolderUnreachable is violated.
+State 1: <Initial predicate>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "DOWN" @@ pro :> "DOWN")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 0 @@ pro :> 0)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 2: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "REGISTERED" @@ pro :> "DOWN")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 0)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 3: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "DOWN")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 0)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 4: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "REGISTERED")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 1)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 5: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 0 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "PUBLISHED")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> "CLEAR" @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 1)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 6: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 1 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "PUBLISHED")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> a @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 1)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "NONE"
+State 7: <Next line 121, col 9 to line 121, col 35 of module EccSteerNodes>
+/\ epoch = ({a, b} :> 1 @@ {a, c} :> 0)
+/\ localNode = 0
+/\ stage = (mini :> "PUBLISHED" @@ pro :> "PUBLISHED")
+/\ accepted = "NONE"
+/\ issued = 0
+/\ winner = ({a, b} :> a @@ {a, c} :> "CLEAR")
+/\ delayed = {}
+/\ incarnation = (mini :> 1 @@ pro :> 1)
+/\ seen = 0
+/\ packet = {}
+/\ observation = "HOLDER"
+708 states generated, 262 distinct states found, 156 states left on queue.
+target=safety exit=0
+Model checking completed. No error has been found.
+293536 states generated, 32521 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 16.
