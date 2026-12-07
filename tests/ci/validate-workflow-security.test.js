@@ -374,6 +374,21 @@ function run() {
     assert.strictEqual((result.stderr.match(/npm ci must include --ignore-scripts/g) || []).length, 2);
   })) passed++; else failed++;
 
+  if (test('checks prefixed installs and executable command substitutions', () => {
+    const result = runValidator({
+      'nested-installs.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: if true; then CI=true npm ci; fi\n      - run: echo "$(npm ci)"\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected both nested and then-prefixed installs to be rejected');
+    assert.strictEqual((result.stderr.match(/npm ci must include --ignore-scripts/g) || []).length, 2);
+  })) passed++; else failed++;
+
+  if (test('allows command substitutions whose install disables lifecycle scripts', () => {
+    const result = runValidator({
+      'safe-nested-install.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo "$(npm ci --ignore-scripts)"\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
   if (test('does not accept an install flag hidden in a shell substitution comment', () => {
     const result = runValidator({
       'substitution-comment.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci $(# --ignore-scripts\n            :\n          )\n`,
