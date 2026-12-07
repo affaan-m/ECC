@@ -574,7 +574,7 @@ function leadingStaticStringResult(source) {
 }
 
 function staticScalarResult(body, depth = 0) {
-  if (depth > MAX_SCAN_DEPTH) return null;
+  if (depth > MAX_CONTAINER_DEPTH) return null;
   const value = String(body || '').trim();
   const literal = staticStringResult(value);
   if (literal !== null) return literal;
@@ -664,7 +664,7 @@ function variableReference(value) {
 }
 
 function staticOutputResult(body, depth = 0) {
-  if (depth > MAX_SCAN_DEPTH) return null;
+  if (depth > MAX_CONTAINER_DEPTH) return null;
   const scalar = staticScalarResult(body);
   if (scalar !== null) return scalar.trim();
   const value = String(body || '').trim();

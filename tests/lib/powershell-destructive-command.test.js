@@ -442,6 +442,14 @@ test('fails closed when literal containers exceed their own bound', () => {
   expectRules(nestInIfBlocks('Get-Content C:/tmp/demo', 33), [RULES.SCAN_DEPTH_EXCEEDED]);
 });
 
+test('keeps scanning a piped scalar wrapped in grouping parentheses up to the container bound', () => {
+  const wrap = levels =>
+    `${'('.repeat(levels)}'Remove-Item -Recurse C:/tmp/demo'${')'.repeat(levels)} | pwsh -Command -`;
+  expectRules(wrap(6), [RULES.REMOVE_RECURSE]);
+  expectRules(wrap(32), [RULES.REMOVE_RECURSE]);
+  assert.ok(classify(wrap(40)).includes(RULES.SCAN_DEPTH_EXCEEDED));
+});
+
 test('keeps the re-parse bound for encoded commands wrapped in literal containers', () => {
   let command = 'Remove-Item -Recurse C:/tmp/demo';
   for (let depth = 0; depth < 5; depth += 1) {
