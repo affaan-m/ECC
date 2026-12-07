@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const yaml = require('js-yaml');
+const { createBudget, scanShell } = require('../hooks/lib/shell-scan');
 
 const DEFAULT_WORKFLOWS_DIR = path.join(__dirname, '../../.github/workflows');
 
@@ -203,89 +204,9 @@ function splitShellCommands(script) {
 
 /** Include commands executed inside shell command substitutions. */
 function splitShellCommandsDeep(script) {
-  const commands = splitShellCommands(script);
-  let inSingleQuote = false;
-  let inDoubleQuote = false;
-  let escaped = false;
-  let atWordStart = true;
-
-  for (let i = 0; i < script.length - 1; i++) {
-    const char = script[i];
-    if (escaped) {
-      escaped = false;
-      if (char !== '\n' && char !== '\r') atWordStart = false;
-      continue;
-    }
-    if (char === '\\' && !inSingleQuote) {
-      escaped = true;
-      continue;
-    }
-    if (char === "'" && !inDoubleQuote) {
-      inSingleQuote = !inSingleQuote;
-      atWordStart = false;
-      continue;
-    }
-    if (char === '"' && !inSingleQuote) {
-      inDoubleQuote = !inDoubleQuote;
-      atWordStart = false;
-      continue;
-    }
-    if (
-      char === '#'
-      && !inSingleQuote
-      && !inDoubleQuote
-      && (
-        atWordStart
-        || (script[i - 1] === '(' && ['$','<','>'].includes(script[i - 2]))
-      )
-    ) {
-      while (i < script.length && script[i] !== '\n') i++;
-      atWordStart = true;
-      continue;
-    }
-    if (/\s/.test(char) || char === ';' || char === '&' || char === '|') {
-      atWordStart = true;
-    } else if (
-      char === '$'
-      || ((char === '<' || char === '>') && script[i + 1] === '(')
-    ) {
-      atWordStart = false;
-    } else {
-      atWordStart = false;
-    }
-    if (
-      (char !== '$' && char !== '<' && char !== '>')
-      || script[i + 1] !== '('
-      || inSingleQuote
-      || (char !== '$' && inDoubleQuote)
-    ) continue;
-
-    let depth = 1;
-    let nestedSingle = false;
-    let nestedDouble = false;
-    let nestedEscaped = false;
-    let end = i + 2;
-    for (; end < script.length && depth > 0; end++) {
-      const nestedChar = script[end];
-      if (nestedEscaped) {
-        nestedEscaped = false;
-      } else if (nestedChar === '\\' && !nestedSingle) {
-        nestedEscaped = true;
-      } else if (nestedChar === "'" && !nestedDouble) {
-        nestedSingle = !nestedSingle;
-      } else if (nestedChar === '"' && !nestedSingle) {
-        nestedDouble = !nestedDouble;
-      } else if (!nestedSingle && !nestedDouble && nestedChar === '(') {
-        depth++;
-      } else if (!nestedSingle && !nestedDouble && nestedChar === ')') {
-        depth--;
-      }
-    }
-    if (depth === 0) {
-      commands.push(...splitShellCommandsDeep(script.slice(i + 2, end - 1)));
-      i = end - 1;
-    }
-  }
+  const scan = scanShell(script, createBudget(script.length));
+  const commands = scan.commands.map(command => command.words.map(word => word.value));
+  for (const nested of scan.nested) commands.push(...splitShellCommandsDeep(nested));
   return commands;
 }
 
