@@ -587,6 +587,20 @@ function staticScalarResult(body, depth = 0) {
   return staticScalarResult(group.body, depth + 1);
 }
 
+// The quoted source of a string that is only wrapped in grouping parentheses.
+// Anything else, such as a concatenation, is an expression and returns null.
+function groupedStringLiteral(body, depth = 0) {
+  if (depth > MAX_CONTAINER_DEPTH) return null;
+  const value = String(body || '').trim();
+  if (/^(?:'(?:[^']|'')*'|"(?:`[\s\S]|""|[^"`])*")$/.test(value)) return value;
+
+  const openingIndex = value.startsWith('$(') ? 1 : 0;
+  if (value[openingIndex] !== '(') return null;
+  const group = readBalancedGroup(value, openingIndex, '(', ')');
+  if (!group || group.end !== value.length) return null;
+  return groupedStringLiteral(group.body, depth + 1);
+}
+
 function staticCommandResult(body) {
   const value = staticScalarResult(body);
   const command = value === null ? '' : value.trim();
@@ -680,6 +694,10 @@ function staticOutputResult(body, depth = 0) {
   const tokens = statements[0][0];
   const command = commandBasename(tokens[0]);
   if ((command !== 'write-output' && command !== 'echo') || tokens.length < 2) return null;
+  // A parameter such as -NoEnumerate is not part of what the command writes.
+  if (tokens.some((token, index) => index > 0 && token.startsWith('-') && !tokens.quoteKinds?.[index])) {
+    return null;
+  }
   return tokens.slice(1).join(' ');
 }
 
@@ -887,6 +905,10 @@ function queueContainerBody(scan, container, group, info) {
 
 function staticContainerCommand(scan, container, group, info) {
   const clause = currentClause(info.prefix);
+  // Keep the quotes so the stdin scan expands variables as it does without parentheses.
+  if (!info.invokesContainer && isPipedToPowerShellStdin(scan.input, group.end)) {
+    return groupedStringLiteral(group.body);
+  }
   if (container.isSubexpression || info.invokesContainer) {
     const output = staticOutputResult(group.body);
     if (output !== null || !container.isSubexpression) return output;
@@ -895,7 +917,6 @@ function staticContainerCommand(scan, container, group, info) {
   }
   if (/^(?:start-process|saps|start)\b/i.test(clause)) return staticStringArrayResult(group.body);
   if (/^new-object\b/i.test(clause)) return staticTypeNameResult(group.body);
-  if (isPipedToPowerShellStdin(scan.input, group.end)) return staticScalarResult(group.body);
   return staticCommandResult(group.body);
 }
 
@@ -909,7 +930,7 @@ function resolveContainerCommand(scan, container, group, info) {
   );
   const dynamic = invokesDynamicResult(info.prefix, {
     groupingExpression: container.isGroupingExpression,
-  });
+  }) || (/['"]/.test(group.body) && isPipedToPowerShellStdin(scan.input, group.end));
   return dynamic && !executableBlockExpression ? DYNAMIC_EXECUTION_MARKER : null;
 }
 
@@ -2204,11 +2225,11 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
     ...options,
     staticScalars: state.staticScalars,
   });
+  const containerDepth = options.containerDepth || 0;
   for (const definition of deferredFunctions) {
-    registerDeferredFunction(state, { ...definition, depth });
+    registerDeferredFunction(state, { ...definition, depth, containerDepth });
   }
   recordInvokedBlockVariables(unquoted, state);
-  const containerDepth = options.containerDepth || 0;
   for (const entry of bodies) {
     if (entry.reparse) {
       addNestedScan(entry.body, depth, findings, analysis, entry.options, state);
@@ -2234,6 +2255,12 @@ function resolveDeferredFunctions(findings, analysis, state) {
       const options = definition.functionName.startsWith('__class__:')
         ? { executeBareScriptBlocks: true }
         : {};
+      // A deferred body is still a literal container at the place it was defined.
+      if (definition.containerDepth >= MAX_CONTAINER_DEPTH) {
+        findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+        continue;
+      }
+      options.containerDepth = definition.containerDepth + 1;
       addNestedScan(definition.body, definition.depth, findings, analysis, options, state);
     }
   }

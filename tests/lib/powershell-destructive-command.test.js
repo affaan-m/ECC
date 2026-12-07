@@ -450,6 +450,27 @@ test('keeps scanning a piped scalar wrapped in grouping parentheses up to the co
   assert.ok(classify(wrap(40)).includes(RULES.SCAN_DEPTH_EXCEEDED));
 });
 
+test('does not treat an unevaluated expression as the command it produces', () => {
+  const wrap = (body, levels) => `${'('.repeat(levels)}${body}${')'.repeat(levels)}`;
+  for (const levels of [1, 6]) {
+    expectRules(`${wrap("'Remove-' + 'Item -Recurse C:/tmp/demo'", levels)} | pwsh -Command -`, [
+      RULES.DYNAMIC_EXECUTION,
+    ]);
+    expectRules(`$cmd = 'Remove-Item'; ${wrap('"$cmd -Recurse C:/tmp/demo"', levels)} | pwsh -Command -`, [
+      RULES.REMOVE_RECURSE,
+    ]);
+    expectRules(`& ${wrap("Write-Output -NoEnumerate 'Remove-Item'", levels)} -Recurse C:/tmp/demo`, [
+      RULES.DYNAMIC_EXECUTION,
+    ]);
+  }
+});
+
+test('counts a deferred script block against the container bound where it is defined', () => {
+  const body = '$f = { Get-Content C:/tmp/demo }; & $f';
+  expectSafe(nestInIfBlocks(body, 31));
+  expectRules(nestInIfBlocks(body, 32), [RULES.SCAN_DEPTH_EXCEEDED]);
+});
+
 test('keeps the re-parse bound for encoded commands wrapped in literal containers', () => {
   let command = 'Remove-Item -Recurse C:/tmp/demo';
   for (let depth = 0; depth < 5; depth += 1) {
