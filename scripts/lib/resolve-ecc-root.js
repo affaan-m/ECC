@@ -154,7 +154,9 @@ function resolveEccRoot(options = {}) {
 }
 
 function normalizePluginRootForPlatform(rootDir, platform = process.platform) {
-  if (platform !== 'win32' || typeof rootDir !== 'string') return rootDir;
+  if (typeof rootDir !== 'string') return rootDir;
+  if (platform === 'linux' && /^[A-Za-z]:/.test(rootDir)) return convertWindowsPathToWSL(rootDir);
+  if (platform !== 'win32') return rootDir;
 
   const match = rootDir.match(/^\/([a-zA-Z])(?:\/(.*))?$/);
   if (!match) return rootDir;
@@ -216,7 +218,7 @@ function buildInlineResolve(options = {}) {
   const command = options?.command && probePath;
   const probeArg = probePath ? `{probe:${probePath}}` : '';
   const inspect = command
-    ? `function N(x){if(o.platform()==='win32'&&x.charAt(0)==='/'&&/^[A-Za-z]$/.test(x.charAt(1))&&(x.length===2||x.charAt(2)==='/'))return x.charAt(1).toUpperCase()+':/'+x.slice(3);return x}`
+    ? `function N(d){if(o.platform()==='win32'&&d.charAt(0)==='/'&&/^[A-Za-z]$/.test(d.charAt(1))&&(d.length===2||d.charAt(2)==='/'))return d.charAt(1).toUpperCase()+':/'+d.slice(3);if(/^[A-Za-z]:/.test(d)){${wslConversion}}return d}`
       + `function F(x){try{return f.statSync(x).isFile()}catch(_){return false}}`
       + `function L(x){x=(x||'').trim();if(x==='')return null;x=p.resolve(N(x));return F(p.join(x,${probePath}))?x:null}`
     : `function L(x){try{return require(p.join(x,'scripts','lib','resolve-ecc-root')).resolveEccRoot(${probeArg})}catch(_){return null}}`;

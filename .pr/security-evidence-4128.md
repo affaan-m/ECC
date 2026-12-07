@@ -49,3 +49,12 @@ depends on the repository owner's app configuration.
 Local Linux results after these changes: command suite 22/22, resolver 36/36,
 hook suite 59/59, all 99 command files validated, and IOC scanner passed
 (48 files inspected). These are local results, not hosted CI.
+
+## Follow-up: Windows-format paths under WSL
+
+The command locators reuse the existing WSL drive mapping before probing a
+configured root. WSL simulation covers both Windows path separators, Claude,
+Antigravity, Gemini, and OpenCode roots, and the unchanged native Linux and
+Windows behavior. The startup hooks and the default inline resolver are unchanged.
+Local results: command suite 23/23, resolver 37/37, hook suite 59/59, all 99
+command files validated, and repository-only IOC scan passed.

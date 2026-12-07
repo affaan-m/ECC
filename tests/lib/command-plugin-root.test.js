@@ -90,6 +90,38 @@ const commandCases = [
   }),
 ];
 
+test('command locator converts drive-root paths on WSL but not ordinary Linux', () => {
+  const vm = require('node:vm');
+  const probe = 'scripts/harness-audit.js';
+  for (const [platform, version, env, expected] of [
+    ['linux', 'Linux Microsoft WSL2', { CLAUDE_PLUGIN_ROOT: 'C:\\Users\\me\\ecc' }, '/mnt/c/Users/me/ecc'],
+    ['linux', 'Linux Microsoft WSL2', { ANTIGRAVITY_PLUGIN_ROOT: 'D:/tools/ecc' }, '/mnt/d/tools/ecc'],
+    ['linux', 'Linux Microsoft WSL2', { GEMINI_PLUGIN_ROOT: 'Z:/tools/ecc' }, '/mnt/z/tools/ecc'],
+    ['linux', 'Linux Microsoft WSL2', { CLAUDE_CONFIG_DIR: 'D:/tools/ecc' }, '/mnt/d/tools/ecc'],
+    ['linux', 'Linux Microsoft WSL2', { OPENCODE_CONFIG_DIR: 'D:/tools/ecc' }, '/mnt/d/tools/ecc'],
+    ['linux', 'Linux Microsoft WSL2', { XDG_CONFIG_HOME: 'D:/config' }, '/mnt/d/config/opencode'],
+    ['linux', 'ordinary Linux', { CLAUDE_PLUGIN_ROOT: 'C:/tools/ecc' }, ''],
+    ['linux', 'ordinary Linux', { CLAUDE_PLUGIN_ROOT: '/c/tools/ecc' }, '/c/tools/ecc'],
+    ['win32', '', { CLAUDE_PLUGIN_ROOT: '/c/tools/ecc' }, 'C:\\tools\\ecc'],
+  ]) {
+    const paths = platform === 'win32' ? path.win32 : path.posix;
+    const probePath = expected ? paths.join(expected, probe) : null;
+    const modules = {
+      path: paths,
+      os: { platform: () => platform, homedir: () => '/home/test' },
+      fs: {
+        readFileSync: (file) => { assert.strictEqual(file, '/proc/version'); return version; },
+        statSync: (file) => ({ isFile: () => file === probePath }),
+        readdirSync: () => [],
+      },
+    };
+    const resolver = buildInlineResolve({ command: true, probe });
+    const result = vm.runInNewContext(resolver, { process: { env }, require: (name) => modules[name] });
+    assert.strictEqual(result, expected, JSON.stringify(env));
+    assert.ok(!resolver.includes('\\'), 'Preserve native Windows shell quoting');
+  }
+});
+
 test('audit and epic command blocks run installed scripts from the current project', () => {
   const repo = path.resolve(__dirname, '../..');
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-installed-command-'));
