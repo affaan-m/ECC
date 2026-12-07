@@ -171,7 +171,10 @@ function splitShellCommands(script) {
       continue;
     }
     if (!inSingleQuote && !inDoubleQuote) {
-      if (char === '#' && (atWordStart || script[i - 1] === '(')) {
+      if (
+        char === '#'
+        && (atWordStart || (script[i - 1] === '(' && script[i - 2] === '$'))
+      ) {
         while (i < script.length && script[i] !== '\n') i++;
         pushCommand();
         continue;
@@ -217,6 +220,16 @@ function splitShellCommandsDeep(script) {
     }
     if (char === '"' && !inSingleQuote) {
       inDoubleQuote = !inDoubleQuote;
+      continue;
+    }
+    if (
+      char === '#'
+      && !inSingleQuote
+      && !inDoubleQuote
+      && (i === 0 || /\s/.test(script[i - 1])
+        || (script[i - 1] === '(' && script[i - 2] === '$'))
+    ) {
+      while (i < script.length && script[i] !== '\n') i++;
       continue;
     }
     if (char !== '$' || script[i + 1] !== '(' || inSingleQuote) continue;
