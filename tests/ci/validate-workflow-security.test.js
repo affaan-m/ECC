@@ -167,6 +167,13 @@ function run() {
     assert.match(result.stderr, /npm ci must include --ignore-scripts/);
   })) passed++; else failed++;
 
+  if (test('preserves CRLF line numbers after comments are stripped', () => {
+    const workflow = `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          # keep this comment\n          npm ci\n`.replace(/\n/g, '\r\n');
+    const result = runValidator({ 'crlf-unsafe.yml': workflow });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to reject npm ci');
+    assert.match(result.stderr, /crlf-unsafe\.yml:10 - .*npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
   if (test('does not treat a hash inside a shell word as a comment', () => {
     const result = runValidator({
       'hash-in-word.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo foo#bar && npm ci\n`,
@@ -180,6 +187,19 @@ function run() {
       'safe-install.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci --ignore-scripts\n          pnpm install --ignore-scripts --no-frozen-lockfile\n          yarn install --mode=skip-build\n          bun install --ignore-scripts\n`,
     });
     assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('handles quoted separators and requires an actual install option token', () => {
+    const safe = runValidator({
+      'safe-quoted-separator.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci --prefix 'packages/a;b' --ignore-scripts\n`,
+    });
+    assert.strictEqual(safe.status, 0, safe.stderr || safe.stdout);
+
+    const unsafe = runValidator({
+      'unsafe-quoted-option.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci --prefix 'tmp --ignore-scripts'\n`,
+    });
+    assert.notStrictEqual(unsafe.status, 0, 'Expected validator to reject an option-like substring in a quoted path');
+    assert.match(unsafe.stderr, /npm ci must include --ignore-scripts/);
   })) passed++; else failed++;
 
   if (test('rejects pnpm, yarn, and bun installs that run lifecycle scripts', () => {
@@ -205,6 +225,19 @@ function run() {
       'safe-write-checkout.yml': `name: Safe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          persist-credentials: false\n      - run: npm ci --ignore-scripts\n`,
     });
     assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('accepts inline checkout with mappings and rejects fake settings in env scalars', () => {
+    const safe = runValidator({
+      'safe-inline-checkout.yml': `name: Safe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with: { persist-credentials: false }\n      - run: npm ci --ignore-scripts\n`,
+    });
+    assert.strictEqual(safe.status, 0, safe.stderr || safe.stdout);
+
+    const unsafe = runValidator({
+      'fake-env-setting.yml': `name: Unsafe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        env:\n          NOTES: |\n            - note\n            persist-credentials: false\n      - run: npm ci --ignore-scripts\n`,
+    });
+    assert.notStrictEqual(unsafe.status, 0, 'Expected validator to ignore credential settings in env text');
+    assert.match(unsafe.stderr, /workflows with write permissions must disable checkout credential persistence/);
   })) passed++; else failed++;
 
   // `permissions: write-all` is GitHub Actions' shorthand for granting every

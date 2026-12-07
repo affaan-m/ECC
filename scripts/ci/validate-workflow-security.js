@@ -6,6 +6,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const yaml = require('js-yaml');
 
 const DEFAULT_WORKFLOWS_DIR = path.join(__dirname, '../../.github/workflows');
 
@@ -48,30 +49,36 @@ const ID_TOKEN_WRITE_PATTERN = /^\s*id-token:\s*write\b/m;
 const TOP_LEVEL_JOBS_PATTERN = /^jobs:\s*$/m;
 const UNSAFE_INSTALL_PATTERNS = [
   {
-    pattern: /\bnpm\s+ci\b(?![^;\n&|]*--ignore-scripts)/g,
+    command: ['npm', 'ci'],
+    safeOption: '--ignore-scripts',
     description: 'npm ci must include --ignore-scripts',
   },
   {
-    pattern: /\bnpm\s+(?:install|i)\b(?![^;\n&|]*--ignore-scripts)/g,
+    command: ['npm', ['install', 'i']],
+    safeOption: '--ignore-scripts',
     description: 'npm install must include --ignore-scripts',
   },
   {
-    pattern: /\bpnpm\s+(?:install|i)\b(?![^;\n&|]*--ignore-scripts)/g,
+    command: ['pnpm', ['install', 'i']],
+    safeOption: '--ignore-scripts',
     description: 'pnpm install must include --ignore-scripts',
   },
   {
-    pattern: /\byarn\s+install\b(?![^;\n&|]*--mode=skip-build)/g,
+    command: ['yarn', 'install'],
+    safeOption: '--mode=skip-build',
     description: 'yarn install must use --mode=skip-build',
   },
   {
-    pattern: /\bbun\s+(?:install|i)\b(?![^;\n&|]*--ignore-scripts)/g,
+    command: ['bun', ['install', 'i']],
+    safeOption: '--ignore-scripts',
     description: 'bun install must include --ignore-scripts',
   },
 ];
 
 function stripComments(source) {
-  const lines = source.split(/\r?\n/);
+  const lines = source.split(/(\r?\n)/);
   const strippedLines = lines.map(line => {
+    if (line === '\n' || line === '\r\n') return line;
     let inSingleQuote = false;
     let inDoubleQuote = false;
     let commentStart = -1;
@@ -116,7 +123,84 @@ function stripComments(source) {
     return line;
   });
 
-  return strippedLines.join('\n');
+  return strippedLines.join('');
+}
+
+/** Split a shell script into commands and words while honoring quotes and comments. */
+function splitShellCommands(script) {
+  const commands = [];
+  let words = [];
+  let word = '';
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let escaped = false;
+  let atWordStart = true;
+
+  const pushWord = () => {
+    if (!atWordStart) words.push(word);
+    word = '';
+    atWordStart = true;
+  };
+  const pushCommand = () => {
+    pushWord();
+    if (words.length) commands.push(words);
+    words = [];
+  };
+
+  for (let i = 0; i < script.length; i++) {
+    const char = script[i];
+    if (escaped) {
+      word += char;
+      escaped = false;
+      atWordStart = false;
+      continue;
+    }
+    if (char === '\\' && !inSingleQuote) {
+      escaped = true;
+      atWordStart = false;
+      continue;
+    }
+    if (char === "'" && !inDoubleQuote) {
+      inSingleQuote = !inSingleQuote;
+      atWordStart = false;
+      continue;
+    }
+    if (char === '"' && !inSingleQuote) {
+      inDoubleQuote = !inDoubleQuote;
+      atWordStart = false;
+      continue;
+    }
+    if (!inSingleQuote && !inDoubleQuote) {
+      if (char === '#' && atWordStart) {
+        while (i < script.length && script[i] !== '\n') i++;
+        pushCommand();
+        continue;
+      }
+      if (char === '\n' || char === ';' || char === '&' || char === '|') {
+        pushCommand();
+        if ((char === '&' || char === '|') && script[i + 1] === char) i++;
+        continue;
+      }
+      if (/\s/.test(char)) {
+        pushWord();
+        continue;
+      }
+    }
+    word += char;
+    atWordStart = false;
+  }
+  if (escaped) word += '\\';
+  pushCommand();
+  return commands;
+}
+
+/** Collect job steps from a parsed GitHub Actions workflow. */
+function getWorkflowSteps(workflow) {
+  const steps = [];
+  for (const job of Object.values(workflow?.jobs || {})) {
+    if (Array.isArray(job?.steps)) steps.push(...job.steps);
+  }
+  return steps;
 }
 
 function getWorkflowFiles(workflowsDir) {
@@ -191,6 +275,18 @@ function findViolations(filePath, source) {
   const cleanSource = stripComments(source);
   const violations = [];
   const checkoutSteps = extractCheckoutSteps(cleanSource);
+  let parsedSteps = [];
+  try {
+    parsedSteps = getWorkflowSteps(yaml.load(source) || {});
+  } catch (error) {
+    violations.push({
+      filePath,
+      event: 'workflow YAML parsing',
+      description: 'workflow YAML must parse before security checks can be applied',
+      expression: error.message,
+      line: error.mark?.line !== undefined ? error.mark.line + 1 : 1,
+    });
+  }
   const jobsIndex = cleanSource.search(TOP_LEVEL_JOBS_PATTERN);
   const workflowHeader = jobsIndex >= 0 ? cleanSource.slice(0, jobsIndex) : cleanSource;
 
@@ -233,8 +329,10 @@ function findViolations(filePath, source) {
   }
 
   if (WRITE_PERMISSION_PATTERN.test(cleanSource) || WRITE_ALL_PATTERN.test(cleanSource)) {
-    for (const step of checkoutSteps) {
-      if (!/^\s*persist-credentials:\s*['"]?false['"]?\s*$/m.test(step.text)) {
+    for (const [index, step] of checkoutSteps.entries()) {
+      const parsedStep = parsedSteps.filter(item => /^actions\/checkout@/.test(item?.uses || ''))[index];
+      const persistCredentials = parsedStep?.with?.['persist-credentials'];
+      if (persistCredentials !== false && persistCredentials !== 'false') {
         violations.push({
           filePath,
           event: 'write-permission checkout',
@@ -257,15 +355,33 @@ function findViolations(filePath, source) {
     });
   }
 
-  for (const installRule of UNSAFE_INSTALL_PATTERNS) {
-    for (const match of cleanSource.matchAll(installRule.pattern)) {
-      violations.push({
-        filePath,
-        event: 'dependency install scripts',
-        description: `workflow dependency installs must not run lifecycle scripts: ${installRule.description}`,
-        expression: match[0],
-        line: getLineNumber(source, match.index),
-      });
+  let scriptSearchOffset = 0;
+  const runScripts = parsedSteps.filter(step => typeof step?.run === 'string').map(step => step.run);
+  for (const script of runScripts) {
+    const firstLine = script.split(/\r?\n/).find(line => line.trim())?.trim() || '';
+    const firstLineIndex = cleanSource.indexOf(firstLine, scriptSearchOffset);
+    const scriptLine = firstLineIndex >= 0 ? getLineNumber(cleanSource, firstLineIndex) : 1;
+    if (firstLineIndex >= 0) scriptSearchOffset = firstLineIndex + firstLine.length;
+    let commandSearchOffset = firstLineIndex >= 0 ? firstLineIndex : scriptSearchOffset;
+    for (const words of splitShellCommands(script)) {
+      for (const installRule of UNSAFE_INSTALL_PATTERNS) {
+        const matchesCommand = installRule.command.every((part, index) => {
+          const actual = words[index]?.toLowerCase();
+          return Array.isArray(part) ? part.includes(actual) : part === actual;
+        });
+        if (matchesCommand && !words.slice(installRule.command.length).includes(installRule.safeOption)) {
+          const expression = words.slice(0, installRule.command.length).join(' ');
+          const commandIndex = cleanSource.indexOf(expression, commandSearchOffset);
+          if (commandIndex >= 0) commandSearchOffset = commandIndex + expression.length;
+          violations.push({
+            filePath,
+            event: 'dependency install scripts',
+            description: `workflow dependency installs must not run lifecycle scripts: ${installRule.description}`,
+            expression,
+            line: commandIndex >= 0 ? getLineNumber(cleanSource, commandIndex) : scriptLine,
+          });
+        }
+      }
     }
   }
 
