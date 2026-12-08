@@ -445,6 +445,18 @@ test('fails closed when script blocks exceed their own bound', () => {
   expectRules(nestInIfBlocks(deferred, 32), [RULES.SCAN_DEPTH_EXCEEDED]);
 });
 
+test('fails closed when deeply nested blocks change tracked state', () => {
+  expectRules(
+    `Set-Alias wipe Write-Output\n${nestInIfBlocks('Set-Alias wipe Remove-Item', 5)}\nwipe -Recurse C:/tmp/demo`,
+    [RULES.SCAN_DEPTH_EXCEEDED]
+  );
+  expectRules(
+    `$cmd = 'Remove-Item'\nif ($false) { ${nestInIfBlocks("$cmd = 'Write-Output'", 4)} }\n& $cmd -Recurse C:/tmp/demo`,
+    [RULES.SCAN_DEPTH_EXCEEDED]
+  );
+  expectSafe(nestInIfBlocks('$size = $_.Length; Get-Content C:/tmp/demo', 5));
+});
+
 test('keeps the original bound for parenthesized values', () => {
   const wrap = value => `${'('.repeat(6)}${value}${')'.repeat(6)}`;
   for (const command of [

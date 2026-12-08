@@ -78,6 +78,10 @@ const MAX_SCAN_DEPTH = 4;
 // they do not spend the budget above. Parenthesized values still do, because they
 // can produce the text of a command that the scan has to recover.
 const MAX_BLOCK_DEPTH = 32;
+// A literal string assignment or an alias definition changes what later commands
+// resolve to. Blocks are scanned before the statements around them, so the order
+// of such changes is not known.
+const TRACKED_STATE_CHANGE = /\$(?:\{[^}]+\}|[\w:.[\]-]+)\s*=\s*['"]|(?<![$\w-])(?:set-alias|new-alias|sal|nal)(?![\w-])/i;
 const MAX_CONTEXT_LENGTH = 4096;
 const DYNAMIC_EXECUTION_MARKER = '__ecc_dynamic_execution__';
 
@@ -1326,6 +1330,10 @@ function addBlockScan(payload, depth, findings, analysis, options, state) {
   if (options.blockDepth > MAX_BLOCK_DEPTH) {
     findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
     return;
+  }
+  // Past the shared budget, only blocks that leave that state alone are cleared.
+  if (depth + options.blockDepth > MAX_SCAN_DEPTH && TRACKED_STATE_CHANGE.test(payload)) {
+    findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
   }
   scanPowerShell(payload, depth, findings, analysis, options, state);
 }
