@@ -186,17 +186,21 @@ fi
 # Merge global + project skills into one array
 all_skills=$(jq -s 'add' <(echo "$global_skills") <(echo "$project_skills"))
 
+# Feed the merged inventory to jq through a file descriptor (--slurpfile) instead
+# of an argv entry (--argjson): a single argument is capped at MAX_ARG_STRLEN
+# (128 KiB on Linux), which makes the scan fail with "Argument list too long"
+# once the inventory grows past that (#4220).
 jq -n \
   --arg global_found "$global_found" \
   --argjson global_count "$global_count" \
   --arg project_found "$project_found" \
   --arg project_path "$project_path" \
   --argjson project_count "$project_count" \
-  --argjson skills "$all_skills" \
+  --slurpfile skills <(printf '%s' "$all_skills") \
   '{
     scan_summary: {
       global: { found: ($global_found == "true"), count: $global_count },
       project: { found: ($project_found == "true"), path: $project_path, count: $project_count }
     },
-    skills: $skills
+    skills: $skills[0]
   }'
