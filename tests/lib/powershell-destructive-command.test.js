@@ -454,6 +454,12 @@ test('fails closed when deeply nested blocks change tracked state', () => {
     `$cmd = 'Remove-Item'\nif ($false) { ${nestInIfBlocks("$cmd = 'Write-Output'", 4)} }\n& $cmd -Recurse C:/tmp/demo`,
     [RULES.SCAN_DEPTH_EXCEEDED]
   );
+  expectRules(
+    `Set-Alias wipe Write-Output
+${nestInIfBlocks("iex 'Set-Alias wipe Remove-Item'", 5)}
+wipe -Recurse C:/tmp/demo`,
+    [RULES.SCAN_DEPTH_EXCEEDED]
+  );
   expectSafe(nestInIfBlocks('$size = $_.Length; Get-Content C:/tmp/demo', 5));
   expectSafe(nestInIfBlocks('Write-Output "Set-Alias"', 5));
   expectSafe(nestInIfBlocks('Get-Content C:/data/sal/report.txt', 5));

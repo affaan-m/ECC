@@ -1256,6 +1256,7 @@ function createScanState() {
     scannedFunctions: new Set(),
     staticScalars: new Map(),
     aliases: new Map(),
+    blockDepth: 0,
   };
 }
 
@@ -2187,7 +2188,11 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   const state = scanState || createScanState();
   // Blocks are scanned before the statements around them, so past the original
   // budget a recorded scalar or alias is reported: its order is not known.
-  const pastSharedBudget = depth + (options.blockDepth || 0) > MAX_SCAN_DEPTH;
+  // Re-parsed text (iex, aliases) shares this state and stays inside its blocks.
+  const enclosingBlockDepth = state.blockDepth;
+  const blockDepth = options.blockDepth ?? enclosingBlockDepth;
+  state.blockDepth = blockDepth;
+  const pastSharedBudget = depth + blockDepth > MAX_SCAN_DEPTH;
   const scan = { depth, findings, analysis, state, pastSharedBudget };
 
   const hereStringExpressions = [];
@@ -2207,7 +2212,6 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
     ...options,
     staticScalars: state.staticScalars,
   });
-  const blockDepth = options.blockDepth || 0;
   for (const definition of deferredFunctions) {
     registerDeferredFunction(state, { ...definition, depth, blockDepth: blockDepth + 1 });
   }
@@ -2224,6 +2228,7 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   for (const statement of parseStatements(outer)) {
     scanStatement(statement, scan);
   }
+  state.blockDepth = enclosingBlockDepth;
 }
 
 function resolveDeferredFunctions(findings, analysis, state) {
