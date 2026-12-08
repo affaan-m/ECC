@@ -70,7 +70,15 @@ if [ -d "$SOURCE_KIRO/skills" ]; then
     skill_name="$(basename "$d")"
     if [ ! -d "$TARGET/.kiro/skills/$skill_name" ]; then
       mkdir -p "$TARGET/.kiro/skills/$skill_name"
-      cp "$d"* "$TARGET/.kiro/skills/$skill_name/" 2>/dev/null || true
+      # -R with a trailing "/." copies the whole skill tree, so nested
+      # resources such as examples/ and references/ are installed too.
+      # If the copy fails, drop the directory this run created so a retry
+      # does not skip a half-installed skill, and stop instead of counting it.
+      if ! cp -R "$d". "$TARGET/.kiro/skills/$skill_name/"; then
+        rm -rf "$TARGET/.kiro/skills/$skill_name"
+        echo "Error: failed to install skill '$skill_name'" >&2
+        exit 1
+      fi
       skills=$((skills + 1))
     fi
   done
