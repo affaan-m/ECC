@@ -455,6 +455,9 @@ test('fails closed when deeply nested blocks change tracked state', () => {
     [RULES.SCAN_DEPTH_EXCEEDED]
   );
   expectSafe(nestInIfBlocks('$size = $_.Length; Get-Content C:/tmp/demo', 5));
+  expectSafe(nestInIfBlocks('Write-Output "Set-Alias"', 5));
+  expectSafe(nestInIfBlocks('Get-Content C:/data/sal/report.txt', 5));
+  expectSafe(nestInIfBlocks(`Write-Output "$name = 'x'"`, 5));
 });
 
 test('keeps the original bound for parenthesized values', () => {

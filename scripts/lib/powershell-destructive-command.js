@@ -78,10 +78,6 @@ const MAX_SCAN_DEPTH = 4;
 // they do not spend the budget above. Parenthesized values still do, because they
 // can produce the text of a command that the scan has to recover.
 const MAX_BLOCK_DEPTH = 32;
-// A literal string assignment or an alias definition changes what later commands
-// resolve to. Blocks are scanned before the statements around them, so the order
-// of such changes is not known.
-const TRACKED_STATE_CHANGE = /\$(?:\{[^}]+\}|[\w:.[\]-]+)\s*=\s*['"]|(?<![$\w-])(?:set-alias|new-alias|sal|nal)(?![\w-])/i;
 const MAX_CONTEXT_LENGTH = 4096;
 const DYNAMIC_EXECUTION_MARKER = '__ecc_dynamic_execution__';
 
@@ -1283,6 +1279,7 @@ function collectStaticScalarAssignments(input, state) {
     String.raw`(?:^|[;\r\n])\s*${variable}\s*=\s*(?:'((?:''|[^'])*)'|"((?:\x60[\s\S]|[^\x60"])*)")\s*(?=;|\r?\n|$)`,
     'g'
   );
+  let recorded = false;
   let match;
   while ((match = pattern.exec(input)) !== null) {
     const name = match[1].toLowerCase();
@@ -1297,10 +1294,12 @@ function collectStaticScalarAssignments(input, state) {
       ? match[2].replace(/''/g, "'")
       : decodeDoubleQuotedString(match[3]);
     state.staticScalars.set(name, value);
+    recorded = true;
   }
   for (const [name, count] of assignmentCounts) {
     if (count !== 1) state.staticScalars.delete(name);
   }
+  return recorded;
 }
 
 function recordInvocation(state, commandName) {
@@ -1330,10 +1329,6 @@ function addBlockScan(payload, depth, findings, analysis, options, state) {
   if (options.blockDepth > MAX_BLOCK_DEPTH) {
     findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
     return;
-  }
-  // Past the shared budget, only blocks that leave that state alone are cleared.
-  if (depth + options.blockDepth > MAX_SCAN_DEPTH && TRACKED_STATE_CHANGE.test(payload)) {
-    findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
   }
   scanPowerShell(payload, depth, findings, analysis, options, state);
 }
@@ -2029,6 +2024,7 @@ function scanAliasInvocation(commandName, tokens, executable, scan) {
   if (['set-alias', 'new-alias', 'sal', 'nal'].includes(commandName)) {
     for (const definition of staticAliasDefinitions(tokens, executable.quotedTokens, state)) {
       state.aliases.set(definition.name, definition.value);
+      if (scan.pastSharedBudget) scan.findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
     }
   }
 }
@@ -2189,12 +2185,17 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   if (!raw.trim()) return;
 
   const state = scanState || createScanState();
-  const scan = { depth, findings, analysis, state };
+  // Blocks are scanned before the statements around them, so past the original
+  // budget a recorded scalar or alias is reported: its order is not known.
+  const pastSharedBudget = depth + (options.blockDepth || 0) > MAX_SCAN_DEPTH;
+  const scan = { depth, findings, analysis, state, pastSharedBudget };
 
   const hereStringExpressions = [];
   const normalizedHereStrings = normalizeHereStrings(raw, hereStringExpressions);
   const withoutComments = stripPowerShellComments(normalizedHereStrings);
-  collectStaticScalarAssignments(withoutComments, state);
+  if (collectStaticScalarAssignments(withoutComments, state) && pastSharedBudget) {
+    findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+  }
   const unquoted = maskQuotedStrings(withoutComments);
   scanInvokeScriptCalls(withoutComments, unquoted, depth, findings, analysis, state);
   scanStaticDotNetCalls(unquoted, findings, state);
