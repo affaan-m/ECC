@@ -144,6 +144,40 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  const canTestUnreadable = typeof process.getuid === 'function' && process.getuid() !== 0;
+  if (!canTestUnreadable) {
+    console.log('  - skipped failed-copy test; file permissions do not apply to root');
+  } else if (test('a failed skill copy is not left behind or counted as installed', () => {
+    const homeDir = createTempDir('kiro-home-');
+    const sourceRoot = createTempDir('kiro-source-');
+    const projectRoot = createTempDir('kiro-project-');
+    const blockedFile = path.join(sourceRoot, 'skills', 'broken-skill', 'examples', 'sample.sql');
+
+    try {
+      const skillDir = path.join(sourceRoot, 'skills', 'broken-skill');
+      fs.mkdirSync(path.join(skillDir, 'examples'), { recursive: true });
+      fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '# Broken skill\n');
+      fs.writeFileSync(blockedFile, 'select 1;\n');
+      fs.chmodSync(blockedFile, 0o000);
+      const scriptCopy = path.join(sourceRoot, 'install.sh');
+      fs.copyFileSync(INSTALL_SCRIPT, scriptCopy);
+
+      assert.throws(
+        () => runInstall(scriptCopy, { cwd: homeDir, homeDir, args: [projectRoot] }),
+        /failed to install skill 'broken-skill'/
+      );
+      assert.ok(
+        !fs.existsSync(path.join(projectRoot, '.kiro', 'skills', 'broken-skill')),
+        'incomplete skill directory was left behind'
+      );
+    } finally {
+      fs.chmodSync(blockedFile, 0o644);
+      cleanup(homeDir);
+      cleanup(sourceRoot);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);
 }
