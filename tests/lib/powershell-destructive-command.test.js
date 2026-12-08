@@ -422,6 +422,85 @@ test('bounds deeply nested encoded commands and reports conservative evidence', 
   expectRules(command, [RULES.SCAN_DEPTH_EXCEEDED]);
 });
 
+function nestInIfBlocks(command, levels) {
+  let nested = command;
+  for (let level = 0; level < levels; level += 1) {
+    nested = `if ($true) { ${nested} }`;
+  }
+  return nested;
+}
+
+test('does not spend the re-parse budget on nested literal containers', () => {
+  expectSafe(
+    'foreach ($f in 1,2) { gci | ForEach-Object { if ($_.Length) { if ($f) { "$($_.Name)" } } } }'
+  );
+  expectSafe(nestInIfBlocks('Get-Content C:/tmp/demo', 32));
+  expectRules(nestInIfBlocks('Remove-Item -Recurse C:/tmp/demo', 32), [RULES.REMOVE_RECURSE]);
+});
+
+test('fails closed when script blocks exceed their own bound', () => {
+  expectRules(nestInIfBlocks('Get-Content C:/tmp/demo', 33), [RULES.SCAN_DEPTH_EXCEEDED]);
+  const deferred = '$f = { Get-Content C:/tmp/demo }; & $f';
+  expectSafe(nestInIfBlocks(deferred, 31));
+  expectRules(nestInIfBlocks(deferred, 32), [RULES.SCAN_DEPTH_EXCEEDED]);
+});
+
+test('fails closed when deeply nested blocks change tracked state', () => {
+  expectRules(
+    `Set-Alias wipe Write-Output\n${nestInIfBlocks('Set-Alias wipe Remove-Item', 5)}\nwipe -Recurse C:/tmp/demo`,
+    [RULES.SCAN_DEPTH_EXCEEDED]
+  );
+  expectRules(
+    `$cmd = 'Remove-Item'\nif ($false) { ${nestInIfBlocks("$cmd = 'Write-Output'", 4)} }\n& $cmd -Recurse C:/tmp/demo`,
+    [RULES.SCAN_DEPTH_EXCEEDED]
+  );
+  expectRules(
+    `Set-Alias wipe Write-Output
+${nestInIfBlocks("iex 'Set-Alias wipe Remove-Item'", 5)}
+wipe -Recurse C:/tmp/demo`,
+    [RULES.SCAN_DEPTH_EXCEEDED]
+  );
+  expectSafe(nestInIfBlocks('$size = $_.Length; Get-Content C:/tmp/demo', 5));
+  expectSafe(nestInIfBlocks('Write-Output "Set-Alias"', 5));
+  expectSafe(nestInIfBlocks('Get-Content C:/data/sal/report.txt', 5));
+  expectSafe(nestInIfBlocks(`Write-Output "$name = 'x'"`, 5));
+});
+
+test('keeps the original bound for parenthesized values', () => {
+  const wrap = value => `${'('.repeat(6)}${value}${')'.repeat(6)}`;
+  for (const command of [
+    `${wrap("'Remove-Item -Recurse C:/tmp/demo'")} | pwsh -Command -`,
+    `${wrap("'Remove-' + 'Item -Recurse C:/tmp/demo'")} | pwsh -Command -`,
+    `$cmd = 'Remove-Item'; ${wrap('"$cmd -Recurse C:/tmp/demo"')} | pwsh -Command -`,
+    `& ${wrap("Write-Output -NoEnumerate 'Remove-Item'")} -Recurse C:/tmp/demo`,
+    `Write-Output -InputObject ${wrap("Write-Output 'Remove-Item -Recurse C:/tmp/demo'")} | pwsh -Command -`,
+  ]) {
+    assert.ok(classify(command).includes(RULES.SCAN_DEPTH_EXCEEDED), command);
+  }
+});
+
+test('keeps the re-parse bound for encoded commands wrapped in literal containers', () => {
+  let command = 'Remove-Item -Recurse C:/tmp/demo';
+  for (let depth = 0; depth < 5; depth += 1) {
+    const payload = Buffer.from(command, 'utf16le').toString('base64');
+    command = `pwsh -EncodedCommand ${payload}`;
+  }
+
+  expectRules(nestInIfBlocks(command, 10), [RULES.SCAN_DEPTH_EXCEEDED]);
+});
+
+test('keeps created script text on the re-parse budget', () => {
+  let command = 'Remove-Item -Recurse C:/tmp/demo';
+  for (let depth = 0; depth < 5; depth += 1) {
+    command = `[scriptblock]::Create('${command.replace(/'/g, "''")}').Invoke()`;
+  }
+  expectRules(command, [RULES.SCAN_DEPTH_EXCEEDED]);
+  expectRules(
+    `$p = '[scriptblock]::Create($p).Invoke(); [scriptblock]::Create($p).Invoke()'; [scriptblock]::Create($p).Invoke()`,
+    [RULES.SCAN_DEPTH_EXCEEDED]
+  );
+});
+
 test('classifies destructive commands in executable PowerShell containers', () => {
   const commands = [
     '& { Remove-Item -Force C:/tmp/demo }',

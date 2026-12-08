@@ -74,6 +74,10 @@ const ALIAS_PARAMETER_ABBREVIATIONS = Object.freeze({
   wi: 'whatif', cf: 'confirm', vb: 'verbose', db: 'debug',
 });
 const MAX_SCAN_DEPTH = 4;
+// Script blocks ({...}) are substrings of source that is already being scanned, so
+// they do not spend the budget above. Parenthesized values still do, because they
+// can produce the text of a command that the scan has to recover.
+const MAX_BLOCK_DEPTH = 32;
 const MAX_CONTEXT_LENGTH = 4096;
 const DYNAMIC_EXECUTION_MARKER = '__ecc_dynamic_execution__';
 
@@ -868,6 +872,7 @@ function queueContainerBody(scan, container, group, info) {
     const executesNestedScriptBlocks = isScriptBlock && /^switch\b/i.test(clause);
     scan.bodies.push({
       body: group.body,
+      isScriptBlock,
       options: {
         executeBareScriptBlocks: Boolean(options.executeBareScriptBlocks) ||
           invokedAfter || executesNestedScriptBlocks ||
@@ -1251,6 +1256,7 @@ function createScanState() {
     scannedFunctions: new Set(),
     staticScalars: new Map(),
     aliases: new Map(),
+    blockDepth: 0,
   };
 }
 
@@ -1274,6 +1280,7 @@ function collectStaticScalarAssignments(input, state) {
     String.raw`(?:^|[;\r\n])\s*${variable}\s*=\s*(?:'((?:''|[^'])*)'|"((?:\x60[\s\S]|[^\x60"])*)")\s*(?=;|\r?\n|$)`,
     'g'
   );
+  let recorded = false;
   let match;
   while ((match = pattern.exec(input)) !== null) {
     const name = match[1].toLowerCase();
@@ -1288,10 +1295,12 @@ function collectStaticScalarAssignments(input, state) {
       ? match[2].replace(/''/g, "'")
       : decodeDoubleQuotedString(match[3]);
     state.staticScalars.set(name, value);
+    recorded = true;
   }
   for (const [name, count] of assignmentCounts) {
     if (count !== 1) state.staticScalars.delete(name);
   }
+  return recorded;
 }
 
 function recordInvocation(state, commandName) {
@@ -1315,6 +1324,14 @@ function addNestedScan(payload, depth, findings, analysis, options = {}, scanSta
     return;
   }
   scanPowerShell(payload, depth + 1, findings, analysis, options, scanState);
+}
+
+function addBlockScan(payload, depth, findings, analysis, options, state) {
+  if (options.blockDepth > MAX_BLOCK_DEPTH) {
+    findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+    return;
+  }
+  scanPowerShell(payload, depth, findings, analysis, options, state);
 }
 
 function staticTokenValue(tokens, index, state, findings, inline = false) {
@@ -2008,6 +2025,7 @@ function scanAliasInvocation(commandName, tokens, executable, scan) {
   if (['set-alias', 'new-alias', 'sal', 'nal'].includes(commandName)) {
     for (const definition of staticAliasDefinitions(tokens, executable.quotedTokens, state)) {
       state.aliases.set(definition.name, definition.value);
+      if (scan.pastSharedBudget) scan.findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
     }
   }
 }
@@ -2168,12 +2186,21 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   if (!raw.trim()) return;
 
   const state = scanState || createScanState();
-  const scan = { depth, findings, analysis, state };
+  // Blocks are scanned before the statements around them, so past the original
+  // budget a recorded scalar or alias is reported: its order is not known.
+  // Re-parsed text (iex, aliases) shares this state and stays inside its blocks.
+  const enclosingBlockDepth = state.blockDepth;
+  const blockDepth = options.blockDepth ?? enclosingBlockDepth;
+  state.blockDepth = blockDepth;
+  const pastSharedBudget = depth + blockDepth > MAX_SCAN_DEPTH;
+  const scan = { depth, findings, analysis, state, pastSharedBudget };
 
   const hereStringExpressions = [];
   const normalizedHereStrings = normalizeHereStrings(raw, hereStringExpressions);
   const withoutComments = stripPowerShellComments(normalizedHereStrings);
-  collectStaticScalarAssignments(withoutComments, state);
+  if (collectStaticScalarAssignments(withoutComments, state) && pastSharedBudget) {
+    findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+  }
   const unquoted = maskQuotedStrings(withoutComments);
   scanInvokeScriptCalls(withoutComments, unquoted, depth, findings, analysis, state);
   scanStaticDotNetCalls(unquoted, findings, state);
@@ -2186,16 +2213,22 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
     staticScalars: state.staticScalars,
   });
   for (const definition of deferredFunctions) {
-    registerDeferredFunction(state, { ...definition, depth });
+    registerDeferredFunction(state, { ...definition, depth, blockDepth: blockDepth + 1 });
   }
   recordInvokedBlockVariables(unquoted, state);
   for (const entry of bodies) {
-    addNestedScan(entry.body, depth, findings, analysis, entry.options, state);
+    if (entry.isScriptBlock) {
+      const blockOptions = { ...entry.options, blockDepth: blockDepth + 1 };
+      addBlockScan(entry.body, depth, findings, analysis, blockOptions, state);
+    } else {
+      addNestedScan(entry.body, depth, findings, analysis, { ...entry.options, blockDepth }, state);
+    }
   }
 
   for (const statement of parseStatements(outer)) {
     scanStatement(statement, scan);
   }
+  state.blockDepth = enclosingBlockDepth;
 }
 
 function resolveDeferredFunctions(findings, analysis, state) {
@@ -2210,6 +2243,12 @@ function resolveDeferredFunctions(findings, analysis, state) {
       const options = definition.functionName.startsWith('__class__:')
         ? { executeBareScriptBlocks: true }
         : {};
+      // A deferred body is still a script block at the place it was defined.
+      if (definition.blockDepth > MAX_BLOCK_DEPTH) {
+        findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+        continue;
+      }
+      options.blockDepth = definition.blockDepth;
       addNestedScan(definition.body, definition.depth, findings, analysis, options, state);
     }
   }
