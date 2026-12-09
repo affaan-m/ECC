@@ -35,7 +35,8 @@
   <a href="docs/uk-UA/README.md">Українська</a> |
   <a href="docs/pl/README.md">Polski</a> |
   <a href="docs/bn/README.md">বাংলা</a> |
-  <a href="docs/it-IT/README.md">Italiano</a>
+  <a href="docs/it-IT/README.md">Italiano</a> |
+  <a href="docs/fr-FR/README.md">Français</a>
 </p>
 
 <p align="center">
@@ -415,29 +416,29 @@ the [.qoder-plugin notes](.qoder-plugin/README.md) for the exact boundary.
 <details>
 <summary><strong>Cursor, OpenCode, Gemini, Zed, Antigravity, Qwen, Hermes, OpenClaw, Kimi, Mistral Vibe, CodeBuddy, JoyCode, Copilot</strong></summary>
 
-Clone ECC once, then choose the target that matches your harness:
+Clone ECC once, then run its `install.sh` by path **from your target project's root**, choosing the target that matches your harness. Project-local adapters are written to the current directory:
 
 ```bash
-git clone https://github.com/affaan-m/ECC.git
-cd ECC
+git clone https://github.com/affaan-m/ECC.git ~/ECC
+cd /path/to/your-project
 ```
 
 | Harness | Install or setup | Notes |
 |---|---|---|
-| Cursor | `./install.sh --profile minimal --target cursor` | Project-local `.cursor/` adapter |
-| OpenCode | `npm install && npm run build:opencode && ./install.sh --profile full --target opencode --enable-hooks` | Builds the plugin payload before the full install |
-| Gemini CLI | `./install.sh --profile minimal --target gemini` | Project-local `.gemini/` config |
-| Zed | `./install.sh --profile minimal --target zed` | Project-local `.zed/` adapter |
-| Antigravity (Global Plugin) | `./install.sh --target antigravity-home --profile core --enable-hooks` | Experimental global plugin (`~/.gemini/config/plugins/ecc/`) with lifecycle hooks · [Guide](docs/ANTIGRAVITY-GUIDE.md) |
-| Antigravity (Project-Local) | `./install.sh --target antigravity --profile minimal` | Project-local `.agents/` adapter · [Guide](docs/ANTIGRAVITY-GUIDE.md) |
-| Qwen CLI | `./install.sh --profile minimal --target qwen` | See the [Qwen guide](docs/QWEN-GUIDE.md) |
-| Hermes | `./install.sh --profile minimal --target hermes` | See the [Hermes setup guide](docs/HERMES-SETUP.md) |
-| OpenClaw | `./install.sh --profile minimal --target openclaw` | Managed home-directory install |
-| Kimi Code CLI | `./install.sh --profile minimal --target kimi` | Project-local `.kimi-code/` install · [Get Kimi Code](https://www.kimi.ai/code?aff=ecc) |
-| Mistral Vibe | `./install.sh --target mistral-vibe --skills tdd-workflow` | Project-local `.vibe/skills/` install · [Mistral Vibe guide](docs/MISTRAL-VIBE-GUIDE.md) |
-| CodeBuddy | `./install.sh --profile minimal --target codebuddy` | Project-local `.codebuddy/` install |
-| JoyCode | `./install.sh --profile minimal --target joycode` | Project-local `.joycode/` install |
-| GitHub Copilot | `./install.sh --profile full --target copilot` | Installs skills to `.github/skills/` and agents to `.github/agents/` for Copilot CLI |
+| Cursor | `~/ECC/install.sh --profile minimal --target cursor` | Project-local `.cursor/` adapter |
+| OpenCode | `(cd ~/ECC && npm install && npm run build:opencode) && ~/ECC/install.sh --profile full --target opencode --enable-hooks` | Builds the plugin payload before the full install |
+| Gemini CLI | `~/ECC/install.sh --profile minimal --target gemini` | Project-local `.gemini/` config |
+| Zed | `~/ECC/install.sh --profile minimal --target zed` | Project-local `.zed/` adapter |
+| Antigravity (Global Plugin) | `~/ECC/install.sh --target antigravity-home --profile core --enable-hooks` | Experimental global plugin (`~/.gemini/config/plugins/ecc/`) with lifecycle hooks · [Guide](docs/ANTIGRAVITY-GUIDE.md) |
+| Antigravity (Project-Local) | `~/ECC/install.sh --target antigravity --profile minimal` | Project-local `.agents/` adapter · [Guide](docs/ANTIGRAVITY-GUIDE.md) |
+| Qwen CLI | `~/ECC/install.sh --profile minimal --target qwen` | See the [Qwen guide](docs/QWEN-GUIDE.md) |
+| Hermes | `~/ECC/install.sh --profile minimal --target hermes` | See the [Hermes setup guide](docs/HERMES-SETUP.md) |
+| OpenClaw | `~/ECC/install.sh --profile minimal --target openclaw` | Managed home-directory install |
+| Kimi Code CLI | `~/ECC/install.sh --profile minimal --target kimi` | Project-local `.kimi-code/` install · [Get Kimi Code](https://www.kimi.ai/code?aff=ecc) |
+| Mistral Vibe | `~/ECC/install.sh --target mistral-vibe --skills tdd-workflow` | Project-local `.vibe/skills/` install · [Mistral Vibe guide](docs/MISTRAL-VIBE-GUIDE.md) |
+| CodeBuddy | `~/ECC/install.sh --profile minimal --target codebuddy` | Project-local `.codebuddy/` install |
+| JoyCode | `~/ECC/install.sh --profile minimal --target joycode` | Project-local `.joycode/` install |
+| GitHub Copilot | `~/ECC/install.sh --profile full --target copilot` | Installs skills to `.github/skills/`, agents to `.github/agents/`, and converted rules to `.github/instructions/ecc/` for Copilot CLI |
 
 GitHub Copilot support is already included in this repository. `.github/copilot-instructions.md` provides the instruction layer, `.github/prompts/` contains the reusable `/plan`, `/tdd`, `/security-review`, `/build-fix`, and `/refactor` prompts, and `.vscode/settings.json` enables `chat.promptFiles`. GitHub Copilot CLI additionally discovers the `.agents/skills/` subset from a plain clone with no setup; see [Platform Support](#platform-support) for the full catalog and agents.
 
@@ -1850,8 +1851,9 @@ not ported to Copilot. Copilot CLI does expose a hook system through its plugin
 format, but ECC does not currently ship a Copilot plugin, so none of ECC's hooks
 run there.
 
-ECC also does not install rules, commands, or hooks for Copilot. The `copilot`
-target installs skills and agents only. Skills that shell out to bundled
+ECC also does not install commands or hooks for Copilot. The `copilot`
+target installs skills, agents, and converted rules (under
+`.github/instructions/ecc/`). Skills that shell out to bundled
 scripts assume the same interpreters as on Claude Code. Copilot Chat in VS Code
 does not read `.github/skills/` or `.github/agents/`; those paths are Copilot
 CLI surfaces. The instruction and prompt layer is what carries ECC's coding
@@ -2113,7 +2115,7 @@ See `skills/continuous-learning-v2/` for full documentation. Keep `continuous-le
 The usual cause is installing the Claude plugin and then running `./install.sh --profile full` on top of it.
 
 1. Remove the Claude Code plugin install.
-2. Run `node scripts/ecc.js uninstall --dry-run` from the ECC checkout.
+2. Preview the cleanup with `node "<path-to-ECC>/scripts/ecc.js" uninstall --target claude --dry-run --json`, replacing `<path-to-ECC>` with the location of your ECC checkout, and review the paths listed in `plannedRemovals`. `--target claude` covers the default home install (`~/.claude`) from any directory; for a project-local Claude install, run the command from the project root with `--target claude-project` instead. Then run the same command without `--dry-run` or `--json` to actually uninstall. If it reports `PARTIAL`, files you edited were kept: review the paths listed under "Retained paths" and remove or back up any you do not want before reinstalling. If `settings.json` is listed, do not delete it: it also holds your own permissions, env values, and hooks. Back it up, then remove only the kept ECC hook entries you no longer want. Keep `--target`: without it, the command also removes every other ECC install it finds (for example OpenClaw or Codex in your home directory).
 3. Remove extra rule folders you manually copied and no longer want.
 4. Reinstall once, using one path.
 
