@@ -2120,7 +2120,7 @@ Voir `skills/continuous-learning-v2/` pour la documentation complète. Ne gardez
 La cause habituelle est d'avoir installé le plugin Claude puis lancé `./install.sh --profile full` par-dessus.
 
 1. Retirez l'installation du plugin Claude Code.
-2. Depuis le répertoire qui contient l'état d'installation géré (la racine du projet pour une cible locale au projet), exécutez `node ~/ECC/scripts/ecc.js uninstall --dry-run` pour prévisualiser la suppression, puis, après vérification, relancez la même commande sans `--dry-run` pour supprimer réellement l'installation.
+2. Depuis le répertoire qui contient l'état d'installation géré, exécutez `node <chemin-vers-ECC>/scripts/ecc.js uninstall --target claude --dry-run` pour prévisualiser la suppression, en remplaçant `<chemin-vers-ECC>` par l'emplacement de votre copie d'ECC. Pour une installation Claude locale au projet, lancez-la depuis la racine du projet avec `--target claude-project`. Après vérification, relancez la même commande sans `--dry-run` pour supprimer réellement l'installation. Gardez `--target` : sans lui, la commande retire aussi les autres adaptateurs gérés (OpenClaw, Cursor…).
 3. Supprimez les dossiers de règles supplémentaires que vous avez copiés manuellement et dont vous ne voulez plus.
 4. Réinstallez une seule fois, en suivant un seul parcours.
 
