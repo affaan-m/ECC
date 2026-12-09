@@ -237,6 +237,8 @@ Dependencies:
 
 ### Comment Templates
 
+Fill test status, pass counts and coverage only from a test run you saw in this session or the user gave you. If there is none, write `Not run yet` (or leave the number out) instead of `All tests passing` or a coverage figure.
+
 **Starting Work:**
 ```
 Starting implementation for this ticket.
