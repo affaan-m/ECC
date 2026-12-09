@@ -2115,7 +2115,7 @@ See `skills/continuous-learning-v2/` for full documentation. Keep `continuous-le
 The usual cause is installing the Claude plugin and then running `./install.sh --profile full` on top of it.
 
 1. Remove the Claude Code plugin install.
-2. From the directory that contains the managed install state, run `node <path-to-ECC>/scripts/ecc.js uninstall --target claude --dry-run` to preview the removal, replacing `<path-to-ECC>` with the location of your ECC checkout. For a project-local Claude install, run it from the project root with `--target claude-project`. After reviewing the preview, run the same command without `--dry-run` to actually uninstall. Keep `--target`: without it, the command also removes other managed adapters (OpenClaw, Cursor, and so on).
+2. From the directory that contains the managed install state, run `node <path-to-ECC>/scripts/ecc.js uninstall --target claude --dry-run --json` and review the paths listed in `plannedRemovals`, replacing `<path-to-ECC>` with the location of your ECC checkout. For a project-local Claude install, run it from the project root with `--target claude-project`. Then run the same command without `--dry-run` or `--json` to actually uninstall. If it reports `PARTIAL`, files you edited were kept: review the paths listed under "Retained paths" and remove or back up any you do not want before reinstalling. Keep `--target`: without it, the command also removes other managed adapters (OpenClaw, Cursor, and so on).
 3. Remove extra rule folders you manually copied and no longer want.
 4. Reinstall once, using one path.
 
