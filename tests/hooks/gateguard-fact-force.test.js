@@ -969,6 +969,42 @@ function runTests() {
     passed++;
   else failed++;
 
+  // --- Test 4a (#4259): destructive denial requires verbatim command on retry ---
+  clearState();
+  if (
+    test('denies modified retry of destructive Bash while telling caller to resend verbatim (#4259)', () => {
+      const original = {
+        tool_name: 'Bash',
+        tool_input: { command: 'rm -rf tmp/render-intermediates' }
+      };
+      const edited = {
+        tool_name: 'Bash',
+        tool_input: { command: 'rm -rf tmp/render-intermediates && ls' }
+      };
+
+      const first = parseOutput(runBashHook(original).stdout);
+      assert.ok(first && first.hookSpecificOutput, 'first call should deny');
+      assert.strictEqual(first.hookSpecificOutput.permissionDecision, 'deny');
+      const reason = first.hookSpecificOutput.permissionDecisionReason;
+      assert.ok(reason.includes('resend the identical command verbatim'), 'prompt must require verbatim resend');
+      assert.ok(reason.includes('counts as a new attempt'), 'prompt must warn that edits count as a new attempt');
+
+      const modifiedRetry = parseOutput(runBashHook(edited).stdout);
+      assert.ok(modifiedRetry && modifiedRetry.hookSpecificOutput, 'edited retry should still be denied as a new command hash');
+      assert.strictEqual(modifiedRetry.hookSpecificOutput.permissionDecision, 'deny');
+
+      const exactRetry = parseOutput(runBashHook(original).stdout);
+      assert.ok(exactRetry, 'exact retry should produce valid JSON output');
+      if (exactRetry.hookSpecificOutput) {
+        assert.notStrictEqual(exactRetry.hookSpecificOutput.permissionDecision, 'deny', 'exact verbatim retry should pass');
+      } else {
+        assert.strictEqual(exactRetry.tool_name, 'Bash', 'pass-through should preserve input');
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
   // --- Test 4b: dd targets that do not start with a word character ---
   /**
    * #2642: DESTRUCTIVE_SQL_DD carried one trailing \b across every alternation
