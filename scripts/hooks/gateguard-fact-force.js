@@ -2226,7 +2226,7 @@ function destructiveBashMsg() {
     '2. Write a one-line rollback procedure',
     "3. Quote the user's current instruction verbatim",
     '',
-    'Present the facts, then retry the same operation.'
+    'Present the facts, then resend the identical command verbatim (any edit, added flag, chained command, or split path counts as a new attempt).'
   ].join('\n');
 }
 
