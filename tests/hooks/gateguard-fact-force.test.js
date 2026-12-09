@@ -969,6 +969,42 @@ function runTests() {
     passed++;
   else failed++;
 
+  // --- Test 4a (#4259): destructive denial requires verbatim command on retry ---
+  clearState();
+  if (
+    test('denies modified retry of destructive Bash while telling caller to resend verbatim (#4259)', () => {
+      const original = {
+        tool_name: 'Bash',
+        tool_input: { command: 'rm -rf tmp/render-intermediates' }
+      };
+      const edited = {
+        tool_name: 'Bash',
+        tool_input: { command: 'rm -rf tmp/render-intermediates && ls' }
+      };
+
+      const first = parseOutput(runBashHook(original).stdout);
+      assert.ok(first && first.hookSpecificOutput, 'first call should deny');
+      assert.strictEqual(first.hookSpecificOutput.permissionDecision, 'deny');
+      const reason = first.hookSpecificOutput.permissionDecisionReason;
+      assert.ok(reason.includes('resend the identical command verbatim'), 'prompt must require verbatim resend');
+      assert.ok(reason.includes('counts as a new attempt'), 'prompt must warn that edits count as a new attempt');
+
+      const modifiedRetry = parseOutput(runBashHook(edited).stdout);
+      assert.ok(modifiedRetry && modifiedRetry.hookSpecificOutput, 'edited retry should still be denied as a new command hash');
+      assert.strictEqual(modifiedRetry.hookSpecificOutput.permissionDecision, 'deny');
+
+      const exactRetry = parseOutput(runBashHook(original).stdout);
+      assert.ok(exactRetry, 'exact retry should produce valid JSON output');
+      if (exactRetry.hookSpecificOutput) {
+        assert.notStrictEqual(exactRetry.hookSpecificOutput.permissionDecision, 'deny', 'exact verbatim retry should pass');
+      } else {
+        assert.strictEqual(exactRetry.tool_name, 'Bash', 'pass-through should preserve input');
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
   // --- Test 4b: dd targets that do not start with a word character ---
   /**
    * #2642: DESTRUCTIVE_SQL_DD carried one trailing \b across every alternation
@@ -1393,7 +1429,8 @@ function runTests() {
     ['Edit', () => runHook({ tool_name: 'Edit', tool_input: { file_path: 'src/existing.py', old_string: 'a', new_string: 'b' } })],
     ['routine Bash', () => runBashHook({ tool_name: 'Bash', tool_input: { command: 'npm test' } })],
     ['destructive Bash', () => runBashHook({ tool_name: 'Bash', tool_input: { command: 'rm -rf /tmp/demo' } })],
-    ['routine PowerShell', () => runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: 'npm test' } })]
+    ['routine PowerShell', () => runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: 'npm test' } })],
+    ['destructive PowerShell', () => runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: 'Remove-Item -Recurse -Force ./generated-fixture' } })]
   ];
   for (const [label, run] of fullDenialCases) {
     clearState();
@@ -1403,7 +1440,10 @@ function runTests() {
         assert.ok(output && output.hookSpecificOutput, `${label} should be denied`);
         assert.strictEqual(output.hookSpecificOutput.permissionDecision, 'deny');
         const reason = output.hookSpecificOutput.permissionDecisionReason;
-        assert.ok(reason.includes(PRIOR_FACTS_RETRY_LINE), `${label}: expected the explicit retry line, got:\n${reason}`);
+        const expected = label.startsWith('destructive')
+          ? PRIOR_FACTS_RETRY_LINE.replace('retry the same operation.', 'resend the identical command verbatim (any edit, added flag, chained command, or split path counts as a new attempt).')
+          : PRIOR_FACTS_RETRY_LINE;
+        assert.ok(reason.includes(expected), `${label}: expected the explicit retry line, got:\n${reason}`);
       })
     )
       passed++;

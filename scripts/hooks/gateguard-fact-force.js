@@ -2114,9 +2114,10 @@ const READ_ONLY_GIT_SUBCOMMANDS = new Map([
 // assistant's text, so facts written before a denial, even in the message
 // that sent the call, do not count. Saying so keeps agents from writing
 // them once in advance and again after the denial (#4242).
-const RETRY_LINE =
-  'Facts stated before this denial, including in the message that sent this call, are not counted. ' +
-  'Present the facts in your reply now, then retry the same operation.';
+const PRIOR_FACTS_NOTICE = 'Facts stated before this denial, including in the message that sent this call, are not counted. ';
+const RETRY_LINE = PRIOR_FACTS_NOTICE + 'Present the facts in your reply now, then retry the same operation.';
+const DESTRUCTIVE_RETRY_LINE = PRIOR_FACTS_NOTICE +
+  'Present the facts in your reply now, then resend the identical command verbatim (any edit, added flag, chained command, or split path counts as a new attempt).';
 
 /**
  * Batch-consistency note (#3136, #3936). A first-touch denial marks the
@@ -2251,7 +2252,7 @@ function destructiveBashMsg() {
     '2. Write a one-line rollback procedure',
     "3. Quote the user's current instruction verbatim",
     '',
-    RETRY_LINE
+    DESTRUCTIVE_RETRY_LINE
   ].join('\n');
 }
 
