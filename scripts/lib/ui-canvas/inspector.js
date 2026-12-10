@@ -5,7 +5,9 @@
  * shell client script (see uiClientJs in ./ui.js, which inlines it inside
  * its closure and provides $, postToFrame, selection, actual and ended).
  *
- * Grouped slider rows for size, fill, text, spacing, border and effects.
+ * Grouped slider rows for size, arrangement (group, relative scale and
+ * rotation), fill, text, spacing, border and effects. Size rows scale the
+ * visual selection bounds; Layout rows resize one element's CSS box.
  * Every value can be double-clicked and typed; typed input goes through the
  * sanitizers in ./fields.js, which are inlined here verbatim so the tested
  * code is the code that runs.
@@ -239,17 +241,22 @@ function inspectorClientJs() {
     });
   }
 
-  function sizeField(label, dim) {
+  // visual: scale the selection's bounds (uc:transform); otherwise resize the
+  // primary element's CSS layout box (uc:size).
+  function sizeField(label, dim, visual) {
     const spec = { unit: 'px', units: ['px'], min: 1, max: 20000, step: 1 };
-    const send = value => postToFrame({ type: 'uc:size', width: dim === 'width' ? value : null, height: dim === 'height' ? value : null });
+    const send = value => (visual
+      ? postToFrame({ type: 'uc:transform', [dim]: value })
+      : postToFrame({ type: 'uc:size', width: dim === 'width' ? value : null, height: dim === 'height' ? value : null }));
     return sliderField({
       label,
       prop: dim,
-      title: dim + ' in CSS pixels',
+      title: visual ? 'Scale the selection to this ' + dim + ' in CSS pixels' : 'CSS ' + dim + ' of the layout box in pixels',
       step: 1,
       floor: 1,
       read: () => {
-        const value = selection.size[dim];
+        const box = visual ? selection.size : (selection.layout || selection.size);
+        const value = box[dim];
         const room = dim === 'width' ? actual.width : actual.height;
         return { value, text: String(value), range: [1, Math.max(room, Math.round(value * 1.5))] };
       },
@@ -502,13 +509,67 @@ function inspectorClientJs() {
     return { el: row, update: styles => { value.textContent = styles[prop] ? String(styles[prop].value) : ''; } };
   }
 
+  // Relative transform row: the value always reads as no change (100%, 0°);
+  // typing, the arrow keys or the − and + buttons apply a step to the selection.
+  function relativeField(label, unit, spec, base, step, toMsg) {
+    const field = { editing: false };
+    const row = el('div', 'field rel');
+    const flabel = el('span', 'flabel', label);
+    flabel.title = 'Relative ' + label.toLowerCase() + ' of the selection';
+    const controls = el('div', 'relbtns');
+    const minus = el('button', 'mini', '−');
+    const plus = el('button', 'mini', '+');
+    [minus, plus].forEach((b, i) => {
+      b.type = 'button';
+      b.title = (i ? 'Increase ' : 'Decrease ') + label.toLowerCase();
+      b.setAttribute('aria-label', b.title);
+      b.addEventListener('click', () => { if (!ended) postToFrame(toMsg(base + (i ? step : -step))); });
+    });
+    controls.append(minus, plus);
+    const num = el('span', 'num');
+    row.append(flabel, controls, num, el('span'));
+    field.update = () => { if (!field.editing) num.textContent = base + unit; };
+    field.nudge = delta => postToFrame(toMsg(base + delta * step));
+    editableValue(num, field, () => String(base), text => {
+      const result = sanitizeNumber(text, spec);
+      if (!result.ok) return result.error;
+      if (result.value !== base) postToFrame(toMsg(result.value));
+      return '';
+    });
+    field.el = row;
+    return field;
+  }
+  function arrangeField() {
+    const row = el('div', 'field actions');
+    const group = el('button', 'mini', 'Group');
+    const ungroup = el('button', 'mini', 'Ungroup');
+    group.type = ungroup.type = 'button';
+    group.title = 'Group the selected components (Cmd/Ctrl+G)';
+    ungroup.title = 'Ungroup the selection (Cmd/Ctrl+Shift+G)';
+    group.addEventListener('click', () => postToFrame({ type: 'uc:group' }));
+    ungroup.addEventListener('click', () => postToFrame({ type: 'uc:ungroup' }));
+    const buttons = el('div', 'relbtns');
+    buttons.append(group, ungroup);
+    row.append(el('span', 'flabel', 'Group'), buttons);
+    return { el: row, update: () => {
+      group.disabled = ended || (selection.count || 1) < 2;
+      ungroup.disabled = ended || !selection.grouped;
+    } };
+  }
+
   function colorOf(prop) {
     return styles => (styles[prop] ? parseColor(styles[prop].value) : null);
   }
   function buildGroups(styles) {
     const has = prop => Boolean(styles[prop]);
     const plan = [
-      ['Size', [sizeField('Width', 'width'), sizeField('Height', 'height')]],
+      ['Size', [sizeField('Width', 'width', true), sizeField('Height', 'height', true)]],
+      ['Arrange', [
+        arrangeField(),
+        relativeField('Scale', '%', { unit: '%', units: ['%', ''], min: 1, max: 10000, step: 1 }, 100, 10, value => ({ type: 'uc:transform', scale: value / 100 })),
+        relativeField('Rotate', '°', { unit: 'deg', units: ['deg', ''], min: -360, max: 360, step: 0.1 }, 0, 15, value => ({ type: 'uc:transform', rotate: value }))
+      ]],
+      ['Layout', (selection.count || 1) > 1 ? [] : [sizeField('CSS width', 'width', false), sizeField('CSS height', 'height', false)]],
       ['Fill', [
         has('background-color') && colorField('Background', 'background-color', colorOf('background-color'), css => setStyle('background-color', css), true),
         has('background-image') && textField('Image', 'background-image')
@@ -567,13 +628,14 @@ function inspectorClientJs() {
       crumbs.appendChild(b);
       if (i < arr.length - 1) { const sep = document.createElement('span'); sep.className = 'sep'; sep.textContent = '›'; crumbs.appendChild(sep); }
     });
-    $('selTag').textContent = '<' + selection.tag + '>' + (selection.id ? '#' + selection.id : '') + (selection.classes && selection.classes.length ? '.' + selection.classes.join('.') : '');
-    $('selTag').title = selection.selector;
-    $('selSnippet').textContent = selection.snippet || '';
-    $('selSnippet').title = selection.snippet || '';
-    $('editTextBtn').disabled = ended || !selection.editable;
+    const many = (selection.count || 1) > 1;
+    $('selTag').textContent = many ? selection.count + ' components' : '<' + selection.tag + '>' + (selection.id ? '#' + selection.id : '') + (selection.classes && selection.classes.length ? '.' + selection.classes.join('.') : '');
+    $('selTag').title = many ? (selection.members || []).map(member => member.selector).join('\n') : selection.selector;
+    $('selSnippet').textContent = many ? (selection.grouped ? 'grouped' : '') : selection.snippet || '';
+    $('selSnippet').title = many ? '' : selection.snippet || '';
+    $('editTextBtn').disabled = ended || many || !selection.editable;
     $('removeBtn').disabled = ended;
-    const key = selection.selector + '|' + Object.keys(current).join(',');
+    const key = selection.selector + '|' + (selection.count || 1) + '|' + Object.keys(current).join(',');
     if (key === renderedKey) { fields.forEach(f => f.update(current)); return; }
     renderedKey = key;
     buildGroups(current);

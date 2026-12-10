@@ -130,6 +130,13 @@ function uiCanvasCss() {
   .numedit{height:22px;width:100%;min-width:0;border:1px solid var(--accent);border-radius:5px;background:var(--bg);color:var(--text);font-family:var(--mono);font-size:10.5px;text-align:right;padding:0 6px;outline:none;box-shadow:0 0 0 3px var(--accent-glow)}
   .cval .numedit,.field.text .numedit{text-align:left}
   .field.text{grid-template-columns:78px minmax(0,1fr) 18px}
+  .field .relbtns{display:flex;gap:4px}
+  .field.actions{grid-template-columns:78px minmax(0,1fr)}
+  .zoomctl{display:inline-flex;align-items:center;gap:4px}
+  .zoomctl button{height:20px;min-width:22px;padding:0 6px;border-radius:5px;border:1px solid var(--border);background:var(--bg3);color:var(--text2);font-size:11px;font-weight:600}
+  .zoomctl .pct{font-family:var(--mono);font-size:10.5px;color:var(--text2);min-width:38px;text-align:center}
+  .stage .viewport.zoomed{align-items:flex-start;justify-content:flex-start}
+  .stage .viewport.zoomed .sizer{margin:auto}
   .field.text .num{justify-content:flex-start}
   .numedit.invalid{border-color:var(--red);box-shadow:0 0 0 3px var(--red-glow)}
   .swatch-btn{position:relative;width:22px;height:22px;flex:none;padding:0;border-radius:5px;border:1px solid var(--border-light);overflow:hidden;background-color:#fff;background-image:repeating-conic-gradient(#c9ccd3 0 25%,#fff 0 50%);background-size:8px 8px}
