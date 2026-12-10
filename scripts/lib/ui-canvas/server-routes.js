@@ -28,6 +28,8 @@ function serveUiAsset(pathname, res) {
   return true;
 }
 
+const TARGET_KINDS = new Set(['transform', 'group']);
+
 function requireLosslessReplay(raw) {
   const reject = field => {
     throw Object.assign(new Error(`replay cannot preserve the edit's ${field}; use a supported value`), { code: 'EUI_REPLAY_LOSSY' });
@@ -39,6 +41,8 @@ function requireLosslessReplay(raw) {
     }
   }
   const edit = normalizeEdit(raw, 0);
+  // A multi-target edit is all or nothing: never drop it silently.
+  if (!edit && raw && TARGET_KINDS.has(raw.kind) && String(raw.selector || '').trim()) reject('targets');
   if (!edit) return; // Preserve omission of unrelated malformed/unknown kinds.
   if (raw.selector !== edit.selector) reject('selector');
   if (typeof raw.id === 'string' && raw.id !== edit.id) reject('identity');
@@ -62,6 +66,25 @@ function requireLosslessReplay(raw) {
     if (raw.to.parent !== edit.to.parent) reject('destination selector');
     number(raw.to.index, edit.to.index);
   }
+  if (edit.kind === 'transform' || edit.kind === 'group') requireLosslessTargets(raw, edit, reject);
+}
+
+// Every target of a transform or group edit must survive normalization as sent.
+function requireLosslessTargets(raw, edit, reject) {
+  edit.targets.forEach((target, i) => {
+    const source = raw.targets[i];
+    if (source.selector !== target.selector) reject('target selector');
+    for (const side of ['before', 'after']) {
+      const value = source[side];
+      if (edit.kind === 'group') {
+        if ((value === undefined || value === '' ? null : value) !== target[side]) reject('group');
+        continue;
+      }
+      for (const [property, text] of Object.entries(value || {})) {
+        if (text !== null && text !== undefined && text !== target[side][property]) reject('transform value');
+      }
+    }
+  });
 }
 
 function includedBatchIds(session, bakedIds) {
