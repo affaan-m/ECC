@@ -103,6 +103,14 @@ const COMMANDS = {
     script: 'loop-status.js',
     description: 'Inspect Claude transcripts for stale loop wakeups and pending tool results',
   },
+  msg: {
+    script: 'msg.js',
+    description: 'Experimental: typed messages between agents on this repository',
+  },
+  agent: {
+    script: 'agent.js',
+    description: 'Experimental: register and list agent identities for ecc msg',
+  },
   uninstall: {
     script: 'uninstall.js',
     description: 'Remove ECC-managed files recorded in install-state',
@@ -133,6 +141,8 @@ const PRIMARY_COMMANDS = [
   'work-items',
   'session-inspect',
   'loop-status',
+  'msg',
+  'agent',
   'uninstall',
 ];
 
@@ -202,6 +212,9 @@ Examples:
   ecc work-items sync-github --repo affaan-m/ECC
   ecc session-inspect claude:latest
   ecc loop-status --json
+  ecc agent register --name builder --role implementer
+  ecc msg send --to reviewer --kind query --body "Is the parser change safe?"
+  ecc msg
   ecc uninstall --target antigravity --dry-run
 `);
 
@@ -286,7 +299,9 @@ function runCommand(commandName, args) {
           }),
         }
         : process.env,
+      // msg and agent draw for a terminal and read hook input on stdin.
       stdio: isItoLogin || isProfileStart || commandName === 'setup' || commandName === 'install'
+        || commandName === 'msg' || commandName === 'agent'
         ? 'inherit'
         : commandName === 'memory' || commandName === 'profile'
           ? ['inherit', 'pipe', 'pipe']
