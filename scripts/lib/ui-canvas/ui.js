@@ -20,7 +20,9 @@ const path = require('path');
 const { escapeHtml } = require('../plan-canvas/markdown');
 const { VIEWPORT_PRESETS } = require('./feedback');
 const { deliveryClientJs } = require('./delivery');
+const { draftsClientJs } = require('./drafts');
 const { inspectorClientJs } = require('./inspector');
+const { renderQueueRail } = require('./queue');
 const { uiCanvasCss } = require('./ui-css');
 
 const ICONS = {
@@ -102,6 +104,7 @@ function uiClientJs() {
   persistEdits();
 
 ${deliveryClientJs()}
+${draftsClientJs()}
   // --- theme --------------------------------------------------------------------
   const themeKey = 'ecc-plan-canvas:theme';
   function applyTheme(t) {
@@ -164,6 +167,7 @@ ${deliveryClientJs()}
     document.querySelectorAll('.seg.viewports button').forEach(b => b.setAttribute('aria-pressed', String(b.getAttribute('data-vp') === vp.preset)));
     $('rotateBtn').disabled = vp.preset === 'desktop';
     writeStore({ viewport: vp });
+    noteDraftViewport();
   }
   document.querySelectorAll('.seg.viewports button').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -266,6 +270,7 @@ ${deliveryClientJs()}
         canUndo = Boolean(msg.canUndo);
         canRedo = Boolean(msg.canRedo);
         writeStore({ edits });
+        scheduleDraftSave();
         renderEdits();
         break;
       case 'uc:status': setHint(msg.text || ''); break;
@@ -452,6 +457,7 @@ ${inspectorClientJs()}
     try {
       const body = await postFeedback([item], false);
       if (input.value === draft) input.value = '';
+      scheduleDraftSave();
       statusEl.textContent = describeDelivery(body);
       if (body.presence) applyPresence(body.presence, agent);
     } catch (err) {
@@ -509,6 +515,8 @@ ${inspectorClientJs()}
         submitted = submitted.concat((body.batches || []).filter(batch => !acknowledged.has(batch.id)));
         edits = edits.filter(edit => !ids.includes(edit.id));
         persistEdits();
+        draftState.lastPayload = null; // the server cleared the draft with this delivery
+        scheduleDraftSave();
         deliveryRequest = null;
         reloadArtifact();
         renderEdits();
@@ -612,6 +620,7 @@ ${inspectorClientJs()}
     });
     // An unrelated agent save is not acknowledgment of queued Apply batches.
     es.addEventListener('reload', reloadArtifact);
+    es.addEventListener('draft', e => onDraftEvent(JSON.parse(e.data)));
     es.addEventListener('ended', e => {
       const data = JSON.parse(e.data);
       const ownFinish = data.finished && pendingDelivery && pendingDelivery.kind === 'finish' && data.deliveryId === pendingDelivery.id;
@@ -640,6 +649,7 @@ ${inspectorClientJs()}
   renderInspector();
   renderEdits();
   renderAnchor();
+  startDrafts();
 })();`;
 }
 
@@ -668,6 +678,7 @@ function renderUiCanvasHtml(session, { clientPath = '/ui-client.js', cssPath = '
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)} · UI Canvas</title>
 <link rel="stylesheet" href="${cssPath}">
+<link rel="stylesheet" href="/ui-queue.css">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%2313161e'/><text x='50' y='68' font-size='52' font-weight='700' font-family='monospace' fill='%234acb8a' text-anchor='middle'>E</text></svg>">
 </head>
 <body>
@@ -706,6 +717,7 @@ function renderUiCanvasHtml(session, { clientPath = '/ui-client.js', cssPath = '
   <button id="endBtn" class="icon-btn danger" type="button" title="End the session without saving">End</button>
 </header>
 <div class="layout">
+  ${renderQueueRail(session.key)}
   <main class="stage" id="stage" data-mode="edit">
     <div class="viewport" id="viewportArea">
       <div class="sizer" id="sizer">
@@ -749,6 +761,7 @@ function renderUiCanvasHtml(session, { clientPath = '/ui-client.js', cssPath = '
   </aside>
 </div>
 <script src="${clientPath}"></script>
+<script src="/ui-queue.js"></script>
 </body>
 </html>`;
 }
