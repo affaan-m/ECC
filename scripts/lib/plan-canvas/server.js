@@ -28,6 +28,8 @@ const {
 const { deliveryFingerprint } = require('../ui-canvas/delivery');
 const { agentFromParam } = require('./agent-identity');
 const { exportErrorResponse, materializeUiExports, renderUiCanvasHtml, serveUiAsset } = require('../ui-canvas/server-routes');
+const { createDraftStore } = require('../ui-canvas/drafts');
+const { awaitingCount, queueEntries, renderQueueIndexHtml } = require('../ui-canvas/queue');
 
 const DEFAULT_PORT = 4517;
 const DEFAULT_HOST = '127.0.0.1';
@@ -245,9 +247,12 @@ function createPlanCanvasServer({
   presenceSweepMs = DEFAULT_PRESENCE_SWEEP_MS,
   onIdleShutdown = null,
   watch = fs.watch,
+  drafts = null,
   log = () => {}
 } = {}) {
   if (!store) throw new Error('createPlanCanvasServer requires a session store');
+  // UI Canvas drafts sit next to sessions.json in the same state dir.
+  const draftStore = drafts || (store.stateDir ? createDraftStore({ stateDir: store.stateDir }) : null);
 
   const allowedHostnames = buildAllowedHostnames(host);
   const wake = new EventEmitter();
@@ -434,6 +439,54 @@ function createPlanCanvasServer({
     return session;
   }
 
+  // --- UI Canvas drafts and queue ----------------------------------------------
+
+  function uiQueue() {
+    return queueEntries(store, { drafts: draftStore, presenceFor });
+  }
+
+  // An Apply or Save and Finish hands the edits to the agent: the draft that
+  // held them is done. Other tabs learn which edits and batches left with it
+  // so they never deliver them twice.
+  function clearDraftOnDelivery(session, accepted, deliveryId) {
+    if (!draftStore || !session || session.mode !== 'ui') return;
+    const delivered = accepted.filter(item => item.kind === 'edits' || item.kind === 'finish');
+    if (!delivered.length) return;
+    draftStore.clear(session.key);
+    const ids = new Set(delivered.map(item => item.id));
+    broadcast(session.key, 'draft', {
+      draftRevision: 0,
+      delivered: true,
+      ...(deliveryId ? { deliveryId } : {}),
+      acceptedEditIds: delivered.flatMap(item => item.edits.filter(edit => !edit.stale).map(edit => edit.id)),
+      batches: (session.uiBatches || []).filter(batch => ids.has(batch.id))
+    });
+  }
+
+  async function handleDraft(req, res, key) {
+    const session = store.get(key);
+    if (!session) return sendJson(res, 404, { error: 'unknown session' });
+    if (session.mode !== 'ui' || !draftStore) return sendJson(res, 400, { error: 'drafts belong to UI canvas sessions' });
+    if (req.method === 'GET') return sendJson(res, 200, { draft: draftStore.get(key), draftRevision: draftStore.revision(key) });
+    // A JSON content type keeps cross-site form posts out (they cannot set it
+    // without a CORS preflight the server never grants).
+    if (!/^application\/json(\s*;|$)/i.test(String(req.headers['content-type'] || ''))) {
+      return sendJson(res, 415, { error: 'draft updates must be application/json' });
+    }
+    const body = await readJsonBody(req);
+    const current = store.get(key);
+    if (!current || current.status === 'ended') return sendJson(res, 409, { error: 'session already ended' });
+    let draft;
+    try {
+      draft = draftStore.put(key, body);
+    } catch (error) {
+      if (error.status) return sendJson(res, error.status, { error: error.message });
+      return sendJson(res, 500, { error: 'could not persist the draft' });
+    }
+    broadcast(key, 'draft', { draftRevision: draft.revision });
+    return sendJson(res, 200, { draft });
+  }
+
   // --- request handlers -------------------------------------------------------
 
   async function handleApi(req, res, url) {
@@ -475,7 +528,19 @@ function createPlanCanvasServer({
     }
 
     if (req.method === 'GET' && pathname === '/api/sessions') {
-      return sendJson(res, 200, { sessions: store.list() });
+      const sessions = store.list().map(summary => (summary.mode === 'ui' && draftStore
+        ? { ...summary, draftRevision: draftStore.revision(summary.key) } : summary));
+      return sendJson(res, 200, { sessions });
+    }
+
+    if (req.method === 'GET' && pathname === '/api/queue') {
+      const sessions = uiQueue();
+      return sendJson(res, 200, { sessions, awaiting: awaitingCount(sessions) });
+    }
+
+    const draftMatch = pathname.match(/^\/api\/session\/([a-f0-9]{12})\/draft$/);
+    if (draftMatch && (req.method === 'GET' || req.method === 'PUT')) {
+      return handleDraft(req, res, draftMatch[1]);
     }
 
     if (req.method === 'GET' && pathname === '/api/await') {
@@ -611,6 +676,7 @@ function createPlanCanvasServer({
           broadcastPresence(key);
         } catch { /* accepted feedback remains discoverable */ }
         const current = store.get(key);
+        try { clearDraftOnDelivery(current, result.accepted, deliveryId); } catch { /* the delivery stands; a stale draft only re-offers edits the agent already holds */ }
         if (deliveryId) return sendJson(res, 200, deliveryResponse(current, current.uiDeliveries[deliveryId], current.pendingFeedback.length));
         return sendJson(res, 200, {
           status: 'queued',
@@ -681,6 +747,7 @@ function createPlanCanvasServer({
     res.write(`event: chat-sync\ndata: ${JSON.stringify({ chat: session.chat })}\n\n`);
     res.write(`event: presence\ndata: ${JSON.stringify(presencePayload(key))}\n\n`);
     if (session.mode === 'ui') res.write(`event: ui-ack\ndata: ${JSON.stringify({ batches: session.uiAcknowledged || [] })}\n\n`);
+    if (session.mode === 'ui' && draftStore) res.write(`event: draft\ndata: ${JSON.stringify({ draftRevision: draftStore.revision(key) })}\n\n`);
     if (!sseClients.has(key)) sseClients.set(key, new Set());
     sseClients.get(key).add(res);
     lastPresence.set(key, presenceFor(key));
@@ -799,6 +866,9 @@ function createPlanCanvasServer({
           return res.end(artifactSdkJs());
         }
         if (req.method === 'GET' && serveUiAsset(pathname, res)) return undefined;
+        if (req.method === 'GET' && (pathname === '/canvas' || pathname === '/canvas/')) {
+          return sendHtml(res, 200, renderQueueIndexHtml(uiQueue()));
+        }
         const canvasMatch = pathname.match(/^\/canvas\/([a-f0-9]{12})$/);
         if (req.method === 'GET' && canvasMatch) {
           const session = store.get(canvasMatch[1]);
@@ -854,7 +924,7 @@ function createPlanCanvasServer({
     });
   }
 
-  return { server, listen, close, presenceFor, sweepPresence, watchSession };
+  return { server, listen, close, presenceFor, sweepPresence, watchSession, drafts: draftStore };
 }
 
 module.exports = {

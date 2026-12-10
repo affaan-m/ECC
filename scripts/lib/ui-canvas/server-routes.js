@@ -11,12 +11,15 @@ const crypto = require('crypto');
 
 const { uiEditorJs } = require('./editor');
 const { renderUiCanvasHtml, uiCanvasCss, uiClientJs } = require('./ui');
+const { queueClientJs, queueCss } = require('./queue');
 const { MAX_EDITS, MAX_HTML_BYTES, normalizeEdit, normalizeEdits, writeExport } = require('./feedback');
 
 const UI_ASSETS = {
   '/ui-canvas.css': { type: 'text/css; charset=utf-8', body: uiCanvasCss },
   '/ui-client.js': { type: 'text/javascript; charset=utf-8', body: uiClientJs },
-  '/ui-editor.js': { type: 'text/javascript; charset=utf-8', body: uiEditorJs }
+  '/ui-editor.js': { type: 'text/javascript; charset=utf-8', body: uiEditorJs },
+  '/ui-queue.css': { type: 'text/css; charset=utf-8', body: queueCss },
+  '/ui-queue.js': { type: 'text/javascript; charset=utf-8', body: queueClientJs }
 };
 
 // Serve a UI Canvas asset when pathname names one; returns true when handled.

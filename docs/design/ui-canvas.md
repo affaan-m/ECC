@@ -54,6 +54,51 @@ commands. File-based `await <file>` remains available. A saved, ended UI session
 pending until its final handoff is consumed; resuming that key delivers the handoff without
 reopening the review.
 
+### Drafts: surviving a closed tab or a restart
+
+Work the human has not sent yet lives in a server draft per UI session: the unsent edits, the
+viewport, the message being typed, the source revision the edits were made against, and the
+`surface` that wrote it (`browser` today). The shell autosaves it about 400 ms after every editor
+edit, viewport change, and message change, and flushes a pending save when the page is hidden or
+unloaded. It saves nothing before it has read the draft, and a failed read turns autosave off for
+that page, so an unread draft is never overwritten. On load it restores the viewport and message
+and replays the draft's edits through `uc:restore`; edits that no longer apply come back stale
+through the same replay rules as any reload. When another tab saves a newer draft, this tab adopts
+it unless it has unsaved changes of its own, in which case its next save wins.
+
+The tab's sessionStorage copy stays the fast path for a same-tab reload and still holds the
+pending Apply/Finish delivery. A tab adopts a draft only when no delivery is pending, and it drops
+draft edits that the server already holds in a submitted or acknowledged batch. An Apply or Save
+and Finish clears the draft on the server and tells every open tab which edits and batches left
+with it, so a second tab never delivers them again. A chat message keeps the draft.
+
+`revision` is `max(previous + 1, wall-clock ms)` and never decreases, even across a clear: a
+clear leaves a tombstone with the last revision. Summaries report `draftRevision` 0 for no draft.
+Drafts are stored as `<state dir>/drafts/<key>.json`, owner-only (`0600` in a `0700` directory),
+written by temp file plus rename, and capped at 500 edits, 4,000 message characters, and 2 MiB.
+
+### Prototype queue
+
+A collapsible left rail in the shell lists every open UI canvas the server knows: title, file name,
+and a presence dot (listening, thinking, typing, queued, waiting). Clicking a row navigates to that
+canvas. A badge counts the canvases whose agent is parked in `await` waiting for the human
+(presence `listening`); the same count prefixes the document title, for example
+`(2) Card · UI Canvas`. Ended sessions leave the rail. `GET /canvas` serves the same queue as an
+index page when no session key is given. The rail polls `/api/queue` every 3 s and remembers its
+collapsed state in localStorage.
+
+### CLI
+
+- `ecc-ui-canvas list [--pending]` prints the open UI canvases as JSON: `key`, `file`, `title`,
+  `presence`, `pendingCount`, `draftRevision`, and `url` when the server runs. `--pending` keeps
+  only canvases with feedback queued for the agent. With no server running it reads the state dir,
+  where nobody can be listening.
+- `ecc-ui-canvas browser <file> [--no-open]` reuses the running server or starts it, prints the
+  canvas URL, and opens it. The session must exist (`open` creates it). With no file it opens the
+  queue page.
+- Every other subcommand, flag, and `next_step` is unchanged; `open` still opens the browser.
+  `list` and `browser` are UI Canvas commands; `ecc-plan-canvas` does not gain them.
+
 ## How it fits ECC
 
 | Piece | Location | Notes |
@@ -65,11 +110,13 @@ reopening the review.
 | Shell | `scripts/lib/ui-canvas/ui.js` | Top bar, stage with device frame and scaling, inspector, edit log, conversation; ECC design tokens |
 | Editor | `scripts/lib/ui-canvas/editor.js` | Script injected into the sandboxed frame; shadow-root overlay, edit log, restore, export. Inlines `editor-inspect.js` (style report), `editor-gestures.js` (layout resize, reorder, nudge, single-element setters), `editor-select.js` (selection, groups, transforms), `editor-touch.js` (touch navigation), `editor-events.js` (pointer and keyboard wiring) |
 | Shell navigation | `scripts/lib/ui-canvas/navigation.js` | Zoom controls and pinch/pan handling inlined into the shell client |
+| Drafts | `scripts/lib/ui-canvas/drafts.js` | Draft store under the state dir and the shell's autosave/restore client code |
+| Queue | `scripts/lib/ui-canvas/queue.js` | Queue entries, the rail and `/canvas` index page, `/ui-queue.js`, `/ui-queue.css` |
 | Agent identity | `scripts/lib/plan-canvas/agent-identity.js` | Harness detection from environment markers; `ECC_CANVAS_AGENT` override |
 | Hooks | `scripts/hooks/plan-canvas-pending.js`, `plan-canvas-sessions.js` | Understand `edits`/`finish`, name the right bin per session mode |
 | Skill | `skills/ui-canvas/SKILL.md` (+ `.agents/skills/ui-canvas/` for Codex) | Mockup rules, feedback shapes, finish handling |
 | Command | `commands/ui-canvas.md` | Thin entrypoint |
-| Tests | `tests/lib/ui-canvas-*.test.js`, `tests/lib/plan-canvas-agent-identity.test.js`, `tests/scripts/ui-canvas*.test.js`, `tests/integration/ui-canvas-e2e.test.js`, `tests/integration/ui-canvas-browser.test.js` | Schema, shell/editor contract, server mode, CLI flow, real-browser gestures |
+| Tests | `tests/lib/ui-canvas-*.test.js`, `tests/lib/plan-canvas-agent-identity.test.js`, `tests/scripts/ui-canvas*.test.js`, `tests/integration/ui-canvas-e2e.test.js`, `tests/integration/ui-canvas-browser.test.js` | Schema, shell/editor contract, drafts, queue, server mode, CLI flow, real-browser gestures |
 
 Registration mirrors plan-canvas: `package.json` (`bin`, `files`), `manifests/install-components.json`
 and `install-modules.json` (workflow-quality), `manifests/pi-core.json` exclusions, `agent.yaml`,
@@ -111,6 +158,13 @@ Browser → server feedback items (`POST /api/session/:key/feedback`):
   the item with `exportPath`/`editsPath` instead of markup. `finish` ends the session.
 
 Agent `await` adds `agent=<descriptor>` so the presence pill reads "Claude Code · listening".
+
+Drafts and queue routes use the same Host/Origin checks: `GET` and `PUT /api/session/:key/draft`
+(PUT requires `application/json`; `409` once the session ended; `400` for Plan Canvas sessions),
+`GET /api/queue` (`{ sessions, awaiting }`), and `GET /canvas`. `GET /api/sessions` adds
+`draftRevision` to UI summaries only. The shell's event stream sends `draft`
+(`{ draftRevision }`, plus `delivered`, `deliveryId`, `acceptedEditIds`, `batches` when a delivery
+cleared it) on connect and on every change.
 
 ## Selection, transforms and groups
 
@@ -185,14 +239,15 @@ The skill tells the agent to signal `typing --state thinking` immediately and re
 - Pixel-exact device emulation (user agent, DPR). The viewport is exact in CSS pixels; hover
   and pointer media features follow the real browser. Touch navigation is a view feature of
   the real device, not an emulation.
-- Collaborative sessions. One browser, one agent, one file.
+- Collaborative sessions. One agent, one file; several tabs share one draft, last writer wins.
 
 ## Verification
 
 `node tests/lib/ui-canvas-feedback.test.js`, `node tests/lib/ui-canvas-ui.test.js`,
 `node tests/lib/plan-canvas-agent-identity.test.js`, `node tests/scripts/ui-canvas.test.js`,
 `node tests/integration/ui-canvas-e2e.test.js`, `node tests/lib/ui-canvas-transform-edits.test.js`,
-`node tests/scripts/ui-canvas-transform-replay.test.js`, plus the existing Plan Canvas suites, run
+`node tests/scripts/ui-canvas-transform-replay.test.js`, `node tests/lib/ui-canvas-drafts.test.js`,
+`node tests/scripts/ui-canvas-drafts-queue.test.js`, plus the existing Plan Canvas suites, run
 under `node tests/run-all.js`. `node tests/integration/ui-canvas-browser.test.js` drives the real
 shell and sandboxed editor in an installed headless Chrome over the DevTools protocol (mouse,
 keyboard and touch input; selection, moves, groups, transforms, undo/redo, cancellation, Apply
