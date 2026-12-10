@@ -171,7 +171,7 @@ function uiCanvasCss() {
   .editlist{overflow-y:auto;padding:0 14px 10px;display:flex;flex-direction:column;gap:5px}
   .editlist .empty{font-size:11.5px;color:var(--text3);line-height:1.5}
   .edit{display:flex;align-items:flex-start;gap:8px;padding:6px 8px;border-radius:6px;background:var(--bg3);border:1px solid var(--border);border-left:2px solid var(--teal);font-size:11px;line-height:1.45;color:var(--text2)}
-  .edit .k{flex:none;font-family:var(--mono);font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--teal);padding-top:2px;width:46px}
+  .edit .k{flex:none;font-family:var(--mono);font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--teal);padding-top:2px;min-width:46px}
   .edit .s{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
   .edit.kind-remove{border-left-color:var(--red)}.edit.kind-remove .k{color:var(--red)}
   .edit.kind-text{border-left-color:var(--accent)}.edit.kind-text .k{color:var(--accent)}

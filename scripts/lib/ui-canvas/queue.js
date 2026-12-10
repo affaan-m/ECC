@@ -68,7 +68,7 @@ function renderRows(entries, currentKey) {
 // The rail in the shell. Rows are filled by /ui-queue.js on load.
 function renderQueueRail(currentKey, entries = null) {
   return `<nav id="queueRail" class="qrail" data-current="${escapeHtml(currentKey || '')}" aria-label="Prototype queue">
-    <div class="qhead"><button id="queueToggle" class="qtoggle" type="button" aria-expanded="true" title="Collapse the prototype queue" aria-label="Toggle the prototype queue">☰</button><span class="qlabel">Prototypes</span><span id="queueCount" class="qcount" hidden title="Canvases whose agent is waiting for you"></span></div>
+    <div class="qhead"><button id="queueToggle" class="qtoggle" type="button" aria-expanded="true" title="Collapse the prototype queue" aria-label="Toggle the prototype queue"><svg viewBox="0 0 20 20" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M4 6h12M4 10h12M4 14h12"/></svg></button><span class="qlabel">Prototypes</span><span id="queueCount" class="qcount" hidden title="Canvases whose agent is waiting for you"></span></div>
     <div id="queueList" class="qlist" role="list">${entries ? renderRows(entries, currentKey) : ''}</div>
   </nav>`;
 }

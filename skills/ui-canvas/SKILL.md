@@ -77,6 +77,16 @@ harness time-limits foreground commands; re-run it if interrupted, queued
 feedback is never lost. While it runs, the canvas shows "<your harness>
 listening" so the human knows you are connected.
 
+`open` launches the browser by itself. If the human closed the tab, run
+`ecc-ui-canvas browser <file>` to print the URL and open it again (add
+`--no-open` to only print it); never re-run `open` for that. The canvas
+autosaves the human's unsent edits, viewport and note to a server-side
+draft, so a closed tab or a second tab picks up where they left off.
+`ecc-ui-canvas list` prints every open canvas with its key, presence,
+`pendingCount` and `draftRevision` (`--pending` keeps the ones with queued
+feedback). The browser's left rail and `/canvas` index show the same queue,
+with a pulsing dot on each canvas whose agent is waiting for the human.
+
 ### 3. Handle what comes back
 
 `await` prints JSON when the human acts. Items:
@@ -207,6 +217,9 @@ never the other way, so media queries are honest.
   (`ECC_PLAN_CANVAS_IDLE_MS`), and keeps state in `~/.claude/plan-canvas/`
   (`ECC_PLAN_CANVAS_STATE_DIR`). `ECC_CANVAS_AGENT` overrides the detected
   harness name shown in the browser.
+- Drafts live in `<state dir>/drafts/` and are cleared when the human
+  clicks Apply or Save and Finish. They are the human's work in progress:
+  never read or apply them yourself; act only on `await` items.
 
 ## Examples
 

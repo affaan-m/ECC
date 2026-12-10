@@ -121,6 +121,21 @@ async function main() {
       assert.ok(fs.existsSync(path.join(stateDir, 'drafts', `${a}.json`)), 'stored next to the session state');
     });
 
+    await test('drafts keep transform and group edits', async () => {
+      const matrix = 'matrix(1, 0, 0, 1, 30, 25)';
+      const transformEdit = {
+        id: 'e7-t', kind: 'transform', selector: '#card', action: 'move', transaction: 't7',
+        targets: [{ selector: '#card', before: { transform: '', 'transform-origin': '', display: '' }, after: { transform: matrix, 'transform-origin': 'center center', display: '' } }]
+      };
+      const groupEdit = { id: 'e8-g', kind: 'group', selector: '#card', action: 'group', targets: [{ selector: '#card', before: null, after: 'g-draft-1' }] };
+      const put = await request(port, 'PUT', `/api/session/${a}/draft`, { edits: [edit('e6'), transformEdit, groupEdit], note: 'wip' });
+      assert.strictEqual(put.statusCode, 200);
+      const got = await request(port, 'GET', `/api/session/${a}/draft`);
+      assert.deepStrictEqual(got.body.draft.edits.map(e => e.kind), ['nudge', 'transform', 'group']);
+      assert.strictEqual(got.body.draft.edits[1].targets[0].after.transform, matrix);
+      assert.strictEqual(got.body.draft.edits[2].targets[0].after, 'g-draft-1');
+    });
+
     await test('revisions are monotonic across puts', async () => {
       const revisions = [];
       for (let i = 0; i < 3; i++) revisions.push((await request(port, 'PUT', `/api/session/${b}/draft`, { note: String(i) })).body.draft.revision);
