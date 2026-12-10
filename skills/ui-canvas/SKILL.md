@@ -77,6 +77,16 @@ harness time-limits foreground commands; re-run it if interrupted, queued
 feedback is never lost. While it runs, the canvas shows "<your harness>
 listening" so the human knows you are connected.
 
+`open` launches the browser by itself. If the human closed the tab, run
+`ecc-ui-canvas browser <file>` to print the URL and open it again (add
+`--no-open` to only print it); never re-run `open` for that. The canvas
+autosaves the human's unsent edits, viewport and note to a server-side
+draft, so a closed tab or a second tab picks up where they left off.
+`ecc-ui-canvas list` prints every open canvas with its key, presence,
+`pendingCount` and `draftRevision` (`--pending` keeps the ones with queued
+feedback). The browser's left rail and `/canvas` index show the same queue,
+with a pulsing dot on each canvas whose agent is waiting for the human.
+
 ### 3. Handle what comes back
 
 `await` prints JSON when the human acts. Items:
@@ -139,12 +149,20 @@ listening" so the human knows you are connected.
 
 Edit kinds you will see in `edits`: `text` (before/after, plus `htmlAfter`
 when inline markup was kept), `resize` (border-box px), `move` (from/to
-parent selector and index), `nudge` (dx/dy px offsets the human applied by
-dragging with Alt or arrow keys; translate to margin or alignment, not
-`position: relative`), `remove`, and `style` (`property`, computed `before`,
-`after`; `after: null` means they deleted the property, so border → none,
-box-shadow → none, padding → 0). An edit flagged `stale: true` could not be
-re-applied after one of your reloads; ask about it rather than guessing.
+parent selector and index), `nudge` (dx/dy px offsets the human applied with
+arrow keys; translate to margin or alignment, not `position: relative`),
+`remove`, `style` (`property`, computed `before`, `after`; `after: null`
+means they deleted the property, so border → none, box-shadow → none,
+padding → 0), `transform` (`action` move, scale or rotate, and `targets`,
+each with a selector and the inline `transform`/`transform-origin`/`display`
+before and after; the human moved or resized components visually, so turn
+the matrix into real layout such as position, gap, size or a rotation the
+design actually wants, never a leftover matrix), and `group` (`action` group
+or ungroup; `targets` share a `data-ecc-canvas-group` id, meaning "these
+belong together": keep them aligned and moving as a unit, and drop the
+attribute in the real component). Edits sharing a `transaction` came from
+one action on several components. An edit flagged `stale: true` could not
+be re-applied after one of your reloads; ask about it rather than guessing.
 
 ### 4. End
 
@@ -155,14 +173,18 @@ saving: stop polling and do not reopen unless asked (`open --reopen`).
 ## What the Human Can Do
 
 Edit mode (default): click selects, with hover and selection outlines and a
-size badge; double-click edits text; corner and edge handles resize (images
-keep their ratio unless Shift is held); dragging reorders among siblings or
-into another container with an insertion marker; Alt-drag or arrow keys
-nudge (Shift for 10 px); Delete or Backspace removes; Enter steps into the
+size badge; Shift-click adds or removes; dragging across empty space selects
+every fully enclosed component; double-click edits text; dragging a
+selection moves it in place; corner and edge handles scale it; Alt-drag
+reorders among siblings or into another container with an insertion marker;
+Alt-dragging a handle resizes the CSS box (images keep their ratio unless
+Shift is held); arrow keys nudge (Shift for 10 px); Cmd/Ctrl+G groups and
+Cmd/Ctrl+Shift+G ungroups; Delete or Backspace removes; Enter steps into the
 first child, Shift+Enter to the parent, Tab between siblings; Cmd/Ctrl+Z and
-Shift+Cmd/Ctrl+Z undo and redo. The inspector shows the selected element's
-breadcrumb and grouped slider rows (size, fill, text, spacing, border,
-effects). Drag a slider, or double-click a value to type one (sanitized and
+Shift+Cmd/Ctrl+Z undo and redo. On a touch screen two fingers zoom and pan
+the view and a swipe scrolls; that never creates edits. The inspector shows
+the selected element's breadcrumb and grouped slider rows (size, arrange,
+layout, fill, text, spacing, border, effects). Drag a slider, or double-click a value to type one (sanitized and
 clamped; arrow keys step). A color swatch opens hue, saturation, lightness,
 and alpha sliders; the hex field also takes rgb() or a color name; the x
 button clears a property.
@@ -195,6 +217,9 @@ never the other way, so media queries are honest.
   (`ECC_PLAN_CANVAS_IDLE_MS`), and keeps state in `~/.claude/plan-canvas/`
   (`ECC_PLAN_CANVAS_STATE_DIR`). `ECC_CANVAS_AGENT` overrides the detected
   harness name shown in the browser.
+- Drafts live in `<state dir>/drafts/` and are cleared when the human
+  clicks Apply or Save and Finish. They are the human's work in progress:
+  never read or apply them yourself; act only on `await` items.
 
 ## Examples
 
