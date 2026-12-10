@@ -21,15 +21,21 @@ harness, and nothing heavier than a loopback server.
 The agent writes one self-contained `.html` mockup. `ecc-ui-canvas open <file>` shows it in a
 browser shell where the human:
 
-- clicks to select (hover and selection outlines, size badge), double-clicks to edit text,
-  drags eight handles to resize (images keep ratio unless Shift), drags to reorder among
-  siblings or into another container, Alt-drags or arrows to nudge, presses Delete to remove;
-- edits style properties from a grouped inspector (size, fill, text, spacing, border, effects)
+- clicks to select (hover and selection outlines, size badge), Shift-clicks to add or remove,
+  or drags across empty space to select every fully enclosed component; double-clicks to edit
+  text; drags a selection to move it in place; drags the eight handles to scale it; Alt-drags
+  to reorder among siblings or into another container; Alt-drags a handle to resize one
+  element's CSS box (images keep ratio unless Shift); presses the arrows to nudge,
+  Cmd/Ctrl+G to group, Cmd/Ctrl+Shift+G to ungroup, Delete to remove;
+- edits style properties from a grouped inspector (size, arrangement, layout, fill, text,
+  spacing, border, effects)
   with sliders, double-click-to-type values that are sanitized and clamped before they reach
   the mockup, HSL plus alpha color sliders, and a clear button per property;
 - switches between desktop (fills the stage), mobile (393×852 with a device frame), and exact
   width × height, rotates, and scales the stage down only when it is too small, so media queries
   behave as in production;
+- on a touch screen, pinches to zoom the view, pans with two fingers, and swipes to scroll
+  (see Touch navigation);
 - toggles an interact mode where clicks reach the component, and pauses animations;
 - chats with the agent about the selected element while the agent is parked in
   `ecc-ui-canvas await`; the presence pill names the harness that is listening;
@@ -37,7 +43,7 @@ browser shell where the human:
   **Save and Finish** to hand over the final design.
 
 Every change is recorded as a structured edit (`text`, `resize`, `move`, `nudge`, `remove`,
-`style`) against a CSS selector. The log is re-applied when the agent's file edit live-reloads
+`style`, `transform`, `group`) against a CSS selector. The log is re-applied when the agent's file edit live-reloads
 the frame, undone with Cmd/Ctrl+Z, and exported with a clean DOM snapshot to
 `<name>.edited.html` and `<name>.edits.json` next to the artifact. The agent reads those and
 reproduces the look in the real component.
@@ -57,12 +63,13 @@ reopening the review.
 | Sessions | `scripts/lib/plan-canvas/sessions.js` | `mode`, `ui` options (viewport, title), `agent` descriptor; UI feedback normalized by `ui-canvas/feedback.js` |
 | Feedback schema | `scripts/lib/ui-canvas/feedback.js` | Edit kinds, clamps, summaries, viewport presets, export writer |
 | Shell | `scripts/lib/ui-canvas/ui.js` | Top bar, stage with device frame and scaling, inspector, edit log, conversation; ECC design tokens |
-| Editor | `scripts/lib/ui-canvas/editor.js` | Script injected into the sandboxed frame; shadow-root overlay, gestures, edit log, restore, export |
+| Editor | `scripts/lib/ui-canvas/editor.js` | Script injected into the sandboxed frame; shadow-root overlay, edit log, restore, export. Inlines `editor-inspect.js` (style report), `editor-gestures.js` (layout resize, reorder, nudge, single-element setters), `editor-select.js` (selection, groups, transforms), `editor-touch.js` (touch navigation), `editor-events.js` (pointer and keyboard wiring) |
+| Shell navigation | `scripts/lib/ui-canvas/navigation.js` | Zoom controls and pinch/pan handling inlined into the shell client |
 | Agent identity | `scripts/lib/plan-canvas/agent-identity.js` | Harness detection from environment markers; `ECC_CANVAS_AGENT` override |
 | Hooks | `scripts/hooks/plan-canvas-pending.js`, `plan-canvas-sessions.js` | Understand `edits`/`finish`, name the right bin per session mode |
 | Skill | `skills/ui-canvas/SKILL.md` (+ `.agents/skills/ui-canvas/` for Codex) | Mockup rules, feedback shapes, finish handling |
 | Command | `commands/ui-canvas.md` | Thin entrypoint |
-| Tests | `tests/lib/ui-canvas-*.test.js`, `tests/lib/plan-canvas-agent-identity.test.js`, `tests/scripts/ui-canvas.test.js`, `tests/integration/ui-canvas-e2e.test.js` | Schema, shell/editor contract, server mode, CLI flow |
+| Tests | `tests/lib/ui-canvas-*.test.js`, `tests/lib/plan-canvas-agent-identity.test.js`, `tests/scripts/ui-canvas*.test.js`, `tests/integration/ui-canvas-e2e.test.js`, `tests/integration/ui-canvas-browser.test.js` | Schema, shell/editor contract, server mode, CLI flow, real-browser gestures |
 
 Registration mirrors plan-canvas: `package.json` (`bin`, `files`), `manifests/install-components.json`
 and `install-modules.json` (workflow-quality), `manifests/pi-core.json` exclusions, `agent.yaml`,
@@ -83,11 +90,17 @@ from nested mockup frames. Export staging uses exclusive, randomly named, owner-
 beside the selected artifact. This trusts the selected parent directory; it does not claim
 protection against hostile concurrent replacement of an ancestor directory.
 
-Editor → shell: `uc:ready`, `uc:selection` (descriptor, style report, breadcrumb), `uc:edits`
-(log plus undo/redo availability), `uc:status`, `uc:toggle-mode`, `uc:scroll`, `uc:export`.
+Editor → shell: `uc:ready`, `uc:selection` (descriptor, style report, breadcrumb; `size` is the
+visual selection bounds, `layout` the primary element's box, plus `count`, `members` and
+`grouped`), `uc:edits` (log plus undo/redo availability), `uc:status`, `uc:toggle-mode`,
+`uc:scroll`, `uc:export`, `uc:view-gesture` and `uc:view-pan` (touch navigation only).
 Shell → editor: `uc:set-mode`, `uc:restore` (edits, scroll, selection after a reload),
-`uc:select`, `uc:deselect`, `uc:style`, `uc:size`, `uc:remove`, `uc:edit-text`, `uc:undo`,
-`uc:redo`, `uc:reset`, `uc:forget`, `uc:pause-animations`, `uc:export`.
+`uc:select`, `uc:deselect`, `uc:style`, `uc:size` (CSS layout resize of one element),
+`uc:transform` (`scale`, `rotate` in degrees, or a target `width`/`height` for the visual
+bounds), `uc:group`, `uc:ungroup`, `uc:remove`, `uc:edit-text`, `uc:undo`, `uc:redo`,
+`uc:reset`, `uc:forget`, `uc:pause-animations`, `uc:export`, `uc:set-view-navigation`.
+Every command stays on the editor's fixed `switch`; anything else is ignored. During Save and
+Finish the shell refuses to forward the editing commands, the new ones included.
 
 Browser → server feedback items (`POST /api/session/:key/feedback`):
 
@@ -98,6 +111,61 @@ Browser → server feedback items (`POST /api/session/:key/feedback`):
   the item with `exportPath`/`editsPath` instead of markup. `finish` ends the session.
 
 Agent `await` adds `agent=<descriptor>` so the presence pill reads "Claude Code · listening".
+
+## Selection, transforms and groups
+
+| Gesture | Result | Edit |
+|---|---|---|
+| Click | Selects the element; a grouped element selects its whole group first, and a second click inside the selection drills into the exact element | none |
+| Shift-click | Adds or removes the element (or its group) | none |
+| Drag from unselected space | Draws a region in either direction; selects only fully enclosed components, outermost roots only, whole groups only; Shift adds | none |
+| Drag the selection | Moves the actual components live through a CSS `transform`, so flex and grid siblings keep their layout | `transform` (`move`) |
+| Drag a handle | Scales the selection bounds; the opposite edge stays put; Shift on a corner keeps the ratio | `transform` (`scale`) |
+| Alt-drag the selection | Reorders one element among siblings or into a container | `move` |
+| Alt-drag a handle | Resizes one element's CSS layout box | `resize` |
+| Arrows (Shift for 10 px) | One element: offsets it from where it sits; several: moves them together | `nudge` / `transform` |
+| Cmd/Ctrl+G, Cmd/Ctrl+Shift+G | Groups or ungroups the selection | `group` |
+| Escape, pointer cancel, blur | Cancels an unfinished gesture and restores its starting styles | none |
+
+Live moves won the default drag because they work for every layout and match what a designer
+expects; the structural reorder keeps the Alt modifier, which also selects the CSS layout
+resize on a handle, so Alt always means "change layout" and a plain drag never does. Pointer
+capture carries each gesture through release. Clicking the frame focuses it so the keyboard
+shortcuts work without another click.
+
+Transforms compose through scaled or rotated ancestors (the screen delta is mapped through the
+parents' linear transforms), move the transform origin to the center without changing the
+render, and switch inline boxes to `inline-block` so the transform applies. A group is a shared
+`data-ecc-canvas-group` attribute, never a wrapper, so flex and grid items are not reparented and
+selectors stay valid; it is exported with the markup.
+
+`transform` and `group` edits name every target with its selector and `before`/`after` values
+(`transform`, `transform-origin`, `display` for transforms; the group id or `null` for groups),
+plus an `action` (`move`, `scale`, `rotate`; `group`, `ungroup`). Replay resolves every target
+or none: one missing target leaves the whole edit stale and its batch unapplied. The server
+accepts only the matrix form the editor writes for `after` and refuses a record it could not
+replay exactly (422) before writing any export. One action over a multi-selection (style or
+remove) records one edit per element under a shared `transaction` and undoes as one; repeated
+moves, scales, rotations, arrow nudges and colour drags coalesce within 1.5 to 2.5 s until a
+delivery snapshot captures them. Older `resize`, `move` and `nudge` records replay as before.
+The inspector's Size rows scale the visual bounds (`uc:transform`), its Layout rows resize the
+CSS box (`uc:size`), and Arrange offers Group/Ungroup plus relative Scale and Rotate.
+
+## Touch navigation
+
+On coarse pointers the shell sends `uc:set-view-navigation` and shows zoom out, the shown scale,
+zoom in and Fit in the status bar. Then, for touch input only:
+
+- two fingers pinch-zoom the view, anchored at their midpoint, and pan it (`uc:view-gesture`
+  start, move with ratio and screen deltas, end; the shell owns the zoom and stage scroll);
+- one finger on unselected space scrolls nested scroll containers, then the document; leftover
+  distance pans the stage (`uc:view-pan`);
+- a tap still selects and a drag on the selection still moves it; a second finger cancels an
+  unfinished move before navigation starts, and lifting one finger never resumes it;
+- in interact mode a swipe scrolls and a tap reaches the page's controls.
+
+Zoom and scroll are view state: they never enter the edit log, the export, or a draft, and
+zooming never reloads the frame. Mouse and pen editing are unchanged.
 
 ## Responsiveness
 
@@ -114,16 +182,22 @@ The skill tells the agent to signal `typing --state thinking` immediately and re
 - Framework-aware code generation. The export is DOM plus an edit log; translating it into
   React/Vue/Swift is the agent's job, guided by the skill.
 - Multi-file apps or remote URLs. One local file per session.
-- Pixel-exact device emulation (user agent, touch events, DPR). The viewport is exact in CSS
-  pixels; hover and pointer media features follow the real browser.
+- Pixel-exact device emulation (user agent, DPR). The viewport is exact in CSS pixels; hover
+  and pointer media features follow the real browser. Touch navigation is a view feature of
+  the real device, not an emulation.
 - Collaborative sessions. One browser, one agent, one file.
 
 ## Verification
 
 `node tests/lib/ui-canvas-feedback.test.js`, `node tests/lib/ui-canvas-ui.test.js`,
 `node tests/lib/plan-canvas-agent-identity.test.js`, `node tests/scripts/ui-canvas.test.js`,
-`node tests/integration/ui-canvas-e2e.test.js`, plus the existing Plan Canvas suites, run under
-`node tests/run-all.js`. Manual browser QA uses a mockup opened with
+`node tests/integration/ui-canvas-e2e.test.js`, `node tests/lib/ui-canvas-transform-edits.test.js`,
+`node tests/scripts/ui-canvas-transform-replay.test.js`, plus the existing Plan Canvas suites, run
+under `node tests/run-all.js`. `node tests/integration/ui-canvas-browser.test.js` drives the real
+shell and sandboxed editor in an installed headless Chrome over the DevTools protocol (mouse,
+keyboard and touch input; selection, moves, groups, transforms, undo/redo, cancellation, Apply
+export, replay and stale replay, pinch and swipe). It skips when no Chrome is found
+(`CHROME_PATH` picks one) and on CI unless `ECC_BROWSER_QA=1`. Manual browser QA uses a mockup opened with
 `ECC_PLAN_CANVAS_STATE_DIR=/tmp/uc ECC_PLAN_CANVAS_PORT=4599 node scripts/ui-canvas.js open <file> --no-open`.
 
 Replay identifies a target only when its selector has exactly one match. Unique
