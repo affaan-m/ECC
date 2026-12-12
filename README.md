@@ -187,6 +187,7 @@ If you are new to command-line tools, use this copy-and-paste path:
 
    ```powershell
    node --version
+   npx.cmd --version
    git --version
    claude --version
    ```
@@ -194,18 +195,18 @@ If you are new to command-line tools, use this copy-and-paste path:
 4. Run the guided installer:
 
    ```powershell
-   npx ecc-universal@2.2.3 setup
+   npx.cmd ecc-universal@2.2.3 setup
    ```
 
 5. For a typical personal setup, choose **Global user**, choose **Standard** hooks, and confirm.
 6. Start a new Claude Code session and run `/plugin list` to verify that `ecc@ecc` is enabled.
 
-This path does not require cloning the repository. If any prerequisite command is not found, install or repair that prerequisite before rerunning ECC setup.
+This path does not require cloning the repository. The `npx.cmd` command selects the Windows launcher explicitly because PowerShell can resolve bare `npx` to `npx.ps1`, which is blocked when script execution is disabled. If any prerequisite command is not found, install or repair that prerequisite before rerunning ECC setup.
 
 If npm reports a version or cache error, confirm the registry version before retrying:
 
-```bash
-npm view ecc-universal version
+```powershell
+npm.cmd view ecc-universal version
 ```
 
 ECC 2.2 supports the same guided setup through modern package runners:
