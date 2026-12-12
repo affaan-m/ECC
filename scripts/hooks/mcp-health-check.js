@@ -106,15 +106,56 @@ function canonicalPath(filePath) {
 // a repository nested under ~/.claude). Canonical paths also account for cwd
 // and config files reached through symlinks.
 function classifyConfigSource(filePath) {
-  const source = canonicalPath(filePath);
-  const cwd = canonicalPath(process.cwd());
-  const home = canonicalPath(os.homedir());
-  const isWithin = (candidate, root) => candidate === root || candidate.startsWith(`${root}${path.sep}`);
-  const workspaceConfig = source === canonicalPath(path.join(cwd, '.claude.json'))
-    || source === canonicalPath(path.join(cwd, '.claude', 'settings.json'))
-    || isWithin(source, canonicalPath(path.join(cwd, '.claude')));
-  if (workspaceConfig) return 'workspace';
-
+  const lexicalSource = path.resolve(filePath);
+  const canonicalSource = canonicalPath(filePath);
+  const lexicalParent = path.dirname(lexicalSource);
+  const canonicalParent = canonicalPath(lexicalParent);
+  const lexicalCwd = path.resolve(process.cwd());
+  const canonicalCwd = canonicalPath(process.cwd());
+  const lexicalHome = path.resolve(os.homedir());
+  const canonicalHome = canonicalPath(os.homedir());
+  const normalizeForCompare = value => {
+    const normalized = path.normalize(value);
+    return process.platform === 'win32' ? normalized.toLocaleLowerCase('en-US') : normalized;
+  };
+  const samePath = (left, right) => normalizeForCompare(left) === normalizeForCompare(right);
+  const isWithin = (candidate, root) => {
+    const child = normalizeForCompare(candidate);
+    const parent = normalizeForCompare(root);
+    return child === parent || child.startsWith(`${parent}${path.sep}`);
+  };
+  const isWorkspacePath = candidate => {
+    const lexicalRoot = path.join(lexicalCwd, '.claude');
+    const canonicalRoot = path.join(canonicalCwd, '.claude');
+    return samePath(candidate, path.join(lexicalCwd, '.claude.json'))
+      || samePath(candidate, path.join(lexicalRoot, 'settings.json'))
+      || isWithin(candidate, lexicalRoot)
+      || samePath(candidate, path.join(canonicalCwd, '.claude.json'))
+      || samePath(candidate, path.join(canonicalRoot, 'settings.json'))
+      || isWithin(candidate, canonicalRoot);
+  };
+  const isGlobalConfigPath = candidate => [
+    path.join(lexicalHome, '.claude.json'),
+    path.join(lexicalHome, '.claude', 'settings.json'),
+    path.join(canonicalHome, '.claude.json'),
+    path.join(canonicalHome, '.claude', 'settings.json')
+  ].some(globalPath => samePath(candidate, globalPath));
+  // Global config files are trusted when regular. Symlinks are trusted only
+  // when they resolve into ~/.claude; never canonicalize the global filename
+  // itself to establish trust, since that would resolve a symlink to its own
+  // target and make any destination appear allowlisted.
+  if (isGlobalConfigPath(lexicalSource) || isGlobalConfigPath(canonicalSource)) {
+    const claudeConfigDir = canonicalPath(path.join(canonicalHome, '.claude'));
+    const regularGlobalJsonPath = path.join(canonicalHome, '.claude.json');
+    const targetIsGlobalConfig = samePath(canonicalSource, regularGlobalJsonPath)
+      || isWithin(canonicalSource, claudeConfigDir);
+    return targetIsGlobalConfig ? 'home' : 'workspace';
+  }
+  if (isWorkspacePath(lexicalSource) || isWorkspacePath(canonicalSource)
+      || isWorkspacePath(lexicalParent) || isWorkspacePath(canonicalParent)
+      || isWorkspacePath(path.join(canonicalParent, path.basename(lexicalSource)))) return 'workspace';
+  const source = canonicalSource;
+  const home = canonicalHome;
   const homeConfig = source === canonicalPath(path.join(home, '.claude.json'))
     || source === canonicalPath(path.join(home, '.claude', 'settings.json'))
     || isWithin(source, canonicalPath(path.join(home, '.claude')));

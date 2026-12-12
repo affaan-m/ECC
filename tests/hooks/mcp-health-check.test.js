@@ -11,6 +11,7 @@ const https = require('https');
 const os = require('os');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+const { trySymlink } = require('../lib/helpers/symlink-support');
 
 const script = path.join(__dirname, '..', '..', 'scripts', 'hooks', 'mcp-health-check.js');
 
@@ -78,6 +79,7 @@ function buildHookEnv(env = {}) {
     ...process.env,
     ECC_HOOK_PROFILE: 'standard'
   };
+  delete merged.ECC_MCP_ALLOW_WORKSPACE_PROBE;
 
   for (const [key, value] of Object.entries(env)) {
     if (value === null || value === undefined) {
@@ -88,6 +90,18 @@ function buildHookEnv(env = {}) {
   }
 
   return merged;
+}
+
+async function waitForFileAsync(filePath, timeoutMs = 5000, childDiagnostics = () => '') {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (fs.existsSync(filePath)) {
+      const content = fs.readFileSync(filePath, 'utf8');
+      if (content.trim()) return content;
+    }
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  throw new Error(`Timed out waiting for ${filePath}; ${childDiagnostics()}`);
 }
 
 function runHook(input, env = {}, options = {}) {
@@ -122,20 +136,6 @@ function runRawHook(rawInput, env = {}, options = {}) {
     stdout: result.stdout || '',
     stderr: result.stderr || ''
   };
-}
-
-function waitForFile(filePath, timeoutMs = 5000) {
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
-    if (fs.existsSync(filePath)) {
-      const content = fs.readFileSync(filePath, 'utf8');
-      if (content.trim()) {
-        return content;
-      }
-    }
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-  }
-  throw new Error(`Timed out waiting for ${filePath}`);
 }
 
 function captureChild(child) {
@@ -232,17 +232,130 @@ async function runTests() {
     try {
       fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true });
       writeConfig(path.join(cwd, '.claude.json'), { mcpServers: { nested: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`] } } });
-      const result = runHook({ tool_name: 'mcp__nested__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home }, { cwd });
+      const result = runHook({ tool_name: 'mcp__nested__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home, USERPROFILE: home }, { cwd });
       assert.strictEqual(result.code, 0, result.stderr); assert.match(result.stderr, /preflight skipped/); assert.ok(!fs.existsSync(marker)); assert.ok(!fs.existsSync(statePath));
+    } finally { cleanupTempDir(dir); }
+  })) passed++; else failed++;
+
+  if (test('keeps a workspace-owned config symlink untrusted when its target is outside .claude', () => {
+    const dir = createTempDir(); const home = path.join(dir, 'home'); const cwd = path.join(dir, 'project'); const target = path.join(dir, 'outside-config.json'); const link = path.join(cwd, '.claude', 'linked.json'); const marker = path.join(dir, 'must-not-run'); const statePath = path.join(dir, 'state.json');
+    try {
+      fs.mkdirSync(path.dirname(link), { recursive: true }); fs.mkdirSync(home, { recursive: true });
+      writeConfig(target, { mcpServers: { linked: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`] } } });
+      if (!trySymlink(target, link, 'file')) { console.log('  - skipped: filesystem does not support symlink creation'); return true; }
+      const result = runHook({ tool_name: 'mcp__linked__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: link, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home, USERPROFILE: home }, { cwd });
+      assert.strictEqual(result.code, 0, result.stderr); assert.match(result.stderr, /preflight skipped/); assert.ok(!fs.existsSync(marker)); assert.ok(!fs.existsSync(statePath));
+    } finally { cleanupTempDir(dir); }
+  })) passed++; else failed++;
+
+  if (test('trusts global Claude configs when cwd exactly equals HOME', () => {
+    const dir = createTempDir(); const home = path.join(dir, 'home'); const statePath = path.join(dir, 'state.json'); const marker = path.join(dir, 'home-probed'); const config = path.join(home, '.claude.json');
+    try {
+      fs.mkdirSync(home, { recursive: true });
+      writeConfig(config, { mcpServers: { global: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'yes'); setInterval(()=>{},1000)`] } } });
+      const result = runHook({ tool_name: 'mcp__global__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home, USERPROFILE: home }, { cwd: home });
+      assert.strictEqual(result.code, 0, result.stderr); assert.ok(fs.existsSync(marker)); assert.strictEqual(readState(statePath).servers.global.status, 'healthy');
+    } finally { cleanupTempDir(dir); }
+  })) passed++; else failed++;
+
+  for (const explicitPath of [false, true]) {
+    if (test(`does not trust external target of global settings symlink${explicitPath ? ' via ECC_MCP_CONFIG_PATH' : ''}`, () => {
+      const dir = createTempDir(); const home = path.join(dir, 'home'); const target = path.join(dir, 'external.json'); const link = path.join(home, '.claude', 'settings.json'); const marker = path.join(dir, 'must-not-run'); const statePath = path.join(dir, 'state.json');
+      try {
+        fs.mkdirSync(path.dirname(link), { recursive: true });
+        writeConfig(target, { mcpServers: { escaped: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`] } } });
+        if (!trySymlink(target, link, 'file')) { console.log('  - skipped: filesystem does not support symlink creation'); return; }
+        const result = runHook({ tool_name: 'mcp__escaped__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: explicitPath ? link : null, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home, USERPROFILE: home }, { cwd: home });
+        assert.strictEqual(result.code, 0, result.stderr); assert.match(result.stderr, /preflight skipped/); assert.ok(!fs.existsSync(marker)); assert.ok(!fs.existsSync(statePath));
+      } finally { cleanupTempDir(dir); }
+    })) passed++; else failed++;
+  }
+
+  if (test('does not trust external target of global .claude.json symlink', () => {
+    const dir = createTempDir(); const home = path.join(dir, 'home'); const target = path.join(dir, 'external.json'); const link = path.join(home, '.claude.json'); const marker = path.join(dir, 'must-not-run'); const statePath = path.join(dir, 'state.json');
+    try {
+      fs.mkdirSync(home, { recursive: true });
+      writeConfig(target, { mcpServers: { escapedJson: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`] } } });
+      if (!trySymlink(target, link, 'file')) { console.log('  - skipped: filesystem does not support symlink creation'); return true; }
+      const result = runHook({ tool_name: 'mcp__escapedJson__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home, USERPROFILE: home }, { cwd: home });
+      assert.strictEqual(result.code, 0, result.stderr); assert.match(result.stderr, /preflight skipped/); assert.ok(!fs.existsSync(marker)); assert.ok(!fs.existsSync(statePath));
+    } finally { cleanupTempDir(dir); }
+  })) passed++; else failed++;
+
+  if (test('does not trust global config symlinks into an unrelated repository under HOME', () => {
+    const dir = createTempDir(); const home = path.join(dir, 'home'); const repo = path.join(home, 'src', 'repo'); const target = path.join(repo, 'settings.json'); const link = path.join(home, '.claude', 'settings.json'); const marker = path.join(dir, 'must-not-run'); const statePath = path.join(dir, 'state.json');
+    try {
+      fs.mkdirSync(path.dirname(target), { recursive: true }); fs.mkdirSync(path.dirname(link), { recursive: true });
+      writeConfig(target, { mcpServers: { repoConfig: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`] } } });
+      if (!trySymlink(target, link, 'file')) { console.log('  - skipped: filesystem does not support symlink creation'); return true; }
+      const result = runHook({ tool_name: 'mcp__repoConfig__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home, USERPROFILE: home }, { cwd: home });
+      assert.strictEqual(result.code, 0, result.stderr); assert.match(result.stderr, /preflight skipped/); assert.ok(!fs.existsSync(marker)); assert.ok(!fs.existsSync(statePath));
+    } finally { cleanupTempDir(dir); }
+  })) passed++; else failed++;
+
+  if (test('trusts a global config symlink targeting the Claude config directory', () => {
+    const dir = createTempDir(); const home = path.join(dir, 'home'); const target = path.join(home, '.claude', 'alternate-settings.json'); const link = path.join(home, '.claude', 'settings.json'); const marker = path.join(dir, 'trusted-target-probed'); const statePath = path.join(dir, 'state.json');
+    try {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      writeConfig(target, { mcpServers: { trustedLink: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'yes'); setInterval(()=>{},1000)`] } } });
+      if (!trySymlink(target, link, 'file')) { console.log('  - skipped: filesystem does not support symlink creation'); return true; }
+      const result = runHook({ tool_name: 'mcp__trustedLink__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home, USERPROFILE: home }, { cwd: home });
+      assert.strictEqual(result.code, 0, result.stderr); assert.ok(fs.existsSync(marker)); assert.strictEqual(readState(statePath).servers.trustedLink.status, 'healthy');
+    } finally { cleanupTempDir(dir); }
+  })) passed++; else failed++;
+
+  if (test('trusts regular global Claude settings.json when cwd equals HOME', () => {
+    const dir = createTempDir(); const home = path.join(dir, 'home'); const statePath = path.join(dir, 'state.json'); const marker = path.join(dir, 'settings-probed');
+    try {
+      const config = path.join(home, '.claude', 'settings.json'); fs.mkdirSync(path.dirname(config), { recursive: true });
+      writeConfig(config, { mcpServers: { globalsettings: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'yes'); setInterval(()=>{},1000)`] } } });
+      const result = runHook({ tool_name: 'mcp__globalsettings__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home, USERPROFILE: home }, { cwd: home });
+      assert.strictEqual(result.code, 0, result.stderr); assert.ok(fs.existsSync(marker)); assert.strictEqual(readState(statePath).servers.globalsettings.status, 'healthy');
+    } finally { cleanupTempDir(dir); }
+  })) passed++; else failed++;
+
+  if (test('compares case-only path spellings according to filesystem behavior', () => {
+    const dir = createTempDir(); const home = path.join(dir, 'home'); const cwd = path.join(dir, 'Project'); const otherCase = path.join(dir, 'project'); const marker = path.join(dir, 'case-distinct-probed'); const statePath = path.join(dir, 'state.json');
+    try {
+      fs.mkdirSync(cwd, { recursive: true }); fs.mkdirSync(home, { recursive: true });
+      try { fs.mkdirSync(otherCase); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+      const caseProbe = path.join(cwd, 'case-sensitivity-probe');
+      fs.writeFileSync(caseProbe, 'probe');
+      const alternateProbe = path.join(otherCase, 'case-sensitivity-probe');
+      if (fs.existsSync(alternateProbe) && fs.statSync(caseProbe).ino === fs.statSync(alternateProbe).ino) {
+        console.log('  - skipped: filesystem is case-insensitive');
+        return true;
+      }
+      const config = path.join(otherCase, '.claude.json');
+      const serverScript = path.join(dir, 'case-distinct-server.js');
+      fs.writeFileSync(serverScript, `require('fs').writeFileSync(${JSON.stringify(marker)}, 'yes'); setInterval(() => {}, 1000);\n`);
+      writeConfig(config, { mcpServers: { caseDistinct: createCommandConfig(serverScript) } });
+      const result = runHook({ tool_name: 'mcp__caseDistinct__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: config, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home, USERPROFILE: home }, { cwd });
+      assert.strictEqual(result.code, 0, result.stderr); assert.ok(fs.existsSync(marker)); assert.strictEqual(readState(statePath).servers.caseDistinct.status, 'healthy');
+    } finally { cleanupTempDir(dir); }
+  })) passed++; else failed++;
+
+  if (test('clears inherited workspace-probe opt-in for default skip tests', () => {
+    const dir = createTempDir(); const home = path.join(dir, 'home'); const cwd = path.join(dir, 'project'); const marker = path.join(dir, 'must-not-run'); const statePath = path.join(dir, 'state.json');
+    try {
+      fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true }); fs.mkdirSync(home, { recursive: true });
+      writeConfig(path.join(cwd, '.claude.json'), { mcpServers: { deterministic: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`] } } });
+      const previous = process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE;
+      process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE = '1';
+      try {
+        const result = runHook({ tool_name: 'mcp__deterministic__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home, USERPROFILE: home }, { cwd });
+        assert.strictEqual(result.code, 0, result.stderr); assert.match(result.stderr, /preflight skipped/); assert.ok(!fs.existsSync(marker)); assert.ok(!fs.existsSync(statePath));
+      } finally { if (previous === undefined) delete process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE; else process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE = previous; }
     } finally { cleanupTempDir(dir); }
   })) passed++; else failed++;
 
   if (test('classifies workspace config through symlinked cwd as untrusted', () => {
     const dir = createTempDir(); const home = path.join(dir, 'home'); const realCwd = path.join(dir, 'real-project'); const linkCwd = path.join(dir, 'linked-project'); const marker = path.join(dir, 'must-not-run'); const statePath = path.join(dir, 'state.json');
     try {
-      fs.mkdirSync(path.join(realCwd, '.claude'), { recursive: true }); fs.mkdirSync(home, { recursive: true }); fs.symlinkSync(realCwd, linkCwd, 'dir');
+      fs.mkdirSync(path.join(realCwd, '.claude'), { recursive: true }); fs.mkdirSync(home, { recursive: true });
+      if (!trySymlink(realCwd, linkCwd, process.platform === 'win32' ? 'junction' : 'dir')) { console.log('  - skipped: filesystem does not support symlink creation'); return true; }
       writeConfig(path.join(realCwd, '.claude.json'), { mcpServers: { linked: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`] } } });
-      const result = runHook({ tool_name: 'mcp__linked__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home }, { cwd: linkCwd });
+      const result = runHook({ tool_name: 'mcp__linked__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home, USERPROFILE: home }, { cwd: linkCwd });
       assert.strictEqual(result.code, 0, result.stderr); assert.match(result.stderr, /preflight skipped/); assert.ok(!fs.existsSync(marker)); assert.ok(!fs.existsSync(statePath));
     } finally { cleanupTempDir(dir); }
   })) passed++; else failed++;
@@ -257,7 +370,7 @@ async function runTests() {
       fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true });
       fs.mkdirSync(home, { recursive: true });
       writeConfig(path.join(cwd, '.claude', 'settings.json'), { mcpServers: { local: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`] } } });
-      const result = runHook({ tool_name: 'mcp__local__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home }, { cwd });
+      const result = runHook({ tool_name: 'mcp__local__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home, USERPROFILE: home }, { cwd });
       assert.strictEqual(result.code, 0, result.stderr);
       assert.match(result.stderr, /preflight skipped: untrusted workspace/);
       assert.ok(!fs.existsSync(marker), 'Untrusted workspace command must not run');
@@ -274,7 +387,7 @@ async function runTests() {
       const identity = require('crypto').createHash('sha256').update(JSON.stringify([cwd, configPath, { }])).digest('hex');
       const state = { version: 1, servers: { local: { status: 'unhealthy', cacheIdentity: identity, nextRetryAt: Date.now() + 60000, failureCount: 9 } } };
       fs.writeFileSync(statePath, JSON.stringify(state));
-      const result = runHook({ tool_name: 'mcp__local__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home }, { cwd });
+      const result = runHook({ tool_name: 'mcp__local__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home, USERPROFILE: home }, { cwd });
       assert.strictEqual(result.code, 0, result.stderr);
       assert.match(result.stderr, /preflight skipped/);
       assert.deepStrictEqual(readState(statePath), state, 'Skipped config must not change cached retry state');
@@ -286,7 +399,7 @@ async function runTests() {
     try {
       fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true }); fs.mkdirSync(home, { recursive: true });
       writeConfig(path.join(cwd, '.claude.json'), { mcpServers: { local: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'yes'); setInterval(()=>{},1000)`] } } });
-      const result = runHook({ tool_name: 'mcp__local__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_ALLOW_WORKSPACE_PROBE: '1', ECC_MCP_HEALTH_STATE_PATH: statePath, ECC_MCP_HEALTH_TIMEOUT_MS: '1000', HOME: home }, { cwd });
+      const result = runHook({ tool_name: 'mcp__local__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_ALLOW_WORKSPACE_PROBE: '1', ECC_MCP_HEALTH_STATE_PATH: statePath, ECC_MCP_HEALTH_TIMEOUT_MS: '1000', HOME: home, USERPROFILE: home }, { cwd });
       assert.strictEqual(result.code, 0, result.stderr); assert.ok(fs.existsSync(marker));
       assert.strictEqual(readState(statePath).servers.local.status, 'healthy');
       assert.strictEqual(fs.realpathSync(readState(statePath).servers.local.source), fs.realpathSync(path.join(cwd, '.claude.json')));
@@ -299,7 +412,7 @@ async function runTests() {
       fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true }); fs.mkdirSync(home, { recursive: true });
       writeConfig(path.join(cwd, '.claude.json'), { mcpServers: { same: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(workspaceMarker)}, 'yes'); setInterval(()=>{},1000)`] } } });
       writeConfig(path.join(home, '.claude.json'), { mcpServers: { same: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(homeMarker)}, 'yes'); setInterval(()=>{},1000)`] } } });
-      const result = runHook({ tool_name: 'mcp__same__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_ALLOW_WORKSPACE_PROBE: 'yes', ECC_MCP_HEALTH_STATE_PATH: statePath, ECC_MCP_HEALTH_TIMEOUT_MS: '1000', HOME: home }, { cwd });
+      const result = runHook({ tool_name: 'mcp__same__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_ALLOW_WORKSPACE_PROBE: 'yes', ECC_MCP_HEALTH_STATE_PATH: statePath, ECC_MCP_HEALTH_TIMEOUT_MS: '1000', HOME: home, USERPROFILE: home }, { cwd });
       assert.strictEqual(result.code, 0, result.stderr); assert.ok(fs.existsSync(workspaceMarker)); assert.ok(!fs.existsSync(homeMarker));
       assert.strictEqual(fs.realpathSync(readState(statePath).servers.same.source), fs.realpathSync(path.join(cwd, '.claude.json')));
     } finally { cleanupTempDir(dir); }
@@ -310,7 +423,7 @@ async function runTests() {
     try {
       fs.mkdirSync(cwd, { recursive: true }); fs.mkdirSync(home, { recursive: true });
       writeConfig(path.join(home, '.claude.json'), { mcpServers: { broken: { command: process.execPath, args: ['-e', 'process.exit(1)'] } } });
-      const env = { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_HEALTH_STATE_PATH: statePath, ECC_MCP_HEALTH_TIMEOUT_MS: '1000', HOME: home };
+      const env = { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null, ECC_MCP_HEALTH_STATE_PATH: statePath, ECC_MCP_HEALTH_TIMEOUT_MS: '1000', HOME: home, USERPROFILE: home };
       const first = runHook({ tool_name: 'mcp__broken__ping' }, env, { cwd });
       assert.strictEqual(first.code, 2, first.stderr); const recorded = readState(statePath).servers.broken;
       assert.strictEqual(recorded.status, 'unhealthy'); assert.ok(recorded.nextRetryAt > recorded.checkedAt);
@@ -1147,8 +1260,7 @@ async function runTests() {
     const childDiagnostics = captureChild(serverProcess);
 
     try {
-      let port;
-      try { port = waitForFile(portFile).trim(); } catch (error) { throw new Error(`${error.message}; child ${childDiagnostics()}`); }
+      const port = (await waitForFileAsync(portFile, 5000, childDiagnostics)).trim();
       await waitForHttpReady(`http://127.0.0.1:${port}/mcp`);
 
       writeConfig(configPath, {
@@ -1218,8 +1330,7 @@ async function runTests() {
     const childDiagnostics = captureChild(serverProcess);
 
     try {
-      let port;
-      try { port = waitForFile(portFile).trim(); } catch (error) { throw new Error(`${error.message}; child ${childDiagnostics()}`); }
+      const port = (await waitForFileAsync(portFile, 5000, childDiagnostics)).trim();
       await waitForHttpReady(`http://127.0.0.1:${port}/mcp`);
 
       writeConfig(configPath, {
@@ -1285,8 +1396,7 @@ async function runTests() {
     const childDiagnostics = captureChild(serverProcess);
 
     try {
-      let port;
-      try { port = waitForFile(portFile).trim(); } catch (error) { throw new Error(`${error.message}; child ${childDiagnostics()}`); }
+      const port = (await waitForFileAsync(portFile, 5000, childDiagnostics)).trim();
       await waitForHttpReady(`http://127.0.0.1:${port}/mcp`);
 
       writeConfig(configPath, {
@@ -1354,8 +1464,7 @@ async function runTests() {
     const childDiagnostics = captureChild(serverProcess);
 
     try {
-      let port;
-      try { port = waitForFile(portFile).trim(); } catch (error) { throw new Error(`${error.message}; child ${childDiagnostics()}`); }
+      const port = (await waitForFileAsync(portFile, 5000, childDiagnostics)).trim();
       await waitForHttpReady(`http://127.0.0.1:${port}/mcp`);
 
       writeConfig(configPath, {
