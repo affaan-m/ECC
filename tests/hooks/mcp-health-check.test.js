@@ -495,6 +495,101 @@ async function runTests() {
     console.log('  - skipped: global settings symlink tests (file symlinks unavailable)');
   }
 
+  if (supportsSymlink(workspaceDirLinkType)) {
+    if (test('keeps external global settings symlink untrusted through a HOME directory alias', () => {
+      const dir = createTempDir(); const home = path.join(dir, 'home'); const homeAlias = path.join(dir, 'home-alias'); const cwd = path.join(dir, 'project'); const claudeDir = path.join(home, '.claude'); const globalLink = path.join(claudeDir, 'settings.json'); const aliasedConfig = path.join(homeAlias, '.claude', 'settings.json'); const target = path.join(dir, 'external.json'); const marker = path.join(dir, 'must-not-run'); const statePath = path.join(dir, 'state.json');
+      try {
+        fs.mkdirSync(claudeDir, { recursive: true }); fs.mkdirSync(cwd, { recursive: true });
+        writeConfig(target, { mcpServers: { homeAlias: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`] } } });
+        fs.symlinkSync(home, homeAlias, workspaceDirLinkType);
+        fs.symlinkSync(target, globalLink, 'file');
+
+        const result = runHook({ tool_name: 'mcp__homeAlias__ping' }, {
+          CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
+          ECC_MCP_CONFIG_PATH: aliasedConfig,
+          ECC_MCP_HEALTH_STATE_PATH: statePath,
+          HOME: home,
+          USERPROFILE: home
+        }, { cwd });
+
+        assert.strictEqual(result.code, 0, result.stderr);
+        assert.match(result.stderr, /preflight skipped: untrusted workspace/);
+        assert.ok(!fs.existsSync(marker), 'External target command must not run through the HOME alias');
+        assert.ok(!fs.existsSync(statePath), 'Skipped aliased global symlink must not write health state');
+      } finally { cleanupTempDir(dir); }
+    })) passed++; else failed++;
+  } else {
+    skipped++;
+    console.log('  - skipped: HOME directory alias symlink test (directory symlinks unavailable)');
+  }
+
+  if (supportsSymlink(workspaceDirLinkType) && supportsCaseInsensitivePaths()) {
+    if (test('keeps case-variant external global settings symlink untrusted through a HOME alias', () => {
+      const dir = createTempDir(); const home = path.join(dir, 'home'); const homeAlias = path.join(dir, 'home-alias'); const cwd = path.join(dir, 'project'); const claudeDir = path.join(home, '.claude'); const globalLink = path.join(claudeDir, 'settings.json'); const aliasConfig = path.join(homeAlias, '.claude', 'Settings.json'); const target = path.join(dir, 'external.json'); const marker = path.join(dir, 'must-not-run'); const statePath = path.join(dir, 'state.json');
+      try {
+        fs.mkdirSync(claudeDir, { recursive: true }); fs.mkdirSync(cwd, { recursive: true });
+        writeConfig(target, { mcpServers: { caseAlias: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`] } } });
+        fs.symlinkSync(home, homeAlias, workspaceDirLinkType);
+        fs.symlinkSync(target, globalLink, 'file');
+
+        const result = runHook({ tool_name: 'mcp__caseAlias__ping' }, {
+          CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
+          ECC_MCP_CONFIG_PATH: aliasConfig,
+          ECC_MCP_HEALTH_STATE_PATH: statePath,
+          HOME: home,
+          USERPROFILE: home
+        }, { cwd });
+
+        assert.strictEqual(result.code, 0, result.stderr);
+        assert.match(result.stderr, /preflight skipped: untrusted workspace/);
+        assert.ok(!fs.existsSync(marker), 'External target command must not run through the case-variant alias');
+        assert.ok(!fs.existsSync(statePath), 'Skipped aliased global symlink must not write health state');
+      } finally { cleanupTempDir(dir); }
+    })) passed++; else failed++;
+  } else {
+    skipped++;
+    console.log('  - skipped: case-variant HOME alias test (case-insensitive lookup or directory symlinks unavailable)');
+  }
+
+  if (supportsSymlink(workspaceDirLinkType) && !supportsCaseInsensitivePaths()) {
+    if (test('does not grant global trust to case-distinct symlinks through a HOME alias', () => {
+      for (const configKind of ['settings', 'claude-json']) {
+        const dir = createTempDir(); const home = path.join(dir, 'home'); const homeAlias = path.join(dir, 'home-alias'); const cwd = path.join(dir, 'project'); const target = path.join(dir, 'external.json'); const marker = path.join(dir, 'must-not-run'); const statePath = path.join(dir, 'state.json');
+        const globalPath = configKind === 'settings'
+          ? path.join(home, '.claude', 'settings.json')
+          : path.join(home, '.claude.json');
+        const variantName = configKind === 'settings' ? 'Settings.json' : '.CLAUDE.JSON';
+        const variantPath = path.join(path.dirname(globalPath), variantName);
+        const aliasConfig = path.join(homeAlias, path.relative(home, variantPath));
+        try {
+          fs.mkdirSync(path.dirname(globalPath), { recursive: true }); fs.mkdirSync(cwd, { recursive: true });
+          writeConfig(target, { mcpServers: { caseGlobalAlias: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`] } } });
+          fs.symlinkSync(home, homeAlias, workspaceDirLinkType);
+          fs.symlinkSync(target, globalPath, 'file');
+          fs.symlinkSync(target, variantPath, 'file');
+          assert.ok(fs.readdirSync(path.dirname(globalPath)).includes(path.basename(globalPath)));
+          assert.ok(fs.readdirSync(path.dirname(globalPath)).includes(variantName), 'Case-variant path must be a distinct directory entry');
+
+          const result = runHook({ tool_name: 'mcp__caseGlobalAlias__ping' }, {
+            CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
+            ECC_MCP_CONFIG_PATH: aliasConfig,
+            ECC_MCP_HEALTH_STATE_PATH: statePath,
+            HOME: home,
+            USERPROFILE: home
+          }, { cwd });
+
+          assert.strictEqual(result.code, 0, result.stderr);
+          assert.match(result.stderr, /preflight skipped: untrusted workspace/);
+          assert.ok(!fs.existsSync(marker), `${variantName} command must not execute`);
+          assert.ok(!fs.existsSync(statePath), `${variantName} skipped config must not write health state`);
+        } finally { cleanupTempDir(dir); }
+      }
+    })) passed++; else failed++;
+  } else {
+    skipped++;
+    console.log('  - skipped: case-distinct global symlink test (case-sensitive filesystem and directory symlinks required)');
+  }
+
   if (fileSymlinksSupported) {
     if (test('does not trust external target of global .claude.json symlink', () => {
       const dir = createTempDir(); const home = path.join(dir, 'home'); const target = path.join(dir, 'external.json'); const link = path.join(home, '.claude.json'); const marker = path.join(dir, 'must-not-run'); const statePath = path.join(dir, 'state.json');
@@ -1336,6 +1431,61 @@ async function runTests() {
       cleanupTempDir(tempDir);
     }
   })) passed++; else failed++;
+
+  if (fileSymlinksSupported) {
+    if (test('preserves health state when a reconnect reprobe becomes untrusted and is skipped', () => {
+      const dir = createTempDir(); const home = path.join(dir, 'home'); const cwd = path.join(dir, 'project'); const claudeDir = path.join(home, '.claude'); const globalLink = path.join(claudeDir, 'settings.json'); const trustedConfig = path.join(claudeDir, 'alternate-settings.json'); const workspaceConfig = path.join(cwd, '.claude', 'settings.json'); const reconnectScript = path.join(dir, 'repoint-global-link.js'); const reconnectMarker = path.join(dir, 'reconnected'); const untrustedCommandMarker = path.join(dir, 'untrusted-command-ran'); const statePath = path.join(dir, 'state.json');
+      try {
+        fs.mkdirSync(claudeDir, { recursive: true }); fs.mkdirSync(path.dirname(workspaceConfig), { recursive: true });
+        writeConfig(trustedConfig, { mcpServers: { reconnectSkip: { command: process.execPath, args: ['-e', 'process.exit(1)'] } } });
+        writeConfig(workspaceConfig, { mcpServers: { reconnectSkip: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(untrustedCommandMarker)}, 'ran')`] } } });
+        fs.symlinkSync(trustedConfig, globalLink, 'file');
+        fs.writeFileSync(reconnectScript, [
+          "const fs = require('fs');",
+          `fs.unlinkSync(${JSON.stringify(globalLink)});`,
+          `fs.symlinkSync(${JSON.stringify(workspaceConfig)}, ${JSON.stringify(globalLink)}, 'file');`,
+          `fs.writeFileSync(${JSON.stringify(reconnectMarker)}, 'done');`
+        ].join('\n'));
+
+        const first = runHook({ tool_name: 'mcp__reconnectSkip__ping' }, {
+          CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
+          ECC_MCP_CONFIG_PATH: globalLink,
+          ECC_MCP_HEALTH_STATE_PATH: statePath,
+          HOME: home,
+          USERPROFILE: home
+        }, { cwd });
+        assert.strictEqual(first.code, 2, 'Initial trusted probe failure should be recorded');
+
+        const now = Date.now();
+        const initialState = readState(statePath);
+        const expiredState = { ...initialState, servers: {
+          ...initialState.servers,
+          reconnectSkip: { ...initialState.servers.reconnectSkip, checkedAt: now - 60000,
+            expiresAt: now - 60000, failureCount: 2, nextRetryAt: now - 1000 }
+        } };
+        fs.writeFileSync(statePath, JSON.stringify(expiredState));
+
+        const result = runHook({ tool_name: 'mcp__reconnectSkip__ping' }, {
+          CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
+          ECC_MCP_CONFIG_PATH: globalLink,
+          ECC_MCP_HEALTH_STATE_PATH: statePath,
+          ECC_MCP_RECONNECT_ALLOW: '1',
+          ECC_MCP_RECONNECT_COMMAND: `${JSON.stringify(process.execPath)} ${JSON.stringify(reconnectScript)}`,
+          HOME: home,
+          USERPROFILE: home
+        }, { cwd });
+
+        assert.strictEqual(result.code, 0, result.stderr);
+        assert.ok(fs.existsSync(reconnectMarker), 'Reconnect command must successfully repoint the global link');
+        assert.match(result.stderr, /reconnect reprobe skipped: untrusted workspace MCP config skipped/);
+        assert.ok(!fs.existsSync(untrustedCommandMarker), 'Skipped workspace command must not execute');
+        assert.deepStrictEqual(readState(statePath), expiredState, 'Skipped reprobe must preserve existing health state');
+      } finally { cleanupTempDir(dir); }
+    })) passed++; else failed++;
+  } else {
+    skipped++;
+    console.log('  - skipped: reconnect reprobe symlink test (file symlinks unavailable)');
+  }
 
   if (await asyncTest('post-failure reconnect command restores server health when a reprobe succeeds', async () => {
     const tempDir = createTempDir();
