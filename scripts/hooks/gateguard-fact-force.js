@@ -96,6 +96,7 @@ const {
 const STATE_DIR = process.env.GATEGUARD_STATE_DIR || path.join(process.env.HOME || process.env.USERPROFILE || '/tmp', '.gateguard');
 let activeStateFile = null;
 let activeSessionKey = '';
+let legacySessionKey = '';
 
 const SESSION_TIMEOUT_MS = 30 * 60 * 1000;
 const SESSION_ID_TIMEOUT_MS = 30 * 24 * 60 * 60 * 1000;
@@ -1649,7 +1650,10 @@ function resolveSessionKey(data) {
 
   const transcriptPath = (data && (data.transcript_path || data.transcriptPath)) || process.env.CLAUDE_TRANSCRIPT_PATH;
   if (transcriptPath && String(transcriptPath).trim()) {
-    return hashSessionKey('tx', canonicalTranscriptKey(String(transcriptPath).trim()));
+    const trimmed = String(transcriptPath).trim();
+    // Before the canonical key, state was keyed by path.resolve(); getStateFile() migrates that file once.
+    legacySessionKey = hashSessionKey('tx', path.resolve(trimmed));
+    return hashSessionKey('tx', canonicalTranscriptKey(trimmed));
   }
 
   const projectFingerprint = process.env.CLAUDE_PROJECT_DIR || process.cwd();
@@ -1661,11 +1665,33 @@ function idleWindowForKey(sessionKey) {
   return sessionKey.startsWith(PROJECT_KEY_PREFIX) ? SESSION_TIMEOUT_MS : SESSION_ID_TIMEOUT_MS;
 }
 
+// Moves a pre-upgrade state file to its canonical name without ever replacing a canonical file that
+// another invocation has already written: link and COPYFILE_EXCL both fail when the target exists.
+// When the canonical file exists, or the move fails, the legacy checks are simply asked again.
+function migrateLegacyStateFile(legacyFile, canonicalFile) {
+  if (fs.existsSync(canonicalFile) || !fs.existsSync(legacyFile)) return;
+  try {
+    try {
+      fs.linkSync(legacyFile, canonicalFile);
+    } catch (error) {
+      if (!error || error.code === 'EEXIST' || error.code === 'ENOENT') return;
+      fs.copyFileSync(legacyFile, canonicalFile, fs.constants.COPYFILE_EXCL);
+    }
+    fs.unlinkSync(legacyFile);
+  } catch (_) {
+    /* a failed migration only means the checks are asked again */
+  }
+}
+
 function getStateFile(data) {
   if (!activeStateFile) {
+    legacySessionKey = '';
     const sessionKey = resolveSessionKey(data);
     activeSessionKey = sessionKey;
     activeStateFile = path.join(STATE_DIR, `state-${sessionKey}.json`);
+    if (legacySessionKey && legacySessionKey !== sessionKey) {
+      migrateLegacyStateFile(path.join(STATE_DIR, `state-${legacySessionKey}.json`), activeStateFile);
+    }
     activeIdleWindowMs = idleWindowForKey(sessionKey);
   }
   return activeStateFile;
@@ -2781,7 +2807,7 @@ function gateShell(ctx) {
     return rawInput;
   }
 
-  if (classifyDestructiveCommand(toolName, command).length > 0) return gateDestructiveShell(command, rawInput);
+  if (classifyDestructiveCommand(toolName, command).length > 0) return gateDestructiveShell(command, rawInput, toolName);
 
   // Operator opt-out: skip the routine shell gate entirely. The destructive
   // gate above still fires. This is the documented escape hatch for hosts
@@ -2798,29 +2824,79 @@ function gateShell(ctx) {
   return rawInput; // allow
 }
 
-function normalizeShellCommandForKey(command) {
-  return String(command || '')
-    .replace(/\r\n?/g, '\n')
-    .trim();
+// Only PowerShell line endings outside strings are folded: there CRLF and LF end a statement the same way.
+// Bash keeps every byte, since a carriage return is part of a word, and a quoted CR is part of the
+// argument in both shells, so commands that touch different paths never share a check.
+// Syntax the scan below does not model keeps the raw command: comments, Unicode quotes, here-strings,
+// braced variable names and subexpressions inside double-quoted strings. A missed fold only asks again.
+const POWERSHELL_UNMODELED_KEY_SYNTAX = /[#\u2018-\u201E]|@['"]|\$\{/;
+
+// Folds CR and CRLF to LF outside strings. Returns null when the strings cannot be followed.
+function foldPowerShellLineEndings(raw) {
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+    if (quote) {
+      if (quote === '"' && ch === '$' && next === '(') return null;
+      if (ch === quote) quote = null;
+      else if (quote === '"' && ch === '`' && next !== undefined) {
+        out += ch + next;
+        i++;
+        continue;
+      }
+    } else if (ch === '`' && next !== undefined) {
+      // An escaped character outside a string is literal, even a quote or a CR, so it is kept as written.
+      out += ch + next;
+      i++;
+      continue;
+    } else if (ch === '\'' || ch === '"') {
+      quote = ch;
+    } else if (ch === '\r') {
+      if (next !== '\n') out += '\n';
+      continue;
+    }
+    out += ch;
+  }
+  return quote ? null : out;
+}
+
+// Outer spaces, tabs and line feeds are not part of any token, except one character escaped by a
+// trailing backtick. Other Unicode whitespace can belong to an unquoted argument, so it is kept.
+function trimPowerShellOuterWhitespace(command) {
+  const isOuter = ch => ch === ' ' || ch === '\t' || ch === '\n';
+  let start = 0;
+  while (start < command.length && isOuter(command[start])) start++;
+  let end = command.length;
+  while (end > start && isOuter(command[end - 1])) end--;
+  if (end < command.length && end > start && command[end - 1] === '`') end++;
+  return command.slice(start, end);
+}
+
+function normalizeShellCommandForKey(command, toolName) {
+  const raw = String(command || '');
+  if (toolName !== 'PowerShell' || POWERSHELL_UNMODELED_KEY_SYNTAX.test(raw)) return raw;
+  const folded = foldPowerShellLineEndings(raw);
+  return folded === null ? raw : trimPowerShellOuterWhitespace(folded);
 }
 
 function hashDestructiveCommand(command) {
   return `__destructive__${crypto.createHash('sha256').update(command).digest('hex').slice(0, 16)}`;
 }
 
-function destructiveCommandKeys(command) {
+// New keys name the shell, so a check answered in one shell never answers the other. The raw-command
+// hash is only a lookup key, for state written before keys named the shell.
+function destructiveCommandKeys(command, toolName) {
   const raw = String(command || '');
-  const normalized = normalizeShellCommandForKey(raw);
-  const primaryKey = hashDestructiveCommand(normalized);
-  if (normalized === raw) {
-    return { primaryKey, lookupKeys: [primaryKey] };
-  }
+  const shell = toolName === 'PowerShell' ? 'PowerShell' : 'Bash';
+  const primaryKey = hashDestructiveCommand(`${shell}\n${normalizeShellCommandForKey(raw, toolName)}`);
   return { primaryKey, lookupKeys: [primaryKey, hashDestructiveCommand(raw)] };
 }
 
 // Gate destructive commands on first attempt; allow retry after facts presented
-function gateDestructiveShell(command, rawInput) {
-  const { primaryKey, lookupKeys } = destructiveCommandKeys(command);
+function gateDestructiveShell(command, rawInput, toolName) {
+  const { primaryKey, lookupKeys } = destructiveCommandKeys(command, toolName);
   if (isChecked(lookupKeys)) {
     recordDecision('pass-checked', 'destructive-retry');
     return rawInput; // allow retry after facts presented
