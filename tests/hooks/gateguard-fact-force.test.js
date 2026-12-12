@@ -7630,11 +7630,19 @@ function runTests() {
     );
   });
 
+  const assertDestructiveDenial = (result, description) => {
+    assert.strictEqual(result.code, 0, result.stderr);
+    assert.strictEqual(roDecision(result), 'deny', description);
+    assert.ok(roReason(result).includes('Destructive command detected'), description || result.stdout);
+  };
+
   gateCase('an exact destructive PowerShell retry passes, and a retry with other line endings or padding is asked again', () => {
-    const ps = command => runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command } });
-    assert.strictEqual(roDecision(ps('  Remove-Item -Recurse C:/tmp/demo\r\n')), 'deny');
-    assert.strictEqual(roDecision(ps('  Remove-Item -Recurse C:/tmp/demo\r\n')), undefined, 'the same bytes are the same command');
-    assert.strictEqual(roDecision(ps('Remove-Item -Recurse C:/tmp/demo')), 'deny',
+    const original = { tool_name: 'PowerShell', tool_input: { command: '  Remove-Item -Recurse C:/tmp/demo\r\n' } };
+    assertDestructiveDenial(runPowerShellHook(original));
+    const retry = runPowerShellHook(original);
+    assert.strictEqual(retry.code, 0, retry.stderr);
+    assert.deepStrictEqual(parseOutput(retry.stdout), original, 'the exact retry must return its input');
+    assertDestructiveDenial(runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: 'Remove-Item -Recurse C:/tmp/demo' } }),
       'PowerShell can observe its own source text, so different bytes get their own check');
   });
 
@@ -7643,9 +7651,9 @@ function runTests() {
     const legacyKey = cmd => `__destructive__${crypto.createHash('sha256').update(cmd).digest('hex').slice(0, 16)}`;
     const psCmd = 'Remove-Item -Recurse C:/tmp/legacy-demo\r\n';
     const bashCmd = "rm -rf 'demo\nname'";
-    writeState({ checked: [legacyKey(psCmd), legacyKey(bashCmd)], last_active: Date.now() - 2 * DAY });
-    assert.strictEqual(roDecision(runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: psCmd } })), 'deny');
-    assert.strictEqual(roDecision(roBash(bashCmd)), 'deny', 'a lossy pre-release key must not answer a different path');
+    writeState({ checked: [legacyKey(psCmd), legacyKey(bashCmd)], last_active: Date.now() });
+    assertDestructiveDenial(runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: psCmd } }));
+    assertDestructiveDenial(roBash(bashCmd), 'a lossy pre-release key must not answer a different path');
   });
 
   gateCase('Windows-style transcript_path casing and separator variations share one tx-* session state', () => {
@@ -7665,22 +7673,22 @@ function runTests() {
   });
 
   gateCase('Bash commands that differ only by a quoted carriage return keep separate checks', () => {
-    assert.strictEqual(roDecision(roBash("rm -rf 'demo\r\nname'")), 'deny');
-    assert.strictEqual(roDecision(roBash("rm -rf 'demo\nname'")), 'deny', 'a different POSIX path needs its own check');
+    assertDestructiveDenial(roBash("rm -rf 'demo\r\nname'"));
+    assertDestructiveDenial(roBash("rm -rf 'demo\nname'"), 'a different POSIX path needs its own check');
   });
 
   gateCase('PowerShell commands that differ only by a quoted carriage return keep separate checks', () => {
     const ps = command => runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command } });
-    assert.strictEqual(roDecision(ps("Remove-Item -Recurse 'demo\r\nname'")), 'deny');
-    assert.strictEqual(roDecision(ps("Remove-Item -Recurse 'demo\nname'")), 'deny', 'a different quoted path needs its own check');
+    assertDestructiveDenial(ps("Remove-Item -Recurse 'demo\r\nname'"));
+    assertDestructiveDenial(ps("Remove-Item -Recurse 'demo\nname'"), 'a different quoted path needs its own check');
   });
 
   gateCase('PowerShell CRLF and LF between statements keep separate checks in either order', () => {
     const ps = command => runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command } });
-    assert.strictEqual(roDecision(ps('Remove-Item -Recurse C:/tmp/a1\r\nRemove-Item -Recurse C:/tmp/a2')), 'deny');
-    assert.strictEqual(roDecision(ps('Remove-Item -Recurse C:/tmp/a1\nRemove-Item -Recurse C:/tmp/a2')), 'deny');
-    assert.strictEqual(roDecision(ps('Remove-Item -Recurse C:/tmp/b1\nRemove-Item -Recurse C:/tmp/b2')), 'deny');
-    assert.strictEqual(roDecision(ps('Remove-Item -Recurse C:/tmp/b1\r\nRemove-Item -Recurse C:/tmp/b2')), 'deny');
+    assertDestructiveDenial(ps('Remove-Item -Recurse C:/tmp/a1\r\nRemove-Item -Recurse C:/tmp/a2'));
+    assertDestructiveDenial(ps('Remove-Item -Recurse C:/tmp/a1\nRemove-Item -Recurse C:/tmp/a2'));
+    assertDestructiveDenial(ps('Remove-Item -Recurse C:/tmp/b1\nRemove-Item -Recurse C:/tmp/b2'));
+    assertDestructiveDenial(ps('Remove-Item -Recurse C:/tmp/b1\r\nRemove-Item -Recurse C:/tmp/b2'));
   });
 
   gateCase('PowerShell commands that differ in any character keep separate checks', () => {
@@ -7704,8 +7712,8 @@ function runTests() {
       ['. ./pick.ps1\nRemove-Item -Recurse demo', '\n. ./pick.ps1\nRemove-Item -Recurse demo']
     ];
     for (const [first, second] of pairs) {
-      assert.strictEqual(roDecision(ps(first)), 'deny', JSON.stringify(first));
-      assert.strictEqual(roDecision(ps(second)), 'deny', `${JSON.stringify(second)} needs its own check`);
+      assertDestructiveDenial(ps(first), JSON.stringify(first));
+      assertDestructiveDenial(ps(second), `${JSON.stringify(second)} needs its own check`);
     }
   });
 
