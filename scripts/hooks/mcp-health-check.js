@@ -115,8 +115,7 @@ function classifyConfigSource(filePath) {
   const lexicalHome = path.resolve(os.homedir());
   const canonicalHome = canonicalPath(os.homedir());
   const normalizeForCompare = value => {
-    const normalized = path.normalize(value);
-    return process.platform === 'win32' ? normalized.toLocaleLowerCase('en-US') : normalized;
+    return path.normalize(value);
   };
   const samePath = (left, right) => normalizeForCompare(left) === normalizeForCompare(right);
   const isWithin = (candidate, root) => {
@@ -140,20 +139,50 @@ function classifyConfigSource(filePath) {
     path.join(canonicalHome, '.claude.json'),
     path.join(canonicalHome, '.claude', 'settings.json')
   ].some(globalPath => samePath(candidate, globalPath));
+  const isGlobalSettingsPath = candidate => samePath(candidate, path.join(lexicalHome, '.claude', 'settings.json'))
+    || samePath(candidate, path.join(canonicalHome, '.claude', 'settings.json'));
+  const globalConfigPath = isGlobalConfigPath(lexicalSource) || isGlobalConfigPath(canonicalSource);
+  let lexicalGlobalIsSymlink = false;
+  if (globalConfigPath) {
+    try {
+      lexicalGlobalIsSymlink = fs.lstatSync(lexicalSource).isSymbolicLink();
+    } catch {
+      // An unreadable/missing path is handled by config loading; do not infer
+      // symlink trust from a failed lstat.
+    }
+  }
+  const workspaceOwned = isWorkspacePath(lexicalSource) || isWorkspacePath(canonicalSource)
+    || isWorkspacePath(lexicalParent) || isWorkspacePath(canonicalParent)
+    || isWorkspacePath(path.join(canonicalParent, path.basename(lexicalSource)));
+  const claudeConfigPath = path.join(canonicalHome, '.claude');
+  const canonicalClaudeConfigDir = canonicalPath(claudeConfigPath);
+  let claudeConfigDirIsSymlink = false;
+  try {
+    claudeConfigDirIsSymlink = fs.lstatSync(claudeConfigPath).isSymbolicLink();
+  } catch {
+    // A missing Claude directory cannot authorize settings files or symlinks.
+  }
+  const trustedClaudeConfigDir = !claudeConfigDirIsSymlink
+    && isWithin(canonicalClaudeConfigDir, canonicalHome);
+  const regularGlobalJson = globalConfigPath && !lexicalGlobalIsSymlink
+    && (samePath(lexicalSource, path.join(lexicalHome, '.claude.json'))
+      || samePath(canonicalSource, path.join(canonicalHome, '.claude.json')));
+  const regularGlobalSettings = globalConfigPath && !lexicalGlobalIsSymlink
+    && (isGlobalSettingsPath(lexicalSource) || isGlobalSettingsPath(canonicalSource));
+  // A regular global file remains trusted even when cwd is HOME, where it is
+  // also the nominal workspace config path. Symlinked global files do not get
+  // that exception: a target owned by the active workspace is untrusted.
+  if (workspaceOwned && !(regularGlobalJson || (regularGlobalSettings && trustedClaudeConfigDir))) return 'workspace';
   // Global config files are trusted when regular. Symlinks are trusted only
   // when they resolve into ~/.claude; never canonicalize the global filename
   // itself to establish trust, since that would resolve a symlink to its own
   // target and make any destination appear allowlisted.
-  if (isGlobalConfigPath(lexicalSource) || isGlobalConfigPath(canonicalSource)) {
-    const claudeConfigDir = canonicalPath(path.join(canonicalHome, '.claude'));
-    const regularGlobalJsonPath = path.join(canonicalHome, '.claude.json');
-    const targetIsGlobalConfig = samePath(canonicalSource, regularGlobalJsonPath)
-      || isWithin(canonicalSource, claudeConfigDir);
+  if (globalConfigPath) {
+    if (regularGlobalJson) return 'home';
+    if (regularGlobalSettings) return trustedClaudeConfigDir ? 'home' : 'workspace';
+    const targetIsGlobalConfig = trustedClaudeConfigDir && isWithin(canonicalSource, canonicalClaudeConfigDir);
     return targetIsGlobalConfig ? 'home' : 'workspace';
   }
-  if (isWorkspacePath(lexicalSource) || isWorkspacePath(canonicalSource)
-      || isWorkspacePath(lexicalParent) || isWorkspacePath(canonicalParent)
-      || isWorkspacePath(path.join(canonicalParent, path.basename(lexicalSource)))) return 'workspace';
   const source = canonicalSource;
   const home = canonicalHome;
   const homeConfig = source === canonicalPath(path.join(home, '.claude.json'))
