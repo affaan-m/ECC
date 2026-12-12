@@ -45,7 +45,7 @@ function glyphSet(env = process.env) {
   const forced = String(env.ECC_BAR_GLYPHS || '').trim().toLowerCase();
   if (forced === 'ascii') return ASCII_GLYPHS;
   if (forced === 'unicode') return UNICODE_GLYPHS;
-  const locale = `${env.LC_ALL || ''} ${env.LC_CTYPE || ''} ${env.LANG || ''}`.toLowerCase();
+  const locale = (env.LC_ALL || env.LC_CTYPE || env.LANG || '').toLowerCase();
   return locale.includes('utf') ? UNICODE_GLYPHS : ASCII_GLYPHS;
 }
 
