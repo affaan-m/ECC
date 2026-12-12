@@ -980,6 +980,9 @@ function applyInstallPlanLocked(rawPlan, dependencies = {}, settingsLockHeld = f
       if (typeof beforeInstallStateWrite === 'function') {
         beforeInstallStateWrite({ plan: appliedPlan, state: migration.bridgeState });
       }
+      // The bridge receipt is written before any per-operation check runs, so
+      // reject a symlinked target root here instead of writing through it.
+      assertSafeInstallOperation(appliedPlan, { destinationPath: plan.installStatePath });
       persistInstallState(plan.installStatePath, migration.bridgeState);
     }
 

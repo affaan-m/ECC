@@ -61,6 +61,7 @@ function convertWindowsPathToWSL(windowsPath) {
 const PLATFORM_SOURCE_PATH_OWNERS = Object.freeze({
   '.claude-plugin': 'claude',
   '.codex': 'codex',
+  '.continue': 'continue',
   '.cursor': 'cursor',
   '.gemini': 'gemini',
   '.hermes': 'hermes',
