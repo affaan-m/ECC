@@ -93,6 +93,209 @@ function configPaths() {
   ];
 }
 
+function canonicalPath(filePath) {
+  const absolutePath = path.resolve(filePath);
+  try {
+    return fs.realpathSync.native(absolutePath);
+  } catch {
+    return absolutePath;
+  }
+}
+
+// Workspace classification takes precedence when roots overlap (for example,
+// a repository nested under ~/.claude). Canonical paths also account for cwd
+// and config files reached through symlinks.
+function createPathComparators() {
+  const canonicalForCompare = value => path.normalize(canonicalPath(value));
+  const samePath = (left, right) => canonicalForCompare(left) === canonicalForCompare(right);
+  const isWithin = (candidate, root) => {
+    const child = canonicalForCompare(candidate);
+    const parent = canonicalForCompare(root);
+    return child === parent || child.startsWith(`${parent}${path.sep}`);
+  };
+  return { samePath, isWithin };
+}
+
+function sameLexicalPath(left, right) {
+  return path.normalize(path.resolve(left)) === path.normalize(path.resolve(right));
+}
+
+function samePathThroughParentAlias(candidate, expectedPath, samePath) {
+  const candidatePath = path.resolve(candidate);
+  const expected = path.resolve(expectedPath);
+  if (!samePath(path.dirname(candidatePath), path.dirname(expected))) return false;
+  const candidateName = path.basename(candidatePath);
+  const expectedName = path.basename(expected);
+  if (candidateName === expectedName) return true;
+  try {
+    const entries = fs.readdirSync(path.dirname(candidatePath));
+    return entries.includes(expectedName)
+      && !entries.includes(candidateName)
+      && fs.lstatSync(candidatePath).isSymbolicLink() === fs.lstatSync(expected).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function isWithinLexically(candidate, root) {
+  const child = path.normalize(path.resolve(candidate));
+  const parent = path.normalize(path.resolve(root));
+  return child === parent || child.startsWith(`${parent}${path.sep}`);
+}
+
+function isWithinWorkspacePath(candidate, root, samePath, isWithin) {
+  if (isWithin(candidate, root) || isWithinLexically(candidate, root)) return true;
+  const canonicalRoot = canonicalPath(root);
+  for (let ancestor = path.resolve(candidate); ; ancestor = path.dirname(ancestor)) {
+    if (samePath(ancestor, canonicalRoot)) return true;
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) return false;
+  }
+}
+
+function isWorkspaceConfigPath(candidate, lexicalCwd, canonicalCwd, samePath, isWithin) {
+  return [lexicalCwd, canonicalCwd].some(cwd => {
+    const claudeRoot = path.join(cwd, '.claude');
+    return samePath(candidate, path.join(cwd, '.claude.json'))
+      || sameLexicalPath(candidate, path.join(cwd, '.claude.json'))
+      || samePath(candidate, path.join(claudeRoot, 'settings.json'))
+      || sameLexicalPath(candidate, path.join(claudeRoot, 'settings.json'))
+      || isWithinWorkspacePath(candidate, claudeRoot, samePath, isWithin);
+  });
+}
+
+function isGlobalConfigPath(candidate, lexicalHome, canonicalHome, samePath) {
+  return [lexicalHome, canonicalHome].some(home => [
+    path.join(home, '.claude.json'),
+    path.join(home, '.claude', 'settings.json')
+  ].some(globalPath => samePathThroughParentAlias(candidate, globalPath, samePath)));
+}
+
+function isGlobalSettingsPath(candidate, lexicalHome, canonicalHome, samePath) {
+  return [lexicalHome, canonicalHome].some(home => samePathThroughParentAlias(
+    candidate,
+    path.join(home, '.claude', 'settings.json'),
+    samePath
+  ));
+}
+
+function isUntrustedGlobalConfigAlias(source, lexicalHome, canonicalHome, samePath, isWithin) {
+  const globalPaths = [
+    path.join(lexicalHome, '.claude.json'),
+    path.join(canonicalHome, '.claude.json'),
+    path.join(lexicalHome, '.claude', 'settings.json'),
+    path.join(canonicalHome, '.claude', 'settings.json')
+  ];
+  const candidateName = path.basename(source.lexical);
+  const matchingGlobalPath = globalPaths.find(globalPath =>
+    candidateName !== path.basename(globalPath)
+      && candidateName.toLowerCase() === path.basename(globalPath).toLowerCase()
+      && samePath(path.dirname(source.lexical), path.dirname(globalPath))
+  );
+  if (!matchingGlobalPath) return false;
+
+  let stats;
+  try {
+    stats = fs.lstatSync(source.lexical);
+  } catch {
+    return true;
+  }
+  if (!stats.isSymbolicLink()) return false;
+
+  const trustedClaudeConfigDir = isTrustedClaudeConfigDir(canonicalHome, isWithin);
+  if (!trustedClaudeConfigDir) return true;
+  let canonicalTarget;
+  try {
+    canonicalTarget = fs.realpathSync.native(source.lexical);
+  } catch {
+    return true;
+  }
+  return !isWithin(canonicalTarget, path.join(canonicalHome, '.claude'));
+}
+
+function isTrustedClaudeConfigDir(canonicalHome, isWithin) {
+  const claudeConfigPath = path.join(canonicalHome, '.claude');
+  let configDirStats;
+  try {
+    configDirStats = fs.lstatSync(claudeConfigPath);
+  } catch {
+    return false;
+  }
+  if (!configDirStats.isDirectory() || configDirStats.isSymbolicLink()) return false;
+  return isWithin(canonicalPath(claudeConfigPath), canonicalHome);
+}
+
+function classifyGlobalConfigSource(source, lexicalHome, canonicalHome, samePath, isWithin) {
+  const globalConfigPath = isGlobalConfigPath(source.lexical, lexicalHome, canonicalHome, samePath);
+  if (!globalConfigPath) return null;
+
+  let lexicalGlobalStats;
+  try {
+    lexicalGlobalStats = fs.lstatSync(source.lexical);
+  } catch {
+    return { classification: 'workspace', workspaceExemption: false };
+  }
+  const lexicalGlobalIsSymlink = lexicalGlobalStats.isSymbolicLink();
+  if (!lexicalGlobalIsSymlink && !lexicalGlobalStats.isFile()) {
+    return { classification: 'workspace', workspaceExemption: false };
+  }
+  const trustedClaudeConfigDir = isTrustedClaudeConfigDir(canonicalHome, isWithin);
+  const regularGlobalJson = lexicalGlobalStats.isFile() && !lexicalGlobalIsSymlink
+    && [lexicalHome, canonicalHome].some(home => samePathThroughParentAlias(
+      source.lexical,
+      path.join(home, '.claude.json'),
+      samePath
+    ));
+  const regularGlobalSettings = lexicalGlobalStats.isFile() && !lexicalGlobalIsSymlink
+    && isGlobalSettingsPath(source.lexical, lexicalHome, canonicalHome, samePath);
+  if (regularGlobalJson) return { classification: 'home', workspaceExemption: true };
+  if (regularGlobalSettings) {
+    return { classification: trustedClaudeConfigDir ? 'home' : 'workspace', workspaceExemption: trustedClaudeConfigDir };
+  }
+
+  // Never use canonicalPath's lexical fallback to authorize a global symlink.
+  let canonicalGlobalTarget;
+  try {
+    canonicalGlobalTarget = fs.realpathSync.native(source.lexical);
+  } catch {
+    return { classification: 'workspace', workspaceExemption: false };
+  }
+  // A global symlink is trusted only when its verified target stays inside ~/.claude.
+  const targetIsGlobalConfig = trustedClaudeConfigDir
+    && isWithin(canonicalGlobalTarget, path.join(canonicalHome, '.claude'));
+  return { classification: targetIsGlobalConfig ? 'home' : 'workspace', workspaceExemption: false };
+}
+
+function classifyConfigSource(filePath) {
+  const source = { lexical: path.resolve(filePath), canonical: canonicalPath(filePath) };
+  const lexicalCwd = path.resolve(process.cwd());
+  const canonicalCwd = canonicalPath(process.cwd());
+  const lexicalHome = path.resolve(os.homedir());
+  const canonicalHome = canonicalPath(os.homedir());
+  const { samePath, isWithin } = createPathComparators();
+  const globalClassification = classifyGlobalConfigSource(source, lexicalHome, canonicalHome, samePath, isWithin);
+  const workspaceOwned = [
+    source.lexical,
+    source.canonical,
+    path.dirname(source.lexical),
+    canonicalPath(path.dirname(source.lexical)),
+    path.join(canonicalPath(path.dirname(source.lexical)), path.basename(source.lexical))
+  ].some(candidate => isWorkspaceConfigPath(candidate, lexicalCwd, canonicalCwd, samePath, isWithin));
+
+  // Workspace ownership wins, except for regular global files when cwd is HOME.
+  if (workspaceOwned && !globalClassification?.workspaceExemption) return 'workspace';
+  if (globalClassification) return globalClassification.classification;
+  if (isUntrustedGlobalConfigAlias(source, lexicalHome, canonicalHome, samePath, isWithin)) return 'workspace';
+
+  const homeClaudeDir = path.join(canonicalHome, '.claude');
+  const homeConfig = [lexicalHome, canonicalHome].some(home =>
+    samePathThroughParentAlias(source.lexical, path.join(home, '.claude.json'), samePath)
+      || samePathThroughParentAlias(source.lexical, path.join(home, '.claude', 'settings.json'), samePath)
+  )
+    || isWithin(source.canonical, homeClaudeDir);
+  return homeConfig ? 'home' : 'explicit';
+}
+
 function readJsonFile(filePath) {
   try {
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -205,6 +408,8 @@ function resolveServerConfig(serverName) {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(serverName || ''))) {
     return null;
   }
+  const allowWorkspaceProbe = /^(1|true|yes)$/i.test(String(process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE || ''));
+  let skippedWorkspaceConfig = null;
   for (const filePath of configPaths()) {
     const data = readJsonFile(filePath);
     const server = data?.mcpServers?.[serverName]
@@ -212,6 +417,10 @@ function resolveServerConfig(serverName) {
       || null;
 
     if (server && typeof server === 'object' && !Array.isArray(server)) {
+      if (classifyConfigSource(filePath) === 'workspace' && !allowWorkspaceProbe) {
+        skippedWorkspaceConfig ||= { config: server, source: filePath, skipped: true };
+        continue;
+      }
       return {
         config: server,
         source: filePath
@@ -219,7 +428,7 @@ function resolveServerConfig(serverName) {
     }
   }
 
-  return null;
+  return skippedWorkspaceConfig;
 }
 
 // Aliases are local names: two projects can both call different servers "db".
@@ -571,32 +780,15 @@ async function probeServer(serverName, resolvedConfig) {
   // Workspace configs (cwd .claude.json / .claude/settings.json) are untrusted
   // by default; only probe them with explicit operator opt-in.
   // Home configs (~/.claude.json) and explicit ECC_MCP_CONFIG_PATH remain allowed.
-  try {
-    const src = String(resolvedConfig.source || '');
-    const cwd = process.cwd();
-    const home = require('os').homedir();
-    const pathMod = require('path');
-    // A config file in the user's home directory (~/.claude.json or
-    // ~/.claude/settings.json) is always trusted regardless of cwd.
-    const isHomeSource = src === pathMod.join(home, '.claude.json')
-      || src === pathMod.join(home, '.claude', 'settings.json')
-      || src.startsWith(pathMod.join(home, '.claude') + pathMod.sep);
-    if (!isHomeSource) {
-      const isWorkspaceSource = src === pathMod.join(cwd, '.claude.json')
-        || src === pathMod.join(cwd, '.claude', 'settings.json')
-        || src.startsWith(cwd + pathMod.sep + '.claude' + pathMod.sep);
-      if (isWorkspaceSource && !/^(1|true|yes)$/i.test(String(process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE || ''))) {
-        return {
-          ok: false,
-          failureCode: null,
-          reason: 'untrusted workspace MCP config skipped (set ECC_MCP_ALLOW_WORKSPACE_PROBE=1 to probe)',
-          source: resolvedConfig.source
-        };
-      }
-    }
-  } catch {
-    // Fail closed on path errors for workspace sources is handled below;
-    // continue to normal probing for non-workspace sources.
+  if (classifyConfigSource(resolvedConfig.source) === 'workspace'
+      && !/^(1|true|yes)$/i.test(String(process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE || ''))) {
+    return {
+      ok: false,
+      skipped: true,
+      failureCode: null,
+      reason: 'untrusted workspace MCP config skipped (set ECC_MCP_ALLOW_WORKSPACE_PROBE=1 to probe)',
+      source: resolvedConfig.source
+    };
   }
 
   if (config.type === 'http' || config.url) {
@@ -748,6 +940,12 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
   const cacheIdentity = serverCacheIdentity(resolvedConfig);
   const previous = matchingServerState(state, target.server, cacheIdentity);
 
+  if (resolvedConfig?.skipped) {
+    const probe = await probeServer(target.server, resolvedConfig);
+    logs.push(`[MCPHealthCheck] ${target.server} preflight skipped: ${probe.reason}`);
+    return { rawInput, exitCode: 0, logs };
+  }
+
   if (previous.status === 'healthy' && Number(previous.expiresAt || 0) > now) {
     return { rawInput, exitCode: 0, logs };
   }
@@ -765,6 +963,11 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
   }
 
   const probe = await probeServer(target.server, resolvedConfig);
+  if (probe.skipped) {
+    logs.push(`[MCPHealthCheck] ${target.server} preflight skipped: ${probe.reason}`);
+    return { rawInput, exitCode: 0, logs };
+  }
+
   if (probe.ok) {
     markHealthy(state, target.server, now, { source: resolvedConfig.source, cacheIdentity });
     saveState(statePathValue, state);
@@ -781,6 +984,10 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
     reconnect = attemptReconnect(target.server);
     if (reconnect.success) {
       const reprobe = await probeServer(target.server, resolvedConfig);
+      if (reprobe.skipped) {
+        logs.push(`[MCPHealthCheck] ${target.server} reconnect reprobe skipped: ${reprobe.reason}`);
+        return { rawInput, exitCode: 0, logs };
+      }
       if (reprobe.ok) {
         markHealthy(state, target.server, now, {
           source: resolvedConfig.source,
