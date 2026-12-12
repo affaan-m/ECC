@@ -367,6 +367,26 @@ test('refuses to install through a symlinked .continue root', () => {
   }
 });
 
+test('refuses the receipt under a symlinked .continue root when every copy is skipped', () => {
+  const fixture = createFixture();
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-continue-outside-'));
+  try {
+    const userSkill = path.join(outsideDir, 'skills', 'tdd-workflow', 'SKILL.md');
+    fs.mkdirSync(path.dirname(userSkill), { recursive: true });
+    fs.writeFileSync(userSkill, 'User-authored skill\n');
+    fs.symlinkSync(outsideDir, path.join(fixture.projectRoot, '.continue'), 'dir');
+    assert.throws(
+      () => applyInstallPlan(createSkillPlan(fixture)),
+      /symlinked path/i
+    );
+    assert.ok(!fs.existsSync(path.join(outsideDir, 'ecc-install-state.json')));
+    assert.strictEqual(fs.readFileSync(userSkill, 'utf8'), 'User-authored skill\n');
+  } finally {
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+    cleanupFixture(fixture);
+  }
+});
+
 console.log(`\nPassed: ${passed}`);
 console.log(`Failed: ${failed}`);
 process.exit(failed > 0 ? 1 : 0);
