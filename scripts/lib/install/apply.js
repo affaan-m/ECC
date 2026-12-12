@@ -972,6 +972,10 @@ function applyInstallPlanLocked(rawPlan, dependencies = {}, settingsLockHeld = f
     ...appliedPlan,
     operations: [...appliedPlan.operations, ...migratedActivationOperations],
   });
+    // The receipt can be written before any per-operation check runs, or with
+    // no copy at all when ownership guards skip every file, so reject a
+    // symlinked target root here instead of writing through it.
+    assertSafeInstallOperation(appliedPlan, { destinationPath: plan.installStatePath });
     if (migration.requiresBridgeState) {
       // Own every operation that may be written during a flat-skill migration
       // before the first copy. A later failure is retryable and uninstall can
@@ -980,9 +984,6 @@ function applyInstallPlanLocked(rawPlan, dependencies = {}, settingsLockHeld = f
       if (typeof beforeInstallStateWrite === 'function') {
         beforeInstallStateWrite({ plan: appliedPlan, state: migration.bridgeState });
       }
-      // The bridge receipt is written before any per-operation check runs, so
-      // reject a symlinked target root here instead of writing through it.
-      assertSafeInstallOperation(appliedPlan, { destinationPath: plan.installStatePath });
       persistInstallState(plan.installStatePath, migration.bridgeState);
     }
 

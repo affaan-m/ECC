@@ -28,7 +28,8 @@ tool restriction is claimed or loosened.
   by uninstall and repair with status `error`; nothing is removed and the outside file stays.
 - **Symlinked skill directory.** A `.continue/skills/<name>` symlink pointing outside the project is
   not written through, and the path is not claimed in the receipt.
-- **Symlinked `.continue` root.** Apply refuses with `symlinked path` and writes nothing outside.
+- **Symlinked `.continue` root.** Apply refuses with `symlinked path` and writes nothing outside,
+  also when an existing user-owned skill there makes the installer skip every copy.
 - **User-owned files.** An existing user skill file is never overwritten or claimed; a file created
   after preflight is not overwritten; a modified managed skill is preserved on uninstall.
 
@@ -36,7 +37,8 @@ tool restriction is claimed or loosened.
 A fresh install through a symlinked target root threw as expected, but only after it had already
 written `ecc-install-state.json` through the symlink into the outside directory, because the bridge
 receipt was persisted before the per-operation checks ran. `applyInstallPlanLocked` now runs
-`assertSafeInstallOperation` on the receipt path first. This applies to every install target.
+`assertSafeInstallOperation` on the receipt path first, whether or not a bridge receipt is needed,
+so it also holds when ownership guards skip every copy. This applies to every install target.
 
 ## Focused security regression output
 `node tests/lib/continue-install-target.test.js`:
@@ -54,7 +56,8 @@ receipt was persisted before the per-operation checks ran. `applyInstallPlanLock
   ✓ refuses a tampered install receipt that points outside .continue
   ✓ does not write through a symlinked skill directory
   ✓ refuses to install through a symlinked .continue root
-Passed: 12
+  ✓ refuses the receipt under a symlinked .continue root when every copy is skipped
+Passed: 13
 ```
 
 Also passing: `tests/lib/mistral-vibe-install-target.test.js` (9/0, after the shared-factory
