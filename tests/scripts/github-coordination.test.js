@@ -346,6 +346,44 @@ async function runTests() {
     passed++;
   else failed++;
 
+  if (
+    await test('sync ignores marker search hits without a valid coordination block', async () => {
+      const rootDir = createTempDir('github-coordination-sync-marker-');
+      const dbPath = path.join(rootDir, 'state.db');
+      try {
+        const config = path.join(rootDir, 'policy.json');
+        fs.writeFileSync(config, JSON.stringify({ sectionMarker: 'team-plan' }));
+        const block = json => ['<!-- team-plan:start -->', '```json', json, '```', '<!-- team-plan:end -->'].join('\n');
+        const hits = [
+          'What does team-plan:start mean?',
+          '<!-- team-plan:start -->',
+          block('{bad json}'),
+          block('[]'),
+          block('{}')
+        ].map((body, i) => ({ number: i + 1, title: 'Issue', body, labels: [], state: 'OPEN' }));
+        const shim = writeGhShim(rootDir, {
+          'issue list --repo example/project --state all --limit 100 --label epic --json number,title,body,url,state,labels,author,updatedAt,assignees': [],
+          'issue list --repo example/project --state all --limit 100 --search in:body "team-plan:start" --json number,title,body,url,state,labels,author,updatedAt,assignees': hits
+        });
+
+        const result = run(['sync', '--repo', 'example/project', '--config', config, '--db', dbPath, '--json'], {
+          cwd: rootDir,
+          env: { ECC_GH_SHIM: shim.shimPath, ECC_GH_SHIM_LOG: shim.logPath }
+        });
+        assert.strictEqual(result.status, 0, result.stderr);
+        assert.deepStrictEqual(parseJson(result.stdout).items.map(item => item.issueNumber), [5]);
+        const calls = fs.readFileSync(shim.logPath, 'utf8').trim().split('\n').map(line => JSON.parse(line).args);
+        const edits = calls.filter(args => args[1] === 'edit');
+        assert.ok(edits.length > 0 && edits.every(args => args[2] === '5'));
+        assert.strictEqual((await readStore(dbPath)).items.length, 1);
+      } finally {
+        cleanup(rootDir);
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
   process.stdout.write(`\nResults: Passed: ${passed}, Failed: ${failed}\n`);
   process.exit(failed > 0 ? 1 : 0);
 }
