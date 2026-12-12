@@ -110,6 +110,34 @@ function configPaths() {
   ];
 }
 
+function canonicalPath(filePath) {
+  const absolutePath = path.resolve(filePath);
+  try {
+    return fs.realpathSync.native(absolutePath);
+  } catch {
+    return absolutePath;
+  }
+}
+
+// Workspace classification takes precedence when roots overlap (for example,
+// a repository nested under ~/.claude). Canonical paths also account for cwd
+// and config files reached through symlinks.
+function classifyConfigSource(filePath) {
+  const source = canonicalPath(filePath);
+  const cwd = canonicalPath(process.cwd());
+  const home = canonicalPath(os.homedir());
+  const isWithin = (candidate, root) => candidate === root || candidate.startsWith(`${root}${path.sep}`);
+  const workspaceConfig = source === canonicalPath(path.join(cwd, '.claude.json'))
+    || source === canonicalPath(path.join(cwd, '.claude', 'settings.json'))
+    || isWithin(source, canonicalPath(path.join(cwd, '.claude')));
+  if (workspaceConfig) return 'workspace';
+
+  const homeConfig = source === canonicalPath(path.join(home, '.claude.json'))
+    || source === canonicalPath(path.join(home, '.claude', 'settings.json'))
+    || isWithin(source, canonicalPath(path.join(home, '.claude')));
+  return homeConfig ? 'home' : 'explicit';
+}
+
 function readJsonFile(filePath) {
   try {
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -235,6 +263,8 @@ function resolveServerConfig(serverName) {
   if (!SERVER_ID_PATTERN.test(String(serverName || ''))) {
     return null;
   }
+  const allowWorkspaceProbe = /^(1|true|yes)$/i.test(String(process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE || ''));
+  let skippedWorkspaceConfig = null;
   for (const filePath of configPaths()) {
     const data = readJsonFile(filePath);
     const server = data?.mcpServers?.[serverName]
@@ -242,6 +272,10 @@ function resolveServerConfig(serverName) {
       || null;
 
     if (server && typeof server === 'object' && !Array.isArray(server)) {
+      if (classifyConfigSource(filePath) === 'workspace' && !allowWorkspaceProbe) {
+        skippedWorkspaceConfig ||= { config: server, source: filePath, skipped: true };
+        continue;
+      }
       return {
         config: server,
         source: filePath
@@ -249,7 +283,7 @@ function resolveServerConfig(serverName) {
     }
   }
 
-  return null;
+  return skippedWorkspaceConfig;
 }
 
 // Aliases are local names: two projects can both call different servers "db".
@@ -633,32 +667,15 @@ async function probeServer(serverName, resolvedConfig, deadline) {
   // Workspace configs (cwd .claude.json / .claude/settings.json) are untrusted
   // by default; only probe them with explicit operator opt-in.
   // Home configs (~/.claude.json) and explicit ECC_MCP_CONFIG_PATH remain allowed.
-  try {
-    const src = String(resolvedConfig.source || '');
-    const cwd = process.cwd();
-    const home = require('os').homedir();
-    const pathMod = require('path');
-    // A config file in the user's home directory (~/.claude.json or
-    // ~/.claude/settings.json) is always trusted regardless of cwd.
-    const isHomeSource = src === pathMod.join(home, '.claude.json')
-      || src === pathMod.join(home, '.claude', 'settings.json')
-      || src.startsWith(pathMod.join(home, '.claude') + pathMod.sep);
-    if (!isHomeSource) {
-      const isWorkspaceSource = src === pathMod.join(cwd, '.claude.json')
-        || src === pathMod.join(cwd, '.claude', 'settings.json')
-        || src.startsWith(cwd + pathMod.sep + '.claude' + pathMod.sep);
-      if (isWorkspaceSource && !/^(1|true|yes)$/i.test(String(process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE || ''))) {
-        return {
-          ok: false,
-          failureCode: null,
-          reason: 'untrusted workspace MCP config skipped (set ECC_MCP_ALLOW_WORKSPACE_PROBE=1 to probe)',
-          source: resolvedConfig.source
-        };
-      }
-    }
-  } catch {
-    // Fail closed on path errors for workspace sources is handled below;
-    // continue to normal probing for non-workspace sources.
+  if (classifyConfigSource(resolvedConfig.source) === 'workspace'
+      && !/^(1|true|yes)$/i.test(String(process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE || ''))) {
+    return {
+      ok: false,
+      skipped: true,
+      failureCode: null,
+      reason: 'untrusted workspace MCP config skipped (set ECC_MCP_ALLOW_WORKSPACE_PROBE=1 to probe)',
+      source: resolvedConfig.source
+    };
   }
 
   const isHttp = Boolean(config.type === 'http' || config.url);
@@ -807,6 +824,12 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
   const cacheIdentity = serverCacheIdentity(resolvedConfig);
   const previous = matchingServerState(state, target.server, cacheIdentity);
 
+  if (resolvedConfig?.skipped) {
+    const probe = await probeServer(target.server, resolvedConfig, deadline);
+    logs.push(`[MCPHealthCheck] ${target.server} preflight skipped: ${probe.reason}`);
+    return { rawInput, exitCode: 0, logs };
+  }
+
   if (previous.status === 'healthy' && Number(previous.expiresAt || 0) > now) {
     return { rawInput, exitCode: 0, logs };
   }
@@ -824,6 +847,11 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
   }
 
   const probe = await probeServer(target.server, resolvedConfig, deadline);
+  if (probe.skipped) {
+    logs.push(`[MCPHealthCheck] ${target.server} preflight skipped: ${probe.reason}`);
+    return { rawInput, exitCode: 0, logs };
+  }
+
   if (probe.ok) {
     markHealthy(state, target.server, now, { source: resolvedConfig.source, cacheIdentity });
     saveState(statePathValue, state);
