@@ -47,6 +47,22 @@ function cleanupTempDir(dirPath) {
   fs.rmSync(dirPath, { recursive: true, force: true });
 }
 
+function supportsCaseInsensitivePaths() {
+  const dir = createTempDir();
+  try {
+    fs.mkdirSync(path.join(dir, '.CLAUDE'));
+    try {
+      fs.mkdirSync(path.join(dir, '.claude'));
+      return false;
+    } catch (error) {
+      if (error.code === 'EEXIST') return true;
+      throw error;
+    }
+  } finally {
+    cleanupTempDir(dir);
+  }
+}
+
 function writeConfig(configPath, body) {
   fs.writeFileSync(configPath, JSON.stringify(body, null, 2));
 }
@@ -357,6 +373,24 @@ async function runTests() {
       assert.strictEqual(result.code, 0, result.stderr); assert.ok(fs.existsSync(marker)); assert.strictEqual(readState(statePath).servers.caseDistinct.status, 'healthy');
     } finally { cleanupTempDir(dir); }
   })) passed++; else failed++;
+
+  if (supportsCaseInsensitivePaths()) {
+    if (test('treats case-variant .CLAUDE workspace paths as untrusted on case-insensitive filesystems', () => {
+      const dir = createTempDir(); const home = path.join(dir, 'home'); const cwd = path.join(dir, 'project'); const upperClaude = path.join(cwd, '.CLAUDE'); const marker = path.join(dir, 'must-not-run'); const statePath = path.join(dir, 'state.json');
+      try {
+        fs.mkdirSync(home, { recursive: true }); fs.mkdirSync(upperClaude, { recursive: true });
+        const config = path.join(upperClaude, 'settings.json');
+        writeConfig(config, { mcpServers: { caseWorkspace: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`] } } });
+        const result = runHook({ tool_name: 'mcp__caseWorkspace__ping' }, { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: config, ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home, USERPROFILE: home }, { cwd });
+        assert.strictEqual(result.code, 0, result.stderr);
+        assert.match(result.stderr, /preflight skipped: untrusted workspace/);
+        assert.ok(!fs.existsSync(marker), 'Case-variant workspace command must not run');
+        assert.ok(!fs.existsSync(statePath), 'Skipped case-variant workspace config must not write health state');
+      } finally { cleanupTempDir(dir); }
+    })) passed++; else failed++;
+  } else {
+    console.log('  - skipped: filesystem treats .claude and .CLAUDE as distinct paths');
+  }
 
   if (test('clears inherited workspace-probe opt-in for default skip tests', () => {
     const dir = createTempDir(); const home = path.join(dir, 'home'); const cwd = path.join(dir, 'project'); const marker = path.join(dir, 'must-not-run'); const statePath = path.join(dir, 'state.json');
