@@ -229,6 +229,31 @@ function runTests() {
     assert.deepStrictEqual(detail.targets, ['mistral-vibe']);
   })) passed++; else failed++;
 
+  if (test('resolves existing skill components to exact modules for Continue CLI', () => {
+    const plan = resolveInstallPlan({
+      includeComponentIds: ['skill:tdd-workflow'],
+      target: 'continue',
+      projectRoot: '/workspace/app',
+    });
+
+    assert.deepStrictEqual(plan.selectedModuleIds, ['skill-tdd-workflow']);
+    assert.deepStrictEqual(
+      plan.operations.map(operation => operation.destinationPath),
+      [path.join('/workspace/app', '.continue', 'skills', 'tdd-workflow')]
+    );
+    const components = listInstallComponents({ family: 'skill', target: 'continue' });
+    const tdd = components.find(component => component.id === 'skill:tdd-workflow');
+    assert.ok(tdd, 'Should expose tdd-workflow to Continue CLI users');
+    assert.deepStrictEqual(tdd.targets, ['continue']);
+  })) passed++; else failed++;
+
+  if (test('rejects profile installs for Continue CLI', () => {
+    assert.throws(
+      () => resolveInstallPlan({ profileId: 'core', target: 'continue', projectRoot: '/workspace/app' }),
+      /Continue CLI currently supports explicit Agent Skill installs only/
+    );
+  })) passed++; else failed++;
+
   if (test('applies Mistral Vibe exclusions to the exact selected skill module', () => {
     assert.throws(
       () => resolveInstallPlan({

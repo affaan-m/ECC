@@ -190,6 +190,20 @@ function runTests() {
     )));
   })) passed++; else failed++;
 
+  if (test('recommends only exact skill installs for Continue CLI', () => {
+    const result = run(['test-driven', 'development', '--target', 'continue', '--json']);
+
+    assert.strictEqual(result.status, 0, result.stderr);
+    const payload = parseJson(result.stdout);
+    assert.strictEqual(payload.target, 'continue');
+    assert.deepStrictEqual(payload.profiles, []);
+    assert.ok(payload.matches.length > 0);
+    assert.ok(payload.matches.every(match => match.family === 'skill'));
+    assert.ok(payload.matches.every(match => match.installCommand.startsWith(
+      'npx ecc-universal install --target continue --skills '
+    )));
+  })) passed++; else failed++;
+
   if (test('rejects unknown targets', () => {
     const result = run(['security', '--target', 'not-a-target']);
 
