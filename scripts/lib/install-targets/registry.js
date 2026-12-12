@@ -5,6 +5,7 @@ const claudeHome = require('./claude-home');
 const claudeProject = require('./claude-project');
 const codebuddyProject = require('./codebuddy-project');
 const codexHome = require('./codex-home');
+const continueProject = require('./continue-project');
 const copilotProject = require('./copilot-project');
 const cursorProject = require('./cursor-project');
 const geminiProject = require('./gemini-project');
@@ -36,6 +37,7 @@ const ADAPTERS = Object.freeze([
   joycodeProject,
   kimiProject,
   mistralVibeProject,
+  continueProject,
   qwenHome,
   zedProject,
   adalProject,

@@ -256,6 +256,23 @@ const HARNESS_CAPABILITIES = deepFreeze([
     aliases: ['vibe'],
   },
   {
+    id: 'continue',
+    label: 'Continue CLI',
+    targetIds: ['continue'],
+    channel: 'managed-project',
+    installMode: 'managed-project',
+    guidedReady: false,
+    availability: 'advanced',
+    destination: './.continue',
+    scopes: [scope('project', 'continue', './.continue')],
+    hooks: hooks(
+      'not-configured',
+      false,
+      'ECC installs selected Agent Skills only; Continue rules, agents, prompts, MCP servers, hooks, and config.yaml are not configured.'
+    ),
+    aliases: ['cn', 'continue-cli'],
+  },
+  {
     id: 'hermes',
     label: 'Hermes',
     targetIds: ['hermes'],
