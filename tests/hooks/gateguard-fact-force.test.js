@@ -7630,29 +7630,22 @@ function runTests() {
     );
   });
 
-  gateCase('same destructive PowerShell command across CRLF/LF and outer whitespace normalization is allowed on retry', () => {
-    const first = runPowerShellHook({
-      tool_name: 'PowerShell',
-      tool_input: { command: '  Remove-Item -Recurse C:/tmp/demo\r\n' }
-    });
-    assert.strictEqual(roDecision(first), 'deny');
-    assert.strictEqual(
-      roDecision(runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: 'Remove-Item -Recurse C:/tmp/demo' } })),
-      undefined,
-      'normalized retry should match CRLF/whitespace-padded PowerShell command'
-    );
+  gateCase('an exact destructive PowerShell retry passes, and a retry with other line endings or padding is asked again', () => {
+    const ps = command => runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command } });
+    assert.strictEqual(roDecision(ps('  Remove-Item -Recurse C:/tmp/demo\r\n')), 'deny');
+    assert.strictEqual(roDecision(ps('  Remove-Item -Recurse C:/tmp/demo\r\n')), undefined, 'the same bytes are the same command');
+    assert.strictEqual(roDecision(ps('Remove-Item -Recurse C:/tmp/demo')), 'deny',
+      'PowerShell can observe its own source text, so different bytes get their own check');
   });
 
-  gateCase('destructive PowerShell retry still honors legacy unnormalized raw command hashes', () => {
+  gateCase('unversioned destructive keys from earlier releases are asked again, since they record no shell', () => {
     const crypto = require('crypto');
-    const rawCmd = 'Remove-Item -Recurse C:/tmp/legacy-demo\r\n';
-    const legacyKey = `__destructive__${crypto.createHash('sha256').update(rawCmd).digest('hex').slice(0, 16)}`;
-    writeState({ checked: [legacyKey], last_active: Date.now() - 2 * DAY });
-    assert.strictEqual(
-      roDecision(runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: rawCmd } })),
-      undefined,
-      'legacy raw hash in state.checked should still be honored'
-    );
+    const legacyKey = cmd => `__destructive__${crypto.createHash('sha256').update(cmd).digest('hex').slice(0, 16)}`;
+    const psCmd = 'Remove-Item -Recurse C:/tmp/legacy-demo\r\n';
+    const bashCmd = "rm -rf 'demo\nname'";
+    writeState({ checked: [legacyKey(psCmd), legacyKey(bashCmd)], last_active: Date.now() - 2 * DAY });
+    assert.strictEqual(roDecision(runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: psCmd } })), 'deny');
+    assert.strictEqual(roDecision(roBash(bashCmd)), 'deny', 'a lossy pre-release key must not answer a different path');
   });
 
   gateCase('Windows-style transcript_path casing and separator variations share one tx-* session state', () => {
@@ -7682,17 +7675,15 @@ function runTests() {
     assert.strictEqual(roDecision(ps("Remove-Item -Recurse 'demo\nname'")), 'deny', 'a different quoted path needs its own check');
   });
 
-  gateCase('PowerShell CRLF and LF between statements share a check in either order', () => {
+  gateCase('PowerShell CRLF and LF between statements keep separate checks in either order', () => {
     const ps = command => runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command } });
     assert.strictEqual(roDecision(ps('Remove-Item -Recurse C:/tmp/a1\r\nRemove-Item -Recurse C:/tmp/a2')), 'deny');
-    assert.strictEqual(roDecision(ps('Remove-Item -Recurse C:/tmp/a1\nRemove-Item -Recurse C:/tmp/a2')), undefined,
-      'an LF retry of a CRLF script is the same command');
+    assert.strictEqual(roDecision(ps('Remove-Item -Recurse C:/tmp/a1\nRemove-Item -Recurse C:/tmp/a2')), 'deny');
     assert.strictEqual(roDecision(ps('Remove-Item -Recurse C:/tmp/b1\nRemove-Item -Recurse C:/tmp/b2')), 'deny');
-    assert.strictEqual(roDecision(ps('Remove-Item -Recurse C:/tmp/b1\r\nRemove-Item -Recurse C:/tmp/b2')), undefined,
-      'a CRLF retry of an LF script is the same command');
+    assert.strictEqual(roDecision(ps('Remove-Item -Recurse C:/tmp/b1\r\nRemove-Item -Recurse C:/tmp/b2')), 'deny');
   });
 
-  gateCase('PowerShell strings the line-ending scan cannot model keep separate checks', () => {
+  gateCase('PowerShell commands that differ in any character keep separate checks', () => {
     const ps = command => runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command } });
     const pairs = [
       ['Remove-Item -Recurse \u2018demo\r\nname\u2019', 'Remove-Item -Recurse \u2018demo\nname\u2019'],
@@ -7702,7 +7693,15 @@ function runTests() {
       ["Remove-Item -Recurse a`'b 'demo\r\nname'", "Remove-Item -Recurse a`'b 'demo\nname'"],
       ['Remove-Item -Recurse demo` ', 'Remove-Item -Recurse demo`'],
       ['Remove-Item -Recurse demo`\r\nname', 'Remove-Item -Recurse demo`\nname'],
-      ['Remove-Item -Recurse demo\uFEFF', 'Remove-Item -Recurse demo']
+      ['Remove-Item -Recurse demo\uFEFF', 'Remove-Item -Recurse demo'],
+      ["cmd.exe --% /c echo '\n$n = 'a\r\nb'.Length\ncmd.exe --% /c echo '\nRemove-Item -Recurse \"demo$n\"",
+        "cmd.exe --% /c echo '\n$n = 'a\nb'.Length\ncmd.exe --% /c echo '\nRemove-Item -Recurse \"demo$n\""],
+      ['Remove-Item -Recurse demo1; Write-Output ok `\r\nRemove-Item demo2', 'Remove-Item -Recurse demo1; Write-Output ok `\r\r\nRemove-Item demo2'],
+      ["Remove-Item -Recurse ('demo' + ({a\r\nb}).Ast.Extent.Text.Length)", "Remove-Item -Recurse ('demo' + ({a\nb}).Ast.Extent.Text.Length)"],
+      ["Remove-Item -Recurse ('demo' + (Get-PSCallStack)[0].ScriptLineNumber)", "\nRemove-Item -Recurse ('demo' + (Get-PSCallStack)[0].ScriptLineNumber)"],
+      ['Get-PSCallStack | Select-Object -ExpandProperty ScriptLineNumber | Remove-Item -Recurse',
+        '\nGet-PSCallStack | Select-Object -ExpandProperty ScriptLineNumber | Remove-Item -Recurse'],
+      ['. ./pick.ps1\nRemove-Item -Recurse demo', '\n. ./pick.ps1\nRemove-Item -Recurse demo']
     ];
     for (const [first, second] of pairs) {
       assert.strictEqual(roDecision(ps(first)), 'deny', JSON.stringify(first));
@@ -7714,6 +7713,17 @@ function runTests() {
     const ps = runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: 'rm -rf C:/tmp/x1\r\nrm -rf C:/tmp/x2' } });
     assert.strictEqual(roDecision(ps), 'deny');
     assert.strictEqual(roDecision(roBash('rm -rf C:/tmp/x1\nrm -rf C:/tmp/x2')), 'deny', 'Bash needs its own check');
+  });
+
+  gateCase('commands that differ only in isolated surrogates keep separate checks', () => {
+    assert.strictEqual(roDecision(roBash("rm -rf 'demo\uDC80'")), 'deny');
+    assert.strictEqual(roDecision(roBash("rm -rf 'demo\uDC81'")), 'deny', 'a host may pass these on as different bytes');
+  });
+
+  gateCase('a command that spells out another key\'s shell prefix gets its own check', () => {
+    assert.strictEqual(roDecision(roBash('rm -rf "demo-$?"')), 'deny');
+    assert.strictEqual(roDecision(roBash('Bash\nrm -rf "demo-$?"')), 'deny', 'the shell name is not part of the hashed text');
+    assert.strictEqual(roDecision(roBash('bash\nrm -rf "demo-$?"')), 'deny');
   });
 
   gateCase('a Bash check does not answer a PowerShell command with the same bytes', () => {

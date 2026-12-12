@@ -2824,84 +2824,27 @@ function gateShell(ctx) {
   return rawInput; // allow
 }
 
-// Only PowerShell line endings outside strings are folded: there CRLF and LF end a statement the same way.
-// Bash keeps every byte, since a carriage return is part of a word, and a quoted CR is part of the
-// argument in both shells, so commands that touch different paths never share a check.
-// Syntax the scan below does not model keeps the raw command: comments, Unicode quotes, here-strings,
-// braced variable names and subexpressions inside double-quoted strings. A missed fold only asks again.
-const POWERSHELL_UNMODELED_KEY_SYNTAX = /[#\u2018-\u201E]|@['"]|\$\{/;
-
-// Folds CR and CRLF to LF outside strings. Returns null when the strings cannot be followed.
-function foldPowerShellLineEndings(raw) {
-  let out = '';
-  let quote = null;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    const next = raw[i + 1];
-    if (quote) {
-      if (quote === '"' && ch === '$' && next === '(') return null;
-      if (ch === quote) quote = null;
-      else if (quote === '"' && ch === '`' && next !== undefined) {
-        out += ch + next;
-        i++;
-        continue;
-      }
-    } else if (ch === '`' && next !== undefined) {
-      // An escaped character outside a string is literal, even a quote or a CR, so it is kept as written.
-      out += ch + next;
-      i++;
-      continue;
-    } else if (ch === '\'' || ch === '"') {
-      quote = ch;
-    } else if (ch === '\r') {
-      if (next !== '\n') out += '\n';
-      continue;
-    }
-    out += ch;
-  }
-  return quote ? null : out;
-}
-
-// Outer spaces, tabs and line feeds are not part of any token, except one character escaped by a
-// trailing backtick. Other Unicode whitespace can belong to an unquoted argument, so it is kept.
-function trimPowerShellOuterWhitespace(command) {
-  const isOuter = ch => ch === ' ' || ch === '\t' || ch === '\n';
-  let start = 0;
-  while (start < command.length && isOuter(command[start])) start++;
-  let end = command.length;
-  while (end > start && isOuter(command[end - 1])) end--;
-  if (end < command.length && end > start && command[end - 1] === '`') end++;
-  return command.slice(start, end);
-}
-
-function normalizeShellCommandForKey(command, toolName) {
-  const raw = String(command || '');
-  if (toolName !== 'PowerShell' || POWERSHELL_UNMODELED_KEY_SYNTAX.test(raw)) return raw;
-  const folded = foldPowerShellLineEndings(raw);
-  return folded === null ? raw : trimPowerShellOuterWhitespace(folded);
-}
-
-function hashDestructiveCommand(command) {
-  return `__destructive__${crypto.createHash('sha256').update(command).digest('hex').slice(0, 16)}`;
-}
-
-// New keys name the shell, so a check answered in one shell never answers the other. The raw-command
-// hash is only a lookup key, for state written before keys named the shell.
-function destructiveCommandKeys(command, toolName) {
-  const raw = String(command || '');
-  const shell = toolName === 'PowerShell' ? 'PowerShell' : 'Bash';
-  const primaryKey = hashDestructiveCommand(`${shell}\n${normalizeShellCommandForKey(raw, toolName)}`);
-  return { primaryKey, lookupKeys: [primaryKey, hashDestructiveCommand(raw)] };
+// A destructive check is keyed by the exact command text. Folding line endings or trimming whitespace
+// would let two different commands share a check: a quoted CR is part of an argument in both shells,
+// and a PowerShell command, or any script it calls, can read its own source text, offsets and line
+// numbers. The shell is named outside the digest, and the digest covers the UTF-16 code units, so
+// isolated surrogates that a host may pass on as distinct bytes never collapse into one key. These keys
+// never equal the unversioned `__destructive__<hash>` keys of earlier releases, which record no shell
+// and are not honored: a check pending across the upgrade is asked once more.
+function destructiveCommandKey(command, toolName) {
+  const shell = toolName === 'PowerShell' ? 'powershell' : 'bash';
+  const digest = crypto.createHash('sha256').update(Buffer.from(String(command || ''), 'utf16le')).digest('hex');
+  return `__destructive__${shell}:${digest.slice(0, 16)}`;
 }
 
 // Gate destructive commands on first attempt; allow retry after facts presented
 function gateDestructiveShell(command, rawInput, toolName) {
-  const { primaryKey, lookupKeys } = destructiveCommandKeys(command, toolName);
-  if (isChecked(lookupKeys)) {
+  const key = destructiveCommandKey(command, toolName);
+  if (isChecked(key)) {
     recordDecision('pass-checked', 'destructive-retry');
     return rawInput; // allow retry after facts presented
   }
-  if (!markChecked(primaryKey)) {
+  if (!markChecked(key)) {
     return allowWithStateWarning();
   }
   recordDecision('destructive-deny', 'destructive');
