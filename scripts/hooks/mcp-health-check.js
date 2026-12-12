@@ -116,24 +116,46 @@ function createPathComparators() {
   return { samePath, isWithin };
 }
 
+function sameLexicalPath(left, right) {
+  return path.normalize(path.resolve(left)) === path.normalize(path.resolve(right));
+}
+
+function isWithinLexically(candidate, root) {
+  const child = path.normalize(path.resolve(candidate));
+  const parent = path.normalize(path.resolve(root));
+  return child === parent || child.startsWith(`${parent}${path.sep}`);
+}
+
+function isWithinWorkspacePath(candidate, root, samePath, isWithin) {
+  if (isWithin(candidate, root) || isWithinLexically(candidate, root)) return true;
+  const canonicalRoot = canonicalPath(root);
+  for (let ancestor = path.resolve(candidate); ; ancestor = path.dirname(ancestor)) {
+    if (samePath(ancestor, canonicalRoot)) return true;
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) return false;
+  }
+}
+
 function isWorkspaceConfigPath(candidate, lexicalCwd, canonicalCwd, samePath, isWithin) {
   return [lexicalCwd, canonicalCwd].some(cwd => {
     const claudeRoot = path.join(cwd, '.claude');
     return samePath(candidate, path.join(cwd, '.claude.json'))
+      || sameLexicalPath(candidate, path.join(cwd, '.claude.json'))
       || samePath(candidate, path.join(claudeRoot, 'settings.json'))
-      || isWithin(candidate, claudeRoot);
+      || sameLexicalPath(candidate, path.join(claudeRoot, 'settings.json'))
+      || isWithinWorkspacePath(candidate, claudeRoot, samePath, isWithin);
   });
 }
 
-function isGlobalConfigPath(candidate, lexicalHome, canonicalHome, samePath) {
+function isGlobalConfigPath(candidate, lexicalHome, canonicalHome) {
   return [lexicalHome, canonicalHome].some(home => [
     path.join(home, '.claude.json'),
     path.join(home, '.claude', 'settings.json')
-  ].some(globalPath => samePath(candidate, globalPath)));
+  ].some(globalPath => sameLexicalPath(candidate, globalPath)));
 }
 
-function isGlobalSettingsPath(candidate, lexicalHome, canonicalHome, samePath) {
-  return [lexicalHome, canonicalHome].some(home => samePath(candidate, path.join(home, '.claude', 'settings.json')));
+function isGlobalSettingsPath(candidate, lexicalHome, canonicalHome) {
+  return [lexicalHome, canonicalHome].some(home => sameLexicalPath(candidate, path.join(home, '.claude', 'settings.json')));
 }
 
 function isTrustedClaudeConfigDir(canonicalHome, isWithin) {
@@ -148,32 +170,40 @@ function isTrustedClaudeConfigDir(canonicalHome, isWithin) {
   return isWithin(canonicalPath(claudeConfigPath), canonicalHome);
 }
 
-function classifyGlobalConfigSource(source, lexicalHome, canonicalHome, samePath, isWithin) {
-  const globalConfigPath = isGlobalConfigPath(source.lexical, lexicalHome, canonicalHome, samePath)
-    || isGlobalConfigPath(source.canonical, lexicalHome, canonicalHome, samePath);
+function classifyGlobalConfigSource(source, lexicalHome, canonicalHome, isWithin) {
+  const globalConfigPath = isGlobalConfigPath(source.lexical, lexicalHome, canonicalHome);
   if (!globalConfigPath) return null;
 
-  let lexicalGlobalIsSymlink = false;
+  let lexicalGlobalStats;
   try {
-    lexicalGlobalIsSymlink = fs.lstatSync(source.lexical).isSymbolicLink();
+    lexicalGlobalStats = fs.lstatSync(source.lexical);
   } catch {
-    // Config loading handles unreadable/missing paths; do not infer trust here.
+    return { classification: 'workspace', workspaceExemption: false };
+  }
+  const lexicalGlobalIsSymlink = lexicalGlobalStats.isSymbolicLink();
+  if (!lexicalGlobalIsSymlink && !lexicalGlobalStats.isFile()) {
+    return { classification: 'workspace', workspaceExemption: false };
   }
   const trustedClaudeConfigDir = isTrustedClaudeConfigDir(canonicalHome, isWithin);
-  const regularGlobalJson = !lexicalGlobalIsSymlink
-    && (samePath(source.lexical, path.join(lexicalHome, '.claude.json'))
-      || samePath(source.canonical, path.join(canonicalHome, '.claude.json')));
-  const regularGlobalSettings = !lexicalGlobalIsSymlink
-    && (isGlobalSettingsPath(source.lexical, lexicalHome, canonicalHome, samePath)
-      || isGlobalSettingsPath(source.canonical, lexicalHome, canonicalHome, samePath));
+  const regularGlobalJson = lexicalGlobalStats.isFile() && !lexicalGlobalIsSymlink
+    && [lexicalHome, canonicalHome].some(home => sameLexicalPath(source.lexical, path.join(home, '.claude.json')));
+  const regularGlobalSettings = lexicalGlobalStats.isFile() && !lexicalGlobalIsSymlink
+    && isGlobalSettingsPath(source.lexical, lexicalHome, canonicalHome);
   if (regularGlobalJson) return { classification: 'home', workspaceExemption: true };
   if (regularGlobalSettings) {
     return { classification: trustedClaudeConfigDir ? 'home' : 'workspace', workspaceExemption: trustedClaudeConfigDir };
   }
 
-  // A global symlink is trusted only when its target stays inside ~/.claude.
+  // Never use canonicalPath's lexical fallback to authorize a global symlink.
+  let canonicalGlobalTarget;
+  try {
+    canonicalGlobalTarget = fs.realpathSync.native(source.lexical);
+  } catch {
+    return { classification: 'workspace', workspaceExemption: false };
+  }
+  // A global symlink is trusted only when its verified target stays inside ~/.claude.
   const targetIsGlobalConfig = trustedClaudeConfigDir
-    && isWithin(source.canonical, path.join(canonicalHome, '.claude'));
+    && isWithin(canonicalGlobalTarget, path.join(canonicalHome, '.claude'));
   return { classification: targetIsGlobalConfig ? 'home' : 'workspace', workspaceExemption: false };
 }
 
@@ -184,7 +214,7 @@ function classifyConfigSource(filePath) {
   const lexicalHome = path.resolve(os.homedir());
   const canonicalHome = canonicalPath(os.homedir());
   const { samePath, isWithin } = createPathComparators();
-  const globalClassification = classifyGlobalConfigSource(source, lexicalHome, canonicalHome, samePath, isWithin);
+  const globalClassification = classifyGlobalConfigSource(source, lexicalHome, canonicalHome, isWithin);
   const workspaceOwned = [
     source.lexical,
     source.canonical,
