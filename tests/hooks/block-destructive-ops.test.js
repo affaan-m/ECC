@@ -1,0 +1,104 @@
+/**
+ * Tests for scripts/hooks/block-destructive-ops.js
+ */
+
+const assert = require('assert');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const hook = require('../../scripts/hooks/block-destructive-ops');
+
+const preDispatcher = path.join(__dirname, '..', '..', 'scripts', 'hooks', 'pre-bash-dispatcher.js');
+
+function test(name, fn) {
+  try {
+    fn();
+    console.log(`  \u2713 ${name}`);
+    return true;
+  } catch (error) {
+    console.log(`  \u2717 ${name}`);
+    console.log(`    Error: ${error.message}`);
+    return false;
+  }
+}
+
+function runHook(command, toolName = 'Bash') {
+  const result = hook.run(JSON.stringify({ tool_name: toolName, tool_input: { command } }));
+  return typeof result === 'object' ? result : { exitCode: 0, stderr: '' };
+}
+
+process.env.ECC_BLOCK_DESTRUCTIVE = '1';
+
+let passed = 0;
+let failed = 0;
+
+console.log('\nblock-destructive-ops hook tests');
+console.log('\u2500'.repeat(50));
+
+const blocked = [
+  ['Bash', 'rm -rf build'],
+  ['Bash', 'sudo rm -r -f /var/data'],
+  ['Bash', 'git push --force origin feature'],
+  ['Bash', 'git push origin +main'],
+  ['Bash', 'git push --force-with-lease origin main'],
+  ['Bash', 'git reset --hard HEAD~3'],
+  ['Bash', 'git clean -fd'],
+  ['Bash', 'echo ok && bash -c "rm -rf dist"'],
+  ['PowerShell', 'Remove-Item -Recurse -Force C:\\work\\repo'],
+];
+
+for (const [tool, command] of blocked) {
+  if (test(`blocks ${tool}: ${command}`, () => {
+    const r = runHook(command, tool);
+    assert.strictEqual(r.exitCode, 2, `expected exit 2, got ${r.exitCode}`);
+    assert.ok(r.stderr.includes('BLOCKED'), `stderr should contain BLOCKED: ${r.stderr}`);
+  })) passed++; else failed++;
+}
+
+const allowed = [
+  'ls -la',
+  'rm notes.txt',
+  'git push origin feature',
+  'git push --force-with-lease origin feature',
+  'git commit -m "explain why rm -rf was removed"',
+  'echo "git push --force"',
+];
+
+for (const command of allowed) {
+  if (test(`allows: ${command}`, () => {
+    assert.strictEqual(runHook(command).exitCode, 0);
+  })) passed++; else failed++;
+}
+
+if (test('allows everything when ECC_BLOCK_DESTRUCTIVE is unset', () => {
+  delete process.env.ECC_BLOCK_DESTRUCTIVE;
+  try {
+    assert.strictEqual(runHook('rm -rf build').exitCode, 0);
+  } finally {
+    process.env.ECC_BLOCK_DESTRUCTIVE = '1';
+  }
+})) passed++; else failed++;
+
+if (test('passes unparseable input through unchanged', () => {
+  assert.strictEqual(hook.run('not json'), 'not json');
+})) passed++; else failed++;
+
+if (test('pre dispatcher hard-blocks when opted in, even on retry', () => {
+  const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'rm -rf build' } });
+  const env = { ...process.env, ECC_HOOK_PROFILE: 'minimal' };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const r = spawnSync('node', [preDispatcher], { input, encoding: 'utf8', env, timeout: 10000 });
+    assert.strictEqual(r.status, 2, `attempt ${attempt + 1}: expected exit 2, got ${r.status}: ${r.stderr}`);
+    assert.ok(r.stderr.includes('BLOCKED: destructive command'), `unexpected stderr: ${r.stderr}`);
+  }
+})) passed++; else failed++;
+
+if (test('pre dispatcher leaves it off by default', () => {
+  const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'rm -rf build' } });
+  const env = { ...process.env, ECC_HOOK_PROFILE: 'minimal' };
+  delete env.ECC_BLOCK_DESTRUCTIVE;
+  const r = spawnSync('node', [preDispatcher], { input, encoding: 'utf8', env, timeout: 10000 });
+  assert.strictEqual(r.status, 0, `expected exit 0, got ${r.status}: ${r.stderr}`);
+})) passed++; else failed++;
+
+console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
+process.exit(failed > 0 ? 1 : 0);
