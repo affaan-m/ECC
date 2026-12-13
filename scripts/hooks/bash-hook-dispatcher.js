@@ -27,6 +27,12 @@ const PRE_BASH_HOOKS = [
     profiles: 'minimal,standard,strict',
     run: rawInput => runBlockNoVerify(rawInput),
   },
+  // Before auto-tmux-dev: it wraps the command in a quoted tmux/cmd argument the classifier cannot see into.
+  {
+    id: 'pre:bash:block-destructive-ops',
+    profiles: 'minimal,standard,strict',
+    run: rawInput => runBlockDestructiveOps(rawInput),
+  },
   {
     id: 'pre:bash:auto-tmux-dev',
     run: rawInput => runAutoTmuxDev(rawInput),
@@ -45,11 +51,6 @@ const PRE_BASH_HOOKS = [
     id: 'pre:bash:commit-quality',
     profiles: 'strict',
     run: rawInput => runCommitQuality(rawInput),
-  },
-  {
-    id: 'pre:bash:block-destructive-ops',
-    profiles: 'minimal,standard,strict',
-    run: rawInput => runBlockDestructiveOps(rawInput),
   },
   {
     id: 'pre:bash:gateguard-fact-force',

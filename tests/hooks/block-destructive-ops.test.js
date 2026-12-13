@@ -3,6 +3,7 @@
  */
 
 const assert = require('assert');
+const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const hook = require('../../scripts/hooks/block-destructive-ops');
@@ -98,6 +99,32 @@ if (test('pre dispatcher leaves it off by default', () => {
   delete env.ECC_BLOCK_DESTRUCTIVE;
   const r = spawnSync('node', [preDispatcher], { input, encoding: 'utf8', env, timeout: 10000 });
   assert.strictEqual(r.status, 0, `expected exit 0, got ${r.status}: ${r.stderr}`);
+})) passed++; else failed++;
+
+if (test('pre dispatcher blocks before auto-tmux-dev rewrites a dev-server command', () => {
+  const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'rm -rf build; npm run dev' } });
+  const env = { ...process.env, ECC_HOOK_PROFILE: 'standard', ECC_BLOCK_DESTRUCTIVE: '1', ECC_DISABLED_HOOKS: 'pre:bash:gateguard-fact-force' };
+  const r = spawnSync('node', [preDispatcher], { input, encoding: 'utf8', env, timeout: 10000 });
+  assert.strictEqual(r.status, 2, `expected exit 2, got ${r.status}: ${r.stdout}`);
+  assert.ok(!r.stdout.includes('tmux') && !r.stdout.includes('cmd /k'), `command was rewritten: ${r.stdout}`);
+})) passed++; else failed++;
+
+if (test('configured PowerShell route hard-blocks on retry when opted in', () => {
+  const root = path.join(__dirname, '..', '..');
+  const hooks = JSON.parse(fs.readFileSync(path.join(root, 'hooks', 'hooks.json'), 'utf8'));
+  const route = hooks.hooks.PreToolUse.find(entry => entry.matcher === 'PowerShell');
+  const entry = route.hooks.find(h => h.command.includes('pre:powershell:block-destructive-ops'));
+  assert.ok(entry, 'PowerShell route should run block-destructive-ops');
+  const input = JSON.stringify({ tool_name: 'PowerShell', tool_input: { command: 'Remove-Item -Recurse -Force C:/work/repo' } });
+  const env = { ...process.env, CLAUDE_PLUGIN_ROOT: root, ECC_HOOK_PROFILE: 'standard', ECC_BLOCK_DESTRUCTIVE: '1' };
+  delete env.ECC_DISABLED_HOOKS;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const r = spawnSync(entry.command, { cwd: root, env, input, encoding: 'utf8', shell: true, timeout: 15000 });
+    assert.strictEqual(r.status, 2, `attempt ${attempt + 1}: expected exit 2, got ${r.status}: ${r.stderr}`);
+  }
+  delete env.ECC_BLOCK_DESTRUCTIVE;
+  const off = spawnSync(entry.command, { cwd: root, env, input, encoding: 'utf8', shell: true, timeout: 15000 });
+  assert.strictEqual(off.status, 0, `expected exit 0 when not opted in, got ${off.status}: ${off.stderr}`);
 })) passed++; else failed++;
 
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
