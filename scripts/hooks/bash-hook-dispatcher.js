@@ -14,6 +14,7 @@ const { run: runTmuxReminder } = require('./pre-bash-tmux-reminder');
 const { run: runGitPushReminder } = require('./pre-bash-git-push-reminder');
 const { run: runCommitQuality } = require('./pre-bash-commit-quality');
 const { run: runGateGuard } = require('./gateguard-fact-force');
+const { run: runBlockDestructiveOps } = require('./block-destructive-ops');
 const { run: runCommandLog } = require('./post-bash-command-log');
 const { run: runPrCreated } = require('./post-bash-pr-created');
 const { run: runBuildComplete } = require('./post-bash-build-complete');
@@ -44,6 +45,11 @@ const PRE_BASH_HOOKS = [
     id: 'pre:bash:commit-quality',
     profiles: 'strict',
     run: rawInput => runCommitQuality(rawInput),
+  },
+  {
+    id: 'pre:bash:block-destructive-ops',
+    profiles: 'minimal,standard,strict',
+    run: rawInput => runBlockDestructiveOps(rawInput),
   },
   {
     id: 'pre:bash:gateguard-fact-force',
