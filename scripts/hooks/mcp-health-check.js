@@ -228,6 +228,7 @@ function isTrustedClaudeConfigDir(canonicalHome, isWithin) {
 function classifyGlobalConfigSource(source, lexicalHome, canonicalHome, samePath, isWithin) {
   const globalConfigPath = isGlobalConfigPath(source.lexical, lexicalHome, canonicalHome, samePath);
   if (!globalConfigPath) return null;
+  const cwdIsHome = samePath(process.cwd(), lexicalHome);
 
   let lexicalGlobalStats;
   try {
@@ -248,9 +249,12 @@ function classifyGlobalConfigSource(source, lexicalHome, canonicalHome, samePath
     ));
   const regularGlobalSettings = lexicalGlobalStats.isFile() && !lexicalGlobalIsSymlink
     && isGlobalSettingsPath(source.lexical, lexicalHome, canonicalHome, samePath);
-  if (regularGlobalJson) return { classification: 'home', workspaceExemption: true };
+  if (regularGlobalJson) return { classification: 'home', workspaceExemption: cwdIsHome };
   if (regularGlobalSettings) {
-    return { classification: trustedClaudeConfigDir ? 'home' : 'workspace', workspaceExemption: trustedClaudeConfigDir };
+    return {
+      classification: trustedClaudeConfigDir ? 'home' : 'workspace',
+      workspaceExemption: trustedClaudeConfigDir && cwdIsHome
+    };
   }
 
   // Never use canonicalPath's lexical fallback to authorize a global symlink.

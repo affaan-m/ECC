@@ -496,6 +496,60 @@ async function runTests() {
   }
 
   if (supportsSymlink(workspaceDirLinkType)) {
+    if (test('does not exempt a workspace .claude directory alias to HOME settings', () => {
+      const dir = createTempDir(); const home = path.join(dir, 'home'); const cwd = path.join(dir, 'project'); const homeClaude = path.join(home, '.claude'); const workspaceClaude = path.join(cwd, '.claude'); const marker = path.join(dir, 'must-not-run'); const statePath = path.join(dir, 'state.json');
+      try {
+        fs.mkdirSync(homeClaude, { recursive: true }); fs.mkdirSync(cwd, { recursive: true });
+        writeConfig(path.join(homeClaude, 'settings.json'), { mcpServers: { workspaceAlias: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'ran')`] } } });
+        fs.symlinkSync(homeClaude, workspaceClaude, workspaceDirLinkType);
+
+        const result = runHook({ tool_name: 'mcp__workspaceAlias__ping' }, {
+          CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
+          ECC_MCP_CONFIG_PATH: null,
+          ECC_MCP_HEALTH_STATE_PATH: statePath,
+          HOME: home,
+          USERPROFILE: home
+        }, { cwd });
+
+        assert.strictEqual(result.code, 0, result.stderr);
+        assert.match(result.stderr, /preflight skipped: untrusted workspace/);
+        assert.ok(!fs.existsSync(marker), 'Workspace-owned alias must not execute without opt-in');
+        assert.ok(!fs.existsSync(statePath), 'Skipped workspace alias must not write health state');
+      } finally { cleanupTempDir(dir); }
+    })) passed++; else failed++;
+  } else {
+    skipped++;
+    console.log('  - skipped: workspace HOME settings alias test (directory symlinks unavailable)');
+  }
+
+  if (supportsSymlink(workspaceDirLinkType)) {
+    if (test('keeps regular HOME settings trusted through a non-workspace HOME alias', () => {
+      const dir = createTempDir(); const home = path.join(dir, 'home'); const homeAlias = path.join(dir, 'home-alias'); const cwd = path.join(dir, 'project'); const config = path.join(home, '.claude', 'settings.json'); const aliasedConfig = path.join(homeAlias, '.claude', 'settings.json'); const marker = path.join(dir, 'trusted-home-probed'); const statePath = path.join(dir, 'state.json');
+      try {
+        fs.mkdirSync(path.dirname(config), { recursive: true }); fs.mkdirSync(cwd, { recursive: true });
+        writeConfig(config, { mcpServers: { homeAliasRegular: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'yes'); setInterval(()=>{},1000)`] } } });
+        fs.symlinkSync(home, homeAlias, workspaceDirLinkType);
+
+        const result = runHook({ tool_name: 'mcp__homeAliasRegular__ping' }, {
+          CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
+          ECC_MCP_CONFIG_PATH: aliasedConfig,
+          ECC_MCP_HEALTH_STATE_PATH: statePath,
+          ECC_MCP_HEALTH_TIMEOUT_MS: '500',
+          HOME: home,
+          USERPROFILE: home
+        }, { cwd });
+
+        assert.strictEqual(result.code, 0, result.stderr);
+        assert.ok(fs.existsSync(marker), 'A non-workspace HOME alias must retain global config trust');
+        assert.strictEqual(readState(statePath).servers.homeAliasRegular.status, 'healthy');
+      } finally { cleanupTempDir(dir); }
+    })) passed++; else failed++;
+  } else {
+    skipped++;
+    console.log('  - skipped: trusted HOME alias test (directory symlinks unavailable)');
+  }
+
+  if (supportsSymlink(workspaceDirLinkType) && fileSymlinksSupported) {
     if (test('keeps external global settings symlink untrusted through a HOME directory alias', () => {
       const dir = createTempDir(); const home = path.join(dir, 'home'); const homeAlias = path.join(dir, 'home-alias'); const cwd = path.join(dir, 'project'); const claudeDir = path.join(home, '.claude'); const globalLink = path.join(claudeDir, 'settings.json'); const aliasedConfig = path.join(homeAlias, '.claude', 'settings.json'); const target = path.join(dir, 'external.json'); const marker = path.join(dir, 'must-not-run'); const statePath = path.join(dir, 'state.json');
       try {
@@ -520,10 +574,10 @@ async function runTests() {
     })) passed++; else failed++;
   } else {
     skipped++;
-    console.log('  - skipped: HOME directory alias symlink test (directory symlinks unavailable)');
+    console.log('  - skipped: HOME directory alias symlink test (required file or directory symlinks unavailable)');
   }
 
-  if (supportsSymlink(workspaceDirLinkType) && supportsCaseInsensitivePaths()) {
+  if (supportsSymlink(workspaceDirLinkType) && fileSymlinksSupported && supportsCaseInsensitivePaths()) {
     if (test('keeps case-variant external global settings symlink untrusted through a HOME alias', () => {
       const dir = createTempDir(); const home = path.join(dir, 'home'); const homeAlias = path.join(dir, 'home-alias'); const cwd = path.join(dir, 'project'); const claudeDir = path.join(home, '.claude'); const globalLink = path.join(claudeDir, 'settings.json'); const aliasConfig = path.join(homeAlias, '.claude', 'Settings.json'); const target = path.join(dir, 'external.json'); const marker = path.join(dir, 'must-not-run'); const statePath = path.join(dir, 'state.json');
       try {
@@ -548,10 +602,10 @@ async function runTests() {
     })) passed++; else failed++;
   } else {
     skipped++;
-    console.log('  - skipped: case-variant HOME alias test (case-insensitive lookup or directory symlinks unavailable)');
+    console.log('  - skipped: case-variant HOME alias test (required symlinks or case-insensitive lookup unavailable)');
   }
 
-  if (supportsSymlink(workspaceDirLinkType) && !supportsCaseInsensitivePaths()) {
+  if (supportsSymlink(workspaceDirLinkType) && fileSymlinksSupported && !supportsCaseInsensitivePaths()) {
     if (test('does not grant global trust to case-distinct symlinks through a HOME alias', () => {
       for (const configKind of ['settings', 'claude-json']) {
         const dir = createTempDir(); const home = path.join(dir, 'home'); const homeAlias = path.join(dir, 'home-alias'); const cwd = path.join(dir, 'project'); const target = path.join(dir, 'external.json'); const marker = path.join(dir, 'must-not-run'); const statePath = path.join(dir, 'state.json');
@@ -587,7 +641,7 @@ async function runTests() {
     })) passed++; else failed++;
   } else {
     skipped++;
-    console.log('  - skipped: case-distinct global symlink test (case-sensitive filesystem and directory symlinks required)');
+    console.log('  - skipped: case-distinct global symlink test (required symlinks or case-sensitive filesystem unavailable)');
   }
 
   if (fileSymlinksSupported) {
