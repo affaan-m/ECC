@@ -95,20 +95,20 @@ function parseJsonArray(stdout, label) {
 
 function parsePluginList(stdout) {
   const parsed = parseJsonArray(stdout, 'plugin');
+  const isEccPlugin = plugin => plugin && (
+    plugin.id === CURRENT_PLUGIN_ID
+    || String(plugin.id || '').startsWith('ecc@')
+    || LEGACY_PLUGIN_IDS.has(plugin.id)
+    // Legacy install id prefix, kept for existing installs.
+    || String(plugin.id || '').startsWith('everything-claude-code@')
+  );
+  // Synced entries (current or legacy id) are not ours to manage, so they are
+  // left out before validation. Managed legacy installs keep the conflict policy.
   const plugins = parsed.filter(plugin => !(
-    plugin
-    && UNMANAGED_SCOPES.has(plugin.scope)
-    && String(plugin.id || '').startsWith('ecc@')
+    isEccPlugin(plugin) && UNMANAGED_SCOPES.has(plugin.scope)
   ));
   for (const plugin of plugins) {
-    const isRelevant = plugin && (
-      plugin.id === CURRENT_PLUGIN_ID
-      || String(plugin.id || '').startsWith('ecc@')
-      || LEGACY_PLUGIN_IDS.has(plugin.id)
-      // Legacy install id prefix, kept for existing installs.
-      || String(plugin.id || '').startsWith('everything-claude-code@')
-    );
-    if (!isRelevant) continue;
+    if (!isEccPlugin(plugin)) continue;
     if (
       typeof plugin.id !== 'string'
       || !VALID_SCOPES.has(plugin.scope)
