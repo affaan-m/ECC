@@ -17,8 +17,9 @@
 const { classifyDestructiveCommand } = require('./gateguard-fact-force');
 const { parseBoolean } = require('../lib/hook-flags');
 
-function run(rawInput) {
-  if (!parseBoolean(process.env.ECC_BLOCK_DESTRUCTIVE, false)) return rawInput;
+function run(rawInput, options = {}) {
+  const env = options.env || process.env;
+  if (!parseBoolean(env.ECC_BLOCK_DESTRUCTIVE, false)) return rawInput;
 
   let input;
   try {

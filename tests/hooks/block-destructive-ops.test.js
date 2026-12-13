@@ -22,12 +22,19 @@ function test(name, fn) {
   }
 }
 
-function runHook(command, toolName = 'Bash') {
-  const result = hook.run(JSON.stringify({ tool_name: toolName, tool_input: { command } }));
+const optedIn = { env: { ECC_BLOCK_DESTRUCTIVE: '1' } };
+
+function runHook(command, toolName = 'Bash', options = optedIn) {
+  const result = hook.run(JSON.stringify({ tool_name: toolName, tool_input: { command } }), options);
   return typeof result === 'object' ? result : { exitCode: 0, stderr: '' };
 }
 
-process.env.ECC_BLOCK_DESTRUCTIVE = '1';
+// Child processes get a copy; the shared process.env is never mutated.
+function childEnv(overrides, omit = []) {
+  const env = { ...process.env, ...overrides };
+  for (const key of omit) delete env[key];
+  return env;
+}
 
 let passed = 0;
 let failed = 0;
@@ -71,21 +78,16 @@ for (const command of allowed) {
 }
 
 if (test('allows everything when ECC_BLOCK_DESTRUCTIVE is unset', () => {
-  delete process.env.ECC_BLOCK_DESTRUCTIVE;
-  try {
-    assert.strictEqual(runHook('rm -rf build').exitCode, 0);
-  } finally {
-    process.env.ECC_BLOCK_DESTRUCTIVE = '1';
-  }
+  assert.strictEqual(runHook('rm -rf build', 'Bash', { env: {} }).exitCode, 0);
 })) passed++; else failed++;
 
 if (test('passes unparseable input through unchanged', () => {
-  assert.strictEqual(hook.run('not json'), 'not json');
+  assert.strictEqual(hook.run('not json', optedIn), 'not json');
 })) passed++; else failed++;
 
 if (test('pre dispatcher hard-blocks when opted in, even on retry', () => {
   const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'rm -rf build' } });
-  const env = { ...process.env, ECC_HOOK_PROFILE: 'minimal' };
+  const env = childEnv({ ECC_HOOK_PROFILE: 'minimal', ECC_BLOCK_DESTRUCTIVE: '1' });
   for (let attempt = 0; attempt < 2; attempt++) {
     const r = spawnSync('node', [preDispatcher], { input, encoding: 'utf8', env, timeout: 10000 });
     assert.strictEqual(r.status, 2, `attempt ${attempt + 1}: expected exit 2, got ${r.status}: ${r.stderr}`);
@@ -95,29 +97,32 @@ if (test('pre dispatcher hard-blocks when opted in, even on retry', () => {
 
 if (test('pre dispatcher leaves it off by default', () => {
   const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'rm -rf build' } });
-  const env = { ...process.env, ECC_HOOK_PROFILE: 'minimal' };
-  delete env.ECC_BLOCK_DESTRUCTIVE;
+  const env = childEnv({ ECC_HOOK_PROFILE: 'minimal' }, ['ECC_BLOCK_DESTRUCTIVE']);
   const r = spawnSync('node', [preDispatcher], { input, encoding: 'utf8', env, timeout: 10000 });
   assert.strictEqual(r.status, 0, `expected exit 0, got ${r.status}: ${r.stderr}`);
 })) passed++; else failed++;
 
 if (test('pre dispatcher blocks before auto-tmux-dev rewrites a dev-server command', () => {
   const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'rm -rf build; npm run dev' } });
-  const env = { ...process.env, ECC_HOOK_PROFILE: 'standard', ECC_BLOCK_DESTRUCTIVE: '1', ECC_DISABLED_HOOKS: 'pre:bash:gateguard-fact-force' };
+  const env = childEnv({ ECC_HOOK_PROFILE: 'standard', ECC_BLOCK_DESTRUCTIVE: '1', ECC_DISABLED_HOOKS: 'pre:bash:gateguard-fact-force' });
   const r = spawnSync('node', [preDispatcher], { input, encoding: 'utf8', env, timeout: 10000 });
   assert.strictEqual(r.status, 2, `expected exit 2, got ${r.status}: ${r.stdout}`);
   assert.ok(!r.stdout.includes('tmux') && !r.stdout.includes('cmd /k'), `command was rewritten: ${r.stdout}`);
 })) passed++; else failed++;
 
-if (test('configured PowerShell route hard-blocks on retry when opted in', () => {
-  const root = path.join(__dirname, '..', '..');
+const root = path.join(__dirname, '..', '..');
+
+function powerShellEntry() {
   const hooks = JSON.parse(fs.readFileSync(path.join(root, 'hooks', 'hooks.json'), 'utf8'));
   const route = hooks.hooks.PreToolUse.find(entry => entry.matcher === 'PowerShell');
-  const entry = route.hooks.find(h => h.command.includes('pre:powershell:block-destructive-ops'));
+  return route.hooks.find(h => h.command.includes('pre:powershell:block-destructive-ops'));
+}
+
+if (test('configured PowerShell route hard-blocks on retry when opted in', () => {
+  const entry = powerShellEntry();
   assert.ok(entry, 'PowerShell route should run block-destructive-ops');
   const input = JSON.stringify({ tool_name: 'PowerShell', tool_input: { command: 'Remove-Item -Recurse -Force C:/work/repo' } });
-  const env = { ...process.env, CLAUDE_PLUGIN_ROOT: root, ECC_HOOK_PROFILE: 'standard', ECC_BLOCK_DESTRUCTIVE: '1' };
-  delete env.ECC_DISABLED_HOOKS;
+  const env = childEnv({ CLAUDE_PLUGIN_ROOT: root, ECC_HOOK_PROFILE: 'standard', ECC_BLOCK_DESTRUCTIVE: '1' }, ['ECC_DISABLED_HOOKS']);
   for (let attempt = 0; attempt < 2; attempt++) {
     const r = spawnSync(entry.command, { cwd: root, env, input, encoding: 'utf8', shell: true, timeout: 15000 });
     assert.strictEqual(r.status, 2, `attempt ${attempt + 1}: expected exit 2, got ${r.status}: ${r.stderr}`);
@@ -125,6 +130,41 @@ if (test('configured PowerShell route hard-blocks on retry when opted in', () =>
   delete env.ECC_BLOCK_DESTRUCTIVE;
   const off = spawnSync(entry.command, { cwd: root, env, input, encoding: 'utf8', shell: true, timeout: 15000 });
   assert.strictEqual(off.status, 0, `expected exit 0 when not opted in, got ${off.status}: ${off.stderr}`);
+})) passed++; else failed++;
+
+// Input over the cap is cut mid-JSON; the hook cannot parse it, so the
+// runner must fail closed instead of letting a recursive delete through.
+const truncatedInput = JSON.stringify({
+  tool_name: 'PowerShell',
+  tool_input: { command: 'Remove-Item -Recurse -Force C:/work/repo; # ' + 'x'.repeat(4096) }
+});
+
+if (test('PowerShell route blocks truncated input when opted in (GateGuard off, minimal)', () => {
+  const entry = powerShellEntry();
+  const env = childEnv(
+    { CLAUDE_PLUGIN_ROOT: root, ECC_HOOK_PROFILE: 'minimal', ECC_GATEGUARD: 'off', ECC_HOOK_INPUT_MAX_BYTES: '512', ECC_BLOCK_DESTRUCTIVE: '1' },
+    ['ECC_DISABLED_HOOKS']
+  );
+  const r = spawnSync(entry.command, { cwd: root, env, input: truncatedInput, encoding: 'utf8', shell: true, timeout: 15000 });
+  assert.strictEqual(r.status, 2, `expected exit 2, got ${r.status}: ${r.stderr}`);
+  assert.ok(r.stderr.includes('pre:powershell:block-destructive-ops'), `unexpected stderr: ${r.stderr}`);
+
+  const off = spawnSync(entry.command, {
+    cwd: root,
+    env: childEnv({ ...env, ECC_BLOCK_DESTRUCTIVE: '' }),
+    input: truncatedInput,
+    encoding: 'utf8',
+    shell: true,
+    timeout: 15000
+  });
+  assert.strictEqual(off.status, 0, `expected exit 0 when not opted in, got ${off.status}: ${off.stderr}`);
+})) passed++; else failed++;
+
+if (test('pre dispatcher blocks truncated input with GateGuard off', () => {
+  const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'rm -rf build # ' + 'x'.repeat(4096) } });
+  const env = childEnv({ ECC_HOOK_PROFILE: 'minimal', ECC_GATEGUARD: 'off', ECC_HOOK_INPUT_MAX_BYTES: '512', ECC_BLOCK_DESTRUCTIVE: '1' });
+  const r = spawnSync('node', [preDispatcher], { input, encoding: 'utf8', env, timeout: 10000 });
+  assert.strictEqual(r.status, 2, `expected exit 2, got ${r.status}: ${r.stderr}`);
 })) passed++; else failed++;
 
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
