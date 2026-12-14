@@ -78,7 +78,7 @@ function readCorpus(corpusPath) {
  * The registry digest comes from the resolver's own receipt, so the gate adds no registry load. */
 /** Score the held-out set the same way the paraphrased set is scored: reported,
  * never gated, but a wrong load there still fails the run like anywhere else. */
-function evaluateHoldout({ repoRoot = DEFAULT_REPO_ROOT, corpusPath = HOLDOUT_CORPUS } = {}) {
+function evaluateHoldout({ repoRoot = DEFAULT_REPO_ROOT, corpusPath = HOLDOUT_CORPUS, resolve = resolveTaskContext } = {}) {
   const corpus = JSON.parse(fs.readFileSync(corpusPath, 'utf8'));
   const prompts = corpus && corpus.paraphrased;
   if (!Array.isArray(prompts) || !prompts.length || !prompts.every(prompt => prompt
@@ -86,7 +86,7 @@ function evaluateHoldout({ repoRoot = DEFAULT_REPO_ROOT, corpusPath = HOLDOUT_CO
     throw new Error(`holdout corpus ${corpusPath}: "paraphrased" must be a non-empty array of { query, expected } prompts`);
   }
   const rows = prompts.map(({ query, expected }, index) => {
-    const result = resolveTaskContext({ repoRoot, selectionMode: 'auto', load: false,
+    const result = resolve({ repoRoot, selectionMode: 'auto', load: false,
       task: { sessionId: 'routing-eval', taskId: `holdout-${index}`, revision: 1, phase: 'evaluate', query } });
     return { set: 'paraphrased', query, expected, candidateIds: result.candidates.map(candidate => candidate.id), selectedIds: result.selectedIds };
   });
