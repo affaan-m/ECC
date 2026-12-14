@@ -151,6 +151,7 @@ function runTests() {
   let passed = 0;
   let failed = 0;
   let bump = null;
+  const dateBeforeBump = new Date().toISOString().slice(0, 10);
 
   try {
     if (test('release.sh keeps its verification marker after the bump steps', () => {
@@ -173,6 +174,16 @@ function runTests() {
       const manifest = run(process.execPath, ['tests/plugin-manifest.test.js'], root, env);
       const failures = (manifest.stdout.match(/^\s*✗ .*$/gm) || []).join('\n');
       assert.strictEqual(manifest.status, 0, `plugin-manifest.test.js failed after the bump:\n${failures || manifest.stdout.slice(-2000)}`);
+    })) passed++; else failed++;
+
+    if (test('the root README current-release line matches the bumped version and date', () => {
+      assert.ok(bump && bump.status === 0, 'bump did not complete');
+      const line = fs.readFileSync(path.join(root, 'README.md'), 'utf8').split('\n')
+        .find(value => value.startsWith('Current release:'));
+      assert.ok(line && line.startsWith(`Current release: **${newVersion}** (`), line);
+      assert.match(line, /\(\d{4}-\d{2}-\d{2}\)\./);
+      const date = line.match(/\((\d{4}-\d{2}-\d{2})\)\./)[1];
+      assert.ok(date >= dateBeforeBump && date <= new Date().toISOString().slice(0, 10), line);
     })) passed++; else failed++;
 
     if (test('the bumped copy passes scripts/build-pi-core.js --check', () => {
