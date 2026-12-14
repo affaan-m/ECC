@@ -187,3 +187,56 @@ test('--holdout reports the held-out set and a held-out wrong load fails the run
   assert.equal(main(['--holdout'], { evaluate: () => healthy, evaluateHoldout: () => wrong, log: () => {}, error: line => errors.push(line) }), 1);
   assert.match(errors.join('\n'), /holdout\.wrongLoads/);
 });
+
+test('evaluateHoldout scores real resolver output: ranks, wrong loads and their details', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { evaluateHoldout } = evaluator();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-holdout-'));
+  try {
+    const corpusPath = path.join(dir, 'holdout.json');
+    fs.writeFileSync(corpusPath, JSON.stringify({ paraphrased: [
+      { query: 'first prompt', expected: ['skill:a'] },
+      { query: 'second prompt', expected: ['skill:b'] },
+      { query: 'third prompt', expected: ['skill:c'] },
+    ] }));
+    const answers = {
+      'first prompt': { candidates: ['skill:a', 'skill:x'], selected: ['skill:a'] },
+      'second prompt': { candidates: ['skill:x', 'skill:y', 'skill:b'], selected: [] },
+      'third prompt': { candidates: ['skill:x'], selected: ['skill:x'] },
+    };
+    const calls = [];
+    const resolve = input => {
+      calls.push(input);
+      const answer = answers[input.task.query];
+      return { candidates: answer.candidates.map(id => ({ id })), selectedIds: answer.selected };
+    };
+    const result = evaluateHoldout({ corpusPath, resolve });
+    assert.equal(calls.length, 3);
+    assert.ok(calls.every(call => call.selectionMode === 'auto' && call.load === false));
+    assert.deepEqual([result.prompts, result.top1, result.top3, result.admitted, result.wrongLoads], [3, 1, 2, 2, 1]);
+    assert.deepEqual(result.wrongLoadDetails.map(wrong => [wrong.set, wrong.query, wrong.selectedIds]),
+      [['holdout', 'third prompt', ['skill:x']]]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('evaluateHoldout rejects a malformed corpus', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { evaluateHoldout } = evaluator();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-holdout-'));
+  try {
+    const corpusPath = path.join(dir, 'holdout.json');
+    const resolve = () => { throw new Error('resolver must not run on a malformed corpus'); };
+    for (const corpus of [{}, { paraphrased: [] }, { paraphrased: [{ query: 'q', expected: [] }] }, { paraphrased: [{ expected: ['skill:a'] }] }]) {
+      fs.writeFileSync(corpusPath, JSON.stringify(corpus));
+      assert.throws(() => evaluateHoldout({ corpusPath, resolve }), /non-empty array of \{ query, expected \}/);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
