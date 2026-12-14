@@ -542,6 +542,7 @@
     "command-registry:write": "node scripts/ci/generate-command-registry.js --write",
     "command-registry:check": "node scripts/ci/generate-command-registry.js --check",
     "lint": "eslint . && markdownlint '**/*.md' --ignore node_modules",
+    "mission": "node scripts/mission.js",
     "harness:adapters": "node scripts/harness-adapter-compliance.js",
     "harness:audit": "node scripts/harness-audit.js",
     "harness:eval": "node scripts/eval-harness.js",
