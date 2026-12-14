@@ -32,7 +32,8 @@ const REGEX_TEST_SCRIPT = new vm.Script('values.some(value => regex.test(value))
 // One sandbox per process, created at load: its creation cost (tens of milliseconds in a
 // fresh process) is no longer counted against the per-test time limit.
 const REGEX_CONTEXT = vm.createContext({ regex: null, values: null });
-const TRACKED_RULES_TIMEOUT_MS = 10000;
+// Leave room inside the host's ten-second hook budget for startup and evaluation.
+const TRACKED_RULES_TIMEOUT_MS = 2000;
 const VALID_EVENTS = new Set(['bash', 'file', 'stop', 'prompt', 'all']);
 const VALID_ACTIONS = new Set(['warn', 'block']);
 const VALID_OPERATORS = new Set([
@@ -792,25 +793,8 @@ if (require.main === module) {
 }
 
 module.exports = {
-  MAX_FIELD_CHARS,
-  MAX_EVALUATION_MS,
-  MAX_RULE_EVALUATIONS,
-  MAX_MESSAGE_CHARS,
-  MAX_PATTERN_CHARS,
-  MAX_RULE_BYTES,
-  MAX_RULES,
-  REGEX_TIMEOUT_MS,
-  buildOutput,
-  conditionCandidates,
-  eventAlias,
-  extractFrontmatter,
-  handleTruncatedInput,
-  loadRules,
-  listTrackedRuleFiles,
-  normalizeRule,
-  parseRuleFrontmatter,
-  ruleMatches,
-  run,
-  testRegex,
-  truncatedEventContext,
+  MAX_FIELD_CHARS, MAX_EVALUATION_MS, MAX_RULE_EVALUATIONS, MAX_MESSAGE_CHARS, MAX_PATTERN_CHARS,
+  MAX_RULE_BYTES, MAX_RULES, REGEX_TIMEOUT_MS, buildOutput, conditionCandidates, eventAlias,
+  extractFrontmatter, handleTruncatedInput, loadRules, listTrackedRuleFiles, normalizeRule,
+  parseRuleFrontmatter, ruleMatches, run, testRegex, truncatedEventContext,
 };

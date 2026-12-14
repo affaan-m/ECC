@@ -260,6 +260,27 @@ if (test('ignores a wrongly-cased rule file name without a diagnostic', () => {
   }
 })) passed++; else failed++;
 
+if (test('a stalled Git trust check returns before the enclosing hook deadline', () => {
+  // A real Git stand-in exercises the subprocess timeout without mocking it.
+  if (process.platform === 'win32') return;
+  const root = createProject();
+  try {
+    assert.strictEqual(spawnSync('git', ['init', '-q'], { cwd: root }).status, 0);
+    writeRule(root, 'present', 'name: present\nevent: bash\naction: block\npattern: .*');
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'git'),
+      '#!' + process.execPath + '\nsetTimeout(() => process.exit(0), 3500);\n', { mode: 0o755 });
+    const result = runHook(root, {
+      hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'pwd' },
+    }, { PATH: bin });
+    assert.strictEqual(result.stdout, result.raw);
+    assert.match(result.stderr, /could not verify whether local rules are tracked/);
+  } finally {
+    removeProject(root);
+  }
+})) passed++; else failed++;
+
 if (test('trusted CLAUDE_PROJECT_DIR takes precedence over payload cwd', () => {
   const trusted = createProject();
   const untrusted = createProject();
