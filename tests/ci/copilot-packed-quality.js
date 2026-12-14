@@ -295,6 +295,41 @@ function verifyInstalledQuality(root, packageRoot, env) {
   assert.equal(fs.readFileSync(target, 'utf8'), 'const x=1;\n');
 }
 
+function verifyRealFormatters(root, packageRoot, env) {
+  const project = path.join(root, 'real formatter project');
+  fs.mkdirSync(project);
+  fs.writeFileSync(path.join(project, 'package.json'), '{"private":true,"type":"module"}\n');
+  const args = ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--save-exact',
+    'prettier@3.10.3', '@biomejs/biome@2.6.11'];
+  if (process.platform === 'win32') {
+    run(env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `npm ${args.join(' ')}`], project, env);
+  } else {
+    run('npm', args, project, env);
+  }
+  run(process.execPath, [path.join(packageRoot, 'scripts', 'ecc.js'), 'install', '--target',
+    'copilot', '--skills', 'plankton-code-quality', '--json'], project, env);
+  const file = path.join(project, 'real.js');
+  const invoke = (args, status) => JSON.parse(run(process.execPath,
+    [launcher, '--file', 'real.js', ...args], project, env, { status }).stdout);
+
+  for (const formatter of ['prettier', 'biome']) {
+    if (formatter === 'biome') fs.writeFileSync(path.join(project, 'biome.json'), '{}\n');
+    fs.writeFileSync(file, 'const x=1;\n');
+    const flags = formatter === 'biome' ? ['--defaults'] : [];
+    const mismatch = invoke(flags, 1);
+    assert.equal(mismatch.formatter, formatter);
+    assert.equal(mismatch.reason, 'formatting-difference');
+    assert.equal(fs.readFileSync(file, 'utf8'), 'const x=1;\n');
+    const fixed = invoke([...flags, '--fix'], 0);
+    assert.equal(fixed.fixed, true);
+    assert.equal(fs.readFileSync(file, 'utf8'), 'const x = 1;\n');
+    assert.equal(invoke(flags, 0).fixed, false);
+    fs.writeFileSync(file, 'const = ;\n');
+    assert.equal(invoke([...flags, '--fix'], 1).reason, 'formatter-failed');
+    assert.equal(fs.readFileSync(file, 'utf8'), 'const = ;\n');
+  }
+}
+
 function main() {
   const { packagePath, expectedSha256 } = parseEnvironment();
   assertDownloadedArtifact(packagePath, process.cwd());
@@ -306,13 +341,15 @@ function main() {
     fs.mkdirSync(packageProject);
     fs.mkdirSync(home);
     const env = createLifecycleEnvironment(process.env, home);
-    verifyInstalledQuality(root, installPackage(packageProject, env, packagePath), env);
+    const packageRoot = installPackage(packageProject, env, packagePath);
+    verifyInstalledQuality(root, packageRoot, env);
+    verifyRealFormatters(root, packageRoot, env);
     console.log('Packed Copilot manual quality gate verified');
   } finally {
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
-module.exports = { verifyInstalledQuality };
+module.exports = { verifyInstalledQuality, verifyRealFormatters };
 
 if (require.main === module) main();
