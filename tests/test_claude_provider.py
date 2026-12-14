@@ -111,8 +111,8 @@ def _message_json(model: str) -> dict[str, Any]:
 def test_generate_sends_a_request_the_installed_sdk_accepts(
     model: str | None, expected_thinking: dict[str, str] | None, temperature: float
 ) -> None:
-    # The real SDK validates request keywords before any HTTP request, unlike
-    # a permissive fake. The 0.x SDK retains sampling; 1.x and later remove it.
+    # The real SDK validates both keywords and request serialization. Its 1.x
+    # generation removes the keyword but retains the legacy API default.
     requests: list[Any] = []
 
     def handler(request: Any) -> Any:
@@ -123,7 +123,7 @@ def test_generate_sends_a_request_the_installed_sdk_accepts(
     provider = ClaudeProvider(api_key="test-key")
     provider.client = Anthropic(api_key="test-key", max_retries=0, http_client=http_client)
 
-    legacy_sampling = int(anthropic.__version__.split(".")[0]) == 0 and expected_thinking is None
+    legacy_sampling = int(anthropic.__version__.split(".")[0]) < 2 and expected_thinking is None
     try:
         if temperature != 1.0 and not legacy_sampling:
             with pytest.raises(ValueError, match="does not support temperature"):
@@ -324,3 +324,35 @@ def test_generate_without_system_does_not_set_system_or_cache_control() -> None:
     params = provider.client.messages.last_params
     assert "cache_control" not in params
     assert "system" not in params
+
+
+@pytest.mark.parametrize("api_version", ["2023-06-01", "2026-10-21"])
+def test_temperature_follows_the_selected_api_version(api_version: str) -> None:
+    requests: list[Any] = []
+
+    def handler(request: Any) -> Any:
+        requests.append(request)
+        return http.Response(200, json=_message_json("claude-sonnet-4-6"))
+
+    http_client = http.Client(transport=http.MockTransport(handler))
+    provider = ClaudeProvider(api_key="test-key")
+    provider.client = Anthropic(
+        api_key="test-key", http_client=http_client,
+        default_headers={"anthropic-version": api_version},
+    )
+    request = LLMInput(
+        model="claude-sonnet-4-6", messages=[Message(role=Role.USER, content="hi")],
+        temperature=0.2,
+    )
+    try:
+        if api_version == "2026-10-21":
+            with pytest.raises(ValueError, match="does not support temperature"):
+                provider.generate(request)
+            assert not requests
+        else:
+            assert provider.generate(request).content == "ok"
+            assert len(requests) == 1
+            assert requests[0].headers["anthropic-version"] == api_version
+            assert json.loads(requests[0].content)["temperature"] == 0.2
+    finally:
+        http_client.close()

@@ -86,7 +86,8 @@ class ClaudeProvider(LLMProvider):
     def generate(self, input: LLMInput) -> LLMOutput:
         try:
             model = input.model or self.default_model
-            supports_sampling = _SDK_SUPPORTS_SAMPLING and not _needs_explicit_adaptive_thinking(model)
+            api_version = getattr(self.client, "default_headers", {}).get("anthropic-version", "2026-10-21")
+            supports_sampling = api_version < "2026-10-21" and not _needs_explicit_adaptive_thinking(model)
             if not supports_sampling and input.temperature != 1.0:
                 raise ValueError("This Claude API/model does not support temperature; use the default 1.0")
             system_parts: list[str] = []
@@ -115,10 +116,13 @@ class ClaudeProvider(LLMProvider):
                 ]
             if input.tools:
                 params["tools"] = [tool.to_anthropic_tool() for tool in input.tools]
-            # Older supported SDKs use the legacy API, which still accepts
-            # temperature for non-adaptive models. Current SDKs removed it.
+            # The 1.x SDK removes the keyword before changing the default API
+            # version. Preserve legacy API sampling through its request body.
             if supports_sampling:
-                params["temperature"] = input.temperature
+                if _SDK_SUPPORTS_SAMPLING:
+                    params["temperature"] = input.temperature
+                else:
+                    params["extra_body"] = {"temperature": input.temperature}
             if _needs_explicit_adaptive_thinking(model):
                 params["thinking"] = {"type": "adaptive"}
 
