@@ -333,6 +333,11 @@ ${scanner === 'real' ? '' : 'cat >/dev/null; '}${scanner === 'real' ? '"$rg_path
   }
 }
 
+// The real-scanner cases need an rg binary, which CI installs (see ci.yml). Without one,
+// skip them on a developer machine and keep the hard failure in CI.
+const hasRipgrep = spawnSync(resolveBashExecutable(), ['-c', 'type -P rg'], { stdio: 'ignore' }).status === 0;
+const skipRealScanner = !hasRipgrep && !process.env.CI;
+
 for (const [name, options, status, diagnostic] of [
   ['blocks safe staged text when ripgrep is missing', {}, 1, /ripgrep.*required/i],
   ['blocks a staged token when ripgrep is missing', { content: `token = "ghp_${'a'.repeat(36)}"\n` }, 1, /ripgrep.*required/i],
@@ -348,6 +353,10 @@ for (const [name, options, status, diagnostic] of [
   ['preserves the pre-commit bypass warning', { env: { ECC_SKIP_PRECOMMIT: '1' } }, 0, /hook bypassed via env/],
   ['preserves the global bypass warning', { env: { ECC_SKIP_GIT_HOOKS: '1' } }, 0, /hook bypassed via env/],
 ]) {
+  if (options.scanner === 'real' && skipRealScanner) {
+    console.log(`  - pre-commit ${name} (skipped: ripgrep is not on PATH)`);
+    continue;
+  }
   if (test(`pre-commit ${name}`, () => {
     const result = runHermeticPreCommit(options);
     assert.strictEqual(result.status, status, `${result.stdout}\n${result.stderr}`);
