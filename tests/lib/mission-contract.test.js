@@ -199,7 +199,7 @@ test('budget inputs are validated at the boundary', () => {
   assert.throws(() => evaluateBudget({}, {}, { max_input_tokens: 'lots' }), /defaults: max_input_tokens must be a non-negative number or null/);
   assert.throws(() => evaluateBudget({}, { input_tokens: -1 }), /usage: input_tokens/);
   assert.throws(() => evaluateBudget({}, { tokens: 5 }), /usage: unknown key tokens/);
-  assert.throws(() => evaluateBudget({ max_retries: 1.5e400 }, {}), /budget: max_retries/);
+  assert.throws(() => evaluateBudget({ max_retries: Infinity }, {}), /budget: max_retries/);
   assert.throws(() => evaluateBudget({}, [], {}), /usage: expected an object/);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-mission-'));
   try {
