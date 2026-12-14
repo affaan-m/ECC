@@ -20,7 +20,10 @@ const path = require('path');
 const { escapeHtml } = require('../plan-canvas/markdown');
 const { VIEWPORT_PRESETS } = require('./feedback');
 const { deliveryClientJs } = require('./delivery');
+const { draftsClientJs } = require('./drafts');
 const { inspectorClientJs } = require('./inspector');
+const { navigationClientJs } = require('./navigation');
+const { renderQueueRail } = require('./queue');
 const { uiCanvasCss } = require('./ui-css');
 
 const ICONS = {
@@ -102,6 +105,7 @@ function uiClientJs() {
   persistEdits();
 
 ${deliveryClientJs()}
+${draftsClientJs()}
   // --- theme --------------------------------------------------------------------
   const themeKey = 'ecc-plan-canvas:theme';
   function applyTheme(t) {
@@ -119,6 +123,7 @@ ${deliveryClientJs()}
     applyTheme(theme);
   });
 
+${navigationClientJs()}
   // --- viewport ------------------------------------------------------------------
   const clampDim = n => Math.max(100, Math.min(20000, Math.round(Number(n)) || 100));
   function parseViewport(spec) {
@@ -149,7 +154,8 @@ ${deliveryClientJs()}
     const bezel = vp.preset === 'mobile' ? 12 : 0;
     const outerW = width + bezel * 2;
     const outerH = height + bezel * 2;
-    const scale = vp.preset === 'desktop' ? 1 : Math.min(1, availW / outerW, availH / outerH);
+    const fit = vp.preset === 'desktop' ? 1 : Math.min(1, availW / outerW, availH / outerH);
+    const scale = fit * viewZoomFor(fit);
     device.className = 'device ' + vp.preset;
     device.style.width = outerW + 'px';
     device.style.height = outerH + 'px';
@@ -164,6 +170,8 @@ ${deliveryClientJs()}
     document.querySelectorAll('.seg.viewports button').forEach(b => b.setAttribute('aria-pressed', String(b.getAttribute('data-vp') === vp.preset)));
     $('rotateBtn').disabled = vp.preset === 'desktop';
     writeStore({ viewport: vp });
+    syncNavigation();
+    noteDraftViewport();
   }
   document.querySelectorAll('.seg.viewports button').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -207,7 +215,7 @@ ${deliveryClientJs()}
 
   // --- mode -----------------------------------------------------------------------
   const HINTS = {
-    edit: 'Click to select · double-click edits text · drag handles to resize · drag to reorder · Alt-drag or arrows nudge · Delete removes',
+    edit: 'Click to select (Shift adds) · drag empty space to select a region · drag the selection to move it · handles scale · Alt-drag reorders · ⌘G groups · Delete removes',
     interact: 'Interact mode: clicks, hovers and taps reach the component. Switch back to Edit to change things.'
   };
   function setMode(next) {
@@ -227,7 +235,7 @@ ${deliveryClientJs()}
 
   // --- frame bridge ----------------------------------------------------------------
   function postToFrame(msg) {
-    if (finishing && ['uc:style', 'uc:size', 'uc:remove', 'uc:edit-text', 'uc:undo', 'uc:redo', 'uc:reset'].includes(msg.type)) return;
+    if (finishing && ['uc:style', 'uc:size', 'uc:transform', 'uc:group', 'uc:ungroup', 'uc:remove', 'uc:edit-text', 'uc:undo', 'uc:redo', 'uc:reset'].includes(msg.type)) return;
     if (frame.contentWindow) frame.contentWindow.postMessage(msg, '*');
   }
   function requestExport() {
@@ -248,6 +256,8 @@ ${deliveryClientJs()}
     switch (msg.type) {
       case 'uc:ready':
         frameReady = true;
+        sentNavigation = '';
+        syncNavigation();
         postToFrame({ type: 'uc:set-mode', mode: finishing ? 'interact' : mode });
         postToFrame({ type: 'uc:restore', baked: submitted.flatMap(batch => batch.edits), batches: submitted, edits, deliveryRequest, pendingSnapshotHash: pendingDelivery && pendingDelivery.snapshotHash, pendingSourceRevision: pendingDelivery && pendingDelivery.sourceRevision, pendingEditIds: pendingDelivery ? pendingDelivery.item.edits.map(edit => edit.id) : [], pendingBakedEditIds: pendingDelivery && Array.isArray(pendingDelivery.item.bakedEditIds) ? pendingDelivery.item.bakedEditIds : [], scroll: lastScroll, selection: selection ? selection.selector : null, selectionRevision: selection ? selection.sourceRevision : null });
         if (paused) postToFrame({ type: 'uc:pause-animations', paused: true });
@@ -266,11 +276,14 @@ ${deliveryClientJs()}
         canUndo = Boolean(msg.canUndo);
         canRedo = Boolean(msg.canRedo);
         writeStore({ edits });
+        scheduleDraftSave();
         renderEdits();
         break;
       case 'uc:status': setHint(msg.text || ''); break;
       case 'uc:toggle-mode': setMode(mode === 'edit' ? 'interact' : 'edit'); break;
       case 'uc:scroll': lastScroll = { x: msg.x || 0, y: msg.y || 0 }; break;
+      case 'uc:view-gesture':
+      case 'uc:view-pan': navigateView(msg); break;
       case 'uc:export': {
         const resolve = exportWaiters.get(msg.requestId);
         if (resolve) { exportWaiters.delete(msg.requestId); resolve(msg); }
@@ -294,6 +307,8 @@ ${inspectorClientJs()}
       case 'nudge': return target + ' by ' + edit.dx + ', ' + edit.dy + 'px';
       case 'remove': return target;
       case 'style': return target + ' ' + edit.property + (edit.after === null ? ' removed' : ' → ' + edit.after) + (edit.before ? ' (was ' + shortValue(edit.before) + ')' : '');
+      case 'transform': return (edit.targets && edit.targets.length > 1 ? edit.targets.length + ' components' : target) + ' ' + ({ move: 'moved', scale: 'scaled', rotate: 'rotated' }[edit.action] || 'transformed') + ' in place';
+      case 'group': return (edit.targets ? edit.targets.length : 0) + ' components ' + (edit.action === 'ungroup' ? 'ungrouped' : 'grouped');
       default: return target;
     }
   }
@@ -452,6 +467,7 @@ ${inspectorClientJs()}
     try {
       const body = await postFeedback([item], false);
       if (input.value === draft) input.value = '';
+      scheduleDraftSave();
       statusEl.textContent = describeDelivery(body);
       if (body.presence) applyPresence(body.presence, agent);
     } catch (err) {
@@ -509,6 +525,8 @@ ${inspectorClientJs()}
         submitted = submitted.concat((body.batches || []).filter(batch => !acknowledged.has(batch.id)));
         edits = edits.filter(edit => !ids.includes(edit.id));
         persistEdits();
+        draftState.lastPayload = null; // the server cleared the draft with this delivery
+        scheduleDraftSave();
         deliveryRequest = null;
         reloadArtifact();
         renderEdits();
@@ -612,6 +630,7 @@ ${inspectorClientJs()}
     });
     // An unrelated agent save is not acknowledgment of queued Apply batches.
     es.addEventListener('reload', reloadArtifact);
+    es.addEventListener('draft', e => onDraftEvent(JSON.parse(e.data)));
     es.addEventListener('ended', e => {
       const data = JSON.parse(e.data);
       const ownFinish = data.finished && pendingDelivery && pendingDelivery.kind === 'finish' && data.deliveryId === pendingDelivery.id;
@@ -640,6 +659,7 @@ ${inspectorClientJs()}
   renderInspector();
   renderEdits();
   renderAnchor();
+  startDrafts();
 })();`;
 }
 
@@ -668,6 +688,7 @@ function renderUiCanvasHtml(session, { clientPath = '/ui-client.js', cssPath = '
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)} · UI Canvas</title>
 <link rel="stylesheet" href="${cssPath}">
+<link rel="stylesheet" href="/ui-queue.css">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect width='100' height='100' rx='22' fill='%2313161e'/><text x='50' y='68' font-size='52' font-weight='700' font-family='monospace' fill='%234acb8a' text-anchor='middle'>E</text></svg>">
 </head>
 <body>
@@ -706,6 +727,7 @@ function renderUiCanvasHtml(session, { clientPath = '/ui-client.js', cssPath = '
   <button id="endBtn" class="icon-btn danger" type="button" title="End the session without saving">End</button>
 </header>
 <div class="layout">
+  ${renderQueueRail(session.key)}
   <main class="stage" id="stage" data-mode="edit">
     <div class="viewport" id="viewportArea">
       <div class="sizer" id="sizer">
@@ -717,6 +739,7 @@ function renderUiCanvasHtml(session, { clientPath = '/ui-client.js', cssPath = '
     <div class="statusbar">
       <span id="hint" class="hint"></span>
       <span class="readout" id="readout"></span>
+      <span id="zoomCtl" class="zoomctl" role="group" aria-label="Preview zoom" hidden><button id="zoomOutBtn" type="button" title="Zoom out" aria-label="Zoom out">−</button><span id="zoomPct" class="pct"></span><button id="zoomInBtn" type="button" title="Zoom in" aria-label="Zoom in">+</button><button id="zoomFitBtn" type="button" title="Fit the preview to the stage" aria-label="Fit the preview to the stage">Fit</button></span>
       <span><kbd>⌘Z</kbd> undo</span><span><kbd>⌘I</kbd> mode</span><span><kbd>⌫</kbd> remove</span>
     </div>
     <div id="endedOverlay" class="overlay"><div class="card"><div id="endedIcon" class="ok" hidden>${ICONS.check}</div><h3 id="endedTitle">Session ended</h3><p id="endedWho"></p></div></div>
@@ -724,7 +747,7 @@ function renderUiCanvasHtml(session, { clientPath = '/ui-client.js', cssPath = '
   <aside class="panel">
     <section class="inspector">
       <h2>Selection<span class="grow"></span><button id="deselectBtn" class="mini" type="button" title="Clear the selection (Esc)" hidden>Deselect</button></h2>
-      <div id="noSel" class="muted">Click anything in the preview to select it. Double-click edits its text, the corner handles resize it, dragging reorders it, and Delete removes it. Tap the background to select the whole component.</div>
+      <div id="noSel" class="muted">Click anything in the preview to select it; Shift-click or drag across empty space to select several. Drag a selection to move it, drag its handles to scale it, Alt-drag to reorder it. Double-click edits text, ⌘G groups, Delete removes.</div>
       <div id="selBody" hidden>
         <div id="crumbs" class="crumbs"></div>
         <div class="selhead"><span id="selTag" class="tag"></span><span id="selSnippet" class="snippet"></span><button id="editTextBtn" class="mini" type="button" title="Edit this element's text in place (or double-click it)">Edit text</button><button id="removeBtn" class="mini danger" type="button" title="Remove this element (Delete)">Remove</button></div>
@@ -749,6 +772,7 @@ function renderUiCanvasHtml(session, { clientPath = '/ui-client.js', cssPath = '
   </aside>
 </div>
 <script src="${clientPath}"></script>
+<script src="/ui-queue.js"></script>
 </body>
 </html>`;
 }

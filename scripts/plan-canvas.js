@@ -44,6 +44,7 @@ const SAFE_REQUEST_PATHS = new Set([
   '/shutdown',
   '/api/await',
   '/api/sessions',
+  '/api/queue',
   '/api/end'
 ]);
 const SESSION_REPLY_PATH = /^\/api\/session\/[a-f0-9]{12}\/(reply|typing)$/;
@@ -438,7 +439,10 @@ async function main(argv = process.argv.slice(2), profile = PLAN_PROFILE) {
     else if (command === 'end') output(await cmdEnd(args[0], context));
     else if (command === 'stop') output(await cmdStop(context));
     else if (command === 'server') await cmdServer(args, context);
-    else {
+    // Profile-only commands (UI Canvas `list`, `browser`); Plan Canvas has none.
+    else if (profile.commands && Object.prototype.hasOwnProperty.call(profile.commands, command)) {
+      output(await profile.commands[command](args, context));
+    } else {
       process.stderr.write(`Unknown command: ${command}\n\n${profile.usage()}\n`);
       return 1;
     }
@@ -455,4 +459,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { PLAN_PROFILE, binForMode, main, ensureServer, healthCheck, valueAfter };
+module.exports = { DEFAULT_HOST, PLAN_PROFILE, binForMode, main, ensureServer, healthCheck, request, valueAfter };

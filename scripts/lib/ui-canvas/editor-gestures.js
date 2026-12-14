@@ -1,10 +1,12 @@
 'use strict';
 
 /**
- * UI Canvas in-page editor gestures: handle resize, drag to reorder, Alt-drag
- * and arrow-key nudge, remove, and the inspector's style and size setters.
- * A chunk of the editor script (see uiEditorJs in ./editor.js, which inlines
- * it inside its closure and provides the selection, edit log, and overlay).
+ * UI Canvas in-page editor gestures: Alt-handle layout resize, Alt-drag to
+ * reorder, arrow-key nudge, remove, and the inspector's style and size
+ * setters for one element. A chunk of the editor script (see uiEditorJs in
+ * ./editor.js, which inlines it inside its closure and provides the
+ * selection, edit log, and overlay); multi-selection actions and the
+ * in-place move and scale gestures live in ./editor-select.js.
  */
 
 function editorGesturesJs() {
@@ -104,9 +106,6 @@ function editorGesturesJs() {
   }
   function inner(rect) { return { left: rect.left + 4, top: rect.top + 4, width: Math.max(0, rect.width - 8), height: 3 }; }
 
-  function startPress(el, event) {
-    gesture = { kind: 'press', el: el, x0: event.clientX, y0: event.clientY, nudge: event.altKey, started: false };
-  }
   function beginDrag(event) {
     var g = gesture;
     g.started = true;
@@ -123,7 +122,7 @@ function editorGesturesJs() {
       g.fromIndex = indexIn(g.fromParent, g.el);
       g.el.style.pointerEvents = 'none';
       selBox.classList.add('dragging');
-      post({ type: 'uc:status', text: 'Reordering · drop between siblings or into a container · hold Alt to nudge instead' });
+      post({ type: 'uc:status', text: 'Reordering · drop between siblings or into a container · Esc cancels' });
     }
     document.documentElement.setAttribute('data-ecc-ui-canvas-noselect', '');
     event.preventDefault();
@@ -192,13 +191,17 @@ function editorGesturesJs() {
     edit._inlineBefore = captureInline(selected, ['position', 'left', 'top']);
     edit._el = selected;
     var cs = getComputedStyle(selected);
-    var next = { left: (px(selected.style.left) + dx) + 'px', top: (px(selected.style.top) + dy) + 'px' };
+    // An absolutely positioned element starts from its computed offset, not 0.
+    var baseLeft = selected.style.left ? px(selected.style.left) : cs.position === 'static' ? 0 : px(cs.left);
+    var baseTop = selected.style.top ? px(selected.style.top) : cs.position === 'static' ? 0 : px(cs.top);
+    var next = { left: (baseLeft + dx) + 'px', top: (baseTop + dy) + 'px' };
     if (cs.position === 'static') next.position = 'relative';
     applyInline(selected, next);
     record(edit);
   }
 
   function removeSelected() {
+    if (selection.length > 1) { removeMany(); return; }
     if (!selected || selected === document.body) { toast('Select an element to remove'); return; }
     var el = selected;
     var parent = el.parentElement;
@@ -213,11 +216,12 @@ function editorGesturesJs() {
   }
   function setStyle(property, value) {
     if (!selected) return;
+    if (selection.length > 1) { styleMany(property, value); return; }
     if (!/^[a-z][a-z0-9-]*$/.test(property)) return;
     var cs = getComputedStyle(selected);
     var before = cs.getPropertyValue(property);
     var last = edits.length ? edits[edits.length - 1] : null;
-    if (last && !last._exported && last.kind === 'style' && last.property === property && last._el === selected && !last.stale && Date.now() - Date.parse(last.at) < 2500) {
+    if (last && !last._exported && last.kind === 'style' && !last.transaction && last.property === property && last._el === selected && !last.stale && Date.now() - Date.parse(last.at) < 2500) {
       selected.style.setProperty(property, value === null ? RESET_VALUES[property] : value);
       last.after = value;
       last.at = new Date().toISOString();

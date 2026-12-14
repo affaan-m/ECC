@@ -11,12 +11,15 @@ const crypto = require('crypto');
 
 const { uiEditorJs } = require('./editor');
 const { renderUiCanvasHtml, uiCanvasCss, uiClientJs } = require('./ui');
+const { queueClientJs, queueCss } = require('./queue');
 const { MAX_EDITS, MAX_HTML_BYTES, normalizeEdit, normalizeEdits, writeExport } = require('./feedback');
 
 const UI_ASSETS = {
   '/ui-canvas.css': { type: 'text/css; charset=utf-8', body: uiCanvasCss },
   '/ui-client.js': { type: 'text/javascript; charset=utf-8', body: uiClientJs },
-  '/ui-editor.js': { type: 'text/javascript; charset=utf-8', body: uiEditorJs }
+  '/ui-editor.js': { type: 'text/javascript; charset=utf-8', body: uiEditorJs },
+  '/ui-queue.css': { type: 'text/css; charset=utf-8', body: queueCss },
+  '/ui-queue.js': { type: 'text/javascript; charset=utf-8', body: queueClientJs }
 };
 
 // Serve a UI Canvas asset when pathname names one; returns true when handled.
@@ -27,6 +30,8 @@ function serveUiAsset(pathname, res) {
   res.end(asset.body());
   return true;
 }
+
+const TARGET_KINDS = new Set(['transform', 'group']);
 
 function requireLosslessReplay(raw) {
   const reject = field => {
@@ -39,6 +44,8 @@ function requireLosslessReplay(raw) {
     }
   }
   const edit = normalizeEdit(raw, 0);
+  // A multi-target edit is all or nothing: never drop it silently.
+  if (!edit && raw && TARGET_KINDS.has(raw.kind) && String(raw.selector || '').trim()) reject('targets');
   if (!edit) return; // Preserve omission of unrelated malformed/unknown kinds.
   if (raw.selector !== edit.selector) reject('selector');
   if (typeof raw.id === 'string' && raw.id !== edit.id) reject('identity');
@@ -62,6 +69,25 @@ function requireLosslessReplay(raw) {
     if (raw.to.parent !== edit.to.parent) reject('destination selector');
     number(raw.to.index, edit.to.index);
   }
+  if (edit.kind === 'transform' || edit.kind === 'group') requireLosslessTargets(raw, edit, reject);
+}
+
+// Every target of a transform or group edit must survive normalization as sent.
+function requireLosslessTargets(raw, edit, reject) {
+  edit.targets.forEach((target, i) => {
+    const source = raw.targets[i];
+    if (source.selector !== target.selector) reject('target selector');
+    for (const side of ['before', 'after']) {
+      const value = source[side];
+      if (edit.kind === 'group') {
+        if ((value === undefined || value === '' ? null : value) !== target[side]) reject('group');
+        continue;
+      }
+      for (const [property, text] of Object.entries(value || {})) {
+        if (text !== null && text !== undefined && text !== target[side][property]) reject('transform value');
+      }
+    }
+  });
 }
 
 function includedBatchIds(session, bakedIds) {

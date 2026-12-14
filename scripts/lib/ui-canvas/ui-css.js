@@ -130,6 +130,13 @@ function uiCanvasCss() {
   .numedit{height:22px;width:100%;min-width:0;border:1px solid var(--accent);border-radius:5px;background:var(--bg);color:var(--text);font-family:var(--mono);font-size:10.5px;text-align:right;padding:0 6px;outline:none;box-shadow:0 0 0 3px var(--accent-glow)}
   .cval .numedit,.field.text .numedit{text-align:left}
   .field.text{grid-template-columns:78px minmax(0,1fr) 18px}
+  .field .relbtns{display:flex;gap:4px}
+  .field.actions{grid-template-columns:78px minmax(0,1fr)}
+  .zoomctl{display:inline-flex;align-items:center;gap:4px}
+  .zoomctl button{height:20px;min-width:22px;padding:0 6px;border-radius:5px;border:1px solid var(--border);background:var(--bg3);color:var(--text2);font-size:11px;font-weight:600}
+  .zoomctl .pct{font-family:var(--mono);font-size:10.5px;color:var(--text2);min-width:38px;text-align:center}
+  .stage .viewport.zoomed{align-items:flex-start;justify-content:flex-start}
+  .stage .viewport.zoomed .sizer{margin:auto}
   .field.text .num{justify-content:flex-start}
   .numedit.invalid{border-color:var(--red);box-shadow:0 0 0 3px var(--red-glow)}
   .swatch-btn{position:relative;width:22px;height:22px;flex:none;padding:0;border-radius:5px;border:1px solid var(--border-light);overflow:hidden;background-color:#fff;background-image:repeating-conic-gradient(#c9ccd3 0 25%,#fff 0 50%);background-size:8px 8px}
@@ -164,7 +171,7 @@ function uiCanvasCss() {
   .editlist{overflow-y:auto;padding:0 14px 10px;display:flex;flex-direction:column;gap:5px}
   .editlist .empty{font-size:11.5px;color:var(--text3);line-height:1.5}
   .edit{display:flex;align-items:flex-start;gap:8px;padding:6px 8px;border-radius:6px;background:var(--bg3);border:1px solid var(--border);border-left:2px solid var(--teal);font-size:11px;line-height:1.45;color:var(--text2)}
-  .edit .k{flex:none;font-family:var(--mono);font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--teal);padding-top:2px;width:46px}
+  .edit .k{flex:none;font-family:var(--mono);font-size:9.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--teal);padding-top:2px;min-width:46px}
   .edit .s{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
   .edit.kind-remove{border-left-color:var(--red)}.edit.kind-remove .k{color:var(--red)}
   .edit.kind-text{border-left-color:var(--accent)}.edit.kind-text .k{color:var(--accent)}

@@ -20,7 +20,19 @@ const fs = require('fs');
 const path = require('path');
 
 const UI_FEEDBACK_KINDS = new Set(['chat', 'edits', 'finish']);
-const EDIT_KINDS = new Set(['text', 'resize', 'move', 'nudge', 'remove', 'style']);
+const EDIT_KINDS = new Set(['text', 'resize', 'move', 'nudge', 'remove', 'style', 'transform', 'group']);
+const TRANSFORM_ACTIONS = new Set(['move', 'scale', 'rotate']);
+const GROUP_ACTIONS = new Set(['group', 'ungroup']);
+// The inline properties a transform edit may touch, and the only values the
+// editor writes for them. Before values are whatever the page had inline.
+const TRANSFORM_PROPS = ['transform', 'transform-origin', 'display'];
+const TRANSFORM_AFTER = Object.freeze({
+  transform: /^(none|matrix\([-+0-9.e, ]{1,400}\)|matrix3d\([-+0-9.e, ]{1,800}\))?$/,
+  'transform-origin': /^[a-z0-9.% -]{0,60}$/,
+  display: /^[a-z-]{0,30}$/
+});
+const GROUP_ID = /^[A-Za-z0-9_-]{1,80}$/;
+const TRANSACTION_ID = /^[A-Za-z0-9_-]{1,40}$/;
 const VIEWPORT_IDS = new Set(['mobile', 'desktop', 'custom']);
 
 const MAX_EDITS = 500;
@@ -32,6 +44,7 @@ const MAX_TEXT = 4000;
 const MAX_MARKUP = 20000;
 const MAX_STYLE_VALUE = 500;
 const MAX_DIMENSION = 20000;
+const MAX_TARGETS = 200;
 
 // CSS pixel presets. Mobile tracks the current iPhone class; desktop fills the
 // stage and only falls back to these numbers when the stage is smaller.
@@ -103,6 +116,59 @@ function normalizePosition(raw) {
   return { parent: clampText(raw.parent, MAX_SELECTOR), index };
 }
 
+// Inline transform values for one target: only the allowed properties, each
+// a bounded string ('' means not set inline). After values must be the
+// matrix form the editor writes.
+function normalizeTransformValues(raw, strict) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const out = {};
+  for (const property of TRANSFORM_PROPS) {
+    if (raw[property] === undefined || raw[property] === null) continue;
+    if (typeof raw[property] !== 'string') return null;
+    const value = clampText(raw[property], MAX_STYLE_VALUE);
+    if (strict && !TRANSFORM_AFTER[property].test(value)) return null;
+    out[property] = value;
+  }
+  return out;
+}
+
+function normalizeGroupValue(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  return typeof raw === 'string' && GROUP_ID.test(raw) ? raw : undefined;
+}
+
+// Transform and group edits name every target with its before and after
+// state. One unusable target makes the whole edit unusable: replay is atomic.
+function normalizeTargets(rawTargets, kind) {
+  if (!Array.isArray(rawTargets) || !rawTargets.length || rawTargets.length > MAX_TARGETS) return null;
+  const targets = [];
+  for (const raw of rawTargets) {
+    if (!raw || typeof raw !== 'object' || typeof raw.selector !== 'string' || !raw.selector.trim()) return null;
+    const target = { selector: clampText(raw.selector, MAX_SELECTOR) };
+    if (kind === 'transform') {
+      target.before = normalizeTransformValues(raw.before === undefined ? {} : raw.before, false);
+      target.after = normalizeTransformValues(raw.after, true);
+      if (!target.before || !target.after) return null;
+    } else {
+      target.before = normalizeGroupValue(raw.before);
+      target.after = normalizeGroupValue(raw.after);
+      if (target.before === undefined || target.after === undefined) return null;
+    }
+    targets.push(target);
+  }
+  return targets;
+}
+
+function normalizeTargetEdit(edit, raw) {
+  const actions = raw.kind === 'transform' ? TRANSFORM_ACTIONS : GROUP_ACTIONS;
+  if (!actions.has(raw.action)) return null;
+  const targets = normalizeTargets(raw.targets, raw.kind);
+  if (!targets) return null;
+  edit.action = raw.action;
+  edit.targets = targets;
+  return edit;
+}
+
 // One browser-recorded edit. Returns null for anything unusable so a single
 // malformed record never blocks the batch it arrived in.
 function normalizeEdit(raw, position) {
@@ -119,6 +185,8 @@ function normalizeEdit(raw, position) {
   };
   if (typeof raw.sourceRevision === 'string' && /^[a-f0-9]{64}$/.test(raw.sourceRevision)) edit.sourceRevision = raw.sourceRevision;
   if (raw.stale === true) edit.stale = true;
+  // Edits made by one multi-selection action share a transaction and undo together.
+  if (typeof raw.transaction === 'string' && TRANSACTION_ID.test(raw.transaction)) edit.transaction = raw.transaction;
 
   switch (raw.kind) {
     case 'text': {
@@ -171,6 +239,9 @@ function normalizeEdit(raw, position) {
       edit.after = raw.after === null || raw.after === undefined ? null : clampText(String(raw.after), MAX_STYLE_VALUE);
       return edit;
     }
+    case 'transform':
+    case 'group':
+      return normalizeTargetEdit(edit, raw);
     default:
       return null;
   }
@@ -189,6 +260,21 @@ function where(edit) {
   const label = edit.snippet ? `"${edit.snippet.slice(0, 48)}${edit.snippet.length > 48 ? '…' : ''}"` : '';
   const target = edit.tag ? `<${edit.tag}>` : '';
   return [edit.selector, target, label].filter(Boolean).join(' ');
+}
+
+function targetList(edit) {
+  const targets = Array.isArray(edit.targets) ? edit.targets : [];
+  if (targets.length <= 1) return where(edit);
+  const shown = targets.slice(0, 4).map(target => target.selector).join(', ');
+  return `${targets.length} components (${shown}${targets.length > 4 ? ', …' : ''})`;
+}
+
+function summarizeTargetEdit(edit) {
+  if (edit.kind === 'group') {
+    return edit.action === 'ungroup' ? `ungrouped ${targetList(edit)}` : `grouped ${targetList(edit)} as ${edit.targets[0].after}`;
+  }
+  const verb = { move: 'moved', scale: 'scaled', rotate: 'rotated' }[edit.action] || 'transformed';
+  return `${verb} ${targetList(edit)} in place (CSS transform)`;
 }
 
 // Human-readable one-liner for an edit, used by chat transcripts, the Stop
@@ -215,6 +301,9 @@ function summarizeEdit(edit) {
       return `nudged ${target} by ${edit.dx}px, ${edit.dy}px${stale}`;
     case 'remove':
       return `removed ${target}${stale}`;
+    case 'transform':
+    case 'group':
+      return summarizeTargetEdit(edit) + stale;
     case 'style':
       return edit.after === null
         ? `removed ${edit.property} from ${target} (was ${edit.before || 'unset'})${stale}`
@@ -334,6 +423,7 @@ function uiChatLineFor(item) {
 
 module.exports = {
   EDIT_KINDS,
+  MAX_TARGETS,
   MAX_EDITS,
   MAX_HTML_BYTES,
   UI_FEEDBACK_KINDS,

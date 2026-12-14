@@ -5,10 +5,12 @@
  *
  * Runs inside the sandboxed artifact frame (opaque origin, postMessage only)
  * and turns the rendered component into something the reviewer can edit
- * directly: hover and click to select, drag the eight handles to resize,
- * drag the body to reorder, Alt-drag or arrow keys to nudge, double-click to
- * edit text, Delete to remove. Every change is recorded as a structured edit
- * that can be re-applied after the agent live-reloads the file, undone, and
+ * directly: click to select (Shift toggles, a drag from empty space draws a
+ * selection region), drag a selection to move it in place, drag the eight
+ * handles to scale it, Alt-drag to reorder or Alt-handle to resize its
+ * layout, arrow keys to nudge, Cmd/Ctrl+G to group, double-click to edit
+ * text, Delete to remove. Every change is recorded as a structured edit that
+ * can be re-applied after the agent live-reloads the file, undone, and
  * exported together with a clean DOM snapshot.
  *
  * All editor UI lives in a shadow root so it never styles, selects, or
@@ -20,7 +22,11 @@
  * design/preview mode split from Onlook (onlook-dev/onlook).
  */
 
+const { editorEventsJs } = require('./editor-events');
 const { editorGesturesJs } = require('./editor-gestures');
+const { editorInspectJs } = require('./editor-inspect');
+const { editorSelectJs } = require('./editor-select');
+const { editorTouchJs } = require('./editor-touch');
 
 function uiEditorJs() {
   return String.raw`'use strict';
@@ -35,6 +41,8 @@ function uiEditorJs() {
   // ---- state -------------------------------------------------------------
   var mode = 'edit';
   var selected = null;
+  var selection = [];
+  var batching = 0;
   var hovered = null;
   var editing = null;
   var edits = [];
@@ -77,9 +85,11 @@ function uiEditorJs() {
     '.label b{color:#4acb8a;font-weight:600}.label span{color:#80859a;margin-left:6px;font-weight:500}' +
     '.drop{position:fixed;pointer-events:none;display:none;background:' + ACCENT + ';border-radius:2px;box-shadow:0 0 0 2px rgba(34,197,94,.25)}' +
     '.ghost{position:fixed;pointer-events:none;display:none;border:1px solid ' + ACCENT + ';background:rgba(34,197,94,.12);border-radius:3px;box-sizing:border-box}' +
+    '.marquee{position:fixed;pointer-events:none;display:none;border:1px solid ' + ACCENT + ';background:rgba(34,197,94,.12);box-sizing:border-box}' +
+    '.member{position:fixed;pointer-events:none;border:1px solid ' + ACCENT + ';border-radius:3px;box-sizing:border-box}' +
     '.toast{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);display:none;background:#101218;color:#dfe2e9;border:1px solid #272c3e;border-radius:99px;padding:6px 14px;font:500 11.5px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;box-shadow:0 8px 32px rgba(0,0,0,.5);white-space:nowrap}' +
     '</style>' +
-    '<div class="hover"></div>' +
+    '<div class="hover"></div><div class="members"></div>' +
     '<div class="sel">' +
       '<div class="label"><b></b><span></span></div>' +
       '<div class="handle" data-dir="n"></div><div class="handle" data-dir="s"></div>' +
@@ -87,13 +97,15 @@ function uiEditorJs() {
       '<div class="handle" data-dir="ne"></div><div class="handle" data-dir="nw"></div>' +
       '<div class="handle" data-dir="se"></div><div class="handle" data-dir="sw"></div>' +
     '</div>' +
-    '<div class="drop"></div><div class="ghost"></div><div class="toast"></div>';
+    '<div class="drop"></div><div class="ghost"></div><div class="marquee"></div><div class="toast"></div>';
   var hoverBox = root.querySelector('.hover');
   var selBox = root.querySelector('.sel');
   var labelEl = selBox.querySelector('.label');
   var dropEl = root.querySelector('.drop');
   var ghostEl = root.querySelector('.ghost');
   var toastEl = root.querySelector('.toast');
+  var marqueeEl = root.querySelector('.marquee');
+  var membersEl = root.querySelector('.members');
   var pauseStyle = document.createElement('style');
   pauseStyle.setAttribute('data-ecc-ui-canvas', 'pause');
   pauseStyle.textContent = '*,*::before,*::after{animation-play-state:paused!important;transition:none!important}';
@@ -194,77 +206,7 @@ function uiEditorJs() {
     return false;
   }
   function px(value) { var n = parseFloat(value); return isFinite(n) ? n : 0; }
-  function sides(cs, prefix, suffix) {
-    var t = cs.getPropertyValue(prefix + '-top' + suffix), r = cs.getPropertyValue(prefix + '-right' + suffix);
-    var b = cs.getPropertyValue(prefix + '-bottom' + suffix), l = cs.getPropertyValue(prefix + '-left' + suffix);
-    if (t === r && r === b && b === l) return t;
-    if (t === b && r === l) return t + ' ' + r;
-    return t + ' ' + r + ' ' + b + ' ' + l;
-  }
-  function borderSummary(cs) {
-    var width = cs.borderTopWidth;
-    if (px(width) === 0 && px(cs.borderRightWidth) === 0 && px(cs.borderBottomWidth) === 0 && px(cs.borderLeftWidth) === 0) return 'none';
-    return width + ' ' + cs.borderTopStyle + ' ' + cs.borderTopColor;
-  }
-  // Corners in shorthand order (top-left, top-right, bottom-right, bottom-left),
-  // collapsed like the border-radius shorthand when they match.
-  function radiusSummary(cs) {
-    var tl = cs.borderTopLeftRadius, tr = cs.borderTopRightRadius, br = cs.borderBottomRightRadius, bl = cs.borderBottomLeftRadius;
-    if (tl === tr && tr === br && br === bl) return tl;
-    if (tl === br && tr === bl) return tl + ' ' + tr;
-    return tl + ' ' + tr + ' ' + br + ' ' + bl;
-  }
-  function styleReport(el) {
-    var cs = getComputedStyle(el);
-    var isFlexOrGrid = cs.display.indexOf('flex') >= 0 || cs.display.indexOf('grid') >= 0;
-    var rows = [
-      ['background-color', cs.backgroundColor],
-      ['background-image', cs.backgroundImage === 'none' ? null : cs.backgroundImage],
-      ['color', cs.color],
-      ['border', borderSummary(cs)],
-      ['border-radius', radiusSummary(cs)],
-      ['box-shadow', cs.boxShadow],
-      ['padding', sides(cs, 'padding', '')],
-      ['margin', sides(cs, 'margin', '')],
-      ['gap', isFlexOrGrid ? (cs.rowGap === cs.columnGap ? cs.rowGap : cs.rowGap + ' ' + cs.columnGap) : null],
-      ['font-size', cs.fontSize],
-      ['font-weight', cs.fontWeight],
-      ['line-height', cs.lineHeight],
-      ['text-align', cs.textAlign],
-      ['opacity', cs.opacity],
-      ['display', cs.display]
-    ];
-    var out = [];
-    for (var i = 0; i < rows.length; i++) {
-      if (rows[i][1] === null || rows[i][1] === undefined || rows[i][1] === '') continue;
-      out.push({ property: rows[i][0], value: rows[i][1], inline: el.style.getPropertyValue(rows[i][0]) || '', resettable: Object.prototype.hasOwnProperty.call(RESET_VALUES, rows[i][0]) });
-    }
-    return out;
-  }
-  function describe(el) {
-    var rect = el.getBoundingClientRect();
-    return {
-      selector: selectorFor(el), sourceRevision: sourceRevision,
-      tag: el.tagName.toLowerCase(),
-      id: el.id || '',
-      classes: Array.prototype.slice.call(el.classList, 0, 6),
-      snippet: snippetFor(el),
-      size: { width: Math.round(rect.width), height: Math.round(rect.height) },
-      editable: isTextEditable(el),
-      isImage: el.tagName === 'IMG'
-    };
-  }
-  function breadcrumbFor(el) {
-    var trail = [];
-    var node = el;
-    while (node && isElement(node) && node !== document.documentElement) {
-      trail.unshift({ selector: selectorFor(node), label: labelFor(node) });
-      if (node.tagName === 'BODY') break;
-      node = node.parentElement;
-    }
-    return trail.slice(-6);
-  }
-
+${editorInspectJs()}
   // ---- overlay positioning -------------------------------------------------
   function place(box, rect) {
     box.style.display = 'block';
@@ -274,18 +216,24 @@ function uiEditorJs() {
     box.style.height = Math.max(0, rect.height) + 'px';
   }
   function updateBoxes() {
-    if (mode !== 'edit') { hoverBox.style.display = 'none'; selBox.style.display = 'none'; return; }
-    if (hovered && hovered.isConnected && hovered !== selected) place(hoverBox, hovered.getBoundingClientRect());
+    var lost = selected && !selected.isConnected;
+    syncSelection();
+    if (mode !== 'edit') { hoverBox.style.display = 'none'; selBox.style.display = 'none'; membersEl.innerHTML = ''; return; }
+    if (hovered && hovered.isConnected && selection.indexOf(hovered) < 0) place(hoverBox, hovered.getBoundingClientRect());
     else hoverBox.style.display = 'none';
-    if (selected && selected.isConnected) {
-      var rect = selected.getBoundingClientRect();
+    // Multi-selections outline every member inside one combined bounds box.
+    while (membersEl.children.length > (selection.length > 1 ? selection.length : 0)) membersEl.lastChild.remove();
+    while (selection.length > 1 && membersEl.children.length < selection.length) membersEl.appendChild(document.createElement('div')).className = 'member';
+    for (var m = 0; m < membersEl.children.length; m++) place(membersEl.children[m], selection[m].getBoundingClientRect());
+    if (selected) {
+      var rect = selectionBounds(selection);
       place(selBox, rect);
-      labelEl.querySelector('b').textContent = labelFor(selected);
+      labelEl.querySelector('b').textContent = selection.length > 1 ? selection.length + ' components' : labelFor(selected);
       labelEl.querySelector('span').textContent = Math.round(rect.width) + ' × ' + Math.round(rect.height);
       labelEl.classList.toggle('inside', rect.top < 30);
     } else {
       selBox.style.display = 'none';
-      if (selected && !selected.isConnected) { selected = null; postSelection(); }
+      if (lost) postSelection();
     }
   }
   var rafPending = false;
@@ -297,19 +245,22 @@ function uiEditorJs() {
 
   // ---- selection -----------------------------------------------------------------
   function postSelection() {
-    if (!selected || !selected.isConnected) { post({ type: 'uc:selection', selection: null }); return; }
+    if (batching) return;
+    syncSelection();
+    if (!selected) { post({ type: 'uc:selection', selection: null }); return; }
     var info = describe(selected);
+    var bounds = selectionBounds(selection);
+    // size is the visual selection bounds (what handles and transforms scale);
+    // layout is the primary element's border box (what CSS resizing changes).
+    info.layout = info.size;
+    info.size = { width: Math.round(bounds.width), height: Math.round(bounds.height) };
+    info.count = selection.length;
+    info.members = selection.slice(0, 50).map(describe);
+    info.grouped = selection.some(function (el) { return el.hasAttribute(GROUP_ATTR); });
     info.styles = styleReport(selected);
     info.breadcrumb = breadcrumbFor(selected);
     post({ type: 'uc:selection', selection: info });
   }
-  function select(el) {
-    if (editing && editing.el !== el) commitTextEdit();
-    selected = selectable(el) ? el : null;
-    updateBoxes();
-    postSelection();
-  }
-  function deselect() { select(null); }
 
   // ---- edit log -----------------------------------------------------------------
   function newEdit(kind, el, detail) {
@@ -324,6 +275,7 @@ function uiEditorJs() {
     return out;
   }
   function postEdits() {
+    if (batching) return;
     post({ type: 'uc:edits', edits: edits.map(publicEdit), canUndo: edits.some(function (e) { return !e.stale; }), canRedo: redoStack.length > 0 });
   }
   function record(edit) {
@@ -375,6 +327,7 @@ function uiEditorJs() {
   // edit targets (resolved by selector during re-application). Returns false
   // when the document no longer matches, so the edit can be flagged stale.
   function applyEdit(edit, el) {
+    if (edit.kind === 'transform' || edit.kind === 'group') return applyTargets(edit);
     el = el || resolveForEdit(edit.selector, edit.sourceRevision);
     if (edit.kind === 'remove') {
       if (!el) return false;
@@ -403,7 +356,9 @@ function uiEditorJs() {
     if (edit.kind === 'nudge') {
       var cs = getComputedStyle(el);
       if (!edit._inlineBefore) edit._inlineBefore = captureInline(el, ['position', 'left', 'top']);
-      var baseLeft = px(el.style.left), baseTop = px(el.style.top);
+      // Offset from the inline value, else from where a positioned element sits.
+      var baseLeft = el.style.left ? px(el.style.left) : cs.position === 'static' ? 0 : px(cs.left);
+      var baseTop = el.style.top ? px(el.style.top) : cs.position === 'static' ? 0 : px(cs.top);
       var next = { left: (baseLeft + edit.dx) + 'px', top: (baseTop + edit.dy) + 'px' };
       if (cs.position === 'static') next.position = 'relative';
       applyInline(el, next);
@@ -431,6 +386,7 @@ function uiEditorJs() {
   }
   function revertEdit(edit) {
     if (edit.stale) return false;
+    if (edit.kind === 'transform' || edit.kind === 'group') return revertTargets(edit);
     var el = edit._el && edit._el.isConnected ? edit._el : (edit.kind === 'remove' ? edit._el : resolveForEdit(edit.selector, edit.sourceRevision));
     if (edit.kind === 'remove') {
       if (!el || !edit._parent) return false;
@@ -447,16 +403,21 @@ function uiEditorJs() {
     }
     return false;
   }
+  // Edits sharing a transaction (one action over a multi-selection) undo
+  // and redo together.
   function undo() {
     if (deliveryRequest) return;
+    var transaction = null;
     for (var i = edits.length - 1; i >= 0; i--) {
       if (edits[i].stale) continue;
+      if (transaction && edits[i].transaction !== transaction) break;
       var edit = edits.splice(i, 1)[0];
       revertEdit(edit);
       redoStack.push(edit);
       if (edit.kind === 'remove' && edit._el) select(edit._el);
       toast('Undid ' + edit.kind);
-      break;
+      transaction = edit.transaction;
+      if (!transaction) break;
     }
     postEdits();
     postSelection();
@@ -464,9 +425,14 @@ function uiEditorJs() {
   }
   function redo() {
     if (deliveryRequest) return;
-    var edit = redoStack.pop();
-    if (!edit) return;
-    if (applyEdit(edit, edit._el && edit._el.isConnected ? edit._el : null)) { edits.push(edit); toast('Redid ' + edit.kind); }
+    var transaction = null;
+    while (redoStack.length) {
+      if (transaction && redoStack[redoStack.length - 1].transaction !== transaction) break;
+      var edit = redoStack.pop();
+      if (applyEdit(edit, edit._el && edit._el.isConnected ? edit._el : null)) { edits.push(edit); toast('Redid ' + edit.kind); }
+      transaction = edit.transaction;
+      if (!transaction) break;
+    }
     postEdits();
     postSelection();
     scheduleBoxes();
@@ -585,6 +551,8 @@ function uiEditorJs() {
   function commitTextEdit() { finishTextEdit(false); }
 
 ${editorGesturesJs()}
+${editorSelectJs()}
+${editorTouchJs()}
   // ---- export -------------------------------------------------------------------
   function exportHtml() {
     if (editing) commitTextEdit();
@@ -596,119 +564,14 @@ ${editorGesturesJs()}
     var marked = clone.querySelectorAll('[contenteditable],[data-ecc-ui-canvas-editing]');
     for (var k = 0; k < marked.length; k++) { marked[k].removeAttribute('contenteditable'); marked[k].removeAttribute('data-ecc-ui-canvas-editing'); }
     clone.removeAttribute('data-ecc-ui-canvas-noselect');
+    // The editor's own touch handling never reaches the export.
+    if (originalTouchAction) clone.style.touchAction = originalTouchAction; else clone.style.removeProperty('touch-action');
+    if (clone.getAttribute('style') === '') clone.removeAttribute('style');
     var doctype = document.doctype ? '<!DOCTYPE ' + document.doctype.name + '>\n' : '<!DOCTYPE html>\n';
     return doctype + clone.outerHTML + '\n';
   }
 
-  // ---- DOM events ----------------------------------------------------------------
-  var noSelectStyle = document.createElement('style');
-  noSelectStyle.setAttribute('data-ecc-ui-canvas', 'noselect');
-  noSelectStyle.textContent = '[data-ecc-ui-canvas-noselect] *{user-select:none!important;cursor:inherit}';
-  document.head && document.head.appendChild(noSelectStyle);
-
-  document.addEventListener('mousemove', function (e) {
-    if (gesture) {
-      if (gesture.kind === 'resize') { doResize(e); return; }
-      if (gesture.kind === 'press') {
-        // Track the move that starts the drag too, so a fast flick still drops.
-        if (Math.hypot(e.clientX - gesture.x0, e.clientY - gesture.y0) > 4) { beginDrag(e); doDrag(e); }
-        return;
-      }
-      doDrag(e);
-      return;
-    }
-    if (mode !== 'edit' || editing) return;
-    var target = e.target;
-    hovered = selectable(target) && !(editing && editing.el === target) ? target : null;
-    scheduleBoxes();
-  }, true);
-
-  document.addEventListener('mousedown', function (e) {
-    if (mode !== 'edit' || e.button !== 0) return;
-    var path = e.composedPath ? e.composedPath() : [e.target];
-    var first = path[0];
-    if (first && first.classList && first.classList.contains('handle') && first.getRootNode() === root) {
-      e.preventDefault();
-      e.stopPropagation();
-      startResize(first.getAttribute('data-dir'), e);
-      return;
-    }
-    var target = e.target;
-    if (editing && editing.el.contains(target)) return;
-    if (editing) commitTextEdit();
-    if (!selectable(target)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    if (target !== selected) select(target);
-    if (target !== document.body) startPress(target, e);
-  }, true);
-
-  document.addEventListener('mouseup', function (e) {
-    if (!gesture) return;
-    var g = gesture;
-    gesture = null;
-    if (g.kind === 'resize') { endResize(g); e.preventDefault(); e.stopPropagation(); return; }
-    if (g.kind === 'press') return;
-    endDrag(g);
-    e.preventDefault();
-    e.stopPropagation();
-  }, true);
-
-  document.addEventListener('click', function (e) {
-    if (mode !== 'edit') return;
-    if (editing && editing.el.contains(e.target)) return;
-    e.preventDefault();
-    e.stopPropagation();
-  }, true);
-
-  document.addEventListener('dblclick', function (e) {
-    if (mode !== 'edit') return;
-    if (editing && editing.el.contains(e.target)) return;
-    if (!selectable(e.target)) return;
-    e.preventDefault();
-    e.stopPropagation();
-    select(e.target);
-    startTextEdit(e.target);
-  }, true);
-
-  document.addEventListener('keydown', function (e) {
-    var meta = e.metaKey || e.ctrlKey;
-    if (meta && e.key.toLowerCase() === 'i' && !editing) { e.preventDefault(); post({ type: 'uc:toggle-mode' }); return; }
-    if (editing) {
-      if (e.key === 'Escape') { e.preventDefault(); finishTextEdit(true); }
-      else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); commitTextEdit(); }
-      return;
-    }
-    if (mode !== 'edit') return;
-    if (meta && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
-    if (meta && e.key.toLowerCase() === 'y') { e.preventDefault(); redo(); return; }
-    if (e.key === 'Escape') { if (selected) { e.preventDefault(); deselect(); } return; }
-    if (!selected) return;
-    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); removeSelected(); return; }
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      if (e.shiftKey) { if (selected.parentElement && selectable(selected.parentElement)) select(selected.parentElement); }
-      else { var kids = elementChildren(selected); if (kids.length) select(kids[0]); else startTextEdit(selected); }
-      return;
-    }
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      var next = e.shiftKey ? selected.previousElementSibling : selected.nextElementSibling;
-      while (next && isOurs(next)) next = e.shiftKey ? next.previousElementSibling : next.nextElementSibling;
-      if (next) select(next);
-      return;
-    }
-    var step = e.shiftKey ? 10 : 1;
-    if (e.key === 'ArrowLeft') { e.preventDefault(); nudgeBy(-step, 0); }
-    else if (e.key === 'ArrowRight') { e.preventDefault(); nudgeBy(step, 0); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); nudgeBy(0, -step); }
-    else if (e.key === 'ArrowDown') { e.preventDefault(); nudgeBy(0, step); }
-  }, true);
-
-  document.addEventListener('focusout', function (e) {
-    if (editing && e.target === editing.el) setTimeout(function () { if (editing && editing.el === e.target) commitTextEdit(); }, 0);
-  }, true);
-
+${editorEventsJs()}
   var scrollTimer = null;
   window.addEventListener('scroll', function () {
     scheduleBoxes();
@@ -733,11 +596,18 @@ ${editorGesturesJs()}
     if (typeof msg.type !== 'string' || msg.type.indexOf('uc:') !== 0) return;
     switch (msg.type) {
       case 'uc:set-mode':
+        cancelGesture();
+        endViewTouches();
         if (editing) commitTextEdit();
         mode = msg.mode === 'interact' ? 'interact' : 'edit';
         if (mode === 'interact') { hovered = null; }
+        applyTouchAction();
         updateBoxes();
         break;
+      case 'uc:set-view-navigation': setViewNavigation(msg); break;
+      case 'uc:group': groupSelection(false); break;
+      case 'uc:ungroup': groupSelection(true); break;
+      case 'uc:transform': transformCommand(msg); break;
       case 'uc:restore': restore(msg); break;
       case 'uc:select': { var el = resolve(msg.selector); if (el) { select(el); try { el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch (_e) { /* older engines */ } } break; }
       case 'uc:deselect': deselect(); break;
@@ -786,6 +656,7 @@ ${editorGesturesJs()}
 
   function announceReady() {
     attachHost();
+    applyTouchAction();
     post({ type: 'uc:ready', title: document.title || '', viewport: { width: window.innerWidth, height: window.innerHeight }, scroll: { x: window.scrollX, y: window.scrollY } });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', announceReady);
