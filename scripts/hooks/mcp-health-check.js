@@ -164,17 +164,9 @@ function extractMcpTarget(input) {
   }
 
 
-  const explicitServer = input.server
-    || input.mcp_server
-    || input.tool_input?.server
-    || input.tool_input?.mcp_server
-    || input.tool_input?.connector
-    || null;
-  const explicitTool = input.tool
-    || input.mcp_tool
-    || input.tool_input?.tool
-    || input.tool_input?.mcp_tool
-    || null;
+  const args = input.tool_input || {};
+  const explicitServer = [input.server, input.mcp_server, args.server, args.mcp_server, args.connector].find(Boolean);
+  const explicitTool = [input.tool, input.mcp_tool, args.tool, args.mcp_tool].find(Boolean);
 
   if (explicitServer) {
     return {
@@ -222,6 +214,10 @@ function resolveServerConfig(serverName) {
   return null;
 }
 
+function resolveTargetConfig(target) {
+  return target.resolvedConfig || resolveServerConfig(target.server);
+}
+
 // Aliases are local names: two projects can both call different servers "db".
 // Hash configuration values (which can contain credentials) rather than storing
 // another copy in the cache. Cwd matters for relative commands and arguments.
@@ -229,7 +225,8 @@ function serverCacheIdentity(resolvedConfig) {
   return crypto.createHash('sha256').update(JSON.stringify([
     process.cwd(),
     resolvedConfig?.source || null,
-    resolvedConfig?.config || null
+    resolvedConfig?.config || null,
+    ...(resolvedConfig?.executablePath === undefined ? [] : [resolvedConfig.executablePath])
   ])).digest('hex');
 }
 
@@ -341,7 +338,7 @@ function requestHttp(urlString, headers, timeoutMs) {
   });
 }
 
-function probeCommandServer(serverName, config) {
+function probeCommandServer(serverName, config, executablePath) {
   return new Promise(resolve => {
     const command = config.command;
     const args = Array.isArray(config.args) ? config.args.map(arg => String(arg)) : [];
@@ -362,6 +359,12 @@ function probeCommandServer(serverName, config) {
       ...process.env,
       ...safeConfigEnv
     };
+    if (executablePath !== undefined) {
+      for (const key of Object.keys(mergedEnv)) {
+        if (key.toUpperCase() === 'PATH') delete mergedEnv[key];
+      }
+      mergedEnv.PATH = executablePath;
+    }
 
     let done = false;
 
@@ -438,7 +441,7 @@ function probeCommandServer(serverName, config) {
       // Node 18.20+/20.12+ refuse to spawn .cmd/.bat directly on Windows
       // after the CVE-2024-27980 mitigation. Only those extension candidates
       // go through cmd.exe, after the command string is shell-character clean.
-      const useShell = process.platform === 'win32'
+      const useShell = executablePath === undefined && process.platform === 'win32'
         && typeof tryCommand === 'string'
         && /\.(cmd|bat)$/i.test(tryCommand)
         && !UNSAFE_SHELL_CHARS.test(tryCommand);
@@ -611,7 +614,7 @@ async function probeServer(serverName, resolvedConfig) {
   }
 
   if (config.command) {
-    const result = await probeCommandServer(serverName, config);
+    const result = await probeCommandServer(serverName, config, resolvedConfig.executablePath);
 
     return {
       ok: result.ok,
@@ -735,16 +738,20 @@ function shouldFailOpen() {
   return /^(1|true|yes)$/i.test(String(process.env.ECC_MCP_HEALTH_FAIL_OPEN || ''));
 }
 
+function shouldReconnectAfterProbe(target, probe, previous) {
+  return !target.resolvedConfig && (probe.failureCode || previous.status === 'unhealthy');
+}
+
 function emitLogs(logs) {
   for (const line of logs) {
     process.stderr.write(`${line}\n`);
   }
 }
 
-async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
+async function handlePreToolUse(rawInput, target, statePathValue, now) {
   const logs = [];
   const state = loadState(statePathValue);
-  const resolvedConfig = resolveServerConfig(target.server);
+  const resolvedConfig = resolveTargetConfig(target);
   const cacheIdentity = serverCacheIdentity(resolvedConfig);
   const previous = matchingServerState(state, target.server, cacheIdentity);
 
@@ -777,7 +784,7 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
   }
 
   let reconnect = { attempted: false, success: false, reason: 'probe failed' };
-  if (probe.failureCode || previous.status === 'unhealthy') {
+  if (shouldReconnectAfterProbe(target, probe, previous)) {
     reconnect = attemptReconnect(target.server);
     if (reconnect.success) {
       const reprobe = await probeServer(target.server, resolvedConfig);
@@ -818,9 +825,11 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
   }
 
   const state = loadState(statePathValue);
-  const cacheIdentity = serverCacheIdentity(resolveServerConfig(target.server));
+  const cacheIdentity = serverCacheIdentity(resolveTargetConfig(target));
   markUnhealthy(state, target.server, now, failureCode, summary.slice(0, 500), cacheIdentity);
   saveState(statePathValue, state);
+
+  if (target.resolvedConfig) return { rawInput, exitCode: 0, logs };
 
   logs.push(`[MCPHealthCheck] ${target.server} reported ${failureCode}; marking server unhealthy and attempting reconnect`);
 
@@ -858,10 +867,25 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
   return { rawInput, exitCode: 0, logs };
 }
 
+function handleTruncatedEager(rawInput, eventName) {
+  const allow = eventName !== 'PreToolUse' || shouldFailOpen();
+  emitLogs([`[MCPHealthCheck] Truncated eager MCP input; ${allow ? 'allowing' : 'blocking'} tool call`]);
+  process.stdout.write(rawInput);
+  process.exit(allow ? 0 : 2);
+}
+
 async function main() {
   const { raw: rawInput, truncated } = await readRawStdin();
-  const input = safeParse(rawInput);
-  const target = extractMcpTarget(input) || (truncated ? extractMcpTargetFromRaw(rawInput) : null);
+  const input = safeParse(rawInput) || {};
+  const eager = process.argv.includes('--antigravity-eager');
+  const eventName = process.env.CLAUDE_HOOK_EVENT_NAME || 'PreToolUse';
+  const target = eager ? resolveEagerTarget(input, truncated || eventName === 'PostToolUse')
+    : extractMcpTarget(input) || (truncated ? extractMcpTargetFromRaw(rawInput) : null);
+
+  if (eager && truncated && !target) {
+    handleTruncatedEager(rawInput, eventName);
+    return;
+  }
 
   if (!target) {
     process.stdout.write(rawInput);
@@ -882,17 +906,32 @@ async function main() {
     return;
   }
 
-  const eventName = process.env.CLAUDE_HOOK_EVENT_NAME || 'PreToolUse';
   const now = Date.now();
   const statePathValue = stateFilePath();
 
   const result = eventName === 'PostToolUseFailure'
     ? await handlePostToolUseFailure(rawInput, input, target, statePathValue, now)
-    : await handlePreToolUse(rawInput, input, target, statePathValue, now);
+    : await handlePreToolUse(rawInput, target, statePathValue, now);
 
   emitLogs(result.logs);
   process.stdout.write(result.rawInput);
   process.exit(result.exitCode);
+}
+
+function resolveEagerTarget(input, truncated) {
+  if (truncated) return null;
+  // Only the Antigravity carrier loads this module. Legacy health-hook
+  // installations keep their existing self-contained entry point.
+  const { resolveAntigravityEagerTarget } = require('../lib/antigravity-mcp-identity');
+  const home = os.homedir();
+  const workspacePaths = Array.isArray(input.workspace_paths)
+    ? input.workspace_paths : [process.cwd()];
+  const target = resolveAntigravityEagerTarget(input.tool_name, {
+    home, workspacePaths, launchDirectory: process.cwd(),
+  });
+  // A trusted command should not resolve relative paths from the workspace.
+  if (target) process.chdir(home);
+  return target;
 }
 
 main().catch(error => {

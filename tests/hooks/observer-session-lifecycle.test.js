@@ -5,6 +5,7 @@ const path = require('path');
 const vm = require('vm');
 const { createRequire } = require('module');
 const { spawnSync } = require('child_process');
+const { buildAntigravityHooksConfig } = require('../../scripts/lib/antigravity-hooks');
 
 const hooksDir = path.resolve(__dirname, '../../scripts/hooks');
 let passed = 0;
@@ -42,6 +43,7 @@ function withFixture(fn, extraEnv = {}) {
     CLAUDE_PROJECT_DIR: project,
     CLAUDE_PACKAGE_MANAGER: 'npm',
     ECC_SESSION_START_CONTEXT: 'off',
+    ECC_OBSERVER_LEASE_HARNESS: undefined,
     ECC_SESSION_ID: undefined,
     CLAUDE_SESSION_ID: undefined,
     ...extraEnv
@@ -134,6 +136,94 @@ test('SessionStart creates separate observer leases from stdin without environme
       assert.strictEqual(lease.projectRoot, fixture.project);
     }
     assert.strictEqual(fs.readdirSync(path.dirname(leaseFile(fixture, 'payload-one'))).length, 2);
+  });
+});
+
+test('two Antigravity response Stops retain the conversation and other observer leases', () => {
+  withFixture(fixture => {
+    const config = buildAntigravityHooksConfig({
+      bridgeScript: path.join(hooksDir, 'antigravity-hook-bridge.js'), profile: 'standard', env: {},
+    });
+    const run = handler => {
+      const result = spawnSync(handler.command, {
+        shell: true, cwd: fixture.project,
+        env: {
+          ...fixture.env, ECC_HOOK_CONFIG: path.join(fixture.project, 'missing-setup.json'),
+          ECC_DISABLED_HOOKS: '', ECC_HOOK_PROFILE: 'standard', ECC_DRY_RUN: '0',
+          ECC_HOOKS_ENABLED: 'true', ECC_ANTIGRAVITY_HOOK_DEDUPE: '0',
+        },
+        input: JSON.stringify({ conversationId: 'antigravity-session', cwd: fixture.project, fullyIdle: true }),
+        encoding: 'utf8', timeout: 10000,
+      });
+      assert.ifError(result.error);
+      assert.strictEqual(result.status, 0, result.stderr);
+      return JSON.parse(result.stdout);
+    };
+    run(config['ecc-session-start'].SessionStart[0]);
+    const leases = path.dirname(leaseFile(fixture, 'unused'));
+    const getLease = () => fs.readdirSync(leases).find(name => /^antigravity-session\.\d+\.antigravity\.json$/.test(name));
+    assert.ok(getLease(), 'SessionStart should create an observer lease');
+    const registeredStops = Object.values(config).filter(group => group.enabled)
+      .flatMap(group => group.Stop || []);
+    const responseStops = registeredStops.filter(handler =>
+      /--hook (?:stop:observer-lease|session:end:marker)$/.test(handler.command));
+    assert.ok(responseStops.length, 'expected an observer lifecycle registration');
+    seedLease(fixture, 'other-session');
+    for (let turn = 0; turn < 2; turn += 1) {
+      const oldMinute = Math.floor(Date.now() / 60000) - 1;
+      const oldName = `antigravity-session.${oldMinute}.antigravity.json`;
+      fs.renameSync(path.join(leases, getLease()), path.join(leases, oldName));
+      for (const handler of responseStops) assert.deepStrictEqual(run(handler), { decision: 'allow' });
+      assert.ok(getLease(), 'an ordinary Stop must preserve the active lease');
+      assert.notStrictEqual(getLease(), oldName, 'Stop must renew the active lease');
+      assert.ok(fs.existsSync(leaseFile(fixture, 'other-session')));
+    }
+    assert.ok(registeredStops.some(handler => handler.command.includes('stop:format-typecheck')));
+    assert.ok(!registeredStops.some(handler => handler.command.includes('session:end:marker')));
+    const legacy = config['ecc-session-start'].SessionStart[0].command
+      .replace('--mode session-start --hook session:start', '--mode stop --hook session:end:marker');
+    assert.deepStrictEqual(run({ command: legacy }), { decision: 'allow' });
+    assert.ok(getLease(), 'an older installed Stop registration must also preserve the lease');
+  });
+});
+
+test('observer expiry entry point removes idle Antigravity leases and preserves native and recent leases', () => {
+  withFixture(fixture => {
+    const minute = Math.floor(Date.now() / 60000);
+    const fresh = `active.${minute}.antigravity`;
+    const expired = `expired.${minute - 25 * 60}.antigravity`;
+    for (const id of [fresh, expired, 'native']) seedLease(fixture, id);
+    const staleTime = new Date(Date.now() - 25 * 60 * 60 * 1000);
+    fs.utimesSync(leaseFile(fixture, 'native'), staleTime, staleTime);
+    const agentDir = path.resolve(hooksDir, '../../skills/continuous-learning-v2/agents');
+    assert.match(fs.readFileSync(path.join(agentDir, 'observer-loop.sh'), 'utf8'),
+      /node "\$SCRIPT_DIR\/observer-lease-expiry\.cjs" "\$SESSION_LEASE_DIR"/);
+    const leaseDir = path.dirname(leaseFile(fixture, fresh));
+    const expiryScript = path.join(agentDir, 'observer-lease-expiry.cjs');
+    const expire = (...args) => {
+      const result = spawnSync(process.execPath, [expiryScript, ...args], {
+        cwd: fixture.project, env: fixture.env, encoding: 'utf8', timeout: 10000,
+      });
+      assert.strictEqual(result.status, 0, result.error?.message || result.stderr);
+    };
+    const otherDir = path.join(fixture.project, 'other');
+    fs.mkdirSync(otherDir);
+    const unrelated = path.join(otherDir, path.basename(leaseFile(fixture, expired)));
+    fs.writeFileSync(unrelated, '{}');
+    const nested = leaseFile(fixture, `nested.${minute - 25 * 60}.antigravity`);
+    fs.mkdirSync(nested);
+    expire();
+    expire(otherDir);
+    expire(path.join(otherDir, '.observer-sessions'));
+    assert.ok(fs.existsSync(unrelated));
+
+    expire(leaseDir);
+    assert.ok(fs.existsSync(leaseFile(fixture, fresh)));
+    assert.ok(!fs.existsSync(leaseFile(fixture, expired)));
+    assert.ok(fs.existsSync(leaseFile(fixture, 'native')));
+    fs.renameSync(leaseFile(fixture, fresh), leaseFile(fixture, expired));
+    expire(leaseDir);
+    assert.deepStrictEqual(fs.readdirSync(leaseDir).sort(), ['native.json', path.basename(nested)]);
   });
 });
 

@@ -160,8 +160,16 @@ node "$EccRoot\scripts\uninstall.js" --target antigravity --dry-run
 Antigravity supports global plugins located in `~/.gemini/config/plugins/<name>/`. Installing ECC as a native Antigravity plugin enables:
 
 1. **Global Scope**: ECC rules, skills, agents, workflows, and memory MCP are active across all projects automatically, without requiring a `.agents/` folder in every repository.
-2. **Lifecycle Hooks (`hooks.json`)**: Handlers for `PreToolUse` command and file guards, `PostToolUse` edit tracking, and `Stop` formatting and diagnostics using Antigravity's protojson protocol (`{ decision, reason }`).
+2. **Lifecycle Hooks (`hooks.json`)**: `SessionStart` can inject ECC context, `PreInvocation` can stop a prompt before the model runs, and `PreToolUse` can deny commands and edits before they execute. `PostToolUse` tracks edits and reports diagnostics on stderr while returning `{}`. Use a pre-tool rule to prevent an action. `Stop` handles formatting and diagnostics at the end of the loop.
+
+   Duplicate advisory deliveries share a bounded cache across bridge processes. A claim lasts two minutes from the time it is recorded. Later deliveries prune expired claims even when they concern different tools or sessions. A full or unavailable cache allows unrecorded advisory deliveries through. A busy lock may be held by a live process, so ECC does not remove it automatically. If the lock warning persists after an interruption, stop all ECC processes and verify none is using the cache, then inspect and remove `~/.ecc/antigravity-hook-dedupe-v3/claims.json.ecc-state.lock`. On Windows, `~` is the user's home directory. Hooks that can deny, terminate, or continue execution evaluate every delivery.
+
+   Antigravity renews its observer lease on Stop deliveries, at most once per minute. Since Antigravity has no session-close hook, the observer expires these leases 24 hours after the last renewal window. Existing untagged leases and leases from other harnesses keep their original cleanup behavior.
+
+   The installer records hook overrides in each target's own `ecc/setup.json`. Both planning and runtime read policy from a regular file inside that install. Use a group ID to opt in the whole group or an internal hook ID to opt in only that handler. A group disable blocks its members, a member disable blocks only that member, and a global disable blocks both. To change a saved selection, edit the target's setup file and rerun the install so the generated registration matches it.
 3. **Shared Memory Vault (`mcp_config.json`)**: Direct integration with `ecc-memory-mcp` across all Antigravity sessions.
+
+   Eager tool health checks require an exact, explicit eager tool declaration in the user's global Antigravity MCP config. Workspace or plugin declarations can veto an ambiguous match. Stdio preflight requires a verified executable outside the workspace and a default working directory. On Windows, it requires a directly runnable `.exe`.
 4. **Native Plugin Manifest (`plugin.json`)**: Declares the ECC plugin metadata.
 
 ### Installing Globally
@@ -196,9 +204,13 @@ review that customization before retrying.
 Choose a hook profile at installation with the existing environment setting, for
 example `ECC_HOOK_PROFILE=minimal "$ECC_ROOT/install.sh" --target antigravity-home --profile core --enable-hooks`.
 The installer retains it in managed `ecc/setup.json` for runtime execution.
-`ECC_HOOK_PROFILE` overrides that profile; `ECC_DISABLED_HOOKS` disables individual
-hook IDs, and `ECC_DRY_RUN=1` suppresses hook execution. These controls also apply
-to the Antigravity bridge.
+`ECC_HOOK_PROFILE` overrides the profile of registered hooks. Rerun the installer
+to register hooks newly enabled by a profile change. `ECC_DISABLED_HOOKS` disables
+individual hook IDs for the current invocation, and `ECC_DRY_RUN=1` suppresses hook execution.
+Setting `ECC_DISABLED_HOOKS` while installing does not save the disable or remove
+the handler registration. Configure durable disables in the target's `ecc/setup.json`.
+`ECC_HOOKS_ENABLED=false` disables hooks for the current invocation without changing
+the saved global preference.
 
 ### Global Plugin Structure
 

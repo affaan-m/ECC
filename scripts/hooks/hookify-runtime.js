@@ -536,7 +536,10 @@ function matchesCondition(condition, input) {
 
 function* conditionCandidates(input) {
   const toolInput = isPlainObject(input.tool_input) ? input.tool_input : {};
-  if (String(input.tool_name || '').toLowerCase() !== 'multiedit' || !Array.isArray(toolInput.edits)) {
+  // Legacy Antigravity multi-replace still uses Edit for rule selectors, but
+  // its conditions must all match the same replacement chunk.
+  const tool = String(input.tool_name || '').toLowerCase();
+  if (!['edit', 'multiedit'].includes(tool) || !Array.isArray(toolInput.edits)) {
     yield input;
     return;
   }

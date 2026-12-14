@@ -224,7 +224,10 @@ function getSessionLeaseFile(context, rawSessionId = process.env.CLAUDE_SESSION_
 }
 
 function writeSessionLease(context, rawSessionId = process.env.CLAUDE_SESSION_ID, extra = {}) {
-  const leaseFile = getSessionLeaseFile(context, rawSessionId);
+  const isAntigravity = process.env.ECC_OBSERVER_LEASE_HARNESS === 'antigravity';
+  const leaseFile = isAntigravity
+    ? getAntigravityLeaseFile(context, rawSessionId)
+    : getSessionLeaseFile(context, rawSessionId);
   if (!leaseFile) return '';
 
   ensureDir(getSessionLeaseDir(context));
@@ -235,8 +238,55 @@ function writeSessionLease(context, rawSessionId = process.env.CLAUDE_SESSION_ID
     updatedAt: new Date().toISOString(),
     ...extra
   };
-  fs.writeFileSync(leaseFile, JSON.stringify(payload, null, 2) + '\n');
+  if (isAntigravity) writeAntigravityLease(leaseFile, payload);
+  else fs.writeFileSync(leaseFile, JSON.stringify(payload, null, 2) + '\n');
   return leaseFile;
+}
+
+function getAntigravityLeaseFile(context, rawSessionId, minute = Math.floor(Date.now() / 60000)) {
+  const sessionId = resolveSessionId(rawSessionId);
+  // Native lease IDs cannot contain dots, so this suffix has no overlap.
+  return sessionId ? path.join(getSessionLeaseDir(context), `${sessionId}.${minute}.antigravity.json`) : '';
+}
+
+function writeAntigravityLease(leaseFile, payload) {
+  try {
+    fs.writeFileSync(leaseFile, JSON.stringify(payload, null, 2) + '\n', { flag: 'wx' });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+  }
+}
+
+function renewLeaseInContext(context, sessionId, minute) {
+  const leaseDir = getSessionLeaseDir(context);
+  const candidates = fs.readdirSync(leaseDir, { withFileTypes: true })
+    .filter(entry => entry.isFile() && entry.name.split('.')[0] === sessionId
+      && /^\d+\.antigravity\.json$/.test(entry.name.slice(sessionId.length + 1)));
+  const older = candidates.filter(entry => Number(entry.name.split('.')[1]) < minute);
+  if (older.length === 0) return;
+  // Publish a new immutable lease before releasing older records. An expiry
+  // sweep can remove an old record without touching the newly renewed one.
+  writeAntigravityLease(getAntigravityLeaseFile(context, sessionId, minute), {
+    sessionId,
+    projectRoot: context.projectRoot,
+    updatedAt: new Date().toISOString(),
+  });
+  for (const entry of older) fs.rmSync(path.join(leaseDir, entry.name), { force: true });
+}
+
+function refreshAntigravityLease(rawSessionId, cwd) {
+  const sessionId = resolveSessionId(rawSessionId);
+  if (!sessionId || !cwd) return;
+  const minute = Math.floor(Date.now() / 60000);
+  const context = resolveProjectContext(cwd);
+  for (const candidate of [context, ...getAliasContexts(context)]) {
+    try {
+      renewLeaseInContext(candidate, sessionId, minute);
+    } catch (error) {
+      // Stop alone must not create a lease or re-register an expired session.
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
 }
 
 function removeSessionLease(context, rawSessionId = process.env.CLAUDE_SESSION_ID) {
@@ -295,6 +345,7 @@ module.exports = {
   getObserverPidFile,
   getSessionLeaseDir,
   writeSessionLease,
+  refreshAntigravityLease,
   removeSessionLease,
   listSessionLeases,
   stopObserverForContext,

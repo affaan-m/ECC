@@ -1,0 +1,45 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const bridgePath = path.resolve(__dirname, '../../scripts/hooks/antigravity-hook-bridge.js');
+
+async function invokeStop(child) {
+  let output = '';
+  const module = { exports: {} };
+  const imports = {
+    'node:perf_hooks': require('node:perf_hooks'),
+    fs, os: require('os'), path, crypto: require('crypto'),
+    child_process: { spawnSync: () => child },
+    './bash-hook-dispatcher': {}, './gateguard-fact-force': {},
+    './doc-file-warning': {}, './post-edit-accumulator': {},
+    '../lib/powershell-destructive-command': {},
+    '../lib/hook-flags': { isHookEnabled: () => true, isDryRun: () => false, readManagedSetupConfig: () => ({}) },
+    '../lib/antigravity-hook-groups': require('../../scripts/lib/antigravity-hook-groups'),
+    '../lib/antigravity-dedupe': require('../../scripts/lib/antigravity-dedupe'),
+    '../lib/observer-sessions': require('../../scripts/lib/observer-sessions'),
+    './hook-input': { resolveMaxStdin: () => 1024, readStdinRaw: async () => ({ raw: '{}', truncated: false }) },
+  };
+  const requireStub = name => imports[name];
+  requireStub.main = module;
+  vm.runInNewContext(fs.readFileSync(bridgePath, 'utf8'), {
+    require: requireStub, module, __dirname: path.dirname(bridgePath),
+    process: { argv: ['node', bridgePath, '--mode', 'stop', '--hook', 'stop:hookify-runtime'], env: {}, platform: process.platform, execPath: process.execPath, stdin: {}, stdout: { write: value => { output += value; } } },
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  return JSON.parse(output);
+}
+
+test('stop hookify block decisions become Antigravity continuations', async () => {
+  const result = await invokeStop({ status: 0, stdout: JSON.stringify({ decision: 'block', reason: 'Finish the required checks' }), stderr: '' });
+  assert.deepEqual(result, { decision: 'continue', reason: 'Finish the required checks' });
+});
+
+test('stop hookify diagnostics without a block do not cause a continuation loop', async () => {
+  const result = await invokeStop({ status: 0, stdout: '', stderr: 'A rule was skipped' });
+  assert.deepEqual(result, { decision: 'allow' });
+});

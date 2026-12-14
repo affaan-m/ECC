@@ -7,12 +7,12 @@
 const assert = require('assert');
 const fs = require('fs');
 const http = require('http');
-const https = require('https');
 const os = require('os');
 const path = require('path');
-const { spawn, spawnSync } = require('child_process');
+const { fork, spawnSync } = require('child_process');
 
 const script = path.join(__dirname, '..', '..', 'scripts', 'hooks', 'mcp-health-check.js');
+const httpFixture = path.join(__dirname, '..', 'fixtures', 'mcp-health-http.cjs');
 
 function test(name, fn) {
   try {
@@ -91,7 +91,8 @@ function buildHookEnv(env = {}) {
 }
 
 function runHook(input, env = {}, options = {}) {
-  const result = spawnSync('node', [script], {
+  const args = options.httpStub ? ['--require', httpFixture, script] : [script];
+  const result = spawnSync(process.execPath, args, {
     input: JSON.stringify(input),
     encoding: 'utf8',
     cwd: options.cwd || process.cwd(),
@@ -124,57 +125,30 @@ function runRawHook(rawInput, env = {}, options = {}) {
   };
 }
 
-function waitForFile(filePath, timeoutMs = 5000) {
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
-    if (fs.existsSync(filePath)) {
-      const content = fs.readFileSync(filePath, 'utf8');
-      if (content.trim()) {
-        return content;
-      }
-    }
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
-  }
-  throw new Error(`Timed out waiting for ${filePath}`);
+function startHttpFixture(child) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('HTTP fixture did not start')), 5000);
+    child.once('message', ({ port, error }) => {
+      clearTimeout(timer);
+      if (error) reject(Object.assign(new Error('HTTP fixture could not listen'), { code: error }));
+      else resolve(port);
+    });
+    child.once('error', error => {
+      clearTimeout(timer);
+      reject(error);
+    });
+  });
 }
 
-function waitForHttpReady(urlString, timeoutMs = 5000) {
-  const deadline = Date.now() + timeoutMs;
-  const { protocol } = new URL(urlString);
-  const client = protocol === 'https:' ? https : http;
-
+function verifyLoopback(origin) {
   return new Promise((resolve, reject) => {
-    const attempt = () => {
-      const req = client.request(urlString, { method: 'GET' }, res => {
-        res.resume();
-        res.once('end', resolve);
-        res.once('error', error => {
-          if (Date.now() >= deadline) {
-            reject(new Error(`Timed out waiting for ${urlString}: ${error.message}`));
-            return;
-          }
-
-          setTimeout(attempt, 25);
-        });
-      });
-
-      req.setTimeout(250, () => {
-        req.destroy(new Error('timeout'));
-      });
-
-      req.on('error', error => {
-        if (Date.now() >= deadline) {
-          reject(new Error(`Timed out waiting for ${urlString}: ${error.message}`));
-          return;
-        }
-
-        setTimeout(attempt, 25);
-      });
-
-      req.end();
-    };
-
-    attempt();
+    const request = http.get(origin + '/ready', response => {
+      response.resume();
+      response.once('end', resolve);
+      response.once('error', reject);
+    });
+    request.setTimeout(2000, () => request.destroy(new Error('HTTP fixture did not respond')));
+    request.once('error', reject);
   });
 }
 
@@ -197,6 +171,54 @@ function withCacheFixture(fn) {
   } finally {
     cleanupTempDir(dir);
   }
+}
+
+async function runHttpStatusTests() {
+  let passed = 0;
+  let failed = 0;
+  const httpChild = fork(httpFixture, [], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  try {
+    let origin;
+    let httpStub = false;
+    try {
+      origin = 'http://127.0.0.1:' + await startHttpFixture(httpChild);
+      await verifyLoopback(origin);
+    } catch (error) {
+      if (!['EACCES', 'EPERM'].includes(error.code)) throw error;
+      console.log('  Loopback access denied; using synthetic HTTP responses for status cases.');
+      origin = 'http://mcp-health-fixture.invalid';
+      httpStub = true;
+    }
+
+    for (const [status, healthy] of [[400, true], [401, true], [404, true], [406, true], [503, false]]) {
+      const expected = healthy ? 'healthy' : 'unhealthy';
+      if (test('classifies HTTP ' + status + ' as ' + expected, () => {
+        const dir = createTempDir();
+        try {
+          const configPath = path.join(dir, 'claude.json');
+          const statePath = path.join(dir, 'mcp-health.json');
+          writeConfig(configPath, {
+            mcpServers: { fixture: { type: 'http', url: origin + '/mcp/' + status } }
+          });
+          const input = { tool_name: 'mcp__fixture__initialize', tool_input: {} };
+          const result = runHook(input, {
+            CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
+            ECC_MCP_CONFIG_PATH: configPath,
+            ECC_MCP_HEALTH_STATE_PATH: statePath,
+            ECC_MCP_HEALTH_TIMEOUT_MS: '2000'
+          }, { httpStub });
+          assert.strictEqual(result.code, healthy ? 0 : 2, hookFailureDetails(result, statePath));
+          assert.strictEqual(result.stdout.trim(), JSON.stringify(input));
+          assert.strictEqual(readState(statePath).servers.fixture.status, expected);
+        } finally {
+          cleanupTempDir(dir);
+        }
+      })) passed++; else failed++;
+    }
+  } finally {
+    httpChild.kill();
+  }
+  return { passed, failed };
 }
 
 async function runTests() {
@@ -977,276 +999,9 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
-  if (await asyncTest('treats HTTP 400 probe responses as healthy reachable servers', async () => {
-    const tempDir = createTempDir();
-    const configPath = path.join(tempDir, 'claude.json');
-    const statePath = path.join(tempDir, 'mcp-health.json');
-    const serverScript = path.join(tempDir, 'http-400-server.js');
-    const portFile = path.join(tempDir, 'server-port.txt');
-
-    fs.writeFileSync(
-      serverScript,
-      [
-        "const fs = require('fs');",
-        "const http = require('http');",
-        "const portFile = process.argv[2];",
-        "const server = http.createServer((_req, res) => {",
-        "  res.writeHead(400, { 'Content-Type': 'application/json' });",
-        "  res.end(JSON.stringify({ error: 'invalid MCP request' }));",
-        "});",
-        "server.listen(0, '127.0.0.1', () => {",
-        "  fs.writeFileSync(portFile, String(server.address().port));",
-        "});",
-        "setInterval(() => {}, 1000);"
-      ].join('\n')
-    );
-
-    const serverProcess = spawn(process.execPath, [serverScript, portFile], {
-      stdio: 'ignore'
-    });
-
-    try {
-      const port = waitForFile(portFile).trim();
-      await waitForHttpReady(`http://127.0.0.1:${port}/mcp`);
-
-      writeConfig(configPath, {
-        mcpServers: {
-          http400: {
-            type: 'http',
-            url: `http://127.0.0.1:${port}/mcp`
-          }
-        }
-      });
-
-      const input = { tool_name: 'mcp__http400__search_repositories', tool_input: {} };
-      const result = runHook(input, {
-        CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
-        ECC_MCP_CONFIG_PATH: configPath,
-        ECC_MCP_HEALTH_STATE_PATH: statePath,
-        ECC_MCP_HEALTH_TIMEOUT_MS: '2000'
-      });
-
-      assert.strictEqual(
-        result.code,
-        0,
-        `Expected HTTP 400 probe to be treated as healthy: ${hookFailureDetails(result, statePath)}`
-      );
-      assert.strictEqual(result.stdout.trim(), JSON.stringify(input), 'Expected original JSON on stdout');
-
-      const state = readState(statePath);
-      assert.strictEqual(state.servers.http400.status, 'healthy', 'Expected HTTP MCP server to be marked healthy');
-    } finally {
-      serverProcess.kill('SIGTERM');
-      cleanupTempDir(tempDir);
-    }
-  })) passed++; else failed++;
-
-  if (await asyncTest('treats HTTP 404 probe responses as healthy POST-only Streamable HTTP servers', async () => {
-    const tempDir = createTempDir();
-    const configPath = path.join(tempDir, 'claude.json');
-    const statePath = path.join(tempDir, 'mcp-health.json');
-    const serverScript = path.join(tempDir, 'http-404-server.js');
-    const portFile = path.join(tempDir, 'server-port.txt');
-
-    // Mirrors Paper Desktop: the Streamable HTTP endpoint only routes POST and
-    // answers a bare GET probe with 404, which still proves reachability.
-    fs.writeFileSync(
-      serverScript,
-      [
-        "const fs = require('fs');",
-        "const http = require('http');",
-        "const portFile = process.argv[2];",
-        "const server = http.createServer((req, res) => {",
-        "  if (req.method === 'POST' && req.url === '/mcp') {",
-        "    res.writeHead(200, { 'Content-Type': 'text/event-stream' });",
-        "    res.end('event: message\\ndata: {}\\n\\n');",
-        "    return;",
-        "  }",
-        "  res.writeHead(404, { 'Content-Type': 'text/plain' });",
-        "  res.end('not found');",
-        "});",
-        "server.listen(0, '127.0.0.1', () => {",
-        "  fs.writeFileSync(portFile, String(server.address().port));",
-        "});",
-        "setInterval(() => {}, 1000);"
-      ].join('\n')
-    );
-
-    const serverProcess = spawn(process.execPath, [serverScript, portFile], {
-      stdio: 'ignore'
-    });
-
-    try {
-      const port = waitForFile(portFile).trim();
-      await waitForHttpReady(`http://127.0.0.1:${port}/mcp`);
-
-      writeConfig(configPath, {
-        mcpServers: {
-          http404: {
-            type: 'http',
-            url: `http://127.0.0.1:${port}/mcp`
-          }
-        }
-      });
-
-      const input = { tool_name: 'mcp__http404__get_guide', tool_input: {} };
-      const result = runHook(input, {
-        CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
-        ECC_MCP_CONFIG_PATH: configPath,
-        ECC_MCP_HEALTH_STATE_PATH: statePath,
-        ECC_MCP_HEALTH_TIMEOUT_MS: '2000'
-      });
-
-      assert.strictEqual(
-        result.code,
-        0,
-        `Expected HTTP 404 probe to be treated as healthy: ${hookFailureDetails(result, statePath)}`
-      );
-      assert.strictEqual(result.stdout.trim(), JSON.stringify(input), 'Expected original JSON on stdout');
-
-      const state = readState(statePath);
-      assert.strictEqual(state.servers.http404.status, 'healthy', 'Expected POST-only HTTP MCP server to be marked healthy');
-    } finally {
-      serverProcess.kill('SIGTERM');
-      cleanupTempDir(tempDir);
-    }
-  })) passed++; else failed++;
-
-  if (await asyncTest('treats HTTP 401 probe responses as healthy reachable OAuth-protected servers', async () => {
-    const tempDir = createTempDir();
-    const configPath = path.join(tempDir, 'claude.json');
-    const statePath = path.join(tempDir, 'mcp-health.json');
-    const serverScript = path.join(tempDir, 'http-401-server.js');
-    const portFile = path.join(tempDir, 'server-port.txt');
-
-    fs.writeFileSync(
-      serverScript,
-      [
-        "const fs = require('fs');",
-        "const http = require('http');",
-        "const portFile = process.argv[2];",
-        "const server = http.createServer((_req, res) => {",
-        "  res.writeHead(401, {",
-        "    'Content-Type': 'application/json',",
-        "    'WWW-Authenticate': 'Bearer realm=\"OAuth\", error=\"invalid_token\"'",
-        "  });",
-        "  res.end(JSON.stringify({ error: 'missing bearer token' }));",
-        "});",
-        "server.listen(0, '127.0.0.1', () => {",
-        "  fs.writeFileSync(portFile, String(server.address().port));",
-        "});",
-        "setInterval(() => {}, 1000);"
-      ].join('\n')
-    );
-
-    const serverProcess = spawn(process.execPath, [serverScript, portFile], {
-      stdio: 'ignore'
-    });
-
-    try {
-      const port = waitForFile(portFile).trim();
-      await waitForHttpReady(`http://127.0.0.1:${port}/mcp`);
-
-      writeConfig(configPath, {
-        mcpServers: {
-          atlassian: {
-            type: 'http',
-            url: `http://127.0.0.1:${port}/mcp`
-          }
-        }
-      });
-
-      const input = { tool_name: 'mcp__atlassian__search', tool_input: {} };
-      const result = runHook(input, {
-        CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
-        ECC_MCP_CONFIG_PATH: configPath,
-        ECC_MCP_HEALTH_STATE_PATH: statePath,
-        ECC_MCP_HEALTH_TIMEOUT_MS: '2000'
-      });
-
-      assert.strictEqual(
-        result.code,
-        0,
-        `Expected HTTP 401 probe to be treated as healthy: ${hookFailureDetails(result, statePath)}`
-      );
-      assert.strictEqual(result.stdout.trim(), JSON.stringify(input), 'Expected original JSON on stdout');
-
-      const state = readState(statePath);
-      assert.strictEqual(state.servers.atlassian.status, 'healthy', 'Expected OAuth-protected HTTP MCP server to be marked healthy');
-    } finally {
-      serverProcess.kill('SIGTERM');
-      cleanupTempDir(tempDir);
-    }
-  })) passed++; else failed++;
-
-  if (await asyncTest('treats HTTP 406 probe responses as healthy reachable Streamable HTTP MCP servers', async () => {
-    const tempDir = createTempDir();
-    const configPath = path.join(tempDir, 'claude.json');
-    const statePath = path.join(tempDir, 'mcp-health.json');
-    const serverScript = path.join(tempDir, 'http-406-server.js');
-    const portFile = path.join(tempDir, 'server-port.txt');
-
-    fs.writeFileSync(
-      serverScript,
-      [
-        "const fs = require('fs');",
-        "const http = require('http');",
-        "const portFile = process.argv[2];",
-        "const server = http.createServer((req, res) => {",
-        "  if (String(req.headers.accept || '').includes('text/event-stream')) {",
-        "    res.writeHead(200, { 'Content-Type': 'text/event-stream' });",
-        "    res.end();",
-        "    return;",
-        "  }",
-        "  res.writeHead(406, { 'Content-Type': 'application/json' });",
-        "  res.end(JSON.stringify({ error: 'missing Accept: text/event-stream' }));",
-        "});",
-        "server.listen(0, '127.0.0.1', () => {",
-        "  fs.writeFileSync(portFile, String(server.address().port));",
-        "});",
-        "setInterval(() => {}, 1000);"
-      ].join('\n')
-    );
-
-    const serverProcess = spawn(process.execPath, [serverScript, portFile], {
-      stdio: 'ignore'
-    });
-
-    try {
-      const port = waitForFile(portFile).trim();
-      await waitForHttpReady(`http://127.0.0.1:${port}/mcp`);
-
-      writeConfig(configPath, {
-        mcpServers: {
-          streamable: {
-            type: 'http',
-            url: `http://127.0.0.1:${port}/mcp`
-          }
-        }
-      });
-
-      const input = { tool_name: 'mcp__streamable__initialize', tool_input: {} };
-      const result = runHook(input, {
-        CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
-        ECC_MCP_CONFIG_PATH: configPath,
-        ECC_MCP_HEALTH_STATE_PATH: statePath,
-        ECC_MCP_HEALTH_TIMEOUT_MS: '2000'
-      });
-
-      assert.strictEqual(
-        result.code,
-        0,
-        `Expected HTTP 406 probe to be treated as healthy: ${hookFailureDetails(result, statePath)}`
-      );
-      assert.strictEqual(result.stdout.trim(), JSON.stringify(input), 'Expected original JSON on stdout');
-
-      const state = readState(statePath);
-      assert.strictEqual(state.servers.streamable.status, 'healthy', 'Expected Streamable HTTP MCP server to be marked healthy');
-    } finally {
-      serverProcess.kill('SIGTERM');
-      cleanupTempDir(tempDir);
-    }
-  })) passed++; else failed++;
+  const httpResults = await runHttpStatusTests();
+  passed += httpResults.passed;
+  failed += httpResults.failed;
 
   // Windows-only: child_process.spawn cannot resolve .cmd/.bat shims for
   // bare PATH commands without an extension, and Node 18.20+/20.12+ refuse
