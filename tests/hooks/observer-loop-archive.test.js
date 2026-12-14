@@ -258,6 +258,7 @@ function runAnalyzeOnce(options = {}) {
       autoMemoryEnv: readIfExists(`${argvFile}.automem`),
       instincts,
       instinctsExists: fs.existsSync(instincts),
+      instinctsParentExists: fs.existsSync(path.dirname(instincts)),
       instinctsPhys: realpathIfExists(instincts),
       projectPhys: fs.realpathSync(projectDir),
       attackFound: fs.existsSync(attackFile),
@@ -519,6 +520,24 @@ test('INSTINCTS_DIR equal to PROJECT_DIR or with . or .. segments is refused', (
   for (const rel of ['a/../b', 'a/./b', 'a//b', 'a/..', 'a/.']) {
     const state = runAnalyzeOnce({ instinctsDir: ({ projectDir }) => `${projectDir}/${rel}` });
     assertNotLaunched(state, /must be a normalized path/);
+  }
+});
+
+test('refused symlink ancestors cannot create instinct directories before scope validation', () => {
+  skipOnWindows();
+  for (const protectedPath of [false, true]) {
+    const state = runAnalyzeOnce({ instinctsDir: ({ sandbox, projectDir }) => {
+      const target = protectedPath
+        ? path.join(projectDir, '.claude', 'existing')
+        : path.join(sandbox, 'outside-project');
+      fs.mkdirSync(target, { recursive: true });
+      const link = path.join(projectDir, 'instincts-link');
+      fs.symlinkSync(target, link);
+      return path.join(link, 'must-not-create', 'nested');
+    } });
+    assertNotLaunched(state, protectedPath ? /protected \.claude path/ : /not a subdirectory of PROJECT_DIR/);
+    assert.strictEqual(state.instinctsExists, false, 'refused ancestors must be checked before mkdir');
+    assert.strictEqual(state.instinctsParentExists, false, 'refused ancestors must not create partial paths');
   }
 });
 

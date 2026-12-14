@@ -236,7 +236,7 @@ observer_rule_path_safe() {
 }
 
 prepare_analysis_scope() {
-  local dir phys project_phys
+  local dir phys project_phys ancestor ancestor_phys
   dir="${INSTINCTS_DIR%/}"
   case "$dir" in
     */|*//*|*/./*|*/../*|*/.|*/..) echo "[$(date)] INSTINCTS_DIR must be a normalized path (got '${INSTINCTS_DIR}'); skipping analysis" >> "$LOG_FILE"; return 1 ;;
@@ -253,7 +253,26 @@ prepare_analysis_scope() {
     "${PROJECT_DIR%/}"/?*) ;;
     *) echo "[$(date)] INSTINCTS_DIR ${dir} is not a subdirectory of PROJECT_DIR ${PROJECT_DIR}, where the analysis can read; skipping analysis" >> "$LOG_FILE"; return 1 ;;
   esac
-  if ! mkdir -p -- "$dir" || ! phys="$(cd -- "$dir" && pwd -P)" || ! project_phys="$(cd -- "$PROJECT_DIR" && pwd -P)"; then
+  # Resolve existing ancestors before mkdir so a refused symlink cannot create
+  # directories outside the project or inside a protected settings directory.
+  ancestor="$dir"
+  while [ ! -d "$ancestor" ] && [ "$ancestor" != "/" ]; do
+    ancestor="${ancestor%/*}"
+    [ -n "$ancestor" ] || ancestor="/"
+  done
+  if ! project_phys="$(cd -- "$PROJECT_DIR" && pwd -P)" || ! ancestor_phys="$(cd -- "$ancestor" && pwd -P)"; then
+    echo "[$(date)] Could not resolve INSTINCTS_DIR ${dir} or PROJECT_DIR ${PROJECT_DIR}; skipping analysis" >> "$LOG_FILE"
+    return 1
+  fi
+  case "$ancestor_phys/" in
+    */.[cC][lL][aA][uU][dD][eE]/*) echo "[$(date)] INSTINCTS_DIR ${dir} resolves to ${ancestor_phys}, under a protected .claude path the analysis cannot write; run scripts/migrate-homunculus.sh; skipping analysis" >> "$LOG_FILE"; return 1 ;;
+    "$project_phys/"|"$project_phys"/?*) ;;
+    *) echo "[$(date)] INSTINCTS_DIR ${ancestor_phys} is not a subdirectory of PROJECT_DIR ${project_phys}, where the analysis can read; skipping analysis" >> "$LOG_FILE"; return 1 ;;
+  esac
+  if ! observer_rule_path_safe "$ancestor_phys"; then
+    return 1
+  fi
+  if ! mkdir -p -- "$dir" || ! phys="$(cd -- "$dir" && pwd -P)"; then
     echo "[$(date)] Could not resolve INSTINCTS_DIR ${dir} or PROJECT_DIR ${PROJECT_DIR}; skipping analysis" >> "$LOG_FILE"
     return 1
   fi
