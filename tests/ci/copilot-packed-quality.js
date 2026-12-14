@@ -269,6 +269,18 @@ function verifyInstalledQuality(root, packageRoot, env) {
   fs.unlinkSync(prettierConfig);
   fs.unlinkSync(biomeYaml);
 
+  for (const configName of ['.biome.json', '.biome.jsonc']) {
+    const hiddenConfig = path.join(biomeProject, configName);
+    fs.writeFileSync(hiddenConfig, '{"formatter":{"indentWidth":8}}\n');
+    const before = fs.readFileSync(path.join(biomeProject, file), 'utf8');
+    const configured = invoke(['--file', file, '--fix'], 2, biomeProject);
+    assert.equal(configured.formatter, 'biome');
+    assert.equal(configured.reason, 'project-config-present');
+    assert.equal(configured.fixed, false);
+    assert.equal(fs.readFileSync(path.join(biomeProject, file), 'utf8'), before);
+    fs.unlinkSync(hiddenConfig);
+  }
+
   fs.writeFileSync(path.join(biomeProject, 'biome.json'), '{"formatter":{"indentWidth":4}}\n');
   assert.equal(invoke(['--file', file], 2, biomeProject).reason, 'project-config-present');
   const biomeFixed = invoke(['--file', file, '--defaults', '--fix'], 0, biomeProject);

@@ -139,7 +139,7 @@ function projectConfig(root, file) {
   let prettier = false;
   let packageYaml = false;
   while (true) {
-    biome ||= ['biome.json', 'biome.jsonc'].some(name => exists(path.join(directory, name)));
+    biome ||= ['biome.json', 'biome.jsonc', '.biome.json', '.biome.jsonc'].some(name => exists(path.join(directory, name)));
     prettier ||= PRETTIER_CONFIGS.some(name => exists(path.join(directory, name)));
     packageYaml ||= exists(path.join(directory, 'package.yaml'));
     const manifest = path.join(directory, 'package.json');
