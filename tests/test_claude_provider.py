@@ -111,8 +111,8 @@ def _message_json(model: str) -> dict[str, Any]:
 def test_generate_sends_a_request_the_installed_sdk_accepts(
     model: str | None, expected_thinking: dict[str, str] | None, temperature: float
 ) -> None:
-    # The real SDK, not a fake: anthropic 2.x removed the sampling parameters from
-    # messages.create(), so passing temperature raises TypeError before any request.
+    # The real SDK validates request keywords before any HTTP request, unlike
+    # a permissive fake. The 0.x SDK retains sampling; 1.x and later remove it.
     requests: list[Any] = []
 
     def handler(request: Any) -> Any:
@@ -123,7 +123,7 @@ def test_generate_sends_a_request_the_installed_sdk_accepts(
     provider = ClaudeProvider(api_key="test-key")
     provider.client = Anthropic(api_key="test-key", max_retries=0, http_client=http_client)
 
-    legacy_sampling = int(anthropic.__version__.split(".")[0]) < 2 and expected_thinking is None
+    legacy_sampling = int(anthropic.__version__.split(".")[0]) == 0 and expected_thinking is None
     try:
         if temperature != 1.0 and not legacy_sampling:
             with pytest.raises(ValueError, match="does not support temperature"):

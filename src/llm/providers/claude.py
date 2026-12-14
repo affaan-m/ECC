@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 import re
+from inspect import signature
 from typing import Any
 
-import anthropic
 from anthropic import Anthropic
+from anthropic.resources.messages import Messages
 
 from llm.core.interface import (
     AuthenticationError,
@@ -18,7 +19,7 @@ from llm.core.interface import (
 from llm.core.types import LLMInput, LLMOutput, ModelInfo, ProviderType, Role, ToolCall
 
 _DEFAULT_MODEL = "claude-sonnet-5-5"
-_SDK_SUPPORTS_SAMPLING = int(anthropic.__version__.split(".")[0]) < 2
+_SDK_SUPPORTS_SAMPLING = "temperature" in signature(Messages.create).parameters
 # Family and version of a model ID: "claude-opus-4-8" -> ("opus", 4, 8). A date
 # suffix is not a minor version: "claude-sonnet-4-20250514" -> ("sonnet", 4, 0).
 _MODEL_VERSION = re.compile(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?!\d)")
