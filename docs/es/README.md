@@ -394,7 +394,7 @@ Si combinaste métodos, limpia en este orden:
 /plugin list ecc@ecc
 ```
 
-**¡Listo!** Ahora tienes acceso a 63 agentes, 249 skills y 79 shims de comandos legados.
+**¡Listo!** Ahora tienes acceso a 72 agentes, 328 skills y 99 shims de comandos legados.
 
 ### Dashboard GUI
 
@@ -501,7 +501,7 @@ ECC/
 |   |-- plugin.json         # Metadatos del plugin y rutas de componentes
 |   |-- marketplace.json    # Catálogo del marketplace para /plugin marketplace add
 |
-|-- agents/           # 63 subagentes especializados para delegación
+|-- agents/           # 72 subagentes especializados para delegación
 |   |-- planner.md           # Planificación de implementación de features
 |   |-- architect.md         # Decisiones de diseño del sistema
 |   |-- tdd-guide.md         # Desarrollo guiado por pruebas
@@ -1193,9 +1193,9 @@ La configuración se detecta automáticamente desde `.opencode/opencode.json`.
 
 | Característica | Claude Code         | OpenCode | Estado |
 |----------------|---------------------|----------|--------|
-| Agentes | 63 agentes | 12 agentes | **Claude Code lidera** |
-| Comandos | 79 comandos | 35 comandos | **Claude Code lidera** |
-| Skills | 249 skills | 37 skills | **Claude Code lidera** |
+| Agentes | 72 agentes | 12 agentes | **Claude Code lidera** |
+| Comandos | 99 comandos | 35 comandos | **Claude Code lidera** |
+| Skills | 328 skills | 37 skills | **Claude Code lidera** |
 | Hooks | 8 tipos de eventos | 11 eventos | **¡OpenCode tiene más!** |
 | Reglas | 29 reglas | 13 instrucciones | **Claude Code lidera** |
 | Servidores MCP | 14 servidores | Completo | **Paridad completa** |

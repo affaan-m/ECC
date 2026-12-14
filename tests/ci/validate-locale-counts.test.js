@@ -1,0 +1,106 @@
+/**
+ * Coverage for scripts/ci/validate-locale-counts.js.
+ */
+
+'use strict';
+
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { categoryOfWord, checkLocaleCounts, findClaims, main } = require('../../scripts/ci/validate-locale-counts');
+
+function test(name, fn) {
+  try {
+    fn();
+    console.log(`  PASS ${name}`);
+    return true;
+  } catch (error) {
+    console.log(`  FAIL ${name}`);
+    console.log(`    Error: ${error.message}`);
+    return false;
+  }
+}
+
+function fixture(readmes) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-locale-counts-'));
+  for (const [category, count] of [['agents', 3], ['commands', 2]]) {
+    fs.mkdirSync(path.join(root, category));
+    for (let i = 0; i < count; i += 1) fs.writeFileSync(path.join(root, category, `${category}-${i}.md`), '# x\n');
+  }
+  for (let i = 0; i < 4; i += 1) {
+    fs.mkdirSync(path.join(root, 'skills', `s${i}`), { recursive: true });
+    fs.writeFileSync(path.join(root, 'skills', `s${i}`, 'SKILL.md'), '# s\n');
+  }
+  for (const [file, content] of Object.entries(readmes)) {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), content);
+  }
+  return root;
+}
+
+function runTests() {
+  console.log('\n=== Testing CI validate-locale-counts.js ===\n');
+  let passed = 0;
+  let failed = 0;
+
+  if (test('maps localized category words to catalog categories', () => {
+    assert.strictEqual(categoryOfWord('агентам'), 'agents');
+    assert.strictEqual(categoryOfWord('навичок'), 'skills');
+    assert.strictEqual(categoryOfWord('comandos'), 'commands');
+    assert.strictEqual(categoryOfWord('스킬'), 'skills');
+    assert.strictEqual(categoryOfWord('hooks'), null);
+  })) passed++; else failed++;
+
+  if (test('finds tree, table and quick-start sentence claims', () => {
+    const claims = findClaims([
+      '**Listo!** Ahora tienes acceso a 63 agentes, 249 skills y 79 shims de comandos legados.',
+      '|-- agents/           # 63 subagentes especializados',
+      '| Agentes | 63 agentes | 12 agentes | **Claude Code lidera** |',
+    ].join('\n'));
+    assert.deepStrictEqual(claims.map(c => `${c.kind}:${c.category}:${c.value}`), [
+      'sentence:agents:63', 'sentence:skills:249', 'sentence:commands:79', 'tree:agents:63', 'table:agents:63',
+    ]);
+  })) passed++; else failed++;
+
+  if (test('ignores release-note bullets, OpenCode lines and third-party table rows', () => {
+    const claims = findClaims([
+      '- **Superficie sincronizada** — 63 agentes, 249 skills y 79 shims de comandos legados.',
+      'OpenCode integration: 12 agents, 16 skills and 24 commands.',
+      '| [trading-skills](https://example.invalid) | 68 skills de trading |',
+    ].join('\n'));
+    assert.strictEqual(claims.length, 0);
+  })) passed++; else failed++;
+
+  if (test('reports drift, rejects "N+" approximations, and --write fixes only the numbers', () => {
+    const root = fixture({
+      'docs/xx/README.md': '完成！您現在使用 15+ 代理程式、30+ 技能和 20+ 指令。\n|-- skills/   # 4 reusable\n',
+      'README.yy.md': 'Now you have 3 agents, 4 skills and 2 commands.\n',
+    });
+    try {
+      const report = checkLocaleCounts({ root });
+      assert.strictEqual(report.ok, false);
+      assert.deepStrictEqual(report.drift.map(d => `${d.file}:${d.category}`),
+        ['docs/xx/README.md:agents', 'docs/xx/README.md:skills', 'docs/xx/README.md:commands']);
+      const logs = [];
+      assert.strictEqual(main(['--write'], { root, log: m => logs.push(m), error: m => logs.push(m) }), 0);
+      assert.strictEqual(fs.readFileSync(path.join(root, 'docs/xx/README.md'), 'utf8'),
+        '完成！您現在使用 3 代理程式、4 技能和 2 指令。\n|-- skills/   # 4 reusable\n');
+      assert.strictEqual(checkLocaleCounts({ root }).ok, true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
+  if (test('the shipped repository has no locale count drift', () => {
+    const report = checkLocaleCounts();
+    assert.ok(report.files.length >= 15, `expected the locale READMEs, saw ${report.files.length}`);
+    assert.deepStrictEqual(report.drift, []);
+  })) passed++; else failed++;
+
+  console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
+  process.exit(failed > 0 ? 1 : 0);
+}
+
+runTests();

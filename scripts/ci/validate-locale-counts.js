@@ -1,0 +1,194 @@
+#!/usr/bin/env node
+/**
+ * Locale catalog-count guard.
+ *
+ * catalog.js pins the English and zh-CN surfaces exactly. Every other README
+ * variant (docs/<locale>/README.md, README.<locale>.md) was unguarded and had
+ * drifted to stale or contradictory counts. This guard checks the three shapes
+ * of *current-offer* claim those files share with the English README:
+ *
+ *   1. root project-tree lines   `|-- agents/   # 72 ...`
+ *   2. comparison-table rows     `| Agents | 72 agents |`
+ *   3. the quick-start sentence  `... 72 agents, 328 skills and 99 commands ...`
+ *
+ * List bullets are skipped on purpose: in every locale they carry release notes
+ * ("What's new in vX"), whose counts are historical facts, not current claims.
+ * Lines about a single harness integration (OpenCode) are skipped for the same
+ * reason. Counts come from catalog.js buildCatalog, never from a second source.
+ *
+ *   node scripts/ci/validate-locale-counts.js          # check, exit 1 on drift
+ *   node scripts/ci/validate-locale-counts.js --write  # rewrite drifted numbers
+ *   node scripts/ci/validate-locale-counts.js --json   # machine-readable report
+ */
+
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { buildCatalog } = require('./catalog');
+
+const ROOT = path.join(__dirname, '../..');
+const CATEGORIES = ['agents', 'skills', 'commands'];
+
+// Category stems across the shipped locales. Matching is case-insensitive and
+// prefix-based, so "agentes", "агентам", "навичок" resolve to their category.
+const STEMS = Object.freeze({
+  agents: ['agent', 'subagent', 'エージェント', '에이전트', 'агент', 'субагент', '代理', '智能体', '智能體',
+    'ajan', 'এজেন্ট', 'ایجنٹ', 'وكيل', 'وكلاء', 'เอเจนต์', 'tác tử', 'agentów', 'agenten'],
+  skills: ['skill', 'スキル', '스킬', 'навык', 'навич', '技能', 'স্কিল', 'habilidad', 'competenc', 'beceri',
+    'umiejętn', 'ทักษะ', 'kỹ năng', 'مہارت', 'مهار', 'fähigkeit'],
+  commands: ['command', 'comando', 'comandi', 'befehl', 'コマンド', '커맨드', '명령', 'команд', '命令', '指令',
+    'komut', 'কমান্ড', 'polecen', 'คำสั่ง', 'lệnh', 'کمانڈ', 'أمر', 'أوامر', 'shim'],
+});
+
+function escapeRegex(text) { return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+const stemGroup = category => `(?:${STEMS[category].map(escapeRegex).join('|')})`;
+
+function categoryOfWord(word) {
+  const lower = String(word || '').toLowerCase();
+  for (const category of CATEGORIES) {
+    if (STEMS[category].some(stem => lower.startsWith(stem.toLowerCase()))) return category;
+  }
+  return null;
+}
+
+const NUMBER = '(\\d{1,4})(\\+?)';
+const TREE_RE = /^(?:\|--|├──|└──)\s*(agents|skills|commands)\/\s+#[^\d\n]*?(\d{1,4})(\+?)/;
+// The row label (first cell) must itself name the category, so a community
+// project row such as "| [trading-skills](…) | 68 skills … |" is not a claim.
+const TABLE_RE = new RegExp(`^\\|\\s*(?:\\*\\*)?([^|*\\n]+?)(?:\\*\\*)?\\s*\\|\\s*(?:\\*\\*)?(?:PASS:|\\u2705)?\\s*${NUMBER}\\s*([^\\s|\\d][^\\s|]*)[^|\\n]*\\|`);
+const SENTENCE_RE = new RegExp(
+  `${NUMBER}[^\\d\\n]{0,12}?${stemGroup('agents')}[^\\d\\n]{0,30}?${NUMBER}[^\\d\\n]{0,12}?${stemGroup('skills')}`
+  + `[^\\d\\n]{0,30}?${NUMBER}[^\\d\\n]{0,45}?${stemGroup('commands')}`, 'iu');
+
+function isSkippedLine(line) {
+  const trimmed = line.trimStart();
+  return /^[-*+]\s/.test(trimmed) || /^\d+\.\s/.test(trimmed) || /opencode/i.test(line);
+}
+
+/** Return every current-offer count claim in a Markdown document. */
+function findClaims(content) {
+  const claims = [];
+  const lines = content.split('\n');
+  lines.forEach((line, index) => {
+    const lineNumber = index + 1;
+    const tree = line.match(TREE_RE);
+    if (tree) {
+      const start = tree.index + tree[0].length - tree[2].length - tree[3].length;
+      claims.push({ line: lineNumber, kind: 'tree', category: tree[1], value: Number(tree[2]), plus: tree[3] === '+',
+        spans: [{ start, end: start + tree[2].length + tree[3].length }] });
+      return;
+    }
+    if (isSkippedLine(line)) return;
+    const table = line.match(TABLE_RE);
+    if (table) {
+      const label = table[1].trim();
+      const category = categoryOfWord(table[4]);
+      if (category && /^[\p{L}\s]+$/u.test(label) && categoryOfWord(label) === category) {
+        const start = line.indexOf(table[2] + table[3], line.indexOf('|', 1));
+        claims.push({ line: lineNumber, kind: 'table', category, value: Number(table[2]), plus: table[3] === '+',
+          spans: [{ start, end: start + table[2].length + table[3].length }] });
+      }
+      return;
+    }
+    const sentence = line.match(SENTENCE_RE);
+    if (sentence) {
+      let cursor = sentence.index;
+      const groups = [[1, 'agents'], [3, 'skills'], [5, 'commands']];
+      for (const [group, category] of groups) {
+        const literal = sentence[group] + sentence[group + 1];
+        const start = line.indexOf(literal, cursor);
+        cursor = start + literal.length;
+        claims.push({ line: lineNumber, kind: 'sentence', category, value: Number(sentence[group]),
+          plus: sentence[group + 1] === '+', spans: [{ start, end: start + literal.length }] });
+      }
+    }
+  });
+  return claims;
+}
+
+/** README variants other than the English and zh-CN files pinned by catalog.js. */
+function listLocaleReadmes(root = ROOT) {
+  const files = [];
+  for (const entry of fs.readdirSync(root)) {
+    if (/^README\.[A-Za-z-]+\.md$/.test(entry)) files.push(entry);
+  }
+  const docs = path.join(root, 'docs');
+  if (fs.existsSync(docs)) {
+    for (const entry of fs.readdirSync(docs, { withFileTypes: true })) {
+      if (entry.isDirectory() && fs.existsSync(path.join(docs, entry.name, 'README.md'))) {
+        files.push(path.posix.join('docs', entry.name, 'README.md'));
+      }
+    }
+  }
+  return files.sort();
+}
+
+function checkLocaleCounts({ root = ROOT, files } = {}) {
+  const catalog = buildCatalog(root);
+  const expected = Object.fromEntries(CATEGORIES.map(category => [category, catalog[category].count]));
+  const results = [];
+  for (const file of files || listLocaleReadmes(root)) {
+    const content = fs.readFileSync(path.join(root, file), 'utf8');
+    for (const claim of findClaims(content)) {
+      const ok = claim.value === expected[claim.category] && !claim.plus;
+      results.push({ file, ...claim, expected: expected[claim.category], ok });
+    }
+  }
+  const drift = results.filter(result => !result.ok);
+  return { expected, files: files || listLocaleReadmes(root), claims: results.length, drift, ok: drift.length === 0 };
+}
+
+function rewriteFile(root, file, expected) {
+  const filePath = path.join(root, file);
+  const lines = fs.readFileSync(filePath, 'utf8').split('\n');
+  let changed = 0;
+  const claims = findClaims(lines.join('\n'));
+  const byLine = new Map();
+  for (const claim of claims) {
+    if (claim.value === expected[claim.category] && !claim.plus) continue;
+    if (!byLine.has(claim.line)) byLine.set(claim.line, []);
+    byLine.get(claim.line).push(claim);
+  }
+  for (const [lineNumber, lineClaims] of byLine) {
+    let line = lines[lineNumber - 1];
+    // Right-to-left so earlier offsets stay valid.
+    for (const claim of lineClaims.sort((a, b) => b.spans[0].start - a.spans[0].start)) {
+      const { start, end } = claim.spans[0];
+      line = `${line.slice(0, start)}${expected[claim.category]}${line.slice(end)}`;
+      changed += 1;
+    }
+    lines[lineNumber - 1] = line;
+  }
+  if (changed) fs.writeFileSync(filePath, lines.join('\n'));
+  return changed;
+}
+
+function main(args = process.argv.slice(2), { root = ROOT, log = console.log, error = console.error } = {}) {
+  const write = args.includes('--write');
+  const json = args.includes('--json');
+  const unknown = args.filter(arg => !['--write', '--json'].includes(arg));
+  if (unknown.length) { error(`Unknown argument: ${unknown[0]}`); return 2; }
+  let report = checkLocaleCounts({ root });
+  if (write && !report.ok) {
+    let total = 0;
+    for (const file of [...new Set(report.drift.map(item => item.file))]) total += rewriteFile(root, file, report.expected);
+    log(`Rewrote ${total} drifted locale count(s).`);
+    report = checkLocaleCounts({ root });
+  }
+  if (json) log(JSON.stringify(report, null, 2));
+  else if (report.ok) log(`Locale counts match the catalog across ${report.files.length} README variant(s) (${report.claims} claims).`);
+  else {
+    error(`Locale count drift: ${report.drift.length} claim(s) disagree with the catalog `
+      + `(agents ${report.expected.agents}, skills ${report.expected.skills}, commands ${report.expected.commands}).`);
+    for (const item of report.drift) {
+      error(`  ${item.file}:${item.line} [${item.kind}] ${item.category} = ${item.value}${item.plus ? '+' : ''}, expected ${item.expected}`);
+    }
+    error('Run: node scripts/ci/validate-locale-counts.js --write');
+  }
+  return report.ok ? 0 : 1;
+}
+
+if (require.main === module) process.exitCode = main();
+
+module.exports = { STEMS, categoryOfWord, checkLocaleCounts, findClaims, listLocaleReadmes, main, rewriteFile };

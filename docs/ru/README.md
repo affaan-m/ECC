@@ -349,7 +349,7 @@ ECC удаляет только файлы, записанные в его insta
 /plugin list ecc@ecc
 ```
 
-**Готово.** Теперь у вас есть доступ к 50 агентам, 185 навыкам и 68 устаревшим совместимым заглушкам команд.
+**Готово.** Теперь у вас есть доступ к 72 агентам, 328 навыкам и 99 устаревшим совместимым заглушкам команд.
 
 ### Dashboard GUI
 
@@ -447,7 +447,7 @@ ECC/
 |   |-- plugin.json         # Метаданные плагина и пути компонентов
 |   |-- marketplace.json    # Каталог marketplace для /plugin marketplace add
 |
-|-- agents/           # 50 специализированных субагентов для делегирования
+|-- agents/           # 72 специализированных субагентов для делегирования
 |   |-- planner.md           # Планирование реализации функций
 |   |-- architect.md         # Решения по системному дизайну
 |   |-- tdd-guide.md         # Разработка через тестирование
@@ -1337,9 +1337,9 @@ opencode
 
 | Возможность | Claude Code | OpenCode | Статус |
 |-------------|-------------|----------|--------|
-| Agents | PASS: 50 agents | PASS: 12 agents | **Claude Code впереди** |
-| Commands | PASS: 68 commands | PASS: 31 commands | **Claude Code впереди** |
-| Skills | PASS: 185 skills | PASS: 37 skills | **Claude Code впереди** |
+| Agents | PASS: 72 agents | PASS: 12 agents | **Claude Code впереди** |
+| Commands | PASS: 99 commands | PASS: 31 commands | **Claude Code впереди** |
+| Skills | PASS: 328 skills | PASS: 37 skills | **Claude Code впереди** |
 | Hooks | PASS: 8 event types | PASS: 11 events | **В OpenCode больше** |
 | Rules | PASS: 29 rules | PASS: 13 instructions | **Claude Code впереди** |
 | MCP Servers | PASS: 14 servers | PASS: Full | **Полный паритет** |
