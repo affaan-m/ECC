@@ -123,7 +123,15 @@ def test_generate_sends_a_request_the_installed_sdk_accepts(
     provider = ClaudeProvider(api_key="test-key")
     provider.client = Anthropic(api_key="test-key", max_retries=0, http_client=http_client)
 
+    legacy_sampling = int(anthropic.__version__.split(".")[0]) < 2 and expected_thinking is None
     try:
+        if temperature != 1.0 and not legacy_sampling:
+            with pytest.raises(ValueError, match="does not support temperature"):
+                provider.generate(
+                    LLMInput(messages=[Message(role=Role.USER, content="hi")], model=model, temperature=temperature)
+                )
+            assert not requests, "unsupported controls must fail before sending a request"
+            return
         output = provider.generate(
             LLMInput(
                 messages=[Message(role=Role.USER, content="hi")],
@@ -138,7 +146,8 @@ def test_generate_sends_a_request_the_installed_sdk_accepts(
     assert len(requests) == 1
     body = json.loads(requests[0].content)
     assert body["model"] == (model or "claude-sonnet-5-5")
-    assert not {"temperature", "top_p", "top_k"} & body.keys()
+    assert body.get("temperature") == (temperature if legacy_sampling else None)
+    assert not {"top_p", "top_k"} & body.keys()
     assert body.get("thinking") == expected_thinking
     assert "budget_tokens" not in json.dumps(body)
 

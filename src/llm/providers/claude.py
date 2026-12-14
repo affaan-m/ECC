@@ -6,6 +6,7 @@ import os
 import re
 from typing import Any
 
+import anthropic
 from anthropic import Anthropic
 
 from llm.core.interface import (
@@ -17,6 +18,7 @@ from llm.core.interface import (
 from llm.core.types import LLMInput, LLMOutput, ModelInfo, ProviderType, Role, ToolCall
 
 _DEFAULT_MODEL = "claude-sonnet-5-5"
+_SDK_SUPPORTS_SAMPLING = int(anthropic.__version__.split(".")[0]) < 2
 # Family and version of a model ID: "claude-opus-4-8" -> ("opus", 4, 8). A date
 # suffix is not a minor version: "claude-sonnet-4-20250514" -> ("sonnet", 4, 0).
 _MODEL_VERSION = re.compile(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?!\d)")
@@ -83,6 +85,9 @@ class ClaudeProvider(LLMProvider):
     def generate(self, input: LLMInput) -> LLMOutput:
         try:
             model = input.model or self.default_model
+            supports_sampling = _SDK_SUPPORTS_SAMPLING and not _needs_explicit_adaptive_thinking(model)
+            if not supports_sampling and input.temperature != 1.0:
+                raise ValueError("This Claude API/model does not support temperature; use the default 1.0")
             system_parts: list[str] = []
             for message in input.messages:
                 if message.role != Role.SYSTEM:
@@ -109,9 +114,10 @@ class ClaudeProvider(LLMProvider):
                 ]
             if input.tools:
                 params["tools"] = [tool.to_anthropic_tool() for tool in input.tools]
-            # No temperature: anthropic 2.x sends API version 2026-10-21, which
-            # rejects sampling parameters on every model, and its
-            # messages.create() no longer accepts them.
+            # Older supported SDKs use the legacy API, which still accepts
+            # temperature for non-adaptive models. Current SDKs removed it.
+            if supports_sampling:
+                params["temperature"] = input.temperature
             if _needs_explicit_adaptive_thinking(model):
                 params["thinking"] = {"type": "adaptive"}
 
