@@ -300,7 +300,7 @@ Rules:
 - Use narrow, specific triggers
 - Never include actual code snippets, only describe patterns
 - When a qualifying pattern exists, write or update the instinct file in this run instead of asking for confirmation
-- If a similar instinct already exists in ${INSTINCTS_DIR}/, update it instead of creating a duplicate
+- If a similar instinct already exists in ${INSTINCTS_DIR}/, update it instead of creating a duplicate: read the existing file, then rewrite the complete updated file with the Write tool. The Edit tool is not available in this run, so do not attempt to use it
 - The YAML frontmatter (between --- markers) with id field is MANDATORY
 - If a pattern seems universal (not project-specific), set scope to global instead of project
 - Examples of global patterns: always validate user input, prefer explicit error handling

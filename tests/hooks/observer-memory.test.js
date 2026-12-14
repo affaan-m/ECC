@@ -463,6 +463,18 @@ test('allowedTools includes Write permission', () => {
   assert.ok(match[1].includes('Write'), `allowedTools should include Write, got: ${match[1]}`);
 });
 
+test('observer prompt updates existing instincts with Write, not Edit', () => {
+  const content = fs.readFileSync(observerLoopPath, 'utf8');
+  assert.ok(
+    content.includes('rewrite the complete updated file with the Write tool'),
+    'observer prompt should tell the model to rewrite existing instincts with Write'
+  );
+  assert.ok(
+    content.includes('The Edit tool is not available in this run'),
+    'observer prompt should say Edit is unavailable, matching --allowedTools "Read,Write"'
+  );
+});
+
 test('claude invocation still includes ECC_SKIP_OBSERVE and ECC_HOOK_PROFILE guards', () => {
   const content = fs.readFileSync(observerLoopPath, 'utf8');
   // Find the claude execution line(s)
