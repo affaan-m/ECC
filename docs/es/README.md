@@ -1237,9 +1237,9 @@ ECC es el **primer plugin que maximiza todas las principales herramientas de cod
 
 | Característica | Claude Code           | Cursor IDE | Codex CLI | OpenCode | GitHub Copilot |
 |----------------|-----------------------|------------|-----------|----------|----------------|
-| **Agentes** | 63                    | Compartidos (AGENTS.md) | Compartidos (AGENTS.md) | 12 | N/A |
-| **Comandos** | 79                    | Compartidos | Basados en instrucciones | 35 | 5 prompts |
-| **Skills** | 249                   | Compartidas | 10 (formato nativo) | 37 | Mediante instrucciones |
+| **Agentes** | 72                    | Compartidos (AGENTS.md) | Compartidos (AGENTS.md) | 12 | N/A |
+| **Comandos** | 99                    | Compartidos | Basados en instrucciones | 35 | 5 prompts |
+| **Skills** | 328                   | Compartidas | 10 (formato nativo) | 37 | Mediante instrucciones |
 | **Eventos de Hook** | 8 tipos               | 15 tipos | Ninguno aún | 11 tipos | Ninguno |
 | **Scripts de Hook** | 20+ scripts           | 16 scripts (adaptador DRY) | N/A | Hooks de plugin | N/A |
 | **Reglas** | 34 (común + lenguaje) | 34 (frontmatter YAML) | Basadas en instrucciones | 13 instrucciones | 1 archivo siempre activo |

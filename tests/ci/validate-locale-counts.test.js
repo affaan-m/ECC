@@ -73,6 +73,34 @@ function runTests() {
     assert.strictEqual(claims.length, 0);
   })) passed++; else failed++;
 
+  if (test('bare counts are claims only in the Claude Code column of a comparison table', () => {
+    const claims = findClaims([
+      '| Feature | Claude Code | Cursor IDE | Codex CLI |',
+      '|---------|-------------|------------|-----------|',
+      '| **Agents** | 63 | Shared (AGENTS.md) | 12 |',
+      '| **Skills** | 249 | Shared | 37 |',
+      '',
+      '| Category | Count | Details |',
+      '|----------|-------|---------|',
+      '| Agents | 48 | `.cursor/agents/ecc-*.md` when installed |',
+      '| Skills | 32 | `.agents/skills/` per skill |',
+    ].join('\n'));
+    assert.deepStrictEqual(claims.map(c => `${c.kind}:${c.category}:${c.value}:${c.line}`), ['table:agents:63:3', 'table:skills:249:4']);
+  })) passed++; else failed++;
+
+  if (test('--write --json keeps stdout parseable and reports progress on stderr', () => {
+    const root = fixture({ 'README.yy.md': 'Now you have 9 agents, 4 skills and 2 commands.\n' });
+    try {
+      const out = [];
+      const err = [];
+      assert.strictEqual(main(['--write', '--json'], { root, log: m => out.push(m), error: m => err.push(m) }), 0);
+      assert.strictEqual(JSON.parse(out.join('\n')).ok, true);
+      assert.deepStrictEqual(err, ['Rewrote 1 drifted locale count(s).']);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
   if (test('reports drift, rejects "N+" approximations, and --write fixes only the numbers', () => {
     const root = fixture({
       'docs/xx/README.md': '完成！您現在使用 15+ 代理程式、30+ 技能和 20+ 指令。\n|-- skills/   # 4 reusable\n',
