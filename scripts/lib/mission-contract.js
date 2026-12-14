@@ -182,15 +182,32 @@ function validateContract(contract) {
   return { ok: !issues.some(item => item.severity === 'error'), issues };
 }
 
+/** Throw with the issue list when a contract is invalid. */
+function assertValid(contract) {
+  const { ok, issues } = validateContract(contract);
+  if (ok) return;
+  const error = new Error(`Mission contract is invalid: ${issues.filter(item => item.severity === 'error').map(item => item.code).join(', ')}`);
+  error.issues = issues;
+  throw error;
+}
+
+/** Budget limits, defaults and usage must be plain objects of known keys with
+ * non-negative numbers (limits may also be null). Anything else is refused
+ * rather than silently compared. */
+function checkNumbers(value, keys, label, allowNull) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Invalid ${label}: expected an object`);
+  for (const [key, entry] of Object.entries(value)) {
+    if (!keys.includes(key)) throw new Error(`Invalid ${label}: unknown key ${key}`);
+    const ok = (allowNull && entry === null) || (typeof entry === 'number' && Number.isFinite(entry) && entry >= 0);
+    if (!ok) throw new Error(`Invalid ${label}: ${key} must be a non-negative number${allowNull ? ' or null' : ''}`);
+  }
+}
+
 /** Topological plan: parallel batches, critical path, and what can run now.
  * Throws on a contract that does not validate. */
 function planContract(contract) {
-  const { ok, issues } = validateContract(contract);
-  if (!ok) {
-    const error = new Error(`Mission contract is invalid: ${issues.filter(item => item.severity === 'error').map(item => item.code).join(', ')}`);
-    error.issues = issues;
-    throw error;
-  }
+  assertValid(contract);
+  const { issues } = validateContract(contract);
   const byId = new Map(contract.tasks.map(task => [task.id, task]));
   const remaining = new Map(contract.tasks.map(task => [task.id, new Set(task.dependencies)]));
   const batches = [];
@@ -236,6 +253,7 @@ function planContract(contract) {
  * contract; never mutates. Enforces allowed transitions, dependency gating for
  * READY/RUNNING, and a retry ceiling so recovery can never loop forever. */
 function transitionTask(contract, taskId, to, { maxRetries } = {}) {
+  assertValid(contract);
   if (!TASK_STATES.includes(to)) throw new Error(`Unknown task state: ${to}`);
   const task = contract.tasks.find(candidate => candidate.id === taskId);
   if (!task) throw new Error(`Unknown task: ${taskId}`);
@@ -259,6 +277,9 @@ function transitionTask(contract, taskId, to, { maxRetries } = {}) {
  * policy default; with no default it is reported as unconfigured — not as
  * permission to consume without bound. */
 function evaluateBudget(budget = {}, usage = {}, defaults = {}) {
+  checkNumbers(budget, BUDGET_KEYS, 'budget', true);
+  checkNumbers(defaults, BUDGET_KEYS, 'defaults', true);
+  checkNumbers(usage, Object.values(USAGE_KEY), 'usage', false);
   const exceeded = [];
   const unconfigured = [];
   const measured = [];
@@ -311,8 +332,12 @@ function verifyCompletion(contract) {
   const implementers = new Set(contract.tasks.map(task => task.owner).filter(Boolean));
   const independent = Boolean(review.reviewer) && !implementers.has(review.reviewer);
   const eliminatoryFailed = criteria.some(criterion => criterion.eliminatory && criterion.status === 'FAIL');
-  const mandatoryFailed = criteria.some(criterion => criterion.mandatory && criterion.status === 'FAIL');
-  const mandatoryOpen = criteria.some(criterion => criterion.mandatory && criterion.status !== 'PASS');
+  // A mandatory requirement counts even when it only links optional criteria.
+  const mandatoryRows = traceability.filter(row => row.mandatory);
+  const mandatoryFailed = criteria.some(criterion => criterion.mandatory && criterion.status === 'FAIL')
+    || mandatoryRows.some(row => row.status === 'FAIL');
+  const mandatoryOpen = criteria.some(criterion => criterion.mandatory && criterion.status !== 'PASS')
+    || mandatoryRows.some(row => row.status !== 'PASS');
   const tasksOpen = contract.tasks.some(task => !['VERIFIED', 'CANCELLED'].includes(task.state));
   const limitations = [];
   if (review.status === 'APPROVED' && !independent) limitations.push('Review approval is not independent of the implementers.');

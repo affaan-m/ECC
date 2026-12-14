@@ -83,10 +83,22 @@ function commandVerify({ contract, json, out, io }) {
 }
 
 function commandBudget({ contract, args, json, out, io }) {
+  const validity = validateContract(contract);
+  if (!validity.ok) {
+    if (json) out(validity);
+    else io.error(`Contract is invalid:\n${formatIssues(validity.issues)}`);
+    return 1;
+  }
   const usagePath = optionValue(args, '--usage');
   if (!usagePath) throw Object.assign(new Error('budget requires --usage <usage.json>'), { usage: true });
   const defaultsPath = optionValue(args, '--defaults');
-  const result = evaluateBudget(contract.budget || {}, readJson(usagePath, 'usage'), defaultsPath ? readJson(defaultsPath, 'defaults') : {});
+  let result;
+  try { result = evaluateBudget(contract.budget || {}, readJson(usagePath, 'usage'), defaultsPath ? readJson(defaultsPath, 'defaults') : {}); }
+  catch (error) {
+    if (error.usage) throw error;
+    io.error(error.message);
+    return 1;
+  }
   if (json) { out(result); return result.status === 'EXCEEDED' ? 1 : 0; }
   io.log(`Budget: ${result.status}`);
   for (const item of result.exceeded) io.log(`  EXCEEDED ${item.key}: ${item.used} > ${item.limit} (${item.source})`);

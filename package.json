@@ -149,6 +149,7 @@
     "scripts/harness-adapter-compliance.js",
     "scripts/harness-audit.js",
     "scripts/eval-harness.js",
+    "scripts/mission.js",
     "scripts/observability-readiness.js",
     "scripts/operator-readiness-dashboard.js",
     "scripts/platform-audit.js",

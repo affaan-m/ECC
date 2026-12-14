@@ -14,6 +14,10 @@ test('permission tiers follow the most powerful declared tool', () => {
   assert.equal(permissionTier(['Read', 'mcp__context7__query-docs']).level, 'P0');
   assert.equal(permissionTier(['mcp__playwright__browser_click']).level, 'P3');
   assert.deepEqual(permissionTier(['Teleport']), { level: 'P3', unknown: ['Teleport'] });
+  // Only the action segment is classified: a read-sounding server alias does not hide writes.
+  assert.equal(permissionTier(['mcp__github-reader__create_issue']).level, 'P3');
+  assert.equal(permissionTier(['mcp__readonly-db__delete_rows']).level, 'P3');
+  assert.equal(permissionTier(['mcp__docs__list_pages', 'mcp__docs__get-page']).level, 'P0');
 });
 
 test('roles come from the agent name', () => {

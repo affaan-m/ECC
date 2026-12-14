@@ -175,3 +175,42 @@ test('CLI: exit codes and dry-run transitions', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a mandatory requirement linked only to optional criteria still blocks VERIFIED', () => {
+  const contract = minimal({
+    requirements: [{ id: 'REQ-1', text: 'X works', mandatory: true, acceptance_criteria: ['AC-1'] }],
+    acceptance_criteria: [{ id: 'AC-1', description: 'optional check', mandatory: false }],
+    evidence: [],
+  });
+  const dossier = verifyCompletion(contract);
+  assert.equal(dossier.status, 'INCOMPLETE');
+  assert.deepEqual(dossier.unverified_requirements, ['REQ-1']);
+  const failing = [{ id: 'e1', criterion: 'AC-1', type: 'automated-test', reference: 'npm test', result: 'FAIL', produced_by: 'ci' }];
+  assert.equal(verifyCompletion({ ...contract, evidence: failing }).status, 'FAILED');
+});
+
+test('transitions refuse an invalid contract', () => {
+  const contract = minimal({ permissions: { max_level: 'P2' },
+    tasks: minimal().tasks.map(task => ({ ...task, state: 'PLANNED', permission_level: 'P3' })) });
+  assert.throws(() => transitionTask(contract, 'a', 'READY'), /invalid: PERMISSION_EXCEEDED/);
+});
+
+test('budget inputs are validated at the boundary', () => {
+  assert.throws(() => evaluateBudget({}, {}, { max_input_tokens: 'lots' }), /defaults: max_input_tokens must be a non-negative number or null/);
+  assert.throws(() => evaluateBudget({}, { input_tokens: -1 }), /usage: input_tokens/);
+  assert.throws(() => evaluateBudget({}, { tokens: 5 }), /usage: unknown key tokens/);
+  assert.throws(() => evaluateBudget({ max_retries: 1.5e400 }, {}), /budget: max_retries/);
+  assert.throws(() => evaluateBudget({}, [], {}), /usage: expected an object/);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-mission-'));
+  try {
+    const usage = path.join(dir, 'usage.json');
+    const defaults = path.join(dir, 'defaults.json');
+    fs.writeFileSync(usage, JSON.stringify({ input_tokens: 10 }));
+    fs.writeFileSync(defaults, JSON.stringify({ max_input_tokens: 'lots' }));
+    const errors = [];
+    assert.equal(main(['budget', EXAMPLE, '--usage', usage, '--defaults', defaults], { log: () => {}, error: line => errors.push(line) }), 1);
+    assert.match(errors.join('\n'), /defaults: max_input_tokens/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

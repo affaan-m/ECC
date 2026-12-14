@@ -18,6 +18,8 @@ const ROOT = path.join(__dirname, '../..');
 const READ_TOOLS = new Set(['Read', 'Grep', 'Glob', 'WebSearch', 'WebFetch', 'LS']);
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
 const EXEC_TOOLS = new Set(['Bash']);
+// MCP actions treated as read-only: the verb must start the action name.
+const READ_ACTION = /^(get|list|read|search|query|resolve|fetch|find|view|describe)([_-]|$)/i;
 
 // Phrases that tell an orchestrator when to pick the agent.
 const USAGE_TRIGGER = /\b(use (when|for|proactively|immediately|after|before|to|on|in|it)|must be used|proactively|when\b|whenever|invoke)/i;
@@ -45,8 +47,10 @@ function permissionTier(tools) {
     if (WRITE_TOOLS.has(tool)) { tier = Math.max(tier, 2); continue; }
     if (EXEC_TOOLS.has(tool)) { tier = Math.max(tier, 3); continue; }
     if (/^mcp__/.test(tool)) {
-      if (/(query|resolve|read|get|list|search|snapshot|screenshot|fetch)/i.test(tool)) continue;
-      tier = Math.max(tier, 3);
+      // Classify the action segment only: a server alias containing "read" or
+      // "get" must not make its write actions look read-only.
+      const action = tool.slice(tool.lastIndexOf('__') + 2);
+      if (!READ_ACTION.test(action)) tier = Math.max(tier, 3);
       continue;
     }
     unknown.push(tool);

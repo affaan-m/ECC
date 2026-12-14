@@ -65,6 +65,7 @@ function buildExpectedPublishPaths(repoRoot) {
     "manifests",
     "scripts/ecc.js",
     "scripts/eval-harness.js",
+    "scripts/mission.js",
     "examples/eval-harness",
     "scripts/feedback.js",
     "scripts/agent-convert.js",
