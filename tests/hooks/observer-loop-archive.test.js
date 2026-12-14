@@ -108,6 +108,7 @@ function runAnalyzeOnce(options = {}) {
     observerTimeoutSeconds = 10,
     probeResultPath = false,
     claudeVersion = '2.1.336 (Claude Code)',
+    claudeVersionMode,
     instinctsDir = null,
     settingSources,
   } = options;
@@ -124,7 +125,20 @@ function runAnalyzeOnce(options = {}) {
     const claudeStub = path.join(binDir, 'claude');
     fs.writeFileSync(claudeStub, [
       '#!/usr/bin/env bash',
-      'if [ "${1:-}" = "--version" ]; then printf \'%s\n\' "${CLAUDE_STUB_VERSION}"; exit 0; fi',
+      'if [ "${1:-}" = "--version" ]; then',
+      '  [ -n "${CLAUDE_STUB_VERSION}" ] && printf \'%s\n\' "${CLAUDE_STUB_VERSION}"',
+      '  case "${CLAUDE_STUB_VERSION_MODE}" in',
+      '    fail) exit 3 ;;',
+      '    hang|leave-child|stop-observer)',
+      '      [ "${CLAUDE_STUB_IGNORE_TERM:-false}" = "true" ] && trap \'\' TERM',
+      "      printf '%s\n' \"$$\" > \"${CLAUDE_STUB_PID_FILE}\"",
+      '      sleep 30 &',
+      "      printf '%s\n' \"$!\" > \"${CLAUDE_STUB_CHILD_PID_FILE}\"",
+      '      if [ "${CLAUDE_STUB_VERSION_MODE}" = "stop-observer" ]; then sleep 0.2; kill -TERM "$PPID"; wait; fi',
+      '      [ "${CLAUDE_STUB_VERSION_MODE}" = "hang" ] && wait ;;',
+      '  esac',
+      '  exit 0',
+      'fi',
       "printf '%s\\0' \"$@\" > \"${CLAUDE_STUB_ARGV_FILE}\"",
       "printf '%s' \"${CLAUDE_CODE_DISABLE_AUTO_MEMORY-unset}\" > \"${CLAUDE_STUB_ARGV_FILE}.automem\"",
       "printf '%s\n' \"$$\" > \"${CLAUDE_STUB_PID_FILE}\"",
@@ -162,7 +176,7 @@ function runAnalyzeOnce(options = {}) {
     const driver = path.join(sandbox, 'driver.sh');
     fs.writeFileSync(
       driver,
-      `#!/usr/bin/env bash\nsource ${JSON.stringify(observerFixture)}\nanalyze_observations\n`
+      `#!/usr/bin/env bash\nsource ${JSON.stringify(observerFixture)}\nOBSERVER_VERSION_TIMEOUT_SECONDS=1\nanalyze_observations\n`
     );
     fs.chmodSync(driver, 0o755);
 
@@ -198,6 +212,7 @@ function runAnalyzeOnce(options = {}) {
       // An inherited 0 forces auto memory on; the launch must override it.
       CLAUDE_CODE_DISABLE_AUTO_MEMORY: '0',
       CLAUDE_STUB_VERSION: claudeVersion,
+      CLAUDE_STUB_VERSION_MODE: String(claudeVersionMode),
       OBSERVATIONS_FILE: observationsFile,
       MIN_OBSERVATIONS: '1',
       PROJECT_DIR: projectDir,
@@ -494,6 +509,41 @@ test('a CLI older than 2.1.314 or with an unreadable version is not launched', (
   }
   const minimum = runAnalyzeOnce({ claudeVersion: '2.1.314 (Claude Code)', claudeOutput: `${ANALYSIS_COMPLETE_RECORD}\n` });
   assert.ok(minimum.argv, '2.1.314 itself is accepted');
+});
+
+test('a version probe that hangs is stopped with its descendants and nothing is launched', () => {
+  skipOnWindows();
+  for (const probe of [{ claudeVersion: '2.1.336 (Claude Code)' }, { claudeVersion: '' }, { claudeIgnoreTerm: true }]) {
+    const state = runAnalyzeOnce({ ...probe, claudeVersionMode: 'hang' });
+    assertNotLaunched(state, /claude --version did not finish within 1s/);
+    assert.ok(state.durationMs < 8000, `version probe should return promptly; took ${state.durationMs}ms`);
+    assert.strictEqual(state.claudeStillRunning, false, 'the hung version probe must be stopped');
+    assert.strictEqual(state.claudeChildStillRunning, false, 'version probe descendants must stop');
+  }
+});
+
+test('observer termination during a version probe stops its descendants and retains the batch', () => {
+  skipOnWindows();
+  const state = runAnalyzeOnce({ claudeVersionMode: 'stop-observer' });
+  assertOriginalBatchIsRetryable(state);
+  assert.strictEqual(state.argv, null, 'no analysis is launched');
+  assert.strictEqual(state.claudeStillRunning, false, 'the version probe is stopped');
+  assert.strictEqual(state.claudeChildStillRunning, false, 'version probe descendants stop');
+  assert.deepStrictEqual(state.tempEntries, [], 'the version file is removed');
+  assert.ok(state.durationMs < 8000, `observer cleanup took ${state.durationMs}ms`);
+});
+
+test('a version probe that exits nonzero is not trusted, even with a valid version', () => {
+  skipOnWindows();
+  assertNotLaunched(runAnalyzeOnce({ claudeVersionMode: 'fail' }), /claude --version failed \(exit 3\)/);
+});
+
+test('descendants left by a successful version probe are stopped before analysis', () => {
+  skipOnWindows();
+  const state = runAnalyzeOnce({ claudeVersionMode: 'leave-child', claudeOutput: `${ANALYSIS_COMPLETE_RECORD}\n` });
+  assert.ok(state.argv, 'a valid version still launches the analysis');
+  assert.strictEqual(state.claudeChildStillRunning, false, 'version probe descendants must stop');
+  assert.ok(state.durationMs < 8000, `took ${state.durationMs}ms`);
 });
 
 test('INSTINCTS_DIR that is relative, protected or outside PROJECT_DIR is refused', () => {

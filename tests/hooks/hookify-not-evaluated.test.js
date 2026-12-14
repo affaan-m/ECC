@@ -134,12 +134,12 @@ if (test('an evaluation-deadline denial is marked NOT EVALUATED and keeps the ru
       'Warning only.'
     );
     writeRule(root, 'zzz-block', 'name: deadline-block\nevent: file\naction: block\npattern: BLOCK_ME', message);
-    const timestamps = [0, 0, runtime.MAX_EVALUATION_MS + 1];
+    const timestamps = [0, 0, runtime.MAX_EVALUATION_MS + 1].values();
     const result = runHook(root, {
       hook_event_name: 'PreToolUse',
       tool_name: 'MultiEdit',
       tool_input: { edits: manyEdits(1) },
-    }, { now: () => timestamps.shift() ?? runtime.MAX_EVALUATION_MS + 1 });
+    }, { now: () => timestamps.next().value ?? runtime.MAX_EVALUATION_MS + 1 });
     assert.strictEqual(denial(result), notEvaluatedReason('deadline-block', 'rule evaluation deadline exceeded', message));
     assert.match(result.stderr, /rule evaluation deadline exceeded/);
   } finally {

@@ -200,12 +200,50 @@ wait_for_claude_analysis() {
 # 2.1.101 --setting-sources without `user` made background cleanup delete
 # conversation history older than 30 days (Claude Code CHANGELOG).
 OBSERVER_MIN_CLAUDE_VERSION="2.1.314"
+OBSERVER_VERSION_TIMEOUT_SECONDS=10
 
 observer_claude_version_ok() {
-  local reported want got
+  local reported want got version_file version_status=0 timed_out=0 ticks=0
+  # Run the probe in its own process group with a deadline, like the analysis
+  # below, so a CLI that hangs (with or without printing a version) cannot
+  # stall the observer loop.
+  mkdir -p "${PROJECT_DIR}/.observer-tmp"
+  version_file="$(mktemp "${PROJECT_DIR}/.observer-tmp/ecc-observer-version.XXXXXX")"
+  if [ -z "$version_file" ] || [ ! -f "$version_file" ]; then
+    echo "[$(date)] Failed to create claude CLI version file; skipping analysis" >> "$LOG_FILE"
+    return 1
+  fi
+  ACTIVE_RESULT_FILE="$version_file"
+  set -m
+  claude --version < /dev/null > "$version_file" 2>/dev/null &
+  CLAUDE_PID=$!
+  CLAUDE_PROCESS_GROUP=1
+  set +m
+  while kill -0 "$CLAUDE_PID" 2>/dev/null; do
+    if [ "$ticks" -ge $((OBSERVER_VERSION_TIMEOUT_SECONDS * 10)) ]; then
+      timed_out=1
+      break
+    fi
+    sleep 0.1
+    ticks=$((ticks + 1))
+  done
+  if [ "$timed_out" -eq 0 ]; then
+    wait "$CLAUDE_PID" 2>/dev/null
+    version_status=$?
+  fi
+  reported="$(head -n 1 "$version_file" 2>/dev/null)"
+  # Stops the probe and any descendants it left behind, and removes the file.
+  cleanup_analysis_resources
+  if [ "$timed_out" -eq 1 ]; then
+    echo "[$(date)] claude --version did not finish within ${OBSERVER_VERSION_TIMEOUT_SECONDS}s; skipping analysis" >> "$LOG_FILE"
+    return 1
+  fi
+  if [ "$version_status" -ne 0 ]; then
+    echo "[$(date)] claude --version failed (exit ${version_status}); skipping analysis" >> "$LOG_FILE"
+    return 1
+  fi
   # Each part is capped at 6 digits so the packed number below cannot collide
   # or overflow.
-  reported="$(claude --version < /dev/null 2>/dev/null | head -n 1)"
   if [[ ! "$reported" =~ ^([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})([^0-9]|$) ]]; then
     echo "[$(date)] Could not read the claude CLI version (got '${reported}'); skipping analysis" >> "$LOG_FILE"
     return 1
