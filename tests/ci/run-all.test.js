@@ -252,12 +252,12 @@ const tests = [
     assert.deepStrictEqual(leakedKeys(LOCATION_OVERRIDES), []);
   }],
   ['on Windows an override is stripped whatever the case of its name; elsewhere only the exact name', () => {
-    const env = { claude_config_dir: 'x', Codex_Home: 'y', CLAUDE_CONFIG_DIR: 'z', Unrelated_Value: 'kept' };
+    const env = { claude_config_dir: 'x', Codex_Home: 'y', CLAUDE_CONFIG_DIR: 'z', ecc_gateguard: 'off', Git_Dir: 'fixture', Unrelated_Value: 'kept' };
     const passing = { status: 0, stdout: 'Passed: 1, Failed: 0' };
     const windows = { ...run(passing, 'sample.test.js', false, true, { platform: 'win32', env }).childEnv };
     assert.deepStrictEqual(windows, { Unrelated_Value: 'kept' });
     const linux = { ...run(passing, 'sample.test.js', false, true, { platform: 'linux', env }).childEnv };
-    assert.deepStrictEqual(linux, { claude_config_dir: 'x', Codex_Home: 'y', Unrelated_Value: 'kept' });
+    assert.deepStrictEqual(linux, { claude_config_dir: 'x', Codex_Home: 'y', ecc_gateguard: 'off', Git_Dir: 'fixture', Unrelated_Value: 'kept' });
   }],
   ['every config-home or config-dir override read by scripts/ is stripped from suites', () => {
     const names = scriptLocationOverrides();
