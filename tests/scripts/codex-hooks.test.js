@@ -333,9 +333,14 @@ ${scanner === 'real' ? '' : 'cat >/dev/null; '}${scanner === 'real' ? '"$rg_path
   }
 }
 
-// The real-scanner cases need an rg binary, which CI installs (see ci.yml). Without one,
-// skip them on a developer machine and keep the hard failure in CI.
-const hasRipgrep = spawnSync(resolveBashExecutable(), ['-c', 'type -P rg'], { stdio: 'ignore' }).status === 0;
+// The real-scanner cases need an rg binary with PCRE2, which CI installs and verifies with
+// this same probe (see ci.yml). Without one, skip them on a developer machine and keep the
+// hard failure in CI. BASH_ENV is cleared because the fixture replaces it too.
+const hasRipgrep = spawnSync(
+  resolveBashExecutable(),
+  ['-c', `printf 'ecc-pcre2-probe\\n' | "$(type -P rg)" --pcre2 -- '^ecc-pcre2-probe$'`],
+  { stdio: 'ignore', env: { ...process.env, BASH_ENV: '' } },
+).status === 0;
 const skipRealScanner = !hasRipgrep && !process.env.CI;
 
 for (const [name, options, status, diagnostic] of [
@@ -354,7 +359,7 @@ for (const [name, options, status, diagnostic] of [
   ['preserves the global bypass warning', { env: { ECC_SKIP_GIT_HOOKS: '1' } }, 0, /hook bypassed via env/],
 ]) {
   if (options.scanner === 'real' && skipRealScanner) {
-    console.log(`  - pre-commit ${name} (skipped: ripgrep is not on PATH)`);
+    console.log(`  - pre-commit ${name} (skipped: no ripgrep with PCRE2 on PATH)`);
     continue;
   }
   if (test(`pre-commit ${name}`, () => {
