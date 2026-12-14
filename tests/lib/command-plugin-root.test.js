@@ -124,7 +124,7 @@ test('command locator converts drive-root paths on WSL but not ordinary Linux', 
 
 test('audit and epic command blocks run installed scripts from the current project', () => {
   const repo = path.resolve(__dirname, '../..');
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-installed-command-'));
+  const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-installed-command-')));
   try {
     const plugin = path.join(temp, "plugin's root (test)");
     const config = path.join(temp, 'manual install');
