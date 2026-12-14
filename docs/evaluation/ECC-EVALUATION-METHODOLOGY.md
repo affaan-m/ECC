@@ -16,7 +16,7 @@
 | paraphrased (25) | same file | reported; community-written |
 | holdout (24), when installed | `tests/fixtures/context-selection/routing-prompts-holdout.json` | reported; never used to tune routing vocabulary; any wrong load fails the run |
 
-Metrics: top-1 rate, top-3 rate, admission precision, wrong loads. To compare two routing configurations, use the same prompts and registry and count, per prompt, whether the first expected skill ranks higher, lower or the same (paired comparison), alongside mean reciprocal rank over the top 5.
+Metrics: top-1 rate, top-3 rate, admission precision and wrong loads, per set. To compare two routing configurations, keep the prompts and registry fixed and change one variable; `--baseline` prints the change in top-1, top-3 and admission precision for each set. These are set totals: they do not show which individual prompts improved or regressed. Only wrong automatic loads are listed one by one (`wrongLoads` in the `--json` output).
 
 ```bash
 npm run routing:check -- --json > before.json   # then, on the candidate:

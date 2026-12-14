@@ -190,11 +190,26 @@ function measureSecurity() {
   ]);
 }
 
+/** The last ECC_TEST_COMPLETE record of a run-all log, or null. */
+function completionRecord(lines) {
+  const records = lines.filter(line => line.startsWith('ECC_TEST_COMPLETE ')).map(line => JSON.parse(line.slice('ECC_TEST_COMPLETE '.length)));
+  return records.length ? records[records.length - 1] : null;
+}
+
 function measureReliability(testLog) {
   if (!testLog) return notEvaluated('No test-suite log supplied.', 'run `node tests/run-all.js > run.log` then pass --test-log run.log');
-  const outcomes = fs.readFileSync(testLog, 'utf8').split('\n').filter(line => line.startsWith('ECC_TEST_FILE '))
-    .map(line => JSON.parse(line.slice('ECC_TEST_FILE '.length)));
+  const lines = fs.readFileSync(testLog, 'utf8').split('\n');
+  const outcomes = lines.filter(line => line.startsWith('ECC_TEST_FILE ')).map(line => JSON.parse(line.slice('ECC_TEST_FILE '.length)));
   if (!outcomes.length) return notEvaluated(`${testLog} contains no ECC_TEST_FILE records.`, 'pass the stdout of node tests/run-all.js');
+  // An interrupted run must not look like a measured suite: require the
+  // completion record, its integrity verdict, and counts that match the files.
+  const complete = completionRecord(lines);
+  const counts = complete && complete.counts;
+  if (!complete || !complete.integrity || complete.integrity.ok !== true || !counts
+    || counts.planned !== counts.completed || counts.completed !== new Set(outcomes.map(outcome => outcome.file)).size) {
+    return notEvaluated(`${testLog} is not a complete run (missing or failed ECC_TEST_COMPLETE record, or counts that do not match).`,
+      'rerun node tests/run-all.js to completion and pass its full stdout');
+  }
   const latest = new Map();
   for (const outcome of outcomes) latest.set(outcome.file, outcome.outcome);
   const failedFiles = [...latest].filter(([, outcome]) => outcome !== 'passed').map(([file]) => file).sort();
@@ -277,7 +292,7 @@ function buildReport({ testLog = null, baseline = null } = {}) {
     agent_quality: agents.dim,
     orchestration: measureOrchestration(),
     execution_quality: notEvaluated('No benchmark missions were executed with a model in the loop.',
-      'run the mission corpus in docs/evaluation/ECC-MISSION-BENCHMARKS.md under configurations A–E and record verify dossiers'),
+      'execute benchmark missions with a model in the loop (the same missions with and without ECC) and record their verify dossiers'),
     memory_quality: dimension('STRUCTURAL_ONLY', null, { schema: 'ecc.memory.v1', trust_levels: ['unreviewed'], statuses: ['active', 'rejected', 'superseded'] },
       ['schemas/memory.schema.json'], ['Governed memory format exists (scope, trust, supersession).',
         'Not measured: retrieval precision/recall, stale ratio, memory-induced error rate.']),
@@ -402,7 +417,11 @@ function main(args = process.argv.slice(2), io = { log: console.log, error: cons
       fs.writeFileSync(path.join(OUTPUT_DIR, 'ECC-QUALIFICATION-REPORT.json'), `${JSON.stringify(report, null, 2)}\n`);
       fs.writeFileSync(path.join(OUTPUT_DIR, 'ECC-QUALIFICATION-REPORT.md'), toMarkdown(report, comparison));
     }
-    if (options.json) io.log(JSON.stringify(comparison ? { ...report, comparison } : report, null, 2));
+    if (options.json) {
+      const output = comparison ? { ...report, comparison } : report;
+      validateReport(output);
+      io.log(JSON.stringify(output, null, 2));
+    }
     else printSummary(report, comparison, options.write, io);
     return ['NOT_QUALIFIED', 'BLOCKED'].includes(report.qualification_status) ? 1 : 0;
   } catch (error) {
