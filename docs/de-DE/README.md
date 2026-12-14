@@ -392,7 +392,7 @@ Falls du Methoden gestapelt hast, räume in dieser Reihenfolge auf:
 /plugin list ecc@ecc
 ```
 
-**Das war's!** Du hast nun Zugriff auf 60 Agents, 232 Skills und 75 Legacy-Command-Shims.
+**Das war's!** Du hast nun Zugriff auf 72 Agents, 328 Skills und 99 Legacy-Command-Shims.
 
 ### Dashboard-GUI
 
@@ -499,7 +499,7 @@ ECC/
 |   |-- plugin.json         # Plugin-Metadaten und Komponentenpfade
 |   |-- marketplace.json    # Marketplace-Katalog für /plugin marketplace add
 |
-|-- agents/           # 60 spezialisierte Subagents für Delegation
+|-- agents/           # 72 spezialisierte Subagents für Delegation
 |   |-- planner.md           # Planung der Feature-Implementierung
 |   |-- architect.md         # Systemdesign-Entscheidungen
 |   |-- tdd-guide.md         # Testgetriebene Entwicklung
@@ -1425,9 +1425,9 @@ Die Konfiguration wird automatisch aus `.opencode/opencode.json` erkannt.
 
 | Feature | Claude Code | OpenCode | Status |
 |---------|-------------|----------|--------|
-| Agents | PASS: 60 Agents | PASS: 12 Agents | **Claude Code führt** |
-| Commands | PASS: 75 Commands | PASS: 35 Commands | **Claude Code führt** |
-| Skills | PASS: 232 Skills | PASS: 37 Skills | **Claude Code führt** |
+| Agents | PASS: 72 Agents | PASS: 12 Agents | **Claude Code führt** |
+| Commands | PASS: 99 Commands | PASS: 35 Commands | **Claude Code führt** |
+| Skills | PASS: 328 Skills | PASS: 37 Skills | **Claude Code führt** |
 | Hooks | PASS: 8 Event-Typen | PASS: 11 Events | **OpenCode hat mehr!** |
 | Rules | PASS: 29 Rules | PASS: 13 Instructions | **Claude Code führt** |
 | MCP-Server | PASS: 14 Server | PASS: Vollständig | **Vollständige Parität** |
