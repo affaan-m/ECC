@@ -433,6 +433,7 @@ test('analysis child gets only Read and Write, Write limited to INSTINCTS_DIR', 
     '--strict-mcp-config',
     '--setting-sources', '',
     '--permission-mode', 'dontAsk',
+    '--restricted',
   ]);
   assert.strictEqual(state.argv.indexOf('-p'), state.argv.length - 2, 'the prompt must be the last argument');
   assert.ok(state.instinctsExists, 'INSTINCTS_DIR is created before the launch');
@@ -440,9 +441,9 @@ test('analysis child gets only Read and Write, Write limited to INSTINCTS_DIR', 
 });
 
 test('analysis child runs with auto memory disabled, even when the caller forces it on', () => {
-  // Auto memory writes need no approval, so dontAsk would not refuse them.
-  // Real CLI 2.1.336 with the launch flags: MEMORY.md was written without
-  // the variable and not written with CLAUDE_CODE_DISABLE_AUTO_MEMORY=1.
+  // Restricted mode provides the file-permission boundary. Disabling the
+  // memory feature is separate defense in depth and must override a parent
+  // that explicitly forces memory on.
   skipOnWindows();
   const state = runAnalyzeOnce({ claudeOutput: `${ANALYSIS_COMPLETE_RECORD}\n` });
   assert.strictEqual(state.autoMemoryEnv, '1');
@@ -465,20 +466,22 @@ test('a symlinked INSTINCTS_DIR is allowed by its logical and physical path', ()
   ]);
 });
 
-test('ECC_OBSERVER_SETTING_SOURCES is passed through only when valid', () => {
+test('inherited settings-source requests cannot widen the restricted child', () => {
   skipOnWindows();
   const valid = runAnalyzeOnce({ claudeOutput: `${ANALYSIS_COMPLETE_RECORD}\n`, settingSources: 'user,project' });
-  assert.strictEqual(valid.argv[valid.argv.indexOf('--setting-sources') + 1], 'user,project');
+  assert.strictEqual(valid.argv[valid.argv.indexOf('--setting-sources') + 1], '');
+  assert.ok(valid.argv.includes('--restricted'));
   const invalid = runAnalyzeOnce({ claudeOutput: `${ANALYSIS_COMPLETE_RECORD}\n`, settingSources: 'user;rm' });
   assert.strictEqual(invalid.argv[invalid.argv.indexOf('--setting-sources') + 1], '');
-  assert.match(invalid.log, /Ignoring ECC_OBSERVER_SETTING_SOURCES/);
+  assert.ok(invalid.argv.includes('--restricted'));
 });
 
-test('a failed analysis without settings files logs the opt-in hint', () => {
+test('a failed restricted analysis points to environment-based authentication', () => {
   skipOnWindows();
   const state = runAnalyzeOnce({ claudeExitCode: 1 });
-  assert.match(state.log, /set ECC_OBSERVER_SETTING_SOURCES=user/);
+  assert.match(state.log, /supported environment variables/);
   const withSettings = runAnalyzeOnce({ claudeExitCode: 1, settingSources: 'user' });
+  assert.match(withSettings.log, /supported environment variables/);
   assert.doesNotMatch(withSettings.log, /set ECC_OBSERVER_SETTING_SOURCES=user/);
 });
 

@@ -463,8 +463,9 @@ test('claude invocation drops MCP, settings files and the default permission mod
   for (const flag of [
     '--disallowedTools "mcp__*"',
     '--strict-mcp-config',
-    '--setting-sources "$OBSERVER_SETTING_SOURCES"',
+    '--setting-sources ""',
     '--permission-mode dontAsk',
+    '--restricted',
   ]) {
     assert.ok(content.includes(flag), `observer-loop.sh should pass ${flag}`);
   }

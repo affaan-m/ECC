@@ -286,11 +286,6 @@ prepare_analysis_scope() {
   fi
   OBSERVER_EDIT_RULE="Edit(//${dir#/}/**)"
   OBSERVER_EDIT_RULE_PHYS="Edit(//${phys#/}/**)"
-  OBSERVER_SETTING_SOURCES="${ECC_OBSERVER_SETTING_SOURCES-}"
-  if [ -n "$OBSERVER_SETTING_SOURCES" ] && [[ ! "$OBSERVER_SETTING_SOURCES" =~ ^(user|project|local)(,(user|project|local))*$ ]]; then
-    echo "[$(date)] Ignoring ECC_OBSERVER_SETTING_SOURCES='${OBSERVER_SETTING_SOURCES}' (expected a comma list of user, project, local)" >> "$LOG_FILE"
-    OBSERVER_SETTING_SOURCES=""
-  fi
 }
 
 analyze_observations() {
@@ -494,16 +489,14 @@ PROMPT
   # e.g. ECC_OBSERVER_MODEL=opus for higher-quality instinct extraction. Heavier models are
   # slower — consider raising ECC_OBSERVER_TIMEOUT_SECONDS (default 120s) so the watchdog
   # doesn't kill the analysis mid-run.
-  # Only Read and Write exist in the child, Write is limited to INSTINCTS_DIR,
-  # no MCP server or tool loads, and dontAsk refuses anything else instead of
-  # following the user's default mode. Settings files are skipped unless
-  # ECC_OBSERVER_SETTING_SOURCES names them, because their allow rules would
-  # widen the scope again. Each list flag is followed by another option so it
-  # cannot take the prompt as a value.
-  # Auto memory is off for the child: its MEMORY.md writes need no approval, so
-  # dontAsk does not refuse them, and later sessions would load what an
-  # injected observation made it write. The explicit 1 also overrides an
-  # inherited 0, which forces auto memory on (Claude Code env-vars docs).
+  # Restricted mode fences file tools to PROJECT_DIR and removes the native
+  # auto-memory permission exception. Disabling memory alone does not remove
+  # that exception on 2.1.314. Keep it disabled as well to avoid loading or
+  # prompting for memory, including when the parent forces memory on with 0.
+  # Read and Write are exposed, MCP tools are denied, and scoped Edit rules
+  # plus dontAsk limit modifications to INSTINCTS_DIR. Restricted mode ignores
+  # user/project/local settings even if setting-sources explicitly names them.
+  # Each list flag ends at another option so it cannot consume the prompt.
   # Job control gives the background Claude command its own process group on
   # Bash, including macOS's Bash 3.2 and Git Bash. That lets timeout/signal
   # cleanup terminate tool subprocesses as well as the direct CLI process.
@@ -513,8 +506,9 @@ PROMPT
     --allowedTools "$OBSERVER_EDIT_RULE" "$OBSERVER_EDIT_RULE_PHYS" \
     --disallowedTools "mcp__*" \
     --strict-mcp-config \
-    --setting-sources "$OBSERVER_SETTING_SOURCES" \
+    --setting-sources "" \
     --permission-mode dontAsk \
+    --restricted \
     -p "$prompt_content" < /dev/null >&8 2>> "$LOG_FILE" &
   CLAUDE_PID=$!
   CLAUDE_PROCESS_GROUP=1
@@ -569,9 +563,7 @@ PROMPT
 
   if [ "$exit_code" -ne 0 ]; then
     echo "[$(date)] Claude analysis failed (exit $exit_code); retaining observations for retry" >> "$LOG_FILE"
-    if [ -z "$OBSERVER_SETTING_SOURCES" ]; then
-      echo "[$(date)] The analysis runs without settings files; if your API key, provider or proxy comes from settings.json, set ECC_OBSERVER_SETTING_SOURCES=user" >> "$LOG_FILE"
-    fi
+    echo "[$(date)] Analysis ignores user/project/local settings files; if authentication, provider or proxy configuration is missing, supply it through supported environment variables" >> "$LOG_FILE"
     return
   fi
 
