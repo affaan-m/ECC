@@ -335,11 +335,12 @@ ${scanner === 'real' ? '' : 'cat >/dev/null; '}${scanner === 'real' ? '"$rg_path
 
 // The real-scanner cases need an rg binary with PCRE2, which CI installs and verifies with
 // this same probe (see ci.yml). Without one, skip them on a developer machine and keep the
-// hard failure in CI. BASH_ENV is cleared because the fixture replaces it too.
+// hard failure in CI. Like the fixture, the probe inherits only PATH, so settings such as
+// BASH_ENV or RIPGREP_CONFIG_PATH cannot make it disagree with the fixture.
 const hasRipgrep = spawnSync(
   resolveBashExecutable(),
   ['-c', `printf 'ecc-pcre2-probe\\n' | "$(type -P rg)" --pcre2 -- '^ecc-pcre2-probe$'`],
-  { stdio: 'ignore', env: { ...process.env, BASH_ENV: '' } },
+  { stdio: 'ignore', env: makeBashEnvironment({ PATH: process.env.PATH }, false) },
 ).status === 0;
 const skipRealScanner = !hasRipgrep && !process.env.CI;
 
