@@ -483,4 +483,5 @@ function resolveDeclinedFallback(options, selection) {
     receipt: { ...receiptValue, receiptDigest: digestObject(receiptValue) } };
 }
 
-module.exports = { companionsFor, hasDynamicContent, hasSuggestionEvidence, resolveTaskContext, resolveDeclinedFallback, routingEntries };
+module.exports = { ROUTING_POLICY_VERSION, companionsFor, hasDynamicContent, hasSuggestionEvidence, resolveTaskContext, resolveDeclinedFallback,
+  routingEntries };
