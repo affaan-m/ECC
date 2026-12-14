@@ -171,3 +171,19 @@ test('the gate has an npm entry point but stays out of the default test chain', 
   assert.ok(!scripts.test.includes('evaluate-context-routing'));
   assert.ok(!scripts.test.includes('routing:check'));
 });
+
+test('--holdout reports the held-out set and a held-out wrong load fails the run', () => {
+  const { main } = evaluator();
+  const healthy = { schemaVersion: 'ecc.routing-quality.v1', status: 'pass', breaches: [], wrongLoads: [],
+    sets: { direct: { prompts: 1, top1: 1, top3: 1, top1Rate: 1, top3Rate: 1, admissionPrecision: 1 },
+      paraphrased: { prompts: 1, top1: 0, top3: 0, top1Rate: 0, top3Rate: 0, admissionPrecision: null } } };
+  const logs = [];
+  const holdout = { prompts: 2, top1: 1, top3: 2, admitted: 0, wrongLoads: 0, top1Rate: 0.5, top3Rate: 1, admissionPrecision: null, wrongLoadDetails: [] };
+  assert.equal(main(['--holdout'], { evaluate: () => healthy, evaluateHoldout: () => holdout, log: line => logs.push(line), error: line => logs.push(line) }), 0);
+  assert.match(logs.join('\n'), /holdout top-1 1\/2, top-3 2\/2/);
+  const wrong = { ...holdout, admitted: 1, wrongLoads: 1,
+    wrongLoadDetails: [{ set: 'holdout', query: 'q', selectedIds: ['skill:x'], expected: ['skill:y'] }] };
+  const errors = [];
+  assert.equal(main(['--holdout'], { evaluate: () => healthy, evaluateHoldout: () => wrong, log: () => {}, error: line => errors.push(line) }), 1);
+  assert.match(errors.join('\n'), /holdout\.wrongLoads/);
+});

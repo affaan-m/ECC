@@ -536,6 +536,7 @@
     "context-profiles:check": "node scripts/ci/validate-context-profiles.js",
     "carrier-closure:check": "node scripts/ci/validate-carrier-closure.js",
     "routing:check": "node scripts/ci/evaluate-context-routing.js",
+    "routing:holdout": "node scripts/ci/evaluate-context-routing.js --holdout",
     "catalog:sync": "node scripts/ci/catalog.js --write --text",
     "skills:references": "node scripts/ci/skill-references.js",
     "command-registry:generate": "node scripts/ci/generate-command-registry.js",
