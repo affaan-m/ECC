@@ -34,10 +34,6 @@ const PRE_BASH_HOOKS = [
     run: rawInput => runBlockDestructiveOps(rawInput),
   },
   {
-    id: 'pre:bash:auto-tmux-dev',
-    run: rawInput => runAutoTmuxDev(rawInput),
-  },
-  {
     id: 'pre:bash:tmux-reminder',
     profiles: 'strict',
     run: rawInput => runTmuxReminder(rawInput),
@@ -56,6 +52,12 @@ const PRE_BASH_HOOKS = [
     id: 'pre:bash:gateguard-fact-force',
     profiles: 'standard,strict',
     run: rawInput => runGateGuard(rawInput),
+  },
+  // Safety checks must inspect the original command before a shell wrapper
+  // changes the text that their classifiers see.
+  {
+    id: 'pre:bash:auto-tmux-dev',
+    run: rawInput => runAutoTmuxDev(rawInput),
   },
 ];
 

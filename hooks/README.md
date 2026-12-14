@@ -52,11 +52,16 @@ idempotent updates and safe uninstall. On Windows, the Claude config root is
 | **Dev server blocker** | `Bash` | Blocks `npm run dev` etc. outside tmux — ensures log access | 2 (blocks) |
 | **Tmux reminder** | `Bash` | Suggests tmux for long-running commands (npm test, cargo build, docker) | 0 (warns) |
 | **Git push reminder** | `Bash` | Reminds to review changes before `git push` | 0 (warns) |
-| **Destructive command block** | `Bash` | Opt-in (`ECC_BLOCK_DESTRUCTIVE=1`): hard-blocks the commands GateGuard classifies as destructive (`rm -rf`, `git push --force`, `git reset --hard`, ...) with no retry | 2 (blocks) |
+| **Destructive command block** | `Bash`, `PowerShell` | Opt-in (`ECC_BLOCK_DESTRUCTIVE=1`): rejects recognized destructive commands on every retry | 2 (blocks) |
 | **Pre-commit quality check** | `Bash` | Runs quality checks before `git commit`: lints staged files, validates commit message format when provided via `-m/--message`, detects console.log/debugger/secrets | 2 (blocks critical) / 0 (warns) |
 | **Doc file warning** | `Write` | Warns about non-standard `.md`/`.txt` files (allows README, CLAUDE, CONTRIBUTING, CHANGELOG, LICENSE, SKILL, docs/, skills/); cross-platform path handling | 0 (warns) |
 | **Strategic compact** | `Edit\|Write` | Suggests manual `/compact` at logical intervals (every ~50 tool calls) | 0 (warns) |
 | **Hookify runtime** | `.*` | Evaluates enabled project-local Hookify rules before shell and file tools | 0 (structured warn/block decision) |
+
+The destructive-command check uses GateGuard's best-effort command classifier,
+not a sandbox. It recognizes common command forms rather than every shell or
+program's effects. A harness timeout or hook execution failure can skip the
+check; use execution permissions and isolation for an enforced boundary.
 
 ### PostToolUse Hooks
 
