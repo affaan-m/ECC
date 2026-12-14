@@ -61,6 +61,40 @@ function runTests() {
     assert.strictEqual(result.stdout, '', 'Blocking hook should not pass through stdout');
   })) passed++; else failed++;
 
+  if (test('safety decisions inspect the original command before a dev rewrite', () => {
+    const hooksDir = path.dirname(preDispatcher);
+    const code = `
+const gate = require(${JSON.stringify(path.join(path.dirname(preDispatcher), 'gateguard-fact-force.js'))});
+const rewrite = require(${JSON.stringify(path.join(path.dirname(preDispatcher), 'auto-tmux-dev.js'))});
+let seen;
+let rewrites = 0;
+gate.run = raw => {
+  seen = JSON.parse(raw).tool_input.command;
+  return { stdout: JSON.stringify({ hookSpecificOutput: {
+    hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'fixture gate'
+  } }), exitCode: 0 };
+};
+rewrite.run = raw => {
+  rewrites++;
+  const input = JSON.parse(raw);
+  return JSON.stringify({ ...input, tool_input: { ...input.tool_input, command: 'fixture rewritten command' } });
+};
+const { runPreBash } = require(${JSON.stringify(path.join(path.dirname(preDispatcher), 'bash-hook-dispatcher.js'))});
+const result = runPreBash(JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'npm run dev && npm test' } }));
+process.stdout.write(JSON.stringify({ result, seen, rewrites }));
+`;
+    const result = spawnSync(process.execPath, ['-e', code], {
+      encoding: 'utf8', cwd: hooksDir, timeout: 10000,
+      env: { ...process.env, ...ISOLATED_HOME_ENV, ECC_HOOK_PROFILE: 'standard',
+        ECC_HOOKS_ENABLED: 'true', ECC_DISABLED_HOOKS: '', ECC_HOOK_CONFIG: '', ECC_BLOCK_DESTRUCTIVE: '' },
+    });
+    assert.strictEqual(result.status, 0, result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.strictEqual(output.seen, 'npm run dev && npm test');
+    assert.strictEqual(output.rewrites, 0, 'a denied command must never reach the rewriter');
+    assert.strictEqual(JSON.parse(output.result.output).hookSpecificOutput.permissionDecision, 'deny');
+  })) passed++; else failed++;
+
   if (test('pre dispatcher emits no stdout for a plain command (regression: issue #2239)', () => {
     // A pass-through command (no sub-hook adds context) must NOT echo the
     // input event back to stdout — Claude Code validates hook stdout against
