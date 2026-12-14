@@ -1442,9 +1442,9 @@ ECC — **первый плагин, который помогает макси�
 
 | Возможность | Claude Code | Cursor IDE | Codex CLI | OpenCode |
 |-------------|-------------|------------|-----------|----------|
-| **Agents** | 50 | Shared (AGENTS.md) | Shared (AGENTS.md) | 12 |
-| **Commands** | 68 | Shared | Instruction-based | 31 |
-| **Skills** | 185 | Shared | 10 (native format) | 37 |
+| **Agents** | 72 | Shared (AGENTS.md) | Shared (AGENTS.md) | 12 |
+| **Commands** | 99 | Shared | Instruction-based | 31 |
+| **Skills** | 328 | Shared | 10 (native format) | 37 |
 | **Hook Events** | 8 типов | 15 типов | Пока нет | 11 типов |
 | **Hook Scripts** | 20+ scripts | 16 scripts (DRY adapter) | N/A | Plugin hooks |
 | **Rules** | 34 (common + lang) | 34 (YAML frontmatter) | Instruction-based | 13 instructions |

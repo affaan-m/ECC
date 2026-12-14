@@ -57,6 +57,12 @@ const TREE_RE = /^(?:\|--|├──|└──)\s*(agents|skills|commands)\/\s+#[
 // The row label (first cell) must itself name the category, so a community
 // project row such as "| [trading-skills](…) | 68 skills … |" is not a claim.
 const TABLE_RE = new RegExp(`^\\|\\s*(?:\\*\\*)?([^|*\\n]+?)(?:\\*\\*)?\\s*\\|\\s*(?:\\*\\*)?(?:PASS:|\\u2705)?\\s*${NUMBER}\\s*([^\\s|\\d][^\\s|]*)[^|\\n]*\\|`);
+// A count cell holding only a number is a catalog claim only in the
+// "Claude Code" column of a harness comparison table; Cursor or Codex tables
+// of the same shape describe other harnesses and are left alone.
+const BARE_TABLE_RE = new RegExp(`^\\|\\s*(?:\\*\\*)?([^|*\\n]+?)(?:\\*\\*)?\\s*\\|\\s*(?:\\*\\*)?(?:PASS:|\\u2705)?\\s*${NUMBER}(?:\\*\\*)?\\s*\\|`);
+const SEPARATOR_RE = /^\|\s*:?-{3,}/;
+const tableCells = line => line.split('|').slice(1, -1).map(cell => cell.trim());
 const SENTENCE_RE = new RegExp(
   `${NUMBER}[^\\d\\n]{0,12}?${stemGroup('agents')}[^\\d\\n]{0,30}?${NUMBER}[^\\d\\n]{0,12}?${stemGroup('skills')}`
   + `[^\\d\\n]{0,30}?${NUMBER}[^\\d\\n]{0,45}?${stemGroup('commands')}`, 'iu');
@@ -66,12 +72,58 @@ function isSkippedLine(line) {
   return /^[-*+]\s/.test(trimmed) || /^\d+\.\s/.test(trimmed) || /opencode/i.test(line);
 }
 
+function labelled(label, category) {
+  const text = label.trim();
+  return Boolean(category) && /^[\p{L}\s]+$/u.test(text) && categoryOfWord(text) === category;
+}
+
+function spanAfterLabel(line, literal) {
+  const start = line.indexOf(literal, line.indexOf('|', 1));
+  return [{ start, end: start + literal.length }];
+}
+
+/** A labelled table row: "| Agents | 72 agents |", or a bare "| Agents | 72 |"
+ * when the count sits in a "Claude Code" column. */
+function tableClaim(line, lineNumber, header) {
+  const worded = line.match(TABLE_RE);
+  if (worded) {
+    const category = categoryOfWord(worded[4]);
+    if (!labelled(worded[1], category)) return null;
+    return { line: lineNumber, kind: 'table', category, value: Number(worded[2]), plus: worded[3] === '+',
+      spans: spanAfterLabel(line, worded[2] + worded[3]) };
+  }
+  const bare = line.match(BARE_TABLE_RE);
+  if (!bare || !header || !/claude code/i.test(header[1] || '')) return null;
+  const category = categoryOfWord(bare[1].trim());
+  if (!labelled(bare[1], category)) return null;
+  return { line: lineNumber, kind: 'table', category, value: Number(bare[2]), plus: bare[3] === '+',
+    spans: spanAfterLabel(line, bare[2] + bare[3]) };
+}
+
+function sentenceClaims(line, lineNumber) {
+  const sentence = line.match(SENTENCE_RE);
+  if (!sentence) return [];
+  const claims = [];
+  let cursor = sentence.index;
+  for (const [group, category] of [[1, 'agents'], [3, 'skills'], [5, 'commands']]) {
+    const literal = sentence[group] + sentence[group + 1];
+    const start = line.indexOf(literal, cursor);
+    cursor = start + literal.length;
+    claims.push({ line: lineNumber, kind: 'sentence', category, value: Number(sentence[group]),
+      plus: sentence[group + 1] === '+', spans: [{ start, end: start + literal.length }] });
+  }
+  return claims;
+}
+
 /** Return every current-offer count claim in a Markdown document. */
 function findClaims(content) {
   const claims = [];
   const lines = content.split('\n');
+  let header = null;
   lines.forEach((line, index) => {
     const lineNumber = index + 1;
+    if (SEPARATOR_RE.test(line)) header = index > 0 ? tableCells(lines[index - 1]) : null;
+    else if (!line.startsWith('|')) header = null;
     const tree = line.match(TREE_RE);
     if (tree) {
       const start = tree.index + tree[0].length - tree[2].length - tree[3].length;
@@ -80,29 +132,12 @@ function findClaims(content) {
       return;
     }
     if (isSkippedLine(line)) return;
-    const table = line.match(TABLE_RE);
-    if (table) {
-      const label = table[1].trim();
-      const category = categoryOfWord(table[4]);
-      if (category && /^[\p{L}\s]+$/u.test(label) && categoryOfWord(label) === category) {
-        const start = line.indexOf(table[2] + table[3], line.indexOf('|', 1));
-        claims.push({ line: lineNumber, kind: 'table', category, value: Number(table[2]), plus: table[3] === '+',
-          spans: [{ start, end: start + table[2].length + table[3].length }] });
-      }
+    if (line.startsWith('|')) {
+      const claim = tableClaim(line, lineNumber, header);
+      if (claim) claims.push(claim);
       return;
     }
-    const sentence = line.match(SENTENCE_RE);
-    if (sentence) {
-      let cursor = sentence.index;
-      const groups = [[1, 'agents'], [3, 'skills'], [5, 'commands']];
-      for (const [group, category] of groups) {
-        const literal = sentence[group] + sentence[group + 1];
-        const start = line.indexOf(literal, cursor);
-        cursor = start + literal.length;
-        claims.push({ line: lineNumber, kind: 'sentence', category, value: Number(sentence[group]),
-          plus: sentence[group + 1] === '+', spans: [{ start, end: start + literal.length }] });
-      }
-    }
+    claims.push(...sentenceClaims(line, lineNumber));
   });
   return claims;
 }
@@ -173,7 +208,8 @@ function main(args = process.argv.slice(2), { root = ROOT, log = console.log, er
   if (write && !report.ok) {
     let total = 0;
     for (const file of [...new Set(report.drift.map(item => item.file))]) total += rewriteFile(root, file, report.expected);
-    log(`Rewrote ${total} drifted locale count(s).`);
+    // Progress goes to stderr in --json mode so stdout stays parseable.
+    (json ? error : log)(`Rewrote ${total} drifted locale count(s).`);
     report = checkLocaleCounts({ root });
   }
   if (json) log(JSON.stringify(report, null, 2));
