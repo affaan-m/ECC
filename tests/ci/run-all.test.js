@@ -9,13 +9,15 @@ const { spawnSync } = require('child_process');
 
 const source = fs.readFileSync(path.join(__dirname, '..', 'run-all.js'), 'utf8');
 
-function run(result, filename = 'sample.test.js', actions = true, fileExists = true) {
+function run(result, filename = 'sample.test.js', actions = true, fileExists = true, processOverrides = {}) {
   const logs = [];
   const exit = {};
   let status;
   let spawns = 0;
+  let childEnv;
   const fakeProcess = {
-    env: actions ? { GITHUB_ACTIONS: 'true' } : {},
+    ...processOverrides,
+    env: { ...(actions ? { GITHUB_ACTIONS: 'true' } : {}), ...processOverrides.env },
     exit(code) { status = code; throw exit; },
     set exitCode(code) { status = code; },
   };
@@ -37,7 +39,7 @@ function run(result, filename = 'sample.test.js', actions = true, fileExists = t
         if (name === 'path') return path;
         if (name === 'perf_hooks') return require('perf_hooks');
         if (name === 'child_process') return {
-          spawnSync() { spawns += 1; return result; },
+          spawnSync(_command, _args, options) { spawns += 1; childEnv = options.env; return result; },
         };
         throw new Error(`Unexpected dependency: ${name}`);
       },
@@ -46,7 +48,7 @@ function run(result, filename = 'sample.test.js', actions = true, fileExists = t
     if (error !== exit) throw error;
   }
   assert.strictEqual(spawns, 1);
-  return { status, logs, annotations: logs.filter(line => line.startsWith('::error ')) };
+  return { status, logs, childEnv, annotations: logs.filter(line => line.startsWith('::error ')) };
 }
 
 function fixtureRun(files, options = {}) {
@@ -69,7 +71,7 @@ function fixtureRun(files, options = {}) {
       ECC_TEST_JOBS: String(options.jobs || 1),
       ECC_TEST_SERIAL: options.serial || '',
       FIXTURE_ROOT: root,
-    });
+    }, options.env);
     const result = spawnSync(process.execPath, [path.join(testsDir, 'run-all.js')], { encoding: 'utf8', env, timeout: 20000 });
     assert.ifError(result.error);
     const report = !options.reportDirectory && fs.existsSync(reportPath) ? JSON.parse(fs.readFileSync(reportPath, 'utf8')) : null;
@@ -79,6 +81,40 @@ function fixtureRun(files, options = {}) {
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+}
+
+const LOCATION_OVERRIDES = [
+  'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'AGENTS_HOME', 'OPENCODE_CONFIG_DIR', 'ECC_GROK_HOME', 'ECC_AGENT_DATA_HOME',
+  'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME',
+  'ECC_SESSION_RECORDING_DIR', 'CLAUDE_PLUGIN_ROOT', 'ECC_PLUGIN_ROOT', 'ECC_MCP_CONFIG_PATH',
+];
+
+/** Config-home and config-dir override names that scripts/ reads, by name. */
+function scriptLocationOverrides() {
+  const names = new Set();
+  const walk = dir => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(?:c?js|mjs|sh)$/.test(entry.name)) {
+        for (const match of fs.readFileSync(full, 'utf8').matchAll(/\b[A-Z][A-Z0-9_]*_(?:HOME|CONFIG_DIR)\b/g)) names.add(match[0]);
+      }
+    }
+  };
+  walk(path.join(__dirname, '..', '..', 'scripts'));
+  return [...names].sort();
+}
+
+/** Run a suite with every key in `keys` set in the runner and report which ones reached it. */
+function leakedKeys(keys) {
+  const sentinel = path.join(os.tmpdir(), 'ecc-developer-override-sentinel');
+  const result = fixtureRun({
+    'env.test.js': "const keys=JSON.parse(process.env.FIXTURE_KEYS);const leaked=keys.filter(k=>Object.hasOwn(process.env,k));console.log('LEAKED '+JSON.stringify(leaked));if(process.env.ECC_UNRELATED_SENTINEL!=='kept')throw new Error('unrelated variable dropped');console.log('Passed: 1, Failed: 0');",
+  }, { env: { ...Object.fromEntries(keys.map(key => [key, sentinel])), FIXTURE_KEYS: JSON.stringify(keys), ECC_UNRELATED_SENTINEL: 'kept' } });
+  assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+  const line = result.stdout.split('\n').find(entry => entry.includes('LEAKED '));
+  assert.ok(line, `suite output missing\n${result.stdout}`);
+  return JSON.parse(line.slice(line.indexOf('LEAKED ') + 'LEAKED '.length));
 }
 
 function assertCompleteReport(result, expectedFiles, expectedFailed = 0) {
@@ -212,6 +248,55 @@ const tests = [
     assert.strictEqual(result.status, 0, result.stdout + result.stderr);
     assertCompleteReport(result, ['nested.test.js']);
   }],
+  ['developer location overrides cannot reach suite processes', () => {
+    assert.deepStrictEqual(leakedKeys(LOCATION_OVERRIDES), []);
+  }],
+  ['on Windows an override is stripped whatever the case of its name; elsewhere only the exact name', () => {
+    const env = { claude_config_dir: 'x', Codex_Home: 'y', CLAUDE_CONFIG_DIR: 'z', ecc_gateguard: 'off', Git_Dir: 'fixture', Unrelated_Value: 'kept' };
+    const passing = { status: 0, stdout: 'Passed: 1, Failed: 0' };
+    const windows = { ...run(passing, 'sample.test.js', false, true, { platform: 'win32', env }).childEnv };
+    assert.deepStrictEqual(windows, { Unrelated_Value: 'kept' });
+    const linux = { ...run(passing, 'sample.test.js', false, true, { platform: 'linux', env }).childEnv };
+    assert.deepStrictEqual(linux, { claude_config_dir: 'x', Codex_Home: 'y', ecc_gateguard: 'off', Git_Dir: 'fixture', Unrelated_Value: 'kept' });
+  }],
+  ['every config-home or config-dir override read by scripts/ is stripped from suites', () => {
+    const names = scriptLocationOverrides();
+    assert.ok(names.includes('CLAUDE_CONFIG_DIR') && names.includes('OPENCODE_CONFIG_DIR'), names.join(','));
+    assert.deepStrictEqual(leakedKeys(names), [], 'add the new override to LOCATION_OVERRIDE_KEYS in tests/run-all.js');
+  }],
+  ['hook switches from the developer shell cannot reach suite processes', () => {
+    const switches = {
+      ECC_GATEGUARD: 'off',
+      GATEGUARD_DISABLED: '1',
+      GATEGUARD_BASH_ROUTINE_DISABLED: '1',
+      ECC_HOOKS_ENABLED: 'false',
+      CLAUDE_PLUGIN_OPTION_HOOKS_ENABLED: 'false',
+      ECC_HOOK_PROFILE: 'minimal',
+      CLAUDE_PLUGIN_OPTION_HOOK_PROFILE: 'minimal',
+      ECC_DISABLED_HOOKS: 'pre:edit-write:gateguard-fact-force',
+      ECC_DRY_RUN: '1',
+    };
+    const saved = {};
+    for (const key of [...Object.keys(switches), 'ECC_UNRELATED_SENTINEL']) saved[key] = process.env[key];
+    Object.assign(process.env, switches, { ECC_UNRELATED_SENTINEL: 'kept' });
+    try {
+      for (const jobs of [1, 2]) {
+        const result = fixtureRun({
+          'nested.test.js': `const leaked=${JSON.stringify(Object.keys(switches))}.filter(k=>Object.hasOwn(process.env,k));`
+            + "if(leaked.length)throw new Error('hook switches leaked: '+leaked.join(','));"
+            + "if(process.env.ECC_UNRELATED_SENTINEL!=='kept')throw new Error('unrelated variable dropped');"
+            + "console.log('Passed: 1, Failed: 0');",
+        }, { jobs });
+        assert.strictEqual(result.status, 0, `jobs=${jobs}\n${result.stdout}${result.stderr}`);
+        assertCompleteReport(result, ['nested.test.js']);
+      }
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }],
   ['an unwritable report target fails the run even when every suite passes', () => {
     const result = fixtureRun({ 'a.test.js': "console.log('Passed: 1, Failed: 0');" }, { reportDirectory: true });
     assert.strictEqual(result.status, 1, 'report write failure must fail execution integrity');
@@ -265,6 +350,36 @@ const tests = [
     });
     assert.strictEqual(result.status, 0);
     assert.ok(result.logs.includes('\nPassed: 4, Failed: 0'));
+  }],
+  ['bare and Results-prefixed number-first summaries retain totals', () => {
+    for (const stdout of [
+      '\n  1125 passed, 0 failed\n\n',
+      '1125 passed, 0 failed',
+      '  Results: 1125 passed, 0 failed\r\n',
+      'Results: 1125 passed, 0 failed',
+    ]) {
+      const result = run({ status: 0, stdout });
+      assert.strictEqual(result.status, 0, stdout);
+      assert.ok(result.logs.includes('\nPassed: 1125, Failed: 0'), stdout);
+    }
+  }],
+  ['bare and Results-prefixed number-first failures cannot pass with a successful exit', () => {
+    for (const stdout of ['\n  3 passed, 1 failed\n', 'Results: 3 passed, 1 failed']) {
+      const result = run({ status: 0, stdout });
+      assert.strictEqual(result.status, 1, stdout);
+      assert.match(result.annotations[0], /reported 1 failed/, stdout);
+    }
+  }],
+  ['bare number-first summaries take part in last-summary-wins and ignore mentions', () => {
+    for (const stdout of [
+      'Passed: 0, Failed: 1\n  4 passed, 0 failed',
+      '  0 passed, 1 failed\n=== Results: 4 passed, 0 failed ===',
+      '  4 passed, 0 failed\nAssertion expected: 99 passed, 7 failed\n║  Files: 9 passed, 1 failed  ║\n',
+    ]) {
+      const result = run({ status: 0, stdout });
+      assert.strictEqual(result.status, 0, stdout);
+      assert.ok(result.logs.includes('\nPassed: 4, Failed: 0'), stdout);
+    }
   }],
   ['serial and parallel children propagate number-first failures and totals', () => {
     for (const jobs of [1, 2]) {
