@@ -25,7 +25,13 @@ function edited({ change, remove, prefix = 0 }, name, source = original) {
 function fixture(first, second, callback, { advanceBase = false, baseLines = original, file = 'shared.js' } = {}) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-proximity-base-lines-'));
   const repo = path.join(directory, 'repo');
+  const gitEnv = Object.entries(process.env).filter(([key]) => key.toUpperCase().startsWith('GIT_'));
   try {
+    // Isolate fixture commits and direct parser probes from personal Git settings.
+    for (const [key] of gitEnv) delete process.env[key];
+    process.env.GIT_CONFIG_NOSYSTEM = '1';
+    process.env.GIT_CONFIG_GLOBAL = path.join(directory, 'empty.gitconfig');
+    fs.writeFileSync(process.env.GIT_CONFIG_GLOBAL, '');
     fs.mkdirSync(repo);
     git(repo, 'init', '-q', '-b', 'main');
     git(repo, 'config', 'user.name', 'proximity-test');
@@ -53,7 +59,12 @@ function fixture(first, second, callback, { advanceBase = false, baseLines = ori
       path.join(sessions[0].worktree.path, file), baseFile,
       path.join(sessions[1].worktree.path, file)], { encoding: 'utf8' }).status;
     callback({ sessions, snapshot, mergeStatus, file });
-  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+  } finally {
+    delete process.env.GIT_CONFIG_GLOBAL;
+    delete process.env.GIT_CONFIG_NOSYSTEM;
+    for (const [key, value] of gitEnv) process.env[key] = value;
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 let passed = 0;
