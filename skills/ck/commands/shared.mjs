@@ -23,9 +23,21 @@ export const SKILL_FILE       = resolve(dirname(fileURLToPath(import.meta.url)),
 // ─── JSON I/O ─────────────────────────────────────────────────────────────────
 
 export function readJson(filePath, missingValue = null) {
+  let text;
   try {
-    if (!lstatSync(filePath, { throwIfNoEntry: false })) return missingValue;
-    return JSON.parse(readFileSync(filePath, 'utf8'));
+    text = readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') return null;
+    // Only a path with no entry at all is missing. A dangling symlink is
+    // unreadable, so callers keep it instead of writing over it.
+    try {
+      return lstatSync(filePath, { throwIfNoEntry: false }) ? null : missingValue;
+    } catch {
+      return null;
+    }
+  }
+  try {
+    return JSON.parse(text);
   } catch {
     return null;
   }
