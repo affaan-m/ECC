@@ -417,6 +417,15 @@ test('isSameBatchAsDenied: a denied call with a result is answered, even when it
   assert.strictEqual(same(answered, 'toolu_nC'), false, 'the retry is not held once the denied call has its result');
 });
 
+test('known batch evidence is recorded without a turn and survives clipping the denied call', () => {
+  const located = { turnId: null, newestMessageId: 'exact-message', batchIds: new Map([['exact-first', 'exact-message']]), resultIds: new Set() };
+  assert.deepStrictEqual(deniedCallFor(located, { tool_use_id: 'exact-first' }), { call: 'exact-first', turn: null, seen: 'exact-message', batch: 'exact-message' });
+  const clipped = { turnId: null, newestMessageId: 'exact-message', batchIds: new Map([['exact-late', 'exact-message']]), resultIds: new Set(['exact-first']) };
+  const saved = { call: 'exact-first', turn: null, seen: null, batch: 'exact-message', inference_ended: true, at: 1000 };
+  assert.strictEqual(isSameBatchAsDenied(clipped, { tool_use_id: 'exact-late' }, saved, 1001 + UNWRITTEN_BATCH_MAX_MS), true);
+  assert.strictEqual(isSameBatchAsDenied(clipped, { tool_use_id: 'unknown' }, saved, 1500), false);
+});
+
 test('exact same-message evidence survives a clipped or absent scanned turn id', () => {
   const denied = { call: 'exact-call', turn: 'recorded-turn', seen: null, at: 1000, inference_ended: true };
   const scan = { turnId: null, newestMessageId: 'same-message', batchIds: new Map([['exact-call', 'same-message'], ['exact-sibling', 'same-message']]), resultIds: new Set() };
@@ -428,11 +437,10 @@ test('settled inference cannot resume, while exact message membership still deni
   const denied = { call: 'settled-call', turn: 'settled-turn', seen: null, at: 1000, inference_ended: true };
   const scan = { turnId: 'settled-turn', newestMessageId: null, batchIds: new Map(), resultIds: new Set() };
   assert.strictEqual(isSameBatchAsDenied(scan, { tool_use_id: 'retry' }, denied, 1500), false);
-  scan.newestMessageId = 'same-message';
-  scan.batchIds = new Map([['settled-call', 'same-message']]);
-  assert.strictEqual(isSameBatchAsDenied(scan, { tool_use_id: 'retry' }, denied, 1500), false);
-  scan.batchIds.set('late-sibling', 'same-message');
-  assert.strictEqual(isSameBatchAsDenied(scan, { tool_use_id: 'late-sibling' }, denied, 1500), true);
+  const located = { ...scan, newestMessageId: 'same-message', batchIds: new Map([['settled-call', 'same-message']]) };
+  assert.strictEqual(isSameBatchAsDenied(located, { tool_use_id: 'retry' }, denied, 1500), false);
+  const late = { ...located, batchIds: new Map([...located.batchIds, ['late-sibling', 'same-message']]) };
+  assert.strictEqual(isSameBatchAsDenied(late, { tool_use_id: 'late-sibling' }, denied, 1500), true);
 });
 
 // ── scanner wrapper ──

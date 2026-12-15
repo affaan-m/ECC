@@ -229,8 +229,9 @@ const UNWRITTEN_BATCH_MAX_MS = 10 * 60 * 1000;
 function deniedCallFor(scan, data) {
   const call = pendingToolUseId(data);
   const turn = currentTurnId(scan);
-  if (!call || !turn) return null;
-  return { call, turn, seen: typeof scan.newestMessageId === 'string' ? scan.newestMessageId : null };
+  const batch = scan && scan.batchIds instanceof Map ? scan.batchIds.get(call) : null;
+  if (!call || (!turn && !batch)) return null;
+  return { call, turn, seen: typeof scan.newestMessageId === 'string' ? scan.newestMessageId : null, ...(batch ? { batch } : {}) };
 }
 
 /**
@@ -243,7 +244,7 @@ function isSameBatchAsDenied(scan, data, denied, now = Date.now()) {
   const pendingId = pendingToolUseId(data);
   if (!pendingId || !isObject(denied) || typeof denied.call !== 'string' || !denied.call) return false;
   if (!isObject(scan) || !(scan.batchIds instanceof Map) || !(scan.resultIds instanceof Set)) return false;
-  const deniedMessage = scan.batchIds.get(denied.call);
+  const deniedMessage = denied.batch || scan.batchIds.get(denied.call);
   if (deniedMessage && scan.batchIds.get(pendingId) === deniedMessage) return true;
   if (!denied.turn || currentTurnId(scan) !== denied.turn) return false;
   const answered = scan.resultIds.has(denied.call);

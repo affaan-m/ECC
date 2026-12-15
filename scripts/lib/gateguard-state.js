@@ -96,13 +96,20 @@ function isCallId(value) {
 
 /** True when a denied call (`{ call, turn, seen }`) would be read back from the state file unchanged. */
 function isDeniedCall(denied) {
-  return isPlainObject(denied) && isCallId(denied.call) && isCallId(denied.turn) && (denied.seen === null || isCallId(denied.seen));
+  return isPlainObject(denied) && isCallId(denied.call) &&
+    (isCallId(denied.turn) || (denied.turn === null && isCallId(denied.batch))) &&
+    (denied.seen === null || isCallId(denied.seen)) &&
+    (denied.batch === undefined || isCallId(denied.batch));
 }
 
 /** `call` (the denied call's tool_use_id) and `seen` (newest message id then, or null), kept only when well formed. */
 function deniedCallFields(entry) {
   if (!isCallId(entry.call)) return {};
-  return { call: entry.call, seen: isCallId(entry.seen) ? entry.seen : null, ...(entry.inference_ended === true ? { inference_ended: true } : {}) };
+  return {
+    call: entry.call, seen: isCallId(entry.seen) ? entry.seen : null,
+    ...(isCallId(entry.batch) ? { batch: entry.batch } : {}),
+    ...(entry.inference_ended === true ? { inference_ended: true } : {})
+  };
 }
 
 function isDirGateEntry(entry) {
@@ -132,9 +139,13 @@ function mergeDeniedEntry(older, newer) {
   if (!older) return newer;
   const winner = newer.at >= older.at ? newer : older;
   const sameDenial = older.call && older.call === newer.call && older.turn === newer.turn && older.at === newer.at;
-  return sameDenial && (older.inference_ended === true || newer.inference_ended === true)
-    ? { ...winner, inference_ended: true }
-    : winner;
+  if (!sameDenial) return winner;
+  const batch = winner.batch || older.batch || newer.batch;
+  return {
+    ...winner,
+    ...(batch ? { batch } : {}),
+    ...(older.inference_ended === true || newer.inference_ended === true ? { inference_ended: true } : {})
+  };
 }
 
 /** Merge two dir-gate maps; the newer `at` wins per key. */
@@ -158,7 +169,7 @@ function capDirGates(gates) {
 const MAX_BATCH_LOCKS = 50;
 
 function isBatchLockEntry(entry) {
-  return isPlainObject(entry) && isCallId(entry.call) && isCallId(entry.turn) && typeof entry.at === 'number' && Number.isFinite(entry.at);
+  return isPlainObject(entry) && isCallId(entry.call) && (isCallId(entry.turn) || (entry.turn === null && isCallId(entry.batch))) && typeof entry.at === 'number' && Number.isFinite(entry.at);
 }
 
 /** File key -> { call, turn, seen, at } for files denied at first touch by a call the host named. */

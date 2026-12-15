@@ -122,6 +122,22 @@ test('settled inference survives state reads and stale concurrent merges for the
   }
 });
 
+test('exact batch metadata supports nullable turns and survives stale merges', () => {
+  const key = dirGateKey('code', '/p/src');
+  const exact = { call: 'call-1', turn: null, seen: null, batch: 'message-1', at: 10, first: '/p/src/a.js', ordinal: 1 };
+  assert.strictEqual(isDeniedCall(exact), true);
+  assert.strictEqual(isDeniedCall({ ...exact, batch: undefined }), false);
+  assert.strictEqual(getBatchLocks({ batch_locks: { '/p/a.js': exact } })['/p/a.js'].batch, 'message-1');
+  assert.strictEqual(getDirGates({ dir_gates: { [key]: exact } })[key].batch, 'message-1');
+  const unseen = { ...exact, turn: 'turn-1', batch: undefined };
+  const learned = { ...unseen, batch: 'message-1', inference_ended: true };
+  for (const merge of [mergeDirGates, mergeBatchLocks]) {
+    assert.strictEqual(merge({ [key]: learned }, { [key]: unseen })[key].batch, 'message-1');
+    assert.strictEqual(merge({ [key]: unseen }, { [key]: learned })[key].batch, 'message-1');
+    assert.ok(!merge({ [key]: learned }, { [key]: { ...unseen, call: 'new-call', at: 11 } })[key].batch);
+  }
+});
+
 test('batch locks keep valid { call, turn, seen, at } entries, newest wins on merge, capped at 50', () => {
   const lock = { call: 'toolu_1', turn: 'turn-1', seen: 'msg_0', at: 10 };
   const locks = getBatchLocks(JSON.parse(JSON.stringify({

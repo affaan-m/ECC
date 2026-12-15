@@ -4553,7 +4553,7 @@ function runTests() {
     };
     const editInput = (file_path, old_string) => ({ file_path, old_string, new_string: `${old_string}2` });
     const batchRun = (toolName, toolInput, transcriptPath, toolUseId, extraEnv = {}) => {
-      const payload = { tool_name: toolName, tool_input: toolInput, cwd: '/proj-batch' };
+      const payload = { tool_name: toolName, tool_input: toolInput, cwd: extraEnv.CLAUDE_PROJECT_DIR || '/proj-batch' };
       if (transcriptPath) payload.transcript_path = transcriptPath;
       if (toolUseId) payload.tool_use_id = toolUseId;
       const result = runHook(payload, { ...batchEnv, ...extraEnv });
@@ -4776,11 +4776,15 @@ fs.writeFileSync = function(file, ...args) {
       for (const failures of [1, -1]) {
         batchCase(`${label} settlement retries transient writes and warns on persistent failures (${failures})`, () => {
           const start = { ...userText('go'), promptId: `settle-write-${label}-${failures}` };
-          const input = { file_path: target, content: 'module.exports = 1;' };
-          assert.strictEqual(batchRun('Write', input, writeBatchTranscript([start]), 'write-failure-a').decision, 'deny');
+          const nativeRoot = path.join(batchDir, `native-${label}-${failures}`);
+          fs.mkdirSync(path.join(nativeRoot, 'src'), { recursive: true });
+          const nativeEnv = { CLAUDE_PROJECT_DIR: nativeRoot };
+          const input = { file_path: path.join(nativeRoot, 'src', 'table.js'), content: 'module.exports = 1;' };
+          assert.strictEqual(batchRun('Write', input, writeBatchTranscript([start]), 'write-failure-a', nativeEnv).decision, 'deny');
+          assert.strictEqual(Object.keys(readBatchState().dir_gates).length, 1, 'native first denial opens the directory gate');
           const answer = writeBatchTranscript([start, deniedResults(['write-failure-a'])]);
-          const retryInput = directory ? { ...input, file_path: '/proj-batch/src/table-child.js' } : input;
-          const retry = batchRun('Write', retryInput, answer, 'write-failure-retry', failureEnv(failures));
+          const retryInput = directory ? { ...input, file_path: path.join(nativeRoot, 'src', 'table-child.js') } : input;
+          const retry = batchRun('Write', retryInput, answer, 'write-failure-retry', { ...failureEnv(failures), ...nativeEnv });
           if (failures === 1) {
             assertBatchPass(retry, 'retry after observed result');
             const state = readBatchState();
@@ -4820,6 +4824,92 @@ fs.writeFileSync = function(file, ...args) {
       assert.strictEqual(combined.code, 0);
       assert.strictEqual(combined.decision, 'deny', 'later exact sibling must still be checked');
       assert.ok(combined.stderr.includes('state could not be persisted'), combined.stderr);
+    });
+
+    batchCase('a located batch records an exact lock without a readable turn', () => {
+      const input = editInput(target, 'x');
+      const calls = [['null-turn-a', 'Edit', input], ['null-turn-b', 'Edit', input]];
+      const padding = { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'padding', content: 'x'.repeat(350000) }] } };
+      const t = writeBatchTranscript([userText('go'), padding, assistantCalls('null-turn-message', calls)]);
+      assert.strictEqual(batchRun('Edit', input, t, calls[0][0]).decision, 'deny');
+      const lock = Object.values(readBatchState().batch_locks)[0];
+      assert.strictEqual(lock.turn, null);
+      assert.strictEqual(lock.batch, 'null-turn-message');
+      assert.strictEqual(batchRun('Edit', input, t, calls[1][0]).decision, 'deny');
+    });
+
+    batchCase('a learned exact message remains locked after the denied call leaves the tail', () => {
+      const start = { ...userText('go'), promptId: 'learned-clipped-turn' };
+      const input = editInput(target, 'x');
+      assert.strictEqual(batchRun('Edit', input, writeBatchTranscript([start]), 'learned-a').decision, 'deny');
+      const written = [start, assistantCalls('learned-message', [['learned-a', 'Edit', input]])];
+      assert.strictEqual(batchRun('Edit', input, writeBatchTranscript(written), 'learned-b').decision, 'deny');
+      assert.strictEqual(Object.values(readBatchState().batch_locks)[0].batch, 'learned-message');
+      const output = Array.from({ length: 350 }, (_, i) => ({
+        type: 'user', promptId: start.promptId,
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `learned-padding-${i}`, content: 'x'.repeat(1024) }] }
+      }));
+      const clipped = [...written, ...output, assistantCalls('learned-message', [['learned-c', 'Edit', input]]), { ...deniedResults(['learned-a']), promptId: start.promptId }];
+      assert.strictEqual(batchRun('Edit', input, writeBatchTranscript(clipped), 'learned-c').decision, 'deny');
+      const later = [...clipped, assistantCalls('learned-retry-message', [['learned-retry', 'Edit', input]])];
+      assertBatchPass(batchRun('Edit', input, writeBatchTranscript(later), 'learned-retry'), 'a different exact message retries normally');
+    });
+
+    const renamePreload = path.join(batchDir, 'state-rename-failure.cjs');
+    fs.writeFileSync(renamePreload, `
+const fs = require('fs');
+const rename = fs.renameSync;
+fs.renameSync = function(from, to) {
+  if (to === process.env.GATEGUARD_TEST_STATE_FILE) {
+    const error = new Error('injected replacement failure'); error.code = process.env.GATEGUARD_TEST_RENAME_CODE; throw error;
+  }
+  return rename.call(this, from, to);
+};
+`);
+    for (const code of ['EPERM', 'EEXIST']) {
+      batchCase(`failed state replacement keeps the previous snapshot intact (${code})`, () => {
+        const start = userText('go');
+        const input = editInput(target, 'x');
+        assert.strictEqual(batchRun('Edit', input, writeBatchTranscript([start]), 'rename-first').decision, 'deny');
+        const snapshot = fs.readFileSync(stateFile, 'utf8');
+        const t = writeBatchTranscript([start, deniedResults(['rename-first'])]);
+        const retry = batchRun('Edit', input, t, 'rename-retry', {
+          NODE_OPTIONS: `--require=${JSON.stringify(renamePreload)}`,
+          GATEGUARD_TEST_STATE_FILE: stateFile, GATEGUARD_TEST_RENAME_CODE: code
+        });
+        assert.strictEqual(retry.code, 0);
+        assert.ok(retry.stderr.includes('state could not be persisted'), retry.stderr);
+        assert.strictEqual(fs.readFileSync(stateFile, 'utf8'), snapshot, 'failed replacement cannot unlink the live snapshot');
+        assert.ok(!fs.readdirSync(stateDir).some(name => name.includes('.tmp.')), 'failed temporary writes are cleaned');
+      });
+    }
+
+    batchCase('a directory gate without a denied call does not attempt settlement', () => {
+      const nativeRoot = path.join(batchDir, 'native-no-call');
+      fs.mkdirSync(path.join(nativeRoot, 'src'), { recursive: true });
+      const env = { CLAUDE_PROJECT_DIR: nativeRoot };
+      const start = userText('go');
+      const first = { file_path: path.join(nativeRoot, 'src', 'a.js'), content: 'module.exports = 1;' };
+      assert.strictEqual(batchRun('Write', first, writeBatchTranscript([start]), '', env).decision, 'deny');
+      const gate = Object.values(readBatchState().dir_gates)[0];
+      assert.ok(gate && !gate.call, 'fixture has no denied-call metadata');
+      const counter = path.join(batchDir, 'no-call-count.txt');
+      const preload = path.join(batchDir, 'count-state-writes.cjs');
+      fs.writeFileSync(preload, `
+const fs = require('fs'); const write = fs.writeFileSync; let count = 0;
+fs.writeFileSync = function(file, ...args) {
+  if (typeof file === 'string' && file.startsWith(process.env.GATEGUARD_TEST_STATE_FILE + '.tmp.')) count++;
+  return write.call(this, file, ...args);
+};
+process.on('exit', () => write(process.env.GATEGUARD_TEST_COUNTER, String(count)));
+`);
+      const next = writeBatchTranscript([start, assistantCalls('no-call-next', [['no-call-read', 'Read', {}]])]);
+      const second = { ...first, file_path: path.join(nativeRoot, 'src', 'b.js') };
+      const sibling = batchRun('Write', second, next, 'no-call-sibling', {
+        ...env, NODE_OPTIONS: `--require=${JSON.stringify(preload)}`, GATEGUARD_TEST_STATE_FILE: stateFile, GATEGUARD_TEST_COUNTER: counter
+      });
+      assertBatchPass(sibling, 'unrecorded denial retains normal collapse');
+      assert.strictEqual(fs.readFileSync(counter, 'utf8'), '1', 'only the normal sibling update writes state');
     });
 
     batchCase('a tool_use_id the state file would not read back locks nothing, and the denial says so (#4176)', () => {

@@ -1764,20 +1764,8 @@ function saveState(state) {
     // Atomic write: temp file + rename prevents partial reads
     tmpFile = `${stateFile}.tmp.${process.pid}.${crypto.randomBytes(4).toString('hex')}`;
     fs.writeFileSync(tmpFile, JSON.stringify(finalState, null, 2), 'utf8');
-    try {
-      fs.renameSync(tmpFile, stateFile);
-    } catch (error) {
-      if (error && (error.code === 'EEXIST' || error.code === 'EPERM')) {
-        try {
-          fs.unlinkSync(stateFile);
-        } catch (_) {
-          /* ignore */
-        }
-        fs.renameSync(tmpFile, stateFile);
-      } else {
-        throw error;
-      }
-    }
+    // Failed replacement must leave the previous snapshot intact.
+    fs.renameSync(tmpFile, stateFile);
     tmpFile = null;
     return true;
   } catch (_) {
@@ -1881,7 +1869,7 @@ function markCheckedAndCountDenial(key, { cls, dirGate, denied = null, cap = Num
               at: Date.now(),
               first: dirGate.first,
               ordinal,
-              ...(denied ? { call: denied.call, seen: denied.seen } : {})
+              ...(denied ? { call: denied.call, seen: denied.seen, ...(denied.batch ? { batch: denied.batch } : {}) } : {})
             })
           }
         : {}),
@@ -2614,9 +2602,9 @@ function gateSingleEdit(ctx) {
   const fileKey = canonicalPathKey(filePath, data);
   if (!isChecked([fileKey, filePath])) return firstTouchSingleEdit(ctx, filePath, fileKey);
 
-  const sameBatch = sameBatchDenial(ctx, filePath, fileKey);
-  if (sameBatch) return sameBatch;
-  if (ctx.statePersistenceFailed) return allowWithStateWarning();
+  const { denial, persisted } = sameBatchDenial(ctx, filePath, fileKey);
+  if (denial) return withPersistenceWarning(denial, persisted);
+  if (!persisted) return allowWithStateWarning();
 
   recordDecision('pass-checked', 'checked', { target: filePath });
   return rawInput; // allow
@@ -2634,40 +2622,43 @@ function pendingDeniedCall(ctx) {
 
 /** Positive evidence ending inference, rather than absence caused by a clipped tail. */
 function inferenceEnded(scan, denied) {
-  if (!scan || !(scan.resultIds instanceof Set) || !(scan.batchIds instanceof Map) || currentTurnId(scan) !== denied.turn) return false;
+  if (!denied.turn || !scan || !(scan.resultIds instanceof Set) || !(scan.batchIds instanceof Map) || currentTurnId(scan) !== denied.turn) return false;
   if (scan.resultIds.has(denied.call)) return true;
   const newest = scan.newestMessageId;
-  const previous = scan.batchIds.get(denied.call) || denied.seen;
+  const previous = denied.batch || scan.batchIds.get(denied.call) || denied.seen;
   return typeof newest === 'string' && newest !== '' && newest !== previous;
 }
 
 /** Batch membership and whether observed settlement could be persisted. */
 function inDeniedBatch(ctx, denied) {
+  if (!isDeniedCall(denied)) return { sameBatch: false, persisted: true };
   const scan = ctx.getTurnScan();
+  const located = scan && scan.batchIds instanceof Map ? scan.batchIds.get(denied.call) : null;
+  const batch = denied.batch || (typeof located === 'string' && located.length <= 128 && located ? located : undefined);
+  const ended = denied.inference_ended === true || inferenceEnded(scan, denied);
+  const enriched = { ...denied, ...(batch ? { batch } : {}), ...(ended ? { inference_ended: true } : {}) };
   let persisted = true;
-  if (denied.inference_ended !== true && inferenceEnded(scan, denied)) {
-    // Remember positive evidence after it leaves the bounded transcript tail.
-    // The directory and file entries may have different creation timestamps.
+  if (batch !== denied.batch || (ended && denied.inference_ended !== true)) {
     const state = loadState();
-    const settled = entries => Object.fromEntries(Object.entries(entries).map(([key, entry]) => [
-      key, entry.call === denied.call && entry.turn === denied.turn ? { ...entry, inference_ended: true } : entry
+    const enrich = entries => Object.fromEntries(Object.entries(entries).map(([key, entry]) => [
+      key, entry.call === denied.call && entry.turn === denied.turn
+        ? { ...entry, ...(batch ? { batch } : {}), ...(ended ? { inference_ended: true } : {}) }
+        : entry
     ]));
-    const next = { ...state, batch_locks: settled(getBatchLocks(state)), dir_gates: settled(getDirGates(state)) };
+    const next = { ...state, batch_locks: enrich(getBatchLocks(state)), dir_gates: enrich(getDirGates(state)) };
     persisted = saveState(next) || saveState(next);
-    denied = { ...denied, inference_ended: true };
   }
-  return { sameBatch: turnScan().isSameBatchAsDenied(scan, ctx.data, denied), persisted };
+  return { sameBatch: turnScan().isSameBatchAsDenied(scan, ctx.data, enriched), persisted };
 }
 
 /** Deny a checked file's edit when it comes from the batch whose first touch was denied. */
 function sameBatchDenial(ctx, filePath, fileKey) {
   const locks = getBatchLocks(loadState());
-  if (!Object.hasOwn(locks, fileKey)) return null;
+  if (!Object.hasOwn(locks, fileKey)) return { denial: null, persisted: true };
   const { sameBatch, persisted } = inDeniedBatch(ctx, locks[fileKey]);
-  if (!persisted) ctx.statePersistenceFailed = true;
-  if (!sameBatch) return null;
+  if (!sameBatch) return { denial: null, persisted };
   recordDecision('batch-deny', 'same-batch', { target: filePath, key: fileKey });
-  return withPersistenceWarning(denyResult(sameBatchGateMsg(filePath), { includeRecoveryHint: false }), persisted);
+  return { denial: denyResult(sameBatchGateMsg(filePath), { includeRecoveryHint: false }), persisted };
 }
 
 function singleEditProfile(ctx, filePath, cls, restricted) {
@@ -2748,6 +2739,7 @@ function gateMultiEdit(ctx) {
   if (inSubagent) return gateMultiEditSubagent(edits, data, rawInput);
 
   const batch = { notes: [], trivialKeys: new Set() };
+  let persisted = true;
   for (const edit of edits) {
     const filePath = (edit && edit.file_path) || '';
     const exempt = exemptReason(filePath, data);
@@ -2758,18 +2750,19 @@ function gateMultiEdit(ctx) {
     const fileKey = canonicalPathKey(filePath, data);
     if (batch.trivialKeys.has(fileKey)) continue;
     if (isChecked([fileKey, filePath])) {
-      const sameBatch = sameBatchDenial(ctx, filePath, fileKey);
-      if (sameBatch) return withPersistenceWarning(sameBatch, !ctx.statePersistenceFailed);
+      const checked = sameBatchDenial(ctx, filePath, fileKey);
+      persisted = persisted && checked.persisted;
+      if (checked.denial) return withPersistenceWarning(checked.denial, persisted);
       recordDecision('pass-checked', 'checked', { target: filePath, key: fileKey });
       continue;
     }
     const result = firstTouchMultiEdit(ctx, edits, filePath, fileKey, batch);
-    if (result) return withPersistenceWarning(result, !ctx.statePersistenceFailed);
+    if (result) return withPersistenceWarning(result, persisted);
   }
   if (batch.notes.length > 0) {
-    return withPersistenceWarning({ additionalContext: batch.notes, exitCode: 0 }, !ctx.statePersistenceFailed);
+    return withPersistenceWarning({ additionalContext: batch.notes, exitCode: 0 }, persisted);
   }
-  return ctx.statePersistenceFailed ? allowWithStateWarning() : rawInput; // allow
+  return persisted ? rawInput : allowWithStateWarning(); // allow
 }
 
 function gateMultiEditSubagent(edits, data, rawInput) {

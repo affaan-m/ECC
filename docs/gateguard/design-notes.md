@@ -467,14 +467,18 @@ together about 0.1 s after its last block, and each result after that). While
 a batch's hooks run, the batch is usually not in the transcript yet, so the
 lock is keyed on the denied call and treats "not written" as the same batch.
 
-- When the host names the pending call (`tool_use_id`) and the turn can be
-  read, the denial records `batch_locks[<file key>] = { call, turn, seen, at }`
+- When the host names the pending call (`tool_use_id`) and either its turn or
+  exact message can be read, the denial records `batch_locks[<file key>] =
+  { call, turn, seen, batch?, at }`
   in the same state write that marks the file checked: the denied call's id,
   the turn id, and the newest assistant message id in the transcript at that
-  moment (`null` at the start of a turn).
+  moment (`null` at the start of a turn), and the exact message id (`batch`)
+  when known. A missing turn is accepted only with a known exact batch.
 - A later Edit, Write, MultiEdit entry or NotebookEdit of that file is denied
   whenever both calls are written under one message id, even if the current
-  turn id has left the tail. This exact match has no age limit.
+  turn id has left the tail. The exact message is saved once located, so
+  clipping the denied call itself cannot remove that evidence. This exact
+  match has no age limit.
 - Otherwise membership is inferred only within the recorded turn, for an age
   from zero through ten minutes, with no visible denial result and no saved
   settlement flag. Either the denied call is not located and the newest
@@ -499,7 +503,8 @@ lock is keyed on the denied call and treats "not written" as the same batch.
   stops locking when the transcript shows a newer assistant message without
   the denied call (a host that does not record it), when the turn ends, and
   `UNWRITTEN_BATCH_MAX_MS` (10 minutes) after the denial.
-- With no `tool_use_id`, no transcript or no readable turn, no new lock is recorded.
+- With no `tool_use_id`, no transcript, or neither a readable turn nor an
+  exact message, no new lock is recorded.
   The same holds for an id the state file would not read back (longer than 128
   characters): it is not recorded, so no denial promises a lock it cannot keep.
   The denial then keeps the #3136 warning that siblings may already have been
@@ -525,10 +530,12 @@ reject `__proto__`, `constructor` and `prototype` keys, and malformed or
 old-shape entries are dropped. `dir_gates` maps `<class>\u0000<canonicalDir>` to
 `{ turn, at, first, ordinal }`, with `call` and `seen` when the denied call was
 recorded, and keeps the 50 newest entries. `batch_locks`
-maps a file key to `{ call, turn, seen, at }` and keeps the 50 newest entries. Concurrent
+maps a file key to `{ call, turn, seen, batch?, at }` and keeps the 50 newest entries. Concurrent
 writers are merged on save (checked keys by union, counts by maximum, gates by
 newest `at`, batch locks by newest `at`). Marking a target checked and recording its event happen in one
-state write, so an event is never half-recorded.
+state write, so an event is never half-recorded. A failed replacement leaves
+the previous live snapshot intact; the hook never unlinks it as a rename
+fallback.
 
 ## MultiEdit paths
 

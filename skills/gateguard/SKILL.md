@@ -225,8 +225,9 @@ directory.
 ## Parallel Batches and Partial Application
 
 The first-touch gate evaluates each tool call independently. When the host
-names the pending call (`tool_use_id`) and the turn can be read from the
-transcript, a first-touch denial records that call as a same-file batch lock.
+names the pending call (`tool_use_id`) and either its turn or exact message
+can be read from the transcript, a first-touch denial records that call as a
+same-file batch lock.
 Later Edit, Write, MultiEdit entries and NotebookEdit calls to that file are
 denied while they belong to the denied call's assistant batch. These sibling
 denials use the `batch-deny` metric and do not consume another first-touch
@@ -237,7 +238,8 @@ message to the transcript only after the whole message has streamed, so a
 batch is usually not in the transcript while its hooks run. The gate therefore
 denies later calls whose message id exactly matches the denied call's message,
 even if the current turn id has left the transcript tail. This exact match
-has no time bound. Otherwise membership is inferred only in the recorded turn,
+has no time bound. The exact message id is saved once known, so clipping the
+denied call itself cannot erase it. Otherwise membership is inferred only in the recorded turn,
 for an age from zero through ten minutes, with no visible denial result and
 no saved settlement flag, when:
 
@@ -265,8 +267,8 @@ The gate never takes the newest assistant message to be the pending call's
 batch: that guess could match the retry and deny it forever. A denied call
 that never reaches the transcript stops locking when a newer assistant message
 appears without it, when the turn ends, and ten minutes after the denial. If
-the `tool_use_id` is absent, the transcript is unavailable, or the turn cannot
-be read, no new lock is recorded. The denial then retains the warning that sibling
+the `tool_use_id` is absent, the transcript is unavailable, or neither the
+turn nor an exact message can be read, no new lock is recorded. The denial then retains the warning that sibling
 edits may already have applied. A checked file can then pass through without a
 same-batch denial, so partial application remains possible. Treat that warning
 literally:
