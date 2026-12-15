@@ -75,11 +75,10 @@ const nonSkillsClosureCache = new Map(); // repoRoot -> Set
 function modulesRequiringPlatformAssets(repoRoot) {
   if (!repoRoot) return null;
   if (!nonSkillsClosureCache.has(repoRoot)) {
-    try {
-      nonSkillsClosureCache.set(repoRoot, loadNonSkillsDependencyClosureIds(repoRoot));
-    } catch (_error) {
-      nonSkillsClosureCache.set(repoRoot, new Set());
-    }
+    // Manifest read/parse failures must propagate (repo directive: never
+    // silently swallow errors) — caching an empty set would silently treat
+    // every skill as platform-independent. Only successful loads are cached.
+    nonSkillsClosureCache.set(repoRoot, loadNonSkillsDependencyClosureIds(repoRoot));
   }
   return nonSkillsClosureCache.get(repoRoot);
 }
