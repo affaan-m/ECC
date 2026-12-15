@@ -36,7 +36,8 @@ function fileState(file) {
 
 function npmInstall(project, env, packages = []) {
   const args = ['install', '--ignore-scripts', '--no-audit', '--no-fund', ...packages];
-  const options = { cwd: project, env, encoding: 'utf8', timeout: 120000 };
+  // The npm cache starts empty, and a cold install on Windows can take over two minutes.
+  const options = { cwd: project, env, encoding: 'utf8', timeout: 300000 };
   // npm is a .cmd file on Windows and needs the command shell.
   const result = process.platform === 'win32'
     ? spawnSync('cmd.exe', ['/d', '/s', '/c', 'npm', ...args], options)
@@ -100,6 +101,9 @@ if (input === 'fixture failure') {
   process.exitCode = 0;
 } else if (input === 'fixture concurrent edit') {
   fs.writeFileSync(${JSON.stringify(concurrentFile)}, 'editor fixture update');
+  process.stdout.write('replacement fixture');
+} else if (input === 'fixture added config') {
+  fs.writeFileSync(path.join(${JSON.stringify(project)}, '.editorconfig'), 'root = true\\n');
   process.stdout.write('replacement fixture');
 } else if (input === 'fixture moved source directory') {
   const sourceDirectory = path.join(${JSON.stringify(project)}, 'source directory');
@@ -205,6 +209,11 @@ function verifyInstalledQuality(root, packageRoot, env) {
   assert.equal(changed.fixed, false);
   assert.equal(fs.readFileSync(target, 'utf8'), 'editor fixture update');
 
+  fs.writeFileSync(target, 'fixture added config');
+  assert.equal(invoke(['--file', file, '--fix'], 2).reason, 'project-config-present');
+  assert.equal(fs.readFileSync(target, 'utf8'), 'fixture added config');
+  fs.unlinkSync(path.join(project, '.editorconfig'));
+
   const nested = path.join('source directory', 'nested', 'retained.js');
   const retained = path.join(project, nested);
   fs.mkdirSync(path.dirname(retained), { recursive: true });
@@ -231,6 +240,11 @@ function verifyInstalledQuality(root, packageRoot, env) {
   assert.equal(blocked.reason, 'project-config-present');
   assert.equal(fs.readFileSync(target, 'utf8'), 'const x=1;\n');
   assert.equal(invoke(['--file', file, '--defaults'], 1).projectConfig, 'bypassed');
+
+  assert.equal(invoke(['--file', '--fix'], 2).reason, 'invalid-arguments');
+  if (path.sep === '/') {
+    assert.equal(invoke(['--file', nested.replaceAll('/', '\\'), '--defaults', '--fix'], 2).reason, 'unsafe-file');
+  }
 
   for (const input of ['../outside.js', path.resolve(target), '.']) {
     assert.equal(invoke(['--file', input], 2).fixed, false);
@@ -356,7 +370,12 @@ function main() {
     verifyRealFormatters(root, packageRoot, env);
     console.log('Packed Copilot manual quality gate verified');
   } finally {
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    try {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch (cleanupError) {
+      // Report it without replacing a test failure that is already being thrown.
+      process.stderr.write(`Could not remove temp root ${root}: ${cleanupError.message}\n`);
+    }
   }
 }
 

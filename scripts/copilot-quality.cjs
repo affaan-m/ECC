@@ -29,14 +29,15 @@ function fail(reason) {
 
 function parseArgs(args) {
   const result = {};
+  const flags = ['--file', '--fix', '--defaults'];
   for (let index = 0; index < args.length; index++) {
     const flag = args[index];
-    if (!['--file', '--fix', '--defaults'].includes(flag) || Object.hasOwn(result, flag)) {
+    if (!flags.includes(flag) || Object.hasOwn(result, flag)) {
       fail('invalid-arguments');
     }
     result[flag] = flag === '--file' ? args[++index] : true;
   }
-  if (!result['--file']) fail('invalid-arguments');
+  if (!result['--file'] || flags.includes(result['--file'])) fail('invalid-arguments');
   return result;
 }
 
@@ -306,6 +307,9 @@ function main(args) {
   let config;
   try {
     const options = parseArgs(args);
+    // Outside Windows a backslash is part of a file name, so splitting on it could
+    // select a different file.
+    if (path.sep === '/' && options['--file'].includes('\\')) fail('unsafe-file');
     const parts = relativeParts(options['--file'], 'unsafe-file');
     const extension = path.extname(parts.at(-1)).toLowerCase();
     if (!FORMATS.has(extension)) fail('unsupported-format');
@@ -346,6 +350,8 @@ function main(args) {
     assertUnchanged(file, original, directories);
     if (formatted.stdout.equals(original.bytes)) return report('passed', details);
     if (!options['--fix']) return report('failed', { ...details, reason: 'formatting-difference' });
+    // A project config may have been added while the formatter was running.
+    if (!options['--defaults'] && projectConfig(root, file)[formatter]) fail('project-config-present');
     writeFix(file, original, formatted.stdout, directories);
     return report('passed', { ...details, fixed: true });
   } catch (error) {
