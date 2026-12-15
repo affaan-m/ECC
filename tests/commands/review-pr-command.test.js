@@ -83,6 +83,7 @@ test('/review-pr checks every GitLab diff page and refuses incomplete or changed
   assert.match(source, /glab api --hostname <host> --paginate/);
   assert.match(source, /projects\/<project-id>\/merge_requests\/<iid>\/diffs/);
   assert.match(source, /total entries across all pages/);
+  assert.match(source, /total to equal the numeric, uncapped `changes_count`/);
   for (const field of ['changes_count', 'collapsed', 'too_large', 'diff_refs.head_sha']) {
     assert.ok(source.includes(field), `Expected completeness evidence: ${field}`);
   }
