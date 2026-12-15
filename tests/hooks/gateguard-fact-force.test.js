@@ -6780,7 +6780,7 @@ function runTests() {
     assertScopeCredited(scopeEdit('src/payment.py', scopeTurn(...searchRecords('toolu_m1q', 'Glob', { pattern: 'src/payment.md' }))), 'file lookup beside the target');
   });
 
-  gateCase('same-batch searches are excluded when the pending call cannot be located', () => {
+  gateCase('same-batch searches use the newest message fallback only without a pending ID', () => {
     const edit = scopePath(`src/payment.py`);
     const sameBatch = writeTranscript(
       [humanRecord('fix'), assistantMessage('g1', 'msg_B', 'Grep', { pattern: 'payment' }), assistantMessage('e1', 'msg_B', 'Edit', { file_path: edit }), toolResult('g1')],
@@ -6789,7 +6789,8 @@ function runTests() {
     assertScopeDenied(scopeEdit('src/payment.py', sameBatch), 'no tool_use_id: newest message excluded');
     assertScopeDenied(scopeEdit('src/payment.py', sameBatch, { tool_use_id: 'e1' }), 'tool_use_id located');
     const notYet = writeTranscript([humanRecord('fix'), assistantMessage('g2', 'msg_C', 'Grep', { pattern: 'payment' }), toolResult('g2')], { pending: false });
-    assertScopeDenied(scopeEdit('src/payment.py', notYet, { tool_use_id: 'e2' }), 'tool_use_id not in transcript yet');
+    assertScopeDenied(scopeEdit('src/payment.py', notYet), 'no tool_use_id: newest message excluded even if complete');
+    assertScopeCredited(scopeEdit('src/payment.py', notYet, { tool_use_id: 'e2' }), 'tool_use_id not in transcript yet');
     const noMsgId = writeTranscript([
       humanRecord('fix'),
       { type: 'assistant', uuid: nextUuid(), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'g3', name: 'Grep', input: { pattern: 'payment' } }] } },

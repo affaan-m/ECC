@@ -266,7 +266,8 @@ more than once in the window cannot be tied to one result, so it never counts.
 
 Searches in the pending call's own assistant message never count: their results
 were not seen when the edit was decided. The batch is located by the pending
-`tool_use_id`, or else taken to be the newest assistant message.
+`tool_use_id`. If the hook provides no ID, it uses the newest assistant
+message. An ID that has not appeared in the transcript has no known batch.
 
 ## Ambiguous shell is not evidence
 
