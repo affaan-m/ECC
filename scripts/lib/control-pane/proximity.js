@@ -99,7 +99,12 @@ function parseDiffRanges(diff, { side = 'new' } = {}) {
 }
 
 function runGit(worktreePath, args) {
+  // GIT_DIFF_OPTS overrides --unified=0. Remove it only from child probes so
+  // surrounding context cannot become edited ranges or alter the caller's env.
+  const env = Object.fromEntries(Object.entries(process.env)
+    .filter(([key]) => key.toUpperCase() !== 'GIT_DIFF_OPTS'));
   return execFileSync('git', ['-C', worktreePath, ...args], {
+    env,
     encoding: 'utf8',
     timeout: 5000,
     maxBuffer: 8 * 1024 * 1024,

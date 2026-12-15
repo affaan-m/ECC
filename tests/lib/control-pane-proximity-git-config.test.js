@@ -76,6 +76,12 @@ for (const [key, value] of [['color.ui', 'always'], ['diff.noprefix', 'true'], [
   }));
 }
 
+test('GIT_DIFF_OPTS cannot count surrounding context as edited lines', () => fixture(context => {
+  process.env.GIT_DIFF_OPTS = '--unified=50';
+  assertDisjoint(context);
+  assert.strictEqual(process.env.GIT_DIFF_OPTS, '--unified=50', 'the caller environment is unchanged');
+}));
+
 test('configured inter-hunk context cannot count untouched lines as edited', () => fixture(context => {
   git(context.repo, 'config', 'diff.interHunkContext', '50');
   assertDisjoint(context, [[5, 5], [45, 45]], [[25, 25]]);
