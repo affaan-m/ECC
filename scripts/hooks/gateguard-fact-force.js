@@ -1547,7 +1547,16 @@ function rgMayLaunchProgram(raw) {
   return raw.includes('$') || /--(?:pre|hostname-bin)\b/.test(raw.replace(/["'\\\n]/g, ''));
 }
 
-function matchesDestructiveSql(text, rgMayLaunch) {
+// sort runs --compress-program on its temp data; GNU accepts any unique prefix down to `--co`.
+function sortMayLaunchProgram(raw) {
+  if (raw.includes('$')) return true;
+  return raw.replace(/["'\\\n]/g, '').split(/\s+/).some(token => {
+    const option = token.split('=')[0];
+    return option.length >= 4 && '--compress-program'.startsWith(option);
+  });
+}
+
+function matchesDestructiveSql(text, rgMayLaunch, sortMayLaunch) {
   // A bare CR is not a shell separator (`DROP<CR>TABLE` is one SQL phrase); LF still splits CRLF lines.
   const parts = text.split(/([;|&\n]+)/);
   let outputIsData = true;
@@ -1558,7 +1567,8 @@ function matchesDestructiveSql(text, rgMayLaunch) {
     const piped = sep.includes('|') && !sep.includes('||');
     const feedsData = !piped || outputIsData;
     if (!(feedsData && isPassiveSearchSegment(segment, rgMayLaunch)) && DESTRUCTIVE_SQL.test(segment)) return true;
-    outputIsData = feedsData && SQL_PASSIVE_PIPE_TARGETS.has(tokenize(segment)[0]);
+    const base = tokenize(segment)[0];
+    outputIsData = feedsData && SQL_PASSIVE_PIPE_TARGETS.has(base) && !(base === 'sort' && sortMayLaunch);
   }
   return false;
 }
@@ -1574,7 +1584,8 @@ function isDestructiveBash(command) {
   const executable = stripHeredocBodies(raw);
   const flattened = explodeSubshells(stripQuotedStrings(executable));
   const rgMayLaunch = rgMayLaunchProgram(raw);
-  if (matchesDestructiveSql(flattened, rgMayLaunch)) return true;
+  const sortMayLaunch = sortMayLaunchProgram(raw);
+  if (matchesDestructiveSql(flattened, rgMayLaunch, sortMayLaunch)) return true;
 
   // Operator-supplied additional destructive patterns. Same scope as the
   // built-in SQL regex: matched against the quote-stripped, subshell-
@@ -1591,7 +1602,7 @@ function isDestructiveBash(command) {
   const bodies = collectExecutableBodies(executable);
   for (const body of bodies) {
     // Whole body, not per segment, so a search piped into a SQL client keeps its pipe context.
-    if (matchesDestructiveSql(explodeSubshells(stripQuotedStrings(body)), rgMayLaunch)) return true;
+    if (matchesDestructiveSql(explodeSubshells(stripQuotedStrings(body)), rgMayLaunch, sortMayLaunch)) return true;
     for (const rawSeg of body
       .split(/[;|&]+/)
       .map(s => s.trim())

@@ -65,6 +65,9 @@ const blocked = [
   // Search output piped into a SQL client or shell is executed, not displayed.
   ['Bash', 'grep -i truncate migration.sql | psql'],
   ['Bash', 'grep -i truncate migration.sql | head | sh'],
+  // sort hands its temp data to --compress-program (any unique prefix, quoted or not).
+  ['Bash', 'grep -i truncate m.sql | sort -S 1K --compress-program=psql'],
+  ['Bash', 'grep -i truncate m.sql | sort -S 1K "--compress-p" psql'],
   ['Bash', 'echo "$(grep -i truncate migration.sql | psql)"'],
   // rg launches programs even when the option is quoted or escaped.
   ['Bash', 'rg "--pre" truncate pattern data.db'],
