@@ -86,7 +86,13 @@ class ClaudeProvider(LLMProvider):
     def generate(self, input: LLMInput) -> LLMOutput:
         try:
             model = input.model or self.default_model
-            api_version = getattr(self.client, "default_headers", {}).get("anthropic-version", "2026-10-21")
+            headers = getattr(self.client, "default_headers", {})
+            api_version = headers.get("anthropic-version", "2026-10-21")
+            # The SDK always adds the lowercase name. Any other spelling comes from
+            # the caller, and the SDK sends that value instead of its default.
+            for name, value in headers.items():
+                if name != "anthropic-version" and name.lower() == "anthropic-version":
+                    api_version = value
             supports_sampling = api_version < "2026-10-21" and not _needs_explicit_adaptive_thinking(model)
             if not supports_sampling and input.temperature != 1.0:
                 raise ValueError("This Claude API/model does not support temperature; use the default 1.0")

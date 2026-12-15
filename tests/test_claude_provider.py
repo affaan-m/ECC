@@ -326,8 +326,10 @@ def test_generate_without_system_does_not_set_system_or_cache_control() -> None:
     assert "system" not in params
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("header_name", ["anthropic-version", "Anthropic-Version"])
 @pytest.mark.parametrize("api_version", ["2023-06-01", "2026-10-21"])
-def test_temperature_follows_the_selected_api_version(api_version: str) -> None:
+def test_temperature_follows_the_selected_api_version(api_version: str, header_name: str) -> None:
     requests: list[Any] = []
 
     def handler(request: Any) -> Any:
@@ -338,7 +340,7 @@ def test_temperature_follows_the_selected_api_version(api_version: str) -> None:
     provider = ClaudeProvider(api_key="test-key")
     provider.client = Anthropic(
         api_key="test-key", http_client=http_client,
-        default_headers={"anthropic-version": api_version},
+        default_headers={header_name: api_version},
     )
     request = LLMInput(
         model="claude-sonnet-4-6", messages=[Message(role=Role.USER, content="hi")],
