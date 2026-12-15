@@ -350,6 +350,19 @@ print(json.dumps({'unchanged': True, 'body_count': 3, 'unreadable_count': 1}))
       `the assigned path must still be checked, got: ${missing.stdout.trim()}`);
   });
 
+  t('an argument containing = is not read as a shell assignment', () => {
+    const fx = makeFixture();
+    fs.writeFileSync(path.join(fx.proj, 'name=guard.py'), '', 'utf8');
+    fs.mkdirSync(path.join(fx.proj, 'tenant=acme', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(fx.proj, 'tenant=acme', 'hooks', 'check.py'), '', 'utf8');
+    for (const command of ['python3 name=guard.py', 'python3 "tenant=acme/hooks/check.py"']) {
+      writeSettings(fx.home, ONE_HOOK(command, 'Stop'));
+      const r = run('--check', fx);
+      assert.ok(!r.stdout.includes('missing script'),
+        `only a leading unquoted NAME= is an assignment, got for ${command}: ${r.stdout.trim()}`);
+    }
+  });
+
   t('a one-word quoted command is not reported as one long path', () => {
     const fx = makeFixture();
     writeSettings(fx.home, ONE_HOOK('"python3 .claude/scripts/ghost.js"'));
