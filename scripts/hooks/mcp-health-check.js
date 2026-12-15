@@ -357,11 +357,15 @@ function loadState(filePath) {
 function saveState(filePath, state) {
   let fd;
   try {
+    const serialized = JSON.stringify(state, null, 2);
+    // Cache persistence is best effort. Preserve the old readable cache when
+    // an update cannot fit, rather than writing a file our reader will reject.
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_STDIN) return;
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fd = fs.openSync(filePath, fs.constants.O_WRONLY | fs.constants.O_CREAT | (fs.constants.O_NONBLOCK || 0), 0o600);
     if (!fs.fstatSync(fd).isFile()) return;
     fs.ftruncateSync(fd, 0);
-    fs.writeFileSync(fd, JSON.stringify(state, null, 2));
+    fs.writeFileSync(fd, serialized);
   } catch {
     // Never block the hook on state persistence errors.
   } finally {
@@ -392,7 +396,8 @@ function readRawStdin() {
 
 function safeParse(raw) {
   try {
-    return raw.trim() ? JSON.parse(raw) : {};
+    const parsed = raw.trim() ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch {
     return {};
   }
@@ -1042,6 +1047,7 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
     return { rawInput, exitCode: 0, logs };
   }
 
+  const completedFailureIdentity = cacheIdentity;
   let reconnect = { attempted: false, success: false, reason: 'probe failed' };
   if (probe.failureCode || previous.status === 'unhealthy') {
     reconnect = attemptReconnect(target.server, deadline);
@@ -1052,12 +1058,26 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
         return { rawInput, exitCode: 0, logs };
       }
       cacheIdentity = serverCacheIdentity(resolvedConfig);
-      const reprobe = await probeServer(target.server, resolvedConfig, deadline);
-      if (reprobe.skipped) {
+      let reprobe;
+      try {
+        reprobe = await probeServer(target.server, resolvedConfig, deadline);
+      } catch (error) {
+        if (!(error instanceof HookBudgetExhausted)) throw error;
+        logs.push(`[MCPHealthCheck] ${BUDGET_EXHAUSTED_REASON} during reconnect reprobe of ${target.server}; retaining the completed failure`);
+        if (cacheIdentity !== completedFailureIdentity) {
+          // The replacement has no verdict. Keep evidence for the original
+          // configuration, allowing the client to try its untested replacement.
+          markUnhealthy(state, target.server, now, probe.failureCode, probe.reason, completedFailureIdentity);
+          saveState(statePathValue, state);
+          return { rawInput, exitCode: 0, logs };
+        }
+        probe.reason = `${probe.reason}; ${BUDGET_EXHAUSTED_REASON} during reconnect reprobe`;
+      }
+      if (reprobe?.skipped) {
         logs.push(`[MCPHealthCheck] ${target.server} reconnect reprobe skipped: ${reprobe.reason}`);
         return { rawInput, exitCode: 0, logs };
       }
-      if (reprobe.ok) {
+      if (reprobe?.ok) {
         markHealthy(state, target.server, now, {
           source: resolvedConfig.source,
           cacheIdentity,
@@ -1067,7 +1087,10 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
         logs.push(`[MCPHealthCheck] ${target.server} connection restored after reconnect`);
         return { rawInput, exitCode: 0, logs };
       }
-      probe.reason = `${probe.reason}; reconnect reprobe failed: ${reprobe.reason}`;
+      if (reprobe) {
+        probe.reason = `${probe.reason}; reconnect reprobe failed: ${reprobe.reason}`;
+        probe.failureCode = reprobe.failureCode;
+      }
     }
   }
 
@@ -1121,7 +1144,14 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
     logs.push(`[MCPHealthCheck] ${target.server} reconnect reprobe skipped: ${WORKSPACE_SKIPPED_REASON}`);
     return { rawInput, exitCode: 0, logs };
   }
-  const reprobe = await probeServer(target.server, resolvedConfig, deadline);
+  let reprobe;
+  try {
+    reprobe = await probeServer(target.server, resolvedConfig, deadline);
+  } catch (error) {
+    if (!(error instanceof HookBudgetExhausted)) throw error;
+    logs.push(`[MCPHealthCheck] ${BUDGET_EXHAUSTED_REASON} during reconnect reprobe of ${target.server}; retaining the reported tool failure`);
+    return { rawInput, exitCode: 0, logs };
+  }
   if (reprobe.skipped) {
     logs.push(`[MCPHealthCheck] ${target.server} reconnect reprobe skipped: ${reprobe.reason}`);
     return { rawInput, exitCode: 0, logs };
@@ -1166,6 +1196,9 @@ async function run(rawInput, context = {}) {
   const eventName = process.env.CLAUDE_HOOK_EVENT_NAME || 'PreToolUse';
   const now = Date.now();
   const deadline = hookDeadline(now);
+  if (deadline <= now && eventName !== 'PostToolUseFailure') {
+    return { stdout: rawInput, stderr: `[MCPHealthCheck] ${BUDGET_EXHAUSTED_REASON}; skipping ${target.server} preflight work`, exitCode: 0 };
+  }
   const statePathValue = stateFilePath();
 
   let result;
