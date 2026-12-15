@@ -409,6 +409,37 @@ const ADAPTER_RECORDS = Object.freeze([
     ],
   },
   {
+    id: 'omp',
+    harness: 'omp (oh-my-pi)',
+    state: 'Adapter-backed',
+    supported_assets: [
+      'canonical ECC skills, commands, and agents under ~/.omp/agent/ with omp tool-name projection and model inheritance',
+      'Claude-dialect lifecycle hooks emulated by the omp hook adapter (integrations/omp/ecc-hooks.ts) against the ECC checkout',
+    ],
+    unsupported_surfaces: [
+      'Claude hook runtime parity is not claimed; hooks execute through an emulated contract that requires the ECC checkout',
+      'Rules, MCP config, and locale docs are not installed for omp',
+      'Agent model: frontmatter is dropped because omp subagents inherit the invoking model',
+    ],
+    install_or_onramp: [
+      '`./install.sh --target omp --profile minimal --enable-hooks`',
+    ],
+    verification_commands: [
+      '`node tests/lib/omp-install-target.test.js`',
+      '`node tests/lib/install-targets.test.js`',
+    ],
+    risk_notes: [
+      'Hook commands execute from the ECC checkout; moving or deleting the checkout disables ECC hooks until ECC_ROOT or the install receipt is updated.',
+    ],
+    last_verified_at: '2026-12-15',
+    owner: 'ECC maintainers',
+    source_docs: [
+      'integrations/omp/README.md',
+      'integrations/omp/ecc-hooks.ts',
+      'scripts/lib/install-targets/omp-home.js',
+    ],
+  },
+  {
     id: 'copilot',
     harness: 'GitHub Copilot',
     state: 'Adapter-backed',

@@ -49,6 +49,7 @@ Targets:
   hermes       - Install shared rules/skills/commands into ~/.hermes/
   kimi         - Install Kimi Code project instructions, skills, and MCP config into ./.kimi-code/ (ECC hooks not configured)
   kimi-home    - Install ECC into ~/.kimi-code/ for the current user (no global MCP or ECC hooks)
+  omp          - Install commands, agents, and skills into ~/.omp/agent; hooks run through the omp hook adapter (requires hook consent)
   grok         - Install through the canonical plan/apply/receipt lifecycle into ~/.grok/plugins/ecc/
   openclaw     - Install shared rules/skills/commands into ~/.openclaw/
   adal         - Install shared rules/skills/commands into ./.adal/

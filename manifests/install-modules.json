@@ -55,7 +55,8 @@
         "openclaw",
         "kimi",
         "kimi-home",
-        "adal"
+        "adal",
+        "omp"
       ],
       "dependencies": [],
       "defaultInstall": true,
@@ -93,7 +94,8 @@
         "openclaw",
         "kimi",
         "kimi-home",
-        "adal"
+        "adal",
+        "omp"
       ],
       "dependencies": [
         "shared-script-utils"
@@ -182,7 +184,8 @@
         "openclaw",
         "kimi",
         "kimi-home",
-        "adal"
+        "adal",
+        "omp"
       ],
       "dependencies": [
         "shared-script-utils"
@@ -285,7 +288,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [
         "rules-core",
@@ -328,7 +332,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [
         "platform-configs"
@@ -362,7 +367,8 @@
         "openclaw",
         "kimi",
         "kimi-home",
-        "adal"
+        "adal",
+        "omp"
       ],
       "dependencies": [
         "platform-configs"
@@ -394,7 +400,8 @@
         "openclaw",
         "kimi",
         "kimi-home",
-        "adal"
+        "adal",
+        "omp"
       ],
       "dependencies": [
         "workflow-quality"
@@ -479,7 +486,8 @@
         "openclaw",
         "kimi",
         "kimi-home",
-        "adal"
+        "adal",
+        "omp"
       ],
       "dependencies": [
         "skill-unified-memory"
@@ -511,7 +519,8 @@
         "openclaw",
         "kimi",
         "kimi-home",
-        "adal"
+        "adal",
+        "omp"
       ],
       "dependencies": [
         "workflow-quality"
@@ -546,7 +555,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [
         "workflow-quality",
@@ -598,7 +608,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [
         "workflow-quality"
@@ -636,7 +647,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [
         "platform-configs"
@@ -677,7 +689,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [
         "platform-configs"
@@ -725,7 +738,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [
         "platform-configs"
@@ -755,7 +769,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [
         "research-apis",
@@ -787,7 +802,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [],
       "defaultInstall": false,
@@ -821,7 +837,8 @@
         "openclaw",
         "kimi",
         "kimi-home",
-        "adal"
+        "adal",
+        "omp"
       ],
       "dependencies": [
         "platform-configs"
@@ -854,7 +871,8 @@
         "hermes",
         "openclaw",
         "kimi",
-        "kimi-home"
+        "kimi-home",
+        "omp"
       ],
       "dependencies": [
         "platform-configs"
@@ -885,7 +903,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [
         "business-content"
@@ -921,7 +940,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [
         "platform-configs"
@@ -946,7 +966,8 @@
         "claude",
         "claude-project",
         "codex",
-        "opencode"
+        "opencode",
+        "omp"
       ],
       "dependencies": [
         "commands-core",
@@ -984,7 +1005,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [
         "platform-configs"
@@ -1006,7 +1028,8 @@
       ],
       "targets": [
         "claude",
-        "claude-project"
+        "claude-project",
+        "omp"
       ],
       "dependencies": [],
       "defaultInstall": false,
@@ -1070,7 +1093,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [
         "platform-configs"
@@ -1116,7 +1140,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [
         "platform-configs"
@@ -1147,7 +1172,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [
         "framework-language",
@@ -1186,7 +1212,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [
         "platform-configs"
@@ -1215,7 +1242,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [
         "platform-configs"
@@ -1455,7 +1483,8 @@
         "openclaw",
         "kimi",
         "kimi-home",
-        "adal"
+        "adal",
+        "omp"
       ],
       "dependencies": [
         "workflow-quality"
@@ -1481,7 +1510,8 @@
         "codebuddy",
         "joycode",
         "qwen",
-        "zed"
+        "zed",
+        "omp"
       ],
       "dependencies": [
         "documentation-context",
@@ -1517,7 +1547,8 @@
         "openclaw",
         "kimi",
         "kimi-home",
-        "adal"
+        "adal",
+        "omp"
       ],
       "dependencies": [
         "workflow-quality"
@@ -1549,7 +1580,8 @@
         "openclaw",
         "kimi",
         "kimi-home",
-        "adal"
+        "adal",
+        "omp"
       ],
       "dependencies": [],
       "defaultInstall": false,
@@ -1583,7 +1615,8 @@
         "kimi-home",
         "adal",
         "codex",
-        "gemini"
+        "gemini",
+        "omp"
       ],
       "dependencies": [],
       "defaultInstall": false,

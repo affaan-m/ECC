@@ -112,7 +112,8 @@ function buildCopyFileOperation({
     || contentTransform === 'antigravity-workflow-paths'
     || contentTransform === 'copilot-agent-frontmatter'
     || contentTransform === 'antigravity-agent-frontmatter'
-    || contentTransform === 'qwen-agent-frontmatter')
+    || contentTransform === 'qwen-agent-frontmatter'
+    || contentTransform === 'omp-agent-frontmatter')
     && !/\.md$/i.test(sourceRelativePath) ? undefined : contentTransform;
   return {
     kind: 'copy-file',
