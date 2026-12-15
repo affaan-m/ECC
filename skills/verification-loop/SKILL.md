@@ -90,13 +90,18 @@ trufflehog) is far more reliable.
 [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] ||
   { echo "secret scan NOT run: not a git work tree" >&2; exit 1; }
 cd "$(git rev-parse --show-toplevel)" || exit 1  # scan the whole repository
+# These settings change how git reads the '*.ts' pathspecs below (literally, or
+# top-level files only), which would leave files unscanned
+unset GIT_LITERAL_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_GLOB_PATHSPECS
 
 # Check for secrets (file:line only, first 20, then the total count)
+# git grep exits 1 when nothing matches, which is a success here, also under
+# set -e and pipefail; above 1 is an error and stays a failure
 scan() {
   git grep --no-color -iE "$@" \
     '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[A-Za-z0-9_.-]*[]"'\'']*[[:space:]]*[:=]|(^|:)_auth(token)?[[:space:]]*=|BEGIN [A-Z ]*PRIVATE KEY)' \
     -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.py' '*.json' '*.yml' '*.yaml' \
-       '*.pem' '*.key' '*.env*' '*.npmrc'
+       '*.pem' '*.key' '*.env*' '*.npmrc' || [ $? -eq 1 ]
 }
 # No -I: a text file marked -diff or binary in gitattributes counts as binary,
 # and -I would skip it; a binary match is listed as "Binary file X matches".
@@ -107,24 +112,23 @@ scan() {
 list() { tr '\000' '\001' | LC_ALL=C awk '{ sub(/\001/, ":"); sub(/\001.*/, ""); print }' | sed -n '1,20p'; }
 # -c prints file:count; the count is the last field even if the name has ":"
 count() { awk -F: '{ n += $NF } END { print n + 0 }'; }
-# git grep exits 1 when nothing matches and above 1 on an error: report an
-# error as NOT run, not as 0 matches
+# Report an error as NOT run, not as 0 matches
 total() {
-  c=$(scan "$@" -c); rc=$?
-  if [ "$rc" -gt 1 ]; then echo "secret scan NOT run in $where: git grep failed" >&2
-  else echo "$(printf '%s\n' "$c" | count) match(es) in $where"; fi
+  if c=$(scan "$@" -c); then echo "$(printf '%s\n' "$c" | count) match(es) in $where"
+  else echo "secret scan NOT run in $where: git grep failed" >&2; fi
 }
-scan --untracked --exclude-standard -nz | list
+# "|| :" lets a failed listing continue to total, which reports the error
+scan --untracked --exclude-standard -nz | list || :
 where="the working tree"; total --untracked --exclude-standard
 # The index is what the next commit contains, even if the file was changed since
-scan --cached -nz | list
+scan --cached -nz | list || :
 where="the index"; total --cached
 
 # Check for console.log (-F: a fixed string whatever grep.patternType says);
 # no match (exit 1) is a success, also under pipefail; above 1 is an error
 { git grep --no-color --untracked --exclude-standard -nzF 'console.log' \
-    -- '*.ts' '*.tsx' '*.js' '*.jsx'
-  [ $? -le 1 ] || echo "console.log check NOT run: git grep failed" >&2; } | list
+    -- '*.ts' '*.tsx' '*.js' '*.jsx' ||
+    [ $? -eq 1 ] || echo "console.log check NOT run: git grep failed" >&2; } | list
 ```
 
 ### Phase 6: Diff Review
