@@ -60,6 +60,17 @@ const blocked = [
   ['Bash', 'grep x f\necho DROP TABLE users | psql'],
   ['Bash', 'grep x f\ntruncate -s0 f'],
   ['Bash', 'grep x f\r\ntruncate -s0 f'],
+  // A bare CR is not a separator, so DROP<CR>TABLE stays one SQL phrase.
+  ['Bash', 'echo DROP\rTABLE users\\; | python3 -c \'import sqlite3,sys; sqlite3.connect("data.db").executescript(sys.stdin.read())\''],
+  // Search output piped into a SQL client or shell is executed, not displayed.
+  ['Bash', 'grep -i truncate migration.sql | psql'],
+  ['Bash', 'grep -i truncate migration.sql | head | sh'],
+  ['Bash', 'echo "$(grep -i truncate migration.sql | psql)"'],
+  // rg launches programs even when the option is quoted or escaped.
+  ['Bash', 'rg "--pre" truncate pattern data.db'],
+  ['Bash', 'rg --p\\re truncate pattern data.db'],
+  ['Bash', "rg '--hostname-bin' truncate pattern src"],
+  ['Bash', 'rg --hostname-b\\in truncate pattern src'],
   ['Bash', '/tmp/x/grep truncate t'],
 ];
 
