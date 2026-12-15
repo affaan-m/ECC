@@ -178,16 +178,28 @@ function runTests() {
   });
 
   test('normalizes CRLF agents and restores the ending style', () => {
-    const source = '---\r\nname: crlf-agent\r\nmodel: opus\r\ntools: Read, Bash\r\n---\r\n\r\nBody\r\n';
+    const source = '---\r\nname: crlf-agent\r\nmodel: opus\r\ntools: Read, Bash\r\n---\r\n\r\nBody line 1\r\nBody line 2\r\n';
+    const expected = '---\r\nname: crlf-agent\r\ntools: read, bash\r\n---\r\n\r\nBody line 1\r\nBody line 2\r\n';
     const result = adaptFrontmatter(source);
     assert.strictEqual(result.changed, true);
-    assert.ok(result.text.includes('\r\n'), 'CRLF endings must be restored');
-    assert.ok(!result.text.includes('model:'));
-    assert.ok(result.text.includes('tools: read, bash'));
+    assert.strictEqual(result.text, expected);
+  });
+
+  test('preserves an LF body under a CRLF header', () => {
+    const source = '---\r\nname: mixed\r\ntools: Read\r\n---\r\n\nLF body\n';
+    const expected = '---\r\nname: mixed\r\ntools: read\r\n---\r\n\nLF body\n';
+    const result = adaptFrontmatter(source);
+    assert.strictEqual(result.changed, true);
+    assert.strictEqual(result.text, expected);
   });
 
   test('rejects block-style tools lists with a clear error', () => {
     const source = '---\nname: block-tools\ntools:\n  - Read\n  - Bash\n---\n';
+    assert.throws(() => adaptFrontmatter(source), /block-style/);
+  });
+
+  test('rejects block-style tools lists separated by comments', () => {
+    const source = '---\nname: commented\ntools:\n  # primary tools\n  - Read\n---\n';
     assert.throws(() => adaptFrontmatter(source), /block-style/);
   });
 

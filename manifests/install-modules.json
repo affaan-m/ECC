@@ -1028,8 +1028,7 @@
       ],
       "targets": [
         "claude",
-        "claude-project",
-        "omp"
+        "claude-project"
       ],
       "dependencies": [],
       "defaultInstall": false,

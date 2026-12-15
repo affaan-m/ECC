@@ -30,17 +30,19 @@
 The adapter is installed by the canonical selective installer:
 
 ```bash
-./install.sh --target omp --profile minimal --enable-hooks
+./install.sh --target omp --profile minimal --trust --enable-hooks
 ```
 
 Hooks are consent-gated: the adapter and receipt are only materialized when the
-install request carries `trust` plus hook consent (same gate as grok-home).
-Commands, agents, and skills install without hook consent.
+install request carries `--trust` plus `--enable-hooks` (hook consent; same
+gate as grok-home). Commands, agents, and skills install without hook consent.
 
 The ECC checkout is resolved from `ECC_ROOT`, then the install receipt
-(`~/.omp/agent/ecc-install.json`), in that order. If neither resolves, the
-adapter logs the failure and ECC hooks stay inactive; the rest of the install
-still works.
+(`~/.omp/agent/ecc-install.json`), in that order. The adapter resolves the
+checkout once when it loads: after updating the receipt or `ECC_ROOT`, restart
+omp or reload the extension for hooks to pick up the new path. If neither
+resolves, the adapter logs the failure and ECC hooks stay inactive; the rest
+of the install still works.
 
 ## Known limitations (v1)
 

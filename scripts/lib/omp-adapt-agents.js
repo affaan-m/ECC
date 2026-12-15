@@ -44,19 +44,26 @@ function adaptTools(rawValue) {
 }
 
 function adaptFrontmatter(text) {
-  // Normalize CRLF first (same rationale as qwen-adapt-agents): a Windows-saved
-  // agent would otherwise be reported as already compatible while its Claude
-  // tool names stayed in place. The original ending style is restored below.
-  const usesCrlf = text.includes('\r\n');
-  const source = usesCrlf ? text.replace(/\r\n/g, '\n') : text;
+  // Project only the frontmatter block; the body is carried through verbatim so
+  // mixed line endings (CRLF header, LF body) survive the round trip.
+  const block = text.match(/^---\r?\n[\s\S]*?\r?\n---/);
+  if (!block) {
+    return { text, changed: false };
+  }
+  const headerText = block[0];
+  const body = text.slice(headerText.length);
 
-  const match = source.match(/^---\n([\s\S]*?)\n---(\n[\s\S]*)?$/);
-  if (!match) {
+  // A Windows-saved agent would otherwise be reported as already compatible
+  // while its Claude tool names stayed in place. Normalize for parsing, then
+  // restore the header's original ending style.
+  const usesCrlf = headerText.includes('\r\n');
+  const source = usesCrlf ? headerText.replace(/\r\n/g, '\n') : headerText;
+  const inner = source.match(/^---\n([\s\S]*)\n---$/);
+  if (!inner) {
     return { text, changed: false };
   }
 
-  const [, frontmatter, rest = ''] = match;
-  const lines = frontmatter.split('\n');
+  const lines = inner[1].split('\n');
   const kept = [];
 
   for (let index = 0; index < lines.length; index += 1) {
@@ -71,10 +78,18 @@ function adaptFrontmatter(text) {
     const tools = line.match(/^tools\s*:\s*(.*)$/);
     if (tools) {
       const inlineValue = tools[1].trim();
-      if (inlineValue === '' && lines[index + 1] !== undefined && /^\s*-\s/.test(lines[index + 1])) {
-        throw new Error(
-          'Unsupported block-style omp agent tools list: use an inline comma-separated tools value'
-        );
+      if (inlineValue === '') {
+        // Look past comments and blank lines: a YAML list under `tools:` is
+        // block style regardless of what sits between the key and the items.
+        let lookahead = index + 1;
+        while (lookahead < lines.length && /^\s*(#.*)?$/.test(lines[lookahead])) {
+          lookahead += 1;
+        }
+        if (lookahead < lines.length && /^\s*-\s/.test(lines[lookahead])) {
+          throw new Error(
+            'Unsupported block-style omp agent tools list: use an inline comma-separated tools value'
+          );
+        }
       }
       const adapted = adaptTools(inlineValue);
       if (adapted.length > 0) {
@@ -88,8 +103,11 @@ function adaptFrontmatter(text) {
     kept.push(line);
   }
 
-  const adaptedText = `---\n${kept.join('\n')}\n---${rest}`;
-  const finalText = usesCrlf ? adaptedText.replace(/\n/g, '\r\n') : adaptedText;
+  let adaptedHeader = `---\n${kept.join('\n')}\n---`;
+  if (usesCrlf) {
+    adaptedHeader = adaptedHeader.replace(/\n/g, '\r\n');
+  }
+  const finalText = adaptedHeader + body;
   return { text: finalText, changed: finalText !== text };
 }
 

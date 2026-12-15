@@ -422,7 +422,7 @@ const ADAPTER_RECORDS = Object.freeze([
       'Agent model: frontmatter is dropped because omp subagents inherit the invoking model',
     ],
     install_or_onramp: [
-      '`./install.sh --target omp --profile minimal --enable-hooks`',
+      '`./install.sh --target omp --profile minimal --trust --enable-hooks`',
     ],
     verification_commands: [
       '`node tests/lib/omp-install-target.test.js`',
