@@ -255,6 +255,10 @@ const ECC_LEGACY_PLUGIN_DIRS = [
 const ECC_CACHE_MARKETPLACES = ['everything-claude-code', 'ecc'];
 const ECC_CACHE_PLUGIN_NAMES = ['ecc', 'everything-claude-code'];
 
+// How deep into a directory marketplace to look for a plugin's plugin.json.
+// Marketplaces keep one subdirectory per plugin, so a shallow search is enough.
+const ECC_DIRECTORY_MARKETPLACE_MAX_DEPTH = 5;
+
 function uniquePaths(paths) {
   return [...new Set(paths.filter(Boolean))];
 }
@@ -367,6 +371,148 @@ function findPluginInstallMarketplaceCache(candidateRoots) {
   return null;
 }
 
+function findPluginJsonUnderTree(rootDir, maxDepth = ECC_DIRECTORY_MARKETPLACE_MAX_DEPTH) {
+  if (!rootDir || !fs.existsSync(rootDir)) {
+    return null;
+  }
+
+  // Breadth-first so the shallowest plugin.json wins; marketplaces keep each
+  // plugin in its own subdirectory at the top level.
+  const queue = [{ dir: rootDir, depth: 0 }];
+  const seen = new Set();
+
+  while (queue.length > 0) {
+    const { dir, depth } = queue.shift();
+    if (seen.has(dir) || depth > maxDepth) {
+      continue;
+    }
+    seen.add(dir);
+
+    const direct = findPluginJsonUnder(dir);
+    if (direct) {
+      return direct;
+    }
+    if (depth === maxDepth) {
+      continue;
+    }
+
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+
+    for (const entry of entries) {
+      if (!entry.isDirectory()) {
+        continue;
+      }
+      if (entry.name === 'node_modules' || entry.name === '.git') {
+        continue;
+      }
+      queue.push({ dir: path.join(dir, entry.name), depth: depth + 1 });
+    }
+  }
+
+  return null;
+}
+
+function readKnownMarketplaces(marketsPaths) {
+  const marketplaces = {};
+
+  for (const marketplacesPath of marketsPaths) {
+    const data = safeParseJson(
+      safeRead(path.dirname(marketplacesPath), path.basename(marketplacesPath))
+    );
+    if (!data || typeof data !== 'object') {
+      continue;
+    }
+
+    for (const [name, entry] of Object.entries(data)) {
+      if (entry && typeof entry === 'object' && !marketplaces[name]) {
+        marketplaces[name] = entry;
+      }
+    }
+  }
+
+  return marketplaces;
+}
+
+function directoryMarketplaceRoot(source, baseDir) {
+  if (!source || source.source !== 'directory') {
+    return null;
+  }
+
+  const candidate = source.installLocation || source.path;
+  if (typeof candidate !== 'string' || !candidate.trim()) {
+    return null;
+  }
+
+  if (path.isAbsolute(candidate)) {
+    return candidate;
+  }
+
+  // Claude Code writes absolute paths, but fall back to the marketplaces file
+  // directory and then the process cwd for relative entries.
+  const besideConfig = path.resolve(baseDir, candidate);
+  if (fs.existsSync(besideConfig)) {
+    return besideConfig;
+  }
+  return path.resolve(process.cwd(), candidate);
+}
+
+// Directory marketplaces load the plugin in place, so the cache layout the
+// other lookups expect never exists. Resolve the marketplace from
+// known_marketplaces.json and search it for the plugin instead.
+function findPluginInstallDirectoryMarketplaces(installedPluginsPaths, marketsPaths) {
+  const marketplaces = readKnownMarketplaces(marketsPaths);
+
+  for (const installedPath of installedPluginsPaths) {
+    if (!fs.existsSync(installedPath)) {
+      continue;
+    }
+
+    const manifest = safeParseJson(
+      safeRead(path.dirname(installedPath), path.basename(installedPath))
+    );
+    if (!manifest || !manifest.plugins) {
+      continue;
+    }
+
+    for (const [key, value] of Object.entries(manifest.plugins)) {
+      if (!ECC_PLUGIN_KEY_PATTERNS.some(pattern => pattern.test(key))) {
+        continue;
+      }
+
+      const entries = Array.isArray(value) ? value : [];
+      for (const entry of entries) {
+        if (!entry || typeof entry !== 'object') {
+          continue;
+        }
+
+        const marketplaceName = key.includes('@')
+          ? key.slice(key.lastIndexOf('@') + 1)
+          : key;
+        const marketplace = marketplaces[marketplaceName];
+        const root = directoryMarketplaceRoot(
+          marketplace && marketplace.source,
+          path.dirname(installedPath)
+        );
+        if (!root) {
+          continue;
+        }
+
+        const hit = findPluginJsonUnderTree(root);
+        if (hit) {
+          return hit;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
 function findPluginInstall(rootDir) {
   const homeDirs = uniquePaths([
     process.env.HOME,
@@ -385,11 +531,18 @@ function findPluginInstall(rootDir) {
     ...pluginRoots,
     ...pluginRoots.map(pluginsDir => path.join(pluginsDir, 'marketplaces')),
   ]);
+  const marketsPaths = uniquePaths([
+    ...installedPluginsPaths.map(installedPath =>
+      path.join(path.dirname(installedPath), 'known_marketplaces.json')
+    ),
+    ...pluginRoots.map(pluginsDir => path.join(pluginsDir, 'known_marketplaces.json')),
+  ]);
 
   return (
     findPluginInstallFromManifest(installedPluginsPaths)
     || findPluginInstallFlatLayout(flatRoots)
     || findPluginInstallMarketplaceCache(pluginRoots)
+    || findPluginInstallDirectoryMarketplaces(installedPluginsPaths, marketsPaths)
   );
 }
 
@@ -916,9 +1069,10 @@ function getConsumerChecks(rootDir) {
       category: 'Eval Coverage',
       points: 2,
       scopes: ['repo'],
-      path: 'evals/',
+      path: 'evals/ or .claude/evals/',
       description: 'The project has evals or multiple automated tests',
       pass: countFiles(rootDir, 'evals', null) > 0 ||
+        countFiles(rootDir, '.claude/evals', null) > 0 ||
         countFiles(rootDir, 'tests', '.test.js') + pythonTestCount >= 3,
       fix: 'Add eval fixtures or at least a few focused automated tests for critical flows.',
     },
