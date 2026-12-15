@@ -61,6 +61,10 @@ const TABLE_RE = new RegExp(`^\\|\\s*(?:\\*\\*)?([^|*\\n]+?)(?:\\*\\*)?\\s*\\|\\
 // "Claude Code" column of a harness comparison table; Cursor or Codex tables
 // of the same shape describe other harnesses and are left alone.
 const BARE_TABLE_RE = new RegExp(`^\\|\\s*(?:\\*\\*)?([^|*\\n]+?)(?:\\*\\*)?\\s*\\|\\s*(?:\\*\\*)?(?:PASS:|\\u2705)?\\s*${NUMBER}(?:\\*\\*)?\\s*\\|`);
+// In a harness comparison, only the first value column is parsed below.
+// Worded counts need the same scope check as bare counts: another harness's
+// installed subset must never be rewritten into the full catalog inventory.
+const HARNESS_HEADER_RE = /\b(?:claude\s+code|cursor(?:\s+ide)?|codex(?:\s+cli)?|opencode|gemini|copilot|antigravity|qwen|zed|kimi)\b/i;
 const SEPARATOR_RE = /^\|\s*:?-{3,}/;
 const tableCells = line => line.split('|').slice(1, -1).map(cell => cell.trim());
 const SENTENCE_RE = new RegExp(
@@ -85,6 +89,8 @@ function spanAfterLabel(line, literal) {
 /** A labelled table row: "| Agents | 72 agents |", or a bare "| Agents | 72 |"
  * when the count sits in a "Claude Code" column. */
 function tableClaim(line, lineNumber, header) {
+  if (header && header.slice(1).some(cell => HARNESS_HEADER_RE.test(cell))
+    && !/claude code/i.test(header[1] || '')) return null;
   const worded = line.match(TABLE_RE);
   if (worded) {
     const category = categoryOfWord(worded[4]);

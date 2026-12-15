@@ -88,6 +88,33 @@ function runTests() {
     assert.deepStrictEqual(claims.map(c => `${c.kind}:${c.category}:${c.value}:${c.line}`), ['table:agents:63:3', 'table:skills:249:4']);
   })) passed++; else failed++;
 
+  if (test('worded counts in other harness columns are preserved by checking and rewriting', () => {
+    const content = [
+      '| Feature | Cursor IDE | Claude Code |',
+      '|---------|------------|-------------|',
+      '| Agents | 48 agents | 3 agents |',
+      '| Skills | 32 skills | 4 skills |',
+      '',
+      '| Feature | Codex CLI |',
+      '|---------|-----------|',
+      '| Skills | 32 skills |',
+      '',
+      '| Included | Count |',
+      '|----------|-------|',
+      '| Agents | 9 agents |',
+    ].join('\n');
+    const root = fixture({ 'README.yy.md': content });
+    try {
+      const report = checkLocaleCounts({ root });
+      assert.deepStrictEqual(report.drift.map(item => [item.line, item.category]), [[12, 'agents']]);
+      assert.strictEqual(main(['--write'], { root, log: () => {}, error: () => {} }), 0);
+      assert.strictEqual(fs.readFileSync(path.join(root, 'README.yy.md'), 'utf8'),
+        content.replace('| Agents | 9 agents |', '| Agents | 3 agents |'));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
   if (test('--write --json keeps stdout parseable and reports progress on stderr', () => {
     const root = fixture({ 'README.yy.md': 'Now you have 9 agents, 4 skills and 2 commands.\n' });
     try {
