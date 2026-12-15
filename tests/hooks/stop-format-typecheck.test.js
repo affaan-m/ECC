@@ -312,7 +312,7 @@ if (test('Stop reports a diagnostic only for its edited file and forwards it thr
     const decision = JSON.parse(result.stdout);
     assert.strictEqual(decision.decision, 'block');
     assert.ok(decision.reason.includes('/build-fix'));
-    assert.ok(decision.reason.endsWith(diagnostic));
+    assert.ok(decision.reason.endsWith(diagnostic.replace('src/index.ts', editedFile)));
   } finally {
     cleanAccumFile();
     fs.rmSync(projectDir, { recursive: true, force: true });

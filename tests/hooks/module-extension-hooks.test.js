@@ -279,7 +279,11 @@ test('Stop keeps compiler streams separate and caps the total across projects', 
   fs.writeFileSync(path.join(root, 'ecc-edited-caps.txt'), filesToCheck.join('\n'));
   const input = JSON.stringify({ session_id: 'caps', hook_event_name: 'Stop', stop_hook_active: false });
   const { output, diagnostics } = invokeHook('stop-format-typecheck', root, input, { expectBlock: true, compilerResult });
-  assert.deepStrictEqual(JSON.parse(output).reason.split('\n'), [...firstLines, ...secondLines.slice(0, 4)]);
+  const expected = [
+    ...firstLines.map(line => line.replace('source.mts', filesToCheck[0])),
+    ...secondLines.slice(0, 4).map(line => line.replace('source.cts', secondFile)),
+  ];
+  assert.deepStrictEqual(JSON.parse(output).reason.split('\n'), expected);
   assert.ok(diagnostics.includes(secondLines[5]), 'stderr retains per-file diagnostics');
 });
 
@@ -291,6 +295,39 @@ test('Stop caps the complete reason with and without repair guidance', ({ root, 
     fs.writeFileSync(path.join(root, 'ecc-edited-length.txt'), file);
     const { output } = invokeHook('stop-format-typecheck', root, input, { compilerResult, buildFix, expectBlock: true });
     assert.strictEqual(JSON.parse(output).reason.length, 4_000);
+  }
+});
+
+test('Stop identifies same-named edited files in different TypeScript projects', ({ root }) => {
+  const projects = ['first', 'second'].map(name => path.join(root, name));
+  const edited = projects.map(project => path.join(project, 'source.mts'));
+  for (const [index, project] of projects.entries()) {
+    fs.mkdirSync(project);
+    fs.writeFileSync(path.join(project, 'tsconfig.json'), '{}');
+    fs.writeFileSync(edited[index], 'export {};');
+  }
+  fs.writeFileSync(path.join(root, 'ecc-edited-projects.txt'), edited.join('\n'));
+  const input = JSON.stringify({ session_id: 'projects', hook_event_name: 'Stop', stop_hook_active: false });
+  const compilerResult = { status: 2, stdout: 'source.mts(1,1): error TS2322: Project diagnostic' };
+  const { output } = invokeHook('stop-format-typecheck', root, input, { compilerResult, expectBlock: true });
+  assert.deepStrictEqual(JSON.parse(output).reason.split('\n'), edited.map(file =>
+    file + '(1,1): error TS2322: Project diagnostic'));
+});
+
+test('Stop explains compiler launch and interruption failures without blocking', ({ root, files }) => {
+  const file = files.find(candidate => candidate.endsWith('.mts'));
+  const input = JSON.stringify({ session_id: 'execution', hook_event_name: 'Stop', stop_hook_active: false });
+  const cases = [
+    [{ status: null, error: { code: 'EACCES' } }, 'EACCES'],
+    [{ status: null, error: { code: 'ETIMEDOUT' } }, 'ETIMEDOUT'],
+    [{ status: null, signal: 'SIGTERM' }, 'SIGTERM'],
+    [{ status: null }, 'missing exit status'],
+  ];
+  for (const [compilerResult, detail] of cases) {
+    fs.writeFileSync(path.join(root, 'ecc-edited-execution.txt'), file);
+    const { diagnostics } = invokeHook('stop-format-typecheck', root, input, { compilerResult });
+    assert.ok(diagnostics.includes(root), diagnostics);
+    assert.ok(diagnostics.includes(detail), diagnostics);
   }
 });
 

@@ -157,7 +157,14 @@ function typecheckBatch(tsConfigDir, editedFiles, timeoutMs) {
   });
 
   // Only a completed compiler failure can produce actionable diagnostics.
-  if (result.error || result.signal || !Number.isInteger(result.status) || result.status <= 0) return [];
+  if (result.error || result.signal || !Number.isInteger(result.status)) {
+    const detail = result.error
+      ? result.error.code || result.error.message
+      : result.signal || 'missing exit status';
+    process.stderr.write(`[Hook] TypeScript check could not complete in ${tsConfigDir}: ${detail}\n`);
+    return [];
+  }
+  if (result.status <= 0) return [];
 
   const lines = [result.stdout, result.stderr]
     .filter(stream => typeof stream === 'string')
@@ -174,7 +181,8 @@ function typecheckBatch(tsConfigDir, editedFiles, timeoutMs) {
     if (relevantLines.length > 0) {
       process.stderr.write(`[Hook] TypeScript errors in ${path.basename(filePath)}:\n`);
       relevantLines.forEach(line => process.stderr.write(line + '\n'));
-      diagnostics = diagnostics.concat(relevantLines).slice(0, MAX_DIAGNOSTICS);
+      const qualified = relevantLines.map(line => line.replace(/^.+?(?=\(\d+,\d+\): )/, () => filePath));
+      diagnostics = diagnostics.concat(qualified).slice(0, MAX_DIAGNOSTICS);
     }
   }
   return diagnostics;

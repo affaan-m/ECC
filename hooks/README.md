@@ -337,9 +337,12 @@ if more edits were made or errors persist. A later turn that edits a file can
 request repair again, including for a pre-existing error in that file.
 
 The Stop response includes up to 10 matching diagnostics across all checked
-projects and up to 4,000 characters including any repair guidance. A successful
-compiler run, a timeout, a launch failure, or a result without a matching
-TypeScript error allows Stop to finish.
+projects and up to 4,000 characters including any repair guidance. Each
+diagnostic identifies the edited file's full path, so matching filenames in
+different projects stay distinguishable. A successful compiler run, a timeout,
+a launch failure, or a result without a matching TypeScript error allows Stop
+to finish. An interrupted check or launch failure logs its project and failure
+detail to stderr.
 
 Regression tests exercise the Stop response, compiler result handling, output
 limits, and follow-up guard. They use simulated compiler output. A live Claude
