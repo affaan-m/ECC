@@ -414,12 +414,14 @@ const ADAPTER_RECORDS = Object.freeze([
     state: 'Adapter-backed',
     supported_assets: [
       'canonical ECC skills, commands, and agents under ~/.omp/agent/ with omp tool-name projection and model inheritance',
-      'Claude-dialect lifecycle hooks emulated by the omp hook adapter (integrations/omp/ecc-hooks.ts) against the ECC checkout',
+      'Claude-dialect lifecycle hooks emulated by the omp hook adapter (integrations/omp/ecc-hooks.ts and sibling modules) against the ECC checkout',
+      'PreToolUse hookSpecificOutput.updatedInput rewrites carried back to omp as tool_call input replacements',
     ],
     unsupported_surfaces: [
       'Claude hook runtime parity is not claimed; hooks execute through an emulated contract that requires the ECC checkout',
       'Rules, MCP config, and locale docs are not installed for omp',
       'Agent model: frontmatter is dropped because omp subagents inherit the invoking model',
+      'Workspace-defined MCP servers are not probed by the ECC health hook; only home/global omp MCP configs are bridged so workspace trust is preserved',
     ],
     install_or_onramp: [
       '`./install.sh --target omp --profile minimal --trust --enable-hooks`',
@@ -430,12 +432,18 @@ const ADAPTER_RECORDS = Object.freeze([
     ],
     risk_notes: [
       'Hook commands execute from the ECC checkout; moving or deleting the checkout disables ECC hooks until ECC_ROOT or the install receipt is updated.',
+      'The MCP bridge expands ${VAR} credentials into a per-session 0600 temp file under os.tmpdir() (private dir, removed at session shutdown); credentials are plaintext for the session duration but never persisted.',
     ],
     last_verified_at: '2026-12-15',
     owner: 'ECC maintainers',
     source_docs: [
       'integrations/omp/README.md',
       'integrations/omp/ecc-hooks.ts',
+      'integrations/omp/mcp-bridge.ts',
+      'integrations/omp/mcp-detect.ts',
+      'integrations/omp/hook-runner.ts',
+      'integrations/omp/translate.ts',
+      'integrations/omp/session.ts',
       'scripts/lib/install-targets/omp-home.js',
     ],
   },

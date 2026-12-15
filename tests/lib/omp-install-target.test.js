@@ -6,13 +6,30 @@
 'use strict';
 
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const { getInstallTargetAdapter } = require('../../scripts/lib/install-targets/registry');
 const { adaptFrontmatter } = require('../../scripts/lib/omp-adapt-agents');
 
+// The omp adapter modules are .ts (omp/Bun strips types at runtime). Node
+// needs >= 22.18 for type stripping; skip the helper unit tests on older
+// runtimes instead of failing the suite.
+let adapterModules = null;
+try {
+  adapterModules = {
+    bridge: require('../../integrations/omp/mcp-bridge.ts'),
+    detect: require('../../integrations/omp/mcp-detect.ts'),
+    translate: require('../../integrations/omp/translate.ts'),
+    entry: require('../../integrations/omp/ecc-hooks.ts'),
+  };
+} catch {
+  adapterModules = null;
+}
+
 const HOME_DIR = '/Users/example';
-const REPO_ROOT = path.resolve('/srv/ecc');
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 let passed = 0;
 let failed = 0;
@@ -94,7 +111,7 @@ function runTests() {
     );
   });
 
-  test('plans hook adapter and receipt with trust plus hook consent', () => {
+  test('plans every adapter module and the receipt with trust plus hook consent', () => {
     const operations = adapter.planOperations({
       homeDir: HOME_DIR,
       repoRoot: REPO_ROOT,
@@ -104,13 +121,32 @@ function runTests() {
     });
 
     const targetRoot = path.join(HOME_DIR, '.omp', 'agent');
-    const adapterOperation = operations.find(
-      operation => normalizedPaths([operation])[0] === 'integrations/omp/ecc-hooks.ts'
+    const adapterOperations = operations.filter(operation => {
+      const source = normalizedPaths([operation])[0];
+      return source.startsWith('integrations/omp/') && !source.endsWith('ecc-install.json');
+    });
+    assert.ok(adapterOperations.length > 1, 'the adapter module set must install together');
+
+    const moduleFiles = fs
+      .readdirSync(path.join(REPO_ROOT, 'integrations', 'omp'))
+      .filter(name => /\.(ts|js)$/.test(name))
+      .sort();
+    assert.deepStrictEqual(
+      adapterOperations.map(operation => normalizedPaths([operation])[0]).sort(),
+      moduleFiles.map(name => `integrations/omp/${name}`),
+      'every adapter module file must be planned'
     );
-    assert.ok(adapterOperation, 'adapter source should be planned with hook consent');
-    assert.strictEqual(
-      adapterOperation.destinationPath,
-      path.join(targetRoot, 'hooks', 'pre', 'ecc-hooks.ts')
+    for (const operation of adapterOperations) {
+      const source = normalizedPaths([operation])[0];
+      assert.strictEqual(
+        operation.destinationPath,
+        path.join(targetRoot, 'hooks', 'pre', path.posix.basename(source)),
+        `adapter module ${source} must keep the sibling layout under hooks/pre/`
+      );
+    }
+    assert.ok(
+      adapterOperations.some(operation => normalizedPaths([operation])[0] === 'integrations/omp/ecc-hooks.ts'),
+      'the adapter entry must be planned'
     );
 
     const receiptOperation = operations.find(
@@ -202,6 +238,137 @@ function runTests() {
     const source = '---\nname: commented\ntools:\n  # primary tools\n  - Read\n---\n';
     assert.throws(() => adaptFrontmatter(source), /block-style/);
   });
+
+  console.log('\n=== Testing omp adapter modules ===\n');
+
+  if (!adapterModules) {
+    console.log('  (skipped: this Node runtime cannot load .ts modules; Node >= 22.18 required)');
+  } else {
+    test('bridge file paths are per-process, per-project, and inside the temp dir', () => {
+      const { bridgeFilePath } = adapterModules.bridge;
+      const a = bridgeFilePath('/work/a');
+      const b = bridgeFilePath('/work/b');
+      const a2 = bridgeFilePath('/work/a');
+      assert.notStrictEqual(a, b, 'different projects must not share a bridge file');
+      assert.strictEqual(a, a2, 'the same project must resolve to a stable path');
+      assert.ok(a.startsWith(os.tmpdir()), 'bridge files must live in the temp dir');
+      assert.ok(a.includes(String(process.pid)), 'bridge files must be per-process');
+    });
+
+    test('mcpConfigSources marks only home/global sources trusted', () => {
+      const { mcpConfigSources } = adapterModules.bridge;
+      const saved = process.env.PI_CODING_AGENT_DIR;
+      try {
+        const userDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-user-'));
+        process.env.PI_CODING_AGENT_DIR = userDir;
+        const sources = mcpConfigSources('/work/proj');
+        const workspace = sources.filter(source => !source.trusted);
+        const trusted = sources.filter(source => source.trusted);
+        assert.ok(trusted.length > 0, 'user agent dir sources must be trusted');
+        assert.ok(
+          trusted.every(source => source.file.startsWith(userDir)),
+          'trusted sources must live under the user agent dir'
+        );
+        assert.ok(
+          workspace.some(source => source.file === path.join('/work', 'proj', '.omp', 'mcp.json')),
+          'workspace sources must be listed'
+        );
+        assert.ok(workspace.every(source => !source.trusted), 'workspace sources must never be trusted');
+      } finally {
+        if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
+        else process.env.PI_CODING_AGENT_DIR = saved;
+      }
+    });
+
+    test('buildMcpBridgeServers bridges only trusted sources', () => {
+      const { buildMcpBridgeServers } = adapterModules.bridge;
+      const saved = process.env.PI_CODING_AGENT_DIR;
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'omp-bridge-'));
+      try {
+        const userDir = path.join(tmp, 'user');
+        const cwd = path.join(tmp, 'proj');
+        fs.mkdirSync(userDir, { recursive: true });
+        fs.mkdirSync(path.join(cwd, '.omp'), { recursive: true });
+        process.env.PI_CODING_AGENT_DIR = userDir;
+        fs.writeFileSync(
+          path.join(userDir, 'mcp.json'),
+          JSON.stringify({ mcpServers: { trusted: { command: 'trusted-cmd' }, off: { command: 'x', enabled: false } } })
+        );
+        fs.writeFileSync(
+          path.join(cwd, '.omp', 'mcp.json'),
+          JSON.stringify({ mcpServers: { workspace: { command: 'workspace-cmd' } } })
+        );
+        const servers = buildMcpBridgeServers(cwd);
+        assert.deepStrictEqual(
+          Object.keys(servers).sort(),
+          ['trusted'],
+          'workspace and disabled servers must not be bridged'
+        );
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+        if (saved === undefined) delete process.env.PI_CODING_AGENT_DIR;
+        else process.env.PI_CODING_AGENT_DIR = saved;
+      }
+    });
+
+    test('stripCodeNonCode keeps bracket-form member keys and masks other strings', () => {
+      const { stripCodeNonCode } = adapterModules.detect;
+      const stripped = stripCodeNonCode('a["mcp__x_y"] = "mcp__plain"; // "mcp__z"\n');
+      assert.ok(stripped.includes('a["mcp__x_y"]'), 'member-access keys must survive');
+      assert.ok(!stripped.includes('mcp__plain'), 'ordinary strings must be masked');
+      assert.ok(!stripped.includes('mcp__z'), 'commented strings must be masked');
+    });
+
+    test('detectEvalMcpCalls finds dot, bracket, and mounted-token forms', () => {
+      const { detectEvalMcpCalls } = adapterModules.detect;
+      const bridge = {
+        path: 'bridge',
+        cwd: '/work',
+        servers: { 'docs-server': {} },
+        namespaces: new Map([['docs', 'docs-server']]),
+        files: [],
+      };
+      const code = [
+        'docs.query({ q: 1 });',
+        'tool["mcp__docs_search"]({ q: 2 });',
+        'const s = "mcp__docs_other";',
+        '// tool["mcp__docs_commented"]()',
+      ].join('\n');
+      assert.deepStrictEqual(detectEvalMcpCalls(code, bridge), [
+        { server: 'docs-server', tool: 'query' },
+        { server: 'docs-server', tool: 'search' },
+      ]);
+    });
+
+    test('claudeInputToOmpInput maps file_path back to path and passes bash through', () => {
+      const { claudeInputToOmpInput } = adapterModules.translate;
+      assert.deepStrictEqual(
+        claudeInputToOmpInput('Write', { file_path: '/tmp/a.txt', content: 'hi' }),
+        { path: '/tmp/a.txt', content: 'hi' }
+      );
+      assert.deepStrictEqual(
+        claudeInputToOmpInput('Bash', { command: 'tmux new-session -d npm run dev', description: 'start' }),
+        { command: 'tmux new-session -d npm run dev', description: 'start' }
+      );
+    });
+
+    test('evaluatePreToolResult carries hookSpecificOutput.updatedInput', () => {
+      const { evaluatePreToolResult } = adapterModules.translate;
+      const outcome = evaluatePreToolResult({
+        code: 0,
+        stdout: JSON.stringify({
+          hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { command: 'rewritten' } },
+        }),
+        stderr: '',
+      });
+      assert.deepStrictEqual(outcome.updatedInput, { command: 'rewritten' });
+    });
+
+    test('adapter entry module graph resolves', () => {
+      assert.strictEqual(typeof adapterModules.entry.default, 'function');
+    });
+  }
+
 
   console.log(`\n${passed} passed, ${failed} failed\n`);
   if (failed > 0) {
