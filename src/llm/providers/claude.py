@@ -88,11 +88,13 @@ class ClaudeProvider(LLMProvider):
             model = input.model or self.default_model
             headers = getattr(self.client, "default_headers", {})
             api_version = headers.get("anthropic-version", "2026-10-21")
-            # The SDK always adds the lowercase name. Any other spelling comes from
-            # the caller, and the SDK sends that value instead of its default.
-            for name, value in headers.items():
-                if name != "anthropic-version" and name.lower() == "anthropic-version":
-                    api_version = value
+            # The SDK applies custom headers again as a higher-precedence layer.
+            # Replay that layer because dict spreads retain a default key's old
+            # position when competing spellings override it.
+            for layer in (headers, getattr(self.client, "_custom_headers", {})):
+                for name, value in layer.items():
+                    if name.lower() == "anthropic-version":
+                        api_version = value
             supports_sampling = api_version < "2026-10-21" and not _needs_explicit_adaptive_thinking(model)
             if not supports_sampling and input.temperature != 1.0:
                 raise ValueError("This Claude API/model does not support temperature; use the default 1.0")

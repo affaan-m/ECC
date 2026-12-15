@@ -359,3 +359,52 @@ def test_temperature_follows_the_selected_api_version(api_version: str, header_n
             assert json.loads(requests[0].content)["temperature"] == 0.2
     finally:
         http_client.close()
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(
+    int(anthropic.__version__.split(".")[0]) < 1,
+    reason="SDK 0.x preserves duplicate version headers",
+)
+@pytest.mark.parametrize("legacy_last", [True, False])
+@pytest.mark.parametrize("use_environment", [True, False])
+def test_competing_version_header_spellings_follow_sdk_precedence(
+    monkeypatch: pytest.MonkeyPatch, legacy_last: bool, use_environment: bool,
+) -> None:
+    versions = ["2026-10-21", "2023-06-01"] if legacy_last else ["2023-06-01", "2026-10-21"]
+    headers = dict(zip(["Anthropic-Version", "anthropic-version"], versions, strict=True))
+    monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS", raising=False)
+    if use_environment:
+        monkeypatch.setenv(
+            "ANTHROPIC_CUSTOM_HEADERS", "\n".join(f"{key}: {value}" for key, value in headers.items())
+        )
+    requests: list[Any] = []
+
+    def handler(request: Any) -> Any:
+        requests.append(request)
+        return http.Response(200, json=_message_json("claude-sonnet-4-6"))
+
+    with http.Client(transport=http.MockTransport(handler)) as http_client:
+        provider = ClaudeProvider(api_key="test-key")
+        provider.client = Anthropic(
+            api_key="test-key", http_client=http_client, max_retries=0,
+            default_headers=None if use_environment else headers,
+        )
+        # Establish the selected version through the actual SDK transport first.
+        provider.client.messages.create(
+            model="claude-sonnet-4-6", max_tokens=10,
+            messages=[{"role": "user", "content": "hi"}],
+        )
+        assert requests.pop().headers.get_list("anthropic-version") == [versions[-1]]
+        request = LLMInput(
+            model="claude-sonnet-4-6", messages=[Message(role=Role.USER, content="hi")],
+            temperature=0.2,
+        )
+        if legacy_last:
+            assert provider.generate(request).content == "ok"
+            assert requests[0].headers.get_list("anthropic-version") == [versions[-1]]
+            assert json.loads(requests[0].content)["temperature"] == 0.2
+        else:
+            with pytest.raises(ValueError, match="does not support temperature"):
+                provider.generate(request)
+            assert not requests
