@@ -362,12 +362,25 @@ function saveState(filePath, state, serverName) {
       serialized = JSON.stringify(state);
       if (Buffer.byteLength(serialized, 'utf8') > MAX_STDIN) {
         if (typeof serverName !== 'string') return;
-        // The update must not leave this target's older healthy verdict valid.
-        // Invalidate only that target; retain unrelated entries and backoff.
-        const invalidated = { ...state, servers: Object.fromEntries(
-          Object.entries(state.servers).filter(([name]) => name !== serverName)
-        ) };
-        serialized = JSON.stringify(invalidated);
+        // Diagnostic growth must not discard applicable failure backoff.
+        // Never restore an older healthy verdict after a completed failure.
+        const target = state.servers[serverName];
+        const candidates = [];
+        if (target?.status === 'unhealthy') {
+          candidates.push({ ...target, lastError: null });
+          const prior = loadState(filePath).servers[serverName];
+          if (prior?.status === 'unhealthy' && prior.cacheIdentity === target.cacheIdentity
+              && Number.isFinite(Number(prior.nextRetryAt)) && Number(prior.nextRetryAt) > Date.now()) {
+            candidates.push({ ...prior, lastError: null });
+          }
+        }
+        candidates.push(null);
+        const unrelated = Object.entries(state.servers).filter(([name]) => name !== serverName);
+        for (const candidate of candidates) {
+          const servers = Object.fromEntries(candidate ? [...unrelated, [serverName, candidate]] : unrelated);
+          serialized = JSON.stringify({ ...state, servers });
+          if (Buffer.byteLength(serialized, 'utf8') <= MAX_STDIN) break;
+        }
         if (Buffer.byteLength(serialized, 'utf8') > MAX_STDIN) return;
       }
     }
@@ -679,6 +692,7 @@ function probeCommandServer(serverName, config, timeoutMs, deadline) {
       let stderr = '';
       let attemptDone = false;
       let timer = null;
+      let graceTimer = null;
 
       function retryNext() {
         if (attemptDone) return;
@@ -769,6 +783,10 @@ function probeCommandServer(serverName, config, timeoutMs, deadline) {
       });
 
       child.on('exit', (code, signal) => {
+        if (graceTimer) {
+          clearTimeout(graceTimer);
+          graceTimer = null;
+        }
         attemptFinish({
           ok: false,
           statusCode: code,
@@ -814,7 +832,7 @@ function probeCommandServer(serverName, config, timeoutMs, deadline) {
             if (graceMs > 0) {
               // Keep the grace timer referenced: the isolated CLI must not
               // finish before forced cleanup has run and its child is reaped.
-              setTimeout(() => {
+              graceTimer = setTimeout(() => {
                 try { child.kill('SIGKILL'); } catch { /* already exited */ }
               }, graceMs);
             }
@@ -847,9 +865,12 @@ async function probeBeforeDeadline(serverName, config, isHttp, deadline) {
   const configuredMs = envNumber('ECC_MCP_HEALTH_TIMEOUT_MS', DEFAULT_TIMEOUT_MS);
   const limitMs = isHttp && configuredMs === 0 ? Infinity : configuredMs;
   const remainingMs = deadline - Date.now();
-  if (remainingMs <= 0) return null;
+  // Leave room for forced termination and reaping before the wrapper stops us.
+  const cleanupMs = isHttp ? 0 : (process.platform === 'win32' ? 1100 : 300);
+  const probeBudgetMs = remainingMs - cleanupMs;
+  if (probeBudgetMs <= 0) return null;
 
-  const timeoutMs = Math.min(limitMs, remainingMs);
+  const timeoutMs = Math.min(limitMs, probeBudgetMs);
   const result = isHttp
     ? await requestHttp(config.url, config.headers || {}, timeoutMs)
     : await probeCommandServer(serverName, config, timeoutMs, deadline);
@@ -1066,6 +1087,8 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
     if (reconnect.success) {
       resolvedConfig = resolveServerConfig(target.server);
       if (!resolvedConfig || resolvedConfig.skipped) {
+        markUnhealthy(state, target.server, now, probe.failureCode, probe.reason, completedFailureIdentity);
+        saveState(statePathValue, state, target.server);
         logs.push(`[MCPHealthCheck] ${target.server} reconnect reprobe skipped: ${resolvedConfig ? WORKSPACE_SKIPPED_REASON : 'no MCP config available'}`);
         return { rawInput, exitCode: 0, logs };
       }
@@ -1086,6 +1109,8 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
         failure = { ...probe, reason: `${probe.reason}; ${BUDGET_EXHAUSTED_REASON} during reconnect reprobe` };
       }
       if (reprobe?.skipped) {
+        markUnhealthy(state, target.server, now, probe.failureCode, probe.reason, completedFailureIdentity);
+        saveState(statePathValue, state, target.server);
         logs.push(`[MCPHealthCheck] ${target.server} reconnect reprobe skipped: ${reprobe.reason}`);
         return { rawInput, exitCode: 0, logs };
       }

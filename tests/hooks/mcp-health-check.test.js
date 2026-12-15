@@ -105,11 +105,12 @@ function createCommandConfig(scriptPath) {
 function buildHookEnv(env = {}) {
   const merged = {
     ...process.env,
-    ECC_HOOK_PROFILE: 'standard'
+    ECC_HOOK_PROFILE: 'standard',
+    CLAUDE_HOOK_EVENT_NAME: 'PreToolUse'
   };
   for (const key of Object.keys(merged)) {
     const upper = key.toUpperCase();
-    if (upper.startsWith('ECC_MCP_') || upper === 'ECC_HOOK_DEADLINE_MS') delete merged[key];
+    if (upper.startsWith('ECC_MCP_') || upper === 'ECC_HOOK_DEADLINE_MS' || upper === 'ECC_HOOK_INPUT_MAX_BYTES') delete merged[key];
   }
 
   for (const [key, value] of Object.entries(env)) {
@@ -1087,7 +1088,7 @@ async function runTests() {
         };
         const logicalNow = Date.now();
         Date.now = () => logicalNow;
-        process.env.ECC_HOOK_DEADLINE_MS = String(logicalNow + 300);
+        process.env.ECC_HOOK_DEADLINE_MS = String(logicalNow + 1300);
         const keepAlive = setInterval(() => {}, 1000);
         require(${JSON.stringify(script)}).checkHealth(JSON.stringify({ tool_name: 'mcp__cleanup__ping' }))
           .then(result => { clearInterval(keepAlive); process.stdout.write(JSON.stringify({ result, calls, kills })); });
@@ -1585,7 +1586,7 @@ async function runTests() {
     } finally { cleanupTempDir(dir); }
   })) passed++; else failed++;
 
-  if (test('invalidates only the selected healthy target when a near-limit failure update overflows', () => {
+  if (test('replaces selected healthy state with minimal failure backoff near the cache cap', () => {
     const dir = createTempDir();
     try {
       const configPath = path.join(dir, 'config.json');
@@ -1622,14 +1623,15 @@ async function runTests() {
         { ...env, CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure' });
       assert.strictEqual(failed.code, 0, failed.stderr);
       const afterFailure = readState(statePath);
-      assert.notStrictEqual(afterFailure.servers.overflowTarget?.status, 'healthy', 'A known failure must invalidate its old healthy verdict');
+      assert.strictEqual(afterFailure.servers.overflowTarget?.status, 'unhealthy', 'A minimal failure record must replace the old healthy verdict');
       assert.deepStrictEqual(afterFailure.servers.otherBackoff, unrelatedBackoff, 'Unrelated active backoff must remain intact');
       assert.ok(afterFailure.padding === state.padding, 'Invalidation must preserve unrelated cache metadata');
       assert.ok(fs.statSync(statePath).size <= 1024 * 1024);
 
       const next = runHook({ tool_name: 'mcp__overflowTarget__ping' }, env);
       assert.strictEqual(next.code, 2, next.stderr);
-      assert.notStrictEqual(fs.readFileSync(targetMarker, 'utf8'), targetBefore, 'The next preflight must probe instead of reusing stale healthy state');
+      assert.strictEqual(fs.readFileSync(targetMarker, 'utf8'), targetBefore, 'The next preflight must honor retained failure backoff');
+      assert.match(next.stderr, /marked unhealthy until/);
       const unrelated = runHook({ tool_name: 'mcp__otherBackoff__ping' }, env);
       assert.strictEqual(unrelated.code, 2, unrelated.stderr);
       assert.match(unrelated.stderr, /marked unhealthy until/);
@@ -1637,6 +1639,46 @@ async function runTests() {
       assert.deepStrictEqual(readState(statePath).servers.otherBackoff, unrelatedBackoff);
     } finally { cleanupTempDir(dir); }
   })) passed++; else failed++;
+
+  for (const counterOverflow of [false, true]) {
+  if (test(counterOverflow ? 'retains prior selected backoff when an exact-cap failure counter grows' : 'retains selected active backoff when only the new diagnostic exceeds the cache cap', () => {
+    const dir = createTempDir();
+    try {
+      const configPath = path.join(dir, 'config.json');
+      const statePath = path.join(dir, 'state.json');
+      const marker = path.join(dir, 'probes');
+      const server = path.join(dir, 'failure.js');
+      fs.writeFileSync(server, `require('fs').appendFileSync(${JSON.stringify(marker)}, 'probe'); console.error('503'); process.exit(1);`);
+      writeConfig(configPath, { mcpServers: { selected: createCommandConfig(server) } });
+      const env = { ECC_MCP_CONFIG_PATH: configPath, ECC_MCP_HEALTH_STATE_PATH: statePath,
+        ECC_MCP_HEALTH_BACKOFF_MS: '60000', CLAUDE_HOOK_EVENT_NAME: 'PreToolUse' };
+      assert.strictEqual(runHook({ tool_name: 'mcp__selected__ping' }, env).code, 2);
+      const state = readState(statePath);
+      const originalIdentity = state.servers.selected.cacheIdentity;
+      state.servers.selected.lastError = null;
+      state.servers.selected.lastFailureCode = 503;
+      if (counterOverflow) state.servers.selected.failureCount = 9;
+      state.padding = '';
+      state.padding = 'x'.repeat(1024 * 1024 - Buffer.byteLength(JSON.stringify(state)) - (counterOverflow ? 0 : 10));
+      fs.writeFileSync(statePath, JSON.stringify(state));
+      const before = fs.readFileSync(marker, 'utf8');
+      assert.strictEqual(runHook({ tool_name: 'mcp__selected__ping', error: `503 ${'x'.repeat(500)}` },
+        { ...env, CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure' }).code, 0);
+      const saved = readState(statePath);
+      assert.strictEqual(saved.servers.selected?.status, 'unhealthy');
+      assert.strictEqual(saved.servers.selected.cacheIdentity, originalIdentity);
+      assert.strictEqual(saved.servers.selected.lastError, null, 'Discard diagnostic text before backoff');
+      assert.strictEqual(saved.servers.selected.failureCount, counterOverflow ? 9 : 2);
+      if (counterOverflow) assert.strictEqual(saved.servers.selected.nextRetryAt, state.servers.selected.nextRetryAt);
+      assert.ok(saved.servers.selected.nextRetryAt > Date.now());
+      assert.strictEqual(saved.padding, state.padding);
+      const next = runHook({ tool_name: 'mcp__selected__ping' }, env);
+      assert.strictEqual(next.code, 2);
+      assert.match(next.stderr, /marked unhealthy until/);
+      assert.strictEqual(fs.readFileSync(marker, 'utf8'), before);
+    } finally { cleanupTempDir(dir); }
+  })) passed++; else failed++;
+  }
 
   for (const scenario of ['replacement-failure', 'deadline-unchanged', 'deadline-replacement', 'deadline-postfailure']) {
     if (test(`keeps completed failure evidence for ${scenario}`, () => {
@@ -1728,7 +1770,44 @@ async function runTests() {
   })) passed++; else failed++;
 
   if (process.platform !== 'win32') {
-    if (test('kills a stdio probe immediately when its deadline has arrived', () => {
+    if (test('clears the forced-kill grace timer when the stdio probe exits', () => {
+      const dir = createTempDir();
+      try {
+        const configPath = path.join(dir, 'config.json');
+        writeConfig(configPath, { mcpServers: { graceClear: { command: process.execPath, args: [] } } });
+        const driver = `
+'use strict';
+const cp=require('child_process'),{EventEmitter}=require('events');
+const script=${JSON.stringify(script)};
+const kills=[],timers=[];
+const child=new EventEmitter();
+child.exitCode=null;child.signalCode=null;
+child.stdin={destroy(){}};child.stderr=new EventEmitter();child.stderr.destroy=()=>{};
+child.kill=signal=>{kills.push(signal);if(signal==='SIGTERM')setImmediate(()=>{child.exitCode=0;child.emit('exit',0,null);});return true;};
+cp.spawn=()=>child;
+global.setTimeout=(callback,delay)=>{const handle={delay,cleared:false,unref(){}};timers.push(handle);if(delay===80)setImmediate(callback);return handle;};
+global.clearTimeout=handle=>{handle.cleared=true;};
+require(script).checkHealth(JSON.stringify({tool_name:'mcp__graceClear__ping'})).then(result=>setImmediate(()=>{
+ process.stdout.write(JSON.stringify({result,kills,timers:timers.map(({delay,cleared})=>({delay,cleared}))}));
+}));
+        `;
+        const result = spawnSync(process.execPath, ['-e', driver], {
+          encoding: 'utf8', timeout: 3000,
+          env: buildHookEnv({ ECC_MCP_CONFIG_PATH: configPath,
+            ECC_MCP_HEALTH_STATE_PATH: path.join(dir, 'state.json'), ECC_MCP_HEALTH_TIMEOUT_MS: '80' })
+        });
+        assert.ifError(result.error);
+        assert.strictEqual(result.status, 0, result.stderr);
+        const output = JSON.parse(result.stdout);
+        assert.strictEqual(output.result.exitCode, 0);
+        assert.deepStrictEqual(output.kills, ['SIGTERM']);
+        assert.strictEqual(output.timers.length, 2);
+        assert.ok(output.timers.every(timer => timer.cleared), 'Probe and cleanup timers must be cleared');
+      } finally { cleanupTempDir(dir); }
+    })) passed++; else failed++;
+
+    for (const budget of [100, 500]) {
+    if (test(budget === 100 ? 'skips a stdio probe when cleanup cannot fit' : 'kills a stdio probe immediately after delayed scheduling reaches its deadline', () => {
       const dir = createTempDir();
       try {
         const configPath = path.join(dir, 'config.json');
@@ -1737,19 +1816,20 @@ async function runTests() {
           const cp = require('child_process');
           const { EventEmitter } = require('events');
           const kills = [];
+          let spawns = 0;
           const child = new EventEmitter();
           child.exitCode = null; child.signalCode = null;
           child.stdin = { destroy() {} }; child.stderr = new EventEmitter(); child.stderr.destroy = () => {};
           child.kill = signal => { kills.push(signal); return true; };
-          cp.spawn = () => child;
+          cp.spawn = () => { spawns++; return child; };
           let now = 1000;
           Date.now = () => now;
-          process.env.ECC_HOOK_DEADLINE_MS = '1100';
+          process.env.ECC_HOOK_DEADLINE_MS = String(1000 + ${budget});
           const realSetTimeout = setTimeout;
-          global.setTimeout = (callback, delay) => realSetTimeout(() => { now += delay; callback(); }, 1);
+          global.setTimeout = (callback) => realSetTimeout(() => { now = 1000 + ${budget}; callback(); }, 1);
           const keepAlive = setInterval(() => {}, 1000);
           require(${JSON.stringify(script)}).checkHealth(JSON.stringify({ tool_name: 'mcp__deadline__ping' }))
-            .then(result => { clearInterval(keepAlive); process.stdout.write(JSON.stringify({ result, kills })); });
+            .then(result => { clearInterval(keepAlive); process.stdout.write(JSON.stringify({ result, kills, spawns })); });
         `;
         const result = spawnSync(process.execPath, ['-e', driver], {
           encoding: 'utf8', timeout: 3000,
@@ -1759,12 +1839,14 @@ async function runTests() {
         assert.ifError(result.error);
         assert.strictEqual(result.status, 0, result.stderr);
         const output = JSON.parse(result.stdout);
-        assert.deepStrictEqual(output.kills, ['SIGKILL']);
+        assert.deepStrictEqual(output.kills, budget === 100 ? [] : ['SIGKILL']);
+        assert.strictEqual(output.spawns, budget === 100 ? 0 : 1);
         assert.strictEqual(output.result.exitCode, 0);
         assert.match(output.result.stderr, /hook time budget exhausted/);
         assert.ok(!fs.existsSync(path.join(dir, 'state.json')));
       } finally { cleanupTempDir(dir); }
     })) passed++; else failed++;
+    }
   } else {
     skipped++;
     console.log('  - skipped: POSIX stdio cleanup signal test (Windows)');
@@ -1880,7 +1962,8 @@ async function runTests() {
   })) passed++; else failed++;
 
   if (process.platform !== 'win32') {
-    if (test('wrapper waits for a SIGTERM-ignoring stdio probe to be killed before exiting', () => {
+    for (const deadlineLimited of [false, true]) {
+    if (test(deadlineLimited ? 'wrapper reserves cleanup time before its inherited stdio deadline' : 'wrapper waits for a SIGTERM-ignoring stdio probe to be killed before exiting', () => {
       const dir = createTempDir();
       const pidPath = path.join(dir, 'server.pid');
       let serverPid;
@@ -1895,7 +1978,9 @@ async function runTests() {
           input: JSON.stringify({ tool_name: 'mcp__cleanupOwned__ping' }), encoding: 'utf8', timeout: 8000,
           env: buildHookEnv({ CLAUDE_PLUGIN_ROOT: root, ECC_PLUGIN_ROOT: root,
             CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: configPath,
-            ECC_MCP_HEALTH_STATE_PATH: path.join(dir, 'state.json'), ECC_MCP_HEALTH_TIMEOUT_MS: '1000' })
+            ECC_MCP_HEALTH_STATE_PATH: path.join(dir, 'state.json'),
+            ECC_HOOK_DEADLINE_MS: deadlineLimited ? String(Date.now() + 2000) : undefined,
+            ECC_MCP_HEALTH_TIMEOUT_MS: deadlineLimited ? '5000' : '1000' })
         });
         assert.ifError(result.error);
         assert.strictEqual(result.status, 0, result.stderr);
@@ -1906,12 +1991,18 @@ async function runTests() {
           if (error.code === 'ESRCH') alive = false; else throw error;
         }
         assert.strictEqual(alive, false, 'The wrapper must not return with its SIGTERM-ignoring probe still alive');
+        if (deadlineLimited) {
+          assert.strictEqual(result.stdout, JSON.stringify({ tool_name: 'mcp__cleanupOwned__ping' }));
+          assert.match(result.stderr, /hook time budget exhausted/);
+          assert.ok(!fs.existsSync(path.join(dir, 'state.json')), 'A deadline-cut probe has no verdict');
+        }
       } finally {
         if (!serverPid) { try { serverPid = Number(fs.readFileSync(pidPath, 'utf8')); } catch { /* child never started */ } }
         if (serverPid > 1) { try { process.kill(serverPid, 'SIGKILL'); } catch { /* already reaped */ } }
         cleanupTempDir(dir);
       }
     })) passed++; else failed++;
+    }
   } else {
     skipped++;
     console.log('  - skipped: SIGTERM-ignoring stdio cleanup (POSIX only)');
@@ -2622,7 +2713,18 @@ async function runTests() {
         assert.ok(!fs.existsSync(untrustedCommandMarker), 'Skipped workspace command must not execute');
         const finalState = readState(statePath);
         if (event === 'PreToolUse') {
-          assert.deepStrictEqual(finalState, expiredState, 'Skipped preflight reprobe must preserve existing state');
+          assert.strictEqual(finalState.servers.reconnectSkip.status, 'unhealthy');
+          assert.strictEqual(finalState.servers.reconnectSkip.failureCount, 3);
+          assert.strictEqual(finalState.servers.reconnectSkip.cacheIdentity, initialState.servers.reconnectSkip.cacheIdentity);
+          assert.ok(finalState.servers.reconnectSkip.nextRetryAt > now);
+          fs.unlinkSync(globalLink);
+          fs.symlinkSync(trustedConfig, globalLink, 'file');
+          const next = runHook({ tool_name: 'mcp__reconnectSkip__ping' }, {
+            CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: globalLink,
+            ECC_MCP_HEALTH_STATE_PATH: statePath, HOME: home, USERPROFILE: home
+          }, { cwd });
+          assert.strictEqual(next.code, 2);
+          assert.match(next.stderr, /marked unhealthy until/);
         } else {
           assert.strictEqual(finalState.servers.reconnectSkip.status, 'unhealthy');
           assert.strictEqual(finalState.servers.reconnectSkip.failureCount, 3);
