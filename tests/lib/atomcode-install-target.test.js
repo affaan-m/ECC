@@ -1,9 +1,14 @@
 /**
- * Contract tests for the AtomCode install target.
+ * Contract tests for the AtomCode install target (skills-only).
  *
- * AtomCode is a home-scoped target: ECC assets are copied into ~/.atomcode.
- * These tests lock down the adapter contract, the registry wiring, and the
- * module filter that keeps another harness's configuration out of the root.
+ * AtomCode is a home-scoped, skills-only target: ECC skill assets are copied
+ * into ~/.atomcode/skills/, while Claude-format agents/commands/rules are NOT
+ * installed because AtomCode's role files (~/.atomcode/agents/<role>.md) require
+ * a different contract — `permission` (explore|worker) and `difficulty`
+ * (simple|hard) — that ECC Claude agents do not carry, and unparseable role
+ * files are silently skipped by AtomCode. These tests lock down the adapter
+ * contract, the registry wiring, the skills-only module filter, and that skill
+ * components resolve and land under the AtomCode root for the target.
  */
 
 'use strict';
@@ -14,7 +19,10 @@ const path = require('path');
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const atomcodeAdapter = require(path.join(REPO_ROOT, 'scripts', 'lib', 'install-targets', 'atomcode-home'));
 const { getInstallTargetAdapter } = require(path.join(REPO_ROOT, 'scripts', 'lib', 'install-targets', 'registry'));
-const { SUPPORTED_INSTALL_TARGETS } = require(path.join(REPO_ROOT, 'scripts', 'lib', 'install-manifests'));
+const {
+  SUPPORTED_INSTALL_TARGETS,
+  resolveInstallPlan,
+} = require(path.join(REPO_ROOT, 'scripts', 'lib', 'install-manifests'));
 
 let passed = 0;
 let failed = 0;
@@ -60,27 +68,49 @@ test('install state lives under the AtomCode root', () => {
   );
 });
 
-test('another harness module is rejected by the target', () => {
-  assert.strictEqual(atomcodeAdapter.supportsModule({ id: 'hermes-hooks' }), false);
-  assert.strictEqual(atomcodeAdapter.supportsModule({ id: 'config-health' }), false);
-  assert.strictEqual(atomcodeAdapter.supportsModule({ id: 'hooks-runtime' }), false);
-  assert.strictEqual(atomcodeAdapter.supportsModule({ id: 'docs-ja-jp' }), false);
-});
-
-test('shared catalog modules are accepted by the target', () => {
-  for (const id of ['rules-core', 'agents-core', 'commands-core', 'platform-configs', 'workflow-quality']) {
-    assert.strictEqual(atomcodeAdapter.supportsModule({ id }), true, id);
+test('non-skill modules are rejected by the target', () => {
+  // AtomCode role files require permission/difficulty that ECC Claude agents
+  // lack, and unparseable role files are skipped — so agents/commands/rules/
+  // hooks/docs/orchestration assets are not installed for this target.
+  const rejected = [
+    { id: 'rules-core', kind: 'rules' },
+    { id: 'agents-core', kind: 'agents' },
+    { id: 'commands-core', kind: 'commands' },
+    { id: 'platform-configs', kind: 'platform' },
+    { id: 'hooks-runtime', kind: 'hooks' },
+    { id: 'hermes-hooks', kind: 'hooks' },
+    { id: 'docs-ja-jp', kind: 'docs' },
+    { id: 'orchestration-core', kind: 'orchestration' },
+  ];
+  for (const mod of rejected) {
+    assert.strictEqual(atomcodeAdapter.supportsModule(mod), false, mod.id);
   }
 });
 
-test('rules module lands under the AtomCode root', () => {
+test('Claude-scoped skill module is rejected', () => {
+  // config-health is kind:'skills' but ships Claude-only health scripts.
+  assert.strictEqual(atomcodeAdapter.supportsModule({ id: 'config-health', kind: 'skills' }), false);
+});
+
+test('harness-agnostic skill modules are accepted', () => {
+  const accepted = [
+    { id: 'framework-language', kind: 'skills' },
+    { id: 'database', kind: 'skills' },
+    { id: 'workflow-quality', kind: 'skills' },
+    { id: 'security', kind: 'skills' },
+  ];
+  for (const mod of accepted) {
+    assert.strictEqual(atomcodeAdapter.supportsModule(mod), true, mod.id);
+  }
+});
+
+test('skill module operations land under the AtomCode root', () => {
   const operations = atomcodeAdapter.planOperations({
     repoRoot: REPO_ROOT,
     homeDir: HOME,
-    modules: [{ id: 'rules-core', paths: ['rules'] }],
+    modules: [{ id: 'framework-language', kind: 'skills', paths: ['skills/framework-language'] }],
   });
-
-  assert.ok(operations.length > 0, 'expected operations for the rules module');
+  assert.ok(operations.length > 0, 'expected operations for the skill module');
   for (const operation of operations) {
     assert.ok(
       operation.destinationPath.startsWith(path.join(HOME, '.atomcode') + path.sep),
@@ -89,60 +119,27 @@ test('rules module lands under the AtomCode root', () => {
   }
 });
 
-test('planner selects rules-core for atomcode from the real manifest', () => {
-  const { planInstallTargetScaffold } = require(path.join(
-    REPO_ROOT, 'scripts', 'lib', 'install-targets', 'registry'
-  ));
-  const fs = require('fs');
-  const manifests = JSON.parse(
-    fs.readFileSync(path.join(REPO_ROOT, 'manifests', 'install-modules.json'), 'utf8')
-  );
-  const rulesCore = manifests.modules.find(module => module.id === 'rules-core');
-  assert.ok(rulesCore, 'rules-core must exist in the install manifest');
-
-  const plan = planInstallTargetScaffold({
+test('planner installs a synthetic single-skill component for atomcode under the root', () => {
+  // Synthetic single-skill components list every SUPPORTED_INSTALL_TARGETS
+  // entry (atomcode included); real skill bundles like skill:tdd-workflow map
+  // to non-skill modules that the declared-only listing and kind filter exclude.
+  const plan = resolveInstallPlan({
+    includeComponentIds: ['skill:accessibility'],
     target: 'atomcode',
-    repoRoot: REPO_ROOT,
     homeDir: HOME,
-    modules: [rulesCore],
+    repoRoot: REPO_ROOT,
   });
-
-  assert.ok(plan.operations.length > 0, 'expected planner operations for rules-core');
+  assert.ok(
+    plan.selectedModuleIds.includes('skill-accessibility'),
+    'single-skill component should resolve for atomcode'
+  );
   const atomcodeRoot = path.join(HOME, '.atomcode');
+  assert.ok(plan.operations.length > 0, 'expected planner operations');
   for (const operation of plan.operations) {
     assert.ok(
       operation.destinationPath.startsWith(atomcodeRoot + path.sep),
       `unexpected destination: ${operation.destinationPath}`
     );
-  }
-});
-
-test('planner never plans a foreign harness path for atomcode', () => {
-  const { planInstallTargetScaffold } = require(path.join(
-    REPO_ROOT, 'scripts', 'lib', 'install-targets', 'registry'
-  ));
-  const fs = require('fs');
-  const manifests = JSON.parse(
-    fs.readFileSync(path.join(REPO_ROOT, 'manifests', 'install-modules.json'), 'utf8')
-  );
-  const modules = manifests.modules.filter(module => (
-    ['rules-core', 'agents-core', 'commands-core', 'platform-configs', 'workflow-quality'].includes(module.id)
-  ));
-
-  const operations = atomcodeAdapter.planOperations({
-    repoRoot: REPO_ROOT,
-    homeDir: HOME,
-    modules,
-  });
-
-  const forbidden = ['.agents', 'hooks/hermes', 'hooks\\hermes'];
-  for (const operation of operations) {
-    for (const fragment of forbidden) {
-      assert.ok(
-        !operation.sourceRelativePath.includes(fragment),
-        `planned foreign path: ${operation.sourceRelativePath}`
-      );
-    }
   }
 });
 

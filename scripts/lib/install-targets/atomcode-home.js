@@ -1,37 +1,28 @@
 const { createInstallTargetAdapter, HOME_INSTALL_EXCLUDED_SOURCE_PATHS } = require('./helpers');
 
 /**
- * Modules whose payload belongs to another harness, or to a hook contract
- * AtomCode does not share, and must never be copied into the AtomCode root:
+ * AtomCode home install target — skills only.
  *
- * - hermes-hooks: Hermes/OpenClaw hook wiring.
- * - config-health: Claude-scoped health scripts.
- * - hooks-runtime: installs Claude Code's hook contract. Its `hooks` path is
- *   copied recursively and contains hooks/hermes, so accepting this module
- *   would copy the excluded Hermes scripts anyway. AtomCode's own hook
- *   contract is unverified, so the module stays off this target until it is.
- * - docs-<locale>: translated documentation scoped to Claude installs.
+ * AtomCode's documented skill contract (~/.atomcode/skills/<name>/SKILL.md with
+ * name/description frontmatter) matches ECC's skill assets, so skills install
+ * cleanly. AtomCode's *role* files (~/.atomcode/agents/<role>.md) are NOT the
+ * Claude agent format: they require `permission` (explore|worker) and
+ * `difficulty` (simple|hard), ignore Claude's name/description/user_invocable,
+ * and unparseable role files are silently skipped. ECC's agents/commands/rules
+ * assets do not carry those fields, so copying them verbatim would install
+ * assets AtomCode skips. This target therefore installs only kind:'skills'
+ * modules.
  *
- * Undeclared modules are accepted by default so a new AtomCode target does not
- * require editing every module's `targets` array.
+ * `acceptsUndeclaredModuleTargets` stays true (same approach as `grok`) so the
+ * shared skill modules install for AtomCode without editing every module's
+ * `targets` array; the kind filter below is what scopes the target. Listing
+ * semantics stay declared-only (install-manifests.intersectTargets): synthetic
+ * single-skill components list AtomCode through SUPPORTED_INSTALL_TARGETS.
  */
-const EXCLUDED_MODULE_IDS = new Set([
-  'hermes-hooks',
-  'config-health',
-  'hooks-runtime',
-]);
 
-const EXCLUDED_MODULE_ID_PREFIXES = Object.freeze(['docs-']);
+// kind:'skills' but Claude-scoped health scripts; not applicable to AtomCode.
+const EXCLUDED_MODULE_IDS = new Set(['config-health']);
 
-/**
- * AtomCode home install target.
- *
- * AtomCode reads its shared assets from ~/.atomcode (skills, hooks, MCP
- * configuration in ~/.atomcode/config.toml and .mcp.json). ECC's catalog is
- * copied verbatim into that root, mirroring the `hermes`/`openclaw` targets:
- * no per-harness content transform is required because ECC assets are plain
- * Markdown/YAML/JSON.
- */
 module.exports = createInstallTargetAdapter({
   id: 'atomcode-home',
   target: 'atomcode',
@@ -42,7 +33,7 @@ module.exports = createInstallTargetAdapter({
   nativeRootRelativePath: '.atomcode',
   excludedSourcePaths: HOME_INSTALL_EXCLUDED_SOURCE_PATHS,
   supportsModule(module) {
-    if (EXCLUDED_MODULE_IDS.has(module.id)) return false;
-    return !EXCLUDED_MODULE_ID_PREFIXES.some(prefix => module.id.startsWith(prefix));
+    if (!module || module.kind !== 'skills') return false;
+    return !EXCLUDED_MODULE_IDS.has(module.id);
   },
 });
