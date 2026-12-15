@@ -1548,9 +1548,10 @@ function rgMayLaunchProgram(raw) {
 }
 
 // sort runs --compress-program on its temp data; GNU accepts any unique prefix down to `--co`.
+// Brace expansion (`{--compress-program=x,-u}`) yields separate words, so split on `{},` too.
 function sortMayLaunchProgram(raw) {
   if (raw.includes('$')) return true;
-  return raw.replace(/["'\\\n]/g, '').split(/\s+/).some(token => {
+  return raw.replace(/["'\\\n]/g, '').split(/[\s{},]+/).some(token => {
     const option = token.split('=')[0];
     return option.length >= 4 && '--compress-program'.startsWith(option);
   });

@@ -68,6 +68,7 @@ const blocked = [
   // sort hands its temp data to --compress-program (any unique prefix, quoted or not).
   ['Bash', 'grep -i truncate m.sql | sort -S 1K --compress-program=psql'],
   ['Bash', 'grep -i truncate m.sql | sort -S 1K "--compress-p" psql'],
+  ['Bash', 'grep -i truncate m.sql | sort -S 1K {--compress-program=psql,-u}'],
   ['Bash', 'echo "$(grep -i truncate migration.sql | psql)"'],
   // rg launches programs even when the option is quoted or escaped.
   ['Bash', 'rg "--pre" truncate pattern data.db'],
