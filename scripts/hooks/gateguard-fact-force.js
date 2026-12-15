@@ -2630,7 +2630,19 @@ function pendingDeniedCall(ctx) {
 
 /** True when the pending call is from the batch of the denied call a gate or lock recorded. */
 function inDeniedBatch(ctx, denied) {
-  return turnScan().isSameBatchAsDenied(ctx.getTurnScan(), ctx.data, denied);
+  const scan = ctx.getTurnScan();
+  if (denied.inference_ended !== true && scan && scan.resultIds instanceof Set &&
+      currentTurnId(scan) === denied.turn && scan.resultIds.has(denied.call)) {
+    // Remember settlement after the result leaves the bounded transcript tail.
+    // The directory and file entries may have different creation timestamps.
+    const state = loadState();
+    const settled = entries => Object.fromEntries(Object.entries(entries).map(([key, entry]) => [
+      key, entry.call === denied.call && entry.turn === denied.turn ? { ...entry, inference_ended: true } : entry
+    ]));
+    saveState({ ...state, batch_locks: settled(getBatchLocks(state)), dir_gates: settled(getDirGates(state)) });
+    denied = { ...denied, inference_ended: true };
+  }
+  return turnScan().isSameBatchAsDenied(scan, ctx.data, denied);
 }
 
 /** Deny a checked file's edit when it comes from the batch whose first touch was denied. */

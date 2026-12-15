@@ -102,7 +102,7 @@ function isDeniedCall(denied) {
 /** `call` (the denied call's tool_use_id) and `seen` (newest message id then, or null), kept only when well formed. */
 function deniedCallFields(entry) {
   if (!isCallId(entry.call)) return {};
-  return { call: entry.call, seen: isCallId(entry.seen) ? entry.seen : null };
+  return { call: entry.call, seen: isCallId(entry.seen) ? entry.seen : null, ...(entry.inference_ended === true ? { inference_ended: true } : {}) };
 }
 
 function isDirGateEntry(entry) {
@@ -127,11 +127,21 @@ function getDirGates(state) {
   return nullMap(entries);
 }
 
+/** A stale writer cannot reactivate inference for the same recorded denial. */
+function mergeDeniedEntry(older, newer) {
+  if (!older) return newer;
+  const winner = newer.at >= older.at ? newer : older;
+  const sameDenial = older.call && older.call === newer.call && older.turn === newer.turn && older.at === newer.at;
+  return sameDenial && (older.inference_ended === true || newer.inference_ended === true)
+    ? { ...winner, inference_ended: true }
+    : winner;
+}
+
 /** Merge two dir-gate maps; the newer `at` wins per key. */
 function mergeDirGates(older, newer) {
   const merged = nullMap(Object.entries(older));
   for (const [key, entry] of Object.entries(newer)) {
-    if (!Object.hasOwn(merged, key) || entry.at >= merged[key].at) merged[key] = entry;
+    merged[key] = mergeDeniedEntry(merged[key], entry);
   }
   return merged;
 }
@@ -165,7 +175,7 @@ function getBatchLocks(state) {
 function mergeBatchLocks(older, newer) {
   const merged = nullMap(Object.entries(older));
   for (const [key, entry] of Object.entries(newer)) {
-    if (!Object.hasOwn(merged, key) || entry.at >= merged[key].at) merged[key] = entry;
+    merged[key] = mergeDeniedEntry(merged[key], entry);
   }
   return merged;
 }

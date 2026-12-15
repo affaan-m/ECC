@@ -488,6 +488,10 @@ lock is keyed on the denied call and treats "not written" as the same batch.
   membership. That is the retry. A denied call whose
   record carries no message id is never located; its result alone ends the
   lock, so a host that writes no message ids still gets its retry through.
+- Once a denial result is observed, its file lock and directory gate remember
+  that inferred membership ended. Evicting the result from the bounded transcript
+  tail cannot restart inference. Exact message-id matches still deny late
+  siblings, including after that result.
 - Earlier permitted siblings, such as comment-only edits, are never rolled back.
   Every batch denial keeps a re-read warning; a lock cannot prove the file is unchanged.
 - The newest assistant message is never taken to be the pending call's batch:

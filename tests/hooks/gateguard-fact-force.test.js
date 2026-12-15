@@ -4727,6 +4727,20 @@ function runTests() {
       assertBatchPass(batchRun('Edit', b, answered, 'toolu_ni_d'), 'the resent sibling passes');
     });
 
+    batchCase('an observed denial result stays settled after leaving the transcript tail', () => {
+      const start = { ...userText('go'), promptId: 'settled-file-turn' };
+      const edit = editInput(target, 'x');
+      const first = writeBatchTranscript([start]);
+      assert.strictEqual(batchRun('Edit', edit, first, 'settled-file-a').decision, 'deny');
+      const answer = { ...deniedResults(['settled-file-a']), promptId: start.promptId };
+      assertBatchPass(batchRun('Edit', edit, writeBatchTranscript([start, answer]), 'settled-file-retry'), 'observed result permits retry');
+      const output = Array.from({ length: 350 }, (_, i) => ({
+        type: 'user', promptId: start.promptId,
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `large-file-${i}`, content: 'x'.repeat(1024) }] }
+      }));
+      assertBatchPass(batchRun('Edit', edit, writeBatchTranscript([start, answer, ...output]), 'settled-file-later'), 'evicting the result cannot restore inference');
+    });
+
     batchCase('a tool_use_id the state file would not read back locks nothing, and the denial says so (#4176)', () => {
       const longId = `toolu_${'x'.repeat(130)}`;
       const t = writeBatchTranscript([userText('go')]);
@@ -6635,6 +6649,20 @@ function runTests() {
     assertSibling(batchCall(second, writeTranscript(answered, { pending: false })), 'sibling from the next message, not written yet');
     const next = writeTranscript([...answered, batchMessage('msg_nl_b', [second, third])], { pending: false });
     assertSibling(batchCall(third, next), 'sibling written under the next message');
+  });
+
+  gateCase('a settled directory denial stays settled after its result leaves the transcript tail', () => {
+    const human = { ...humanRecord('add the runner'), promptId: 'settled-directory-turn' };
+    const dir = `${projectRoot}/src/settled-directory`;
+    const [first, second, third] = newFileCalls('settled-dir', [`${dir}/a.js`, `${dir}/b.js`, `${dir}/c.js`]);
+    assertDeniedNoSibling(batchCall(first, writeTranscript([human], { pending: false })), 'first new file');
+    const answer = { ...toolResultRecord(first[0], true), promptId: human.promptId };
+    assertSibling(batchCall(second, writeTranscript([human, answer], { pending: false })), 'result permits the next sibling');
+    const output = Array.from({ length: 350 }, (_, i) => ({
+      type: 'user', promptId: human.promptId,
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `large-directory-${i}`, content: 'x'.repeat(1024) }] }
+    }));
+    assertSibling(batchCall(third, writeTranscript([human, answer, ...output], { pending: false })), 'evicting the result cannot restore directory inference');
   });
 
   gateCase('without a tool_use_id a new sibling collapses as before (#4176)', () => {

@@ -250,14 +250,14 @@ function isSameBatchAsDenied(scan, data, denied, now = Date.now()) {
     // Not located: not written yet, or written by a host that records no message id.
     const age = now - denied.at;
     const unchanged = (scan.newestMessageId || null) === (denied.seen || null);
-    return !answered && unchanged && age >= 0 && age <= UNWRITTEN_BATCH_MAX_MS;
+    return denied.inference_ended !== true && !answered && unchanged && age >= 0 && age <= UNWRITTEN_BATCH_MAX_MS;
   }
   const pendingMessage = scan.batchIds.get(pendingId);
   if (pendingMessage) return pendingMessage === deniedMessage;
   // Missing results must not hold a later message indefinitely. Membership
   // inferred for an unwritten pending call requires a current, bounded batch.
   const age = now - denied.at;
-  return !answered && scan.newestMessageId === deniedMessage && age >= 0 && age <= UNWRITTEN_BATCH_MAX_MS;
+  return denied.inference_ended !== true && !answered && scan.newestMessageId === deniedMessage && age >= 0 && age <= UNWRITTEN_BATCH_MAX_MS;
 }
 
 /** Lazily scans once per hook invocation, shared by every MultiEdit entry. */
