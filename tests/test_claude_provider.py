@@ -354,7 +354,8 @@ def test_temperature_follows_the_selected_api_version(api_version: str, header_n
         else:
             assert provider.generate(request).content == "ok"
             assert len(requests) == 1
-            assert requests[0].headers["anthropic-version"] == api_version
+            # SDK 0.x also sends its own default when the caller spells the name differently.
+            assert requests[0].headers.get_list("anthropic-version")[-1] == api_version
             assert json.loads(requests[0].content)["temperature"] == 0.2
     finally:
         http_client.close()
