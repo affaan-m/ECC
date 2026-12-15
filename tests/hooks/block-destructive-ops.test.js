@@ -52,6 +52,11 @@ const blocked = [
   ['Bash', 'git clean -fd'],
   ['Bash', 'echo ok && bash -c "rm -rf dist"'],
   ['PowerShell', 'Remove-Item -Recurse -Force C:\\work\\repo'],
+  // A leading search must not exempt a destructive operation later in the line.
+  ['Bash', 'grep -r truncate src/ && truncate -s 0 data.db'],
+  ['Bash', 'rg truncate src; psql -c "drop table users"'],
+  ['Bash', 'grep -r truncate $(truncate -s 0 data.db)'],
+  ['Bash', 'rg --pre truncate pattern src'],
 ];
 
 for (const [tool, command] of blocked) {
@@ -69,6 +74,11 @@ const allowed = [
   'git push --force-with-lease origin feature',
   'git commit -m "explain why rm -rf was removed"',
   'echo "git push --force"',
+  // SQL keywords used as search data.
+  'grep -r truncate src/',
+  'grep -rn "drop table" migrations/',
+  'rg -i "delete from" src',
+  'rg truncate src | head -5',
 ];
 
 for (const command of allowed) {

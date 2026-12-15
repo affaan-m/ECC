@@ -1527,6 +1527,24 @@ function isDestructiveFindExecCommand(argv) {
   return Boolean(sub && sub.command === 'reset' && sub.rest.includes('--hard'));
 }
 
+// Search tools read their pattern as data: `grep -r truncate src/` runs no SQL.
+// Only a plain search segment is exempt; other segments of a compound command,
+// substitutions and `rg --pre`/`--hostname-bin` (which launch programs) stay gated.
+const SQL_PASSIVE_SEARCH_COMMANDS = new Set(['grep', 'egrep', 'fgrep', 'rg']);
+function isPassiveSearchSegment(segment) {
+  if (/[()`]/.test(segment)) return false;
+  const tokens = tokenize(segment);
+  const base = commandBasename(tokens[0]);
+  if (!SQL_PASSIVE_SEARCH_COMMANDS.has(base)) return false;
+  return base !== 'rg' || !tokens.some(token => /^--(pre|hostname-bin)\b/.test(token));
+}
+
+function matchesDestructiveSql(text) {
+  return text
+    .split(/[;|&]+/)
+    .some(segment => !isPassiveSearchSegment(segment.trim()) && DESTRUCTIVE_SQL.test(segment));
+}
+
 function isDestructiveBash(command) {
   // SQL phrases live in command bodies, not as flag-bearing
   // arguments, so we still match them by regex - but on the input
@@ -1537,7 +1555,7 @@ function isDestructiveBash(command) {
   // command. dd is no longer part of this regex — see DESTRUCTIVE_SQL.
   const executable = stripHeredocBodies(raw);
   const flattened = explodeSubshells(stripQuotedStrings(executable));
-  if (DESTRUCTIVE_SQL.test(flattened)) return true;
+  if (matchesDestructiveSql(flattened)) return true;
 
   // Operator-supplied additional destructive patterns. Same scope as the
   // built-in SQL regex: matched against the quote-stripped, subshell-
@@ -1564,7 +1582,7 @@ function isDestructiveBash(command) {
   const segments = bodies.flatMap(splitCommandSegments);
   for (const segment of segments) {
     const stripped = stripQuotedStrings(segment);
-    if (DESTRUCTIVE_SQL.test(stripped)) return true;
+    if (matchesDestructiveSql(stripped)) return true;
     if (extra && extra.test(stripped)) return true;
     if (isDestructiveRmOrGit(tokenize(segment))) return true;
   }
