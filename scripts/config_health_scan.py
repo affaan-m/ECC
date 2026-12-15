@@ -1,6 +1,7 @@
 """Shell-command tokenising for the config-health monitor."""
 
 from config_health_constants import (
+    ASSIGNMENT_PREFIX_RE,
     ESCAPABLE_BACKSLASH,
     INTERPRETERS,
     MAX_PAYLOAD_DEPTH,
@@ -237,6 +238,9 @@ def _scan_program_body(interpreter, quoted, words, index, depth, tokens):
 
 def _word_tokens(word, quoted, single):
     """Turn one shell word into script-path tokens."""
+    assignment = ASSIGNMENT_PREFIX_RE.match(word)
+    if assignment:
+        word = word[assignment.end():]
     candidate = word
     if (quoted or ' ' in word) and not word.startswith('-'):
         # `"python3 scripts/hooks/guard.js"` is one shell word, but it is an

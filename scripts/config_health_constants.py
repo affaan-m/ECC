@@ -31,6 +31,10 @@ SCRIPT_TOKEN = re.compile(
 # inside it are part of the path, not separators.
 WHOLE_WORD_SCRIPT_RE = re.compile(r'[^"\']*\.(?:py|js|mjs|cjs|sh)\Z')
 
+# `f="$CLAUDE_PROJECT_DIR/hooks/check.py"` assigns a path to a shell variable.
+# The `f=` is the variable's name, not part of the path.
+ASSIGNMENT_PREFIX_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*=')
+
 # A finding never quotes a whole command. The whole-word rule above can pick
 # up an argument that is itself a command line, and a hook command can be
 # very long; a monitor that prints 200KB of somebody's settings file has

@@ -332,6 +332,24 @@ print(json.dumps({'unchanged': True, 'body_count': 3, 'unreadable_count': 1}))
       `sh -e runs the next word as a script, got: ${r.stdout.trim()}`);
   });
 
+  t('a shell variable assignment is not part of the script path', () => {
+    const fx = makeFixture();
+    const hooks = path.join(fx.proj, '.claude', 'hooks');
+    fs.mkdirSync(hooks, { recursive: true });
+    fs.writeFileSync(path.join(hooks, 'check.py'), '', 'utf8');
+    writeSettings(fx.home, ONE_HOOK(
+      'f="$CLAUDE_PROJECT_DIR/.claude/hooks/check.py"; [ ! -f "$f" ] || python "$f"', 'Stop'));
+    const ok = run('--check', fx);
+    assert.ok(!ok.stdout.includes('missing script'),
+      `the NAME= prefix must not be judged as a path, got: ${ok.stdout.trim()}`);
+
+    writeSettings(fx.home, ONE_HOOK(
+      'f=$CLAUDE_PROJECT_DIR/.claude/hooks/gone.py; [ ! -f "$f" ] || python "$f"', 'Stop'));
+    const missing = run('--check', fx);
+    assert.ok(missing.stdout.includes('missing script: $CLAUDE_PROJECT_DIR/.claude/hooks/gone.py'),
+      `the assigned path must still be checked, got: ${missing.stdout.trim()}`);
+  });
+
   t('a one-word quoted command is not reported as one long path', () => {
     const fx = makeFixture();
     writeSettings(fx.home, ONE_HOOK('"python3 .claude/scripts/ghost.js"'));
