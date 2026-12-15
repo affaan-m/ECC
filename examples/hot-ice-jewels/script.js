@@ -1,3 +1,5 @@
+/* global document, window */
+
 const menuButton = document.querySelector('.menu-button');
 const mobileMenu = document.querySelector('.mobile-menu');
 const announcement = document.querySelector('.announcement');
