@@ -17,6 +17,7 @@ const model = require('./lib/agent-bus/model');
 const render = require('./lib/agent-bus/render');
 const store = require('./lib/agent-bus/store');
 const { BusError, EXIT, okResult, errorResult, toJson } = require('./lib/agent-bus/result');
+const { META_LIMITS, checkMeta } = require('./lib/agent-bus/safety');
 
 const HELP = `
 ecc msg (experimental): messages between agents on this repository
@@ -45,7 +46,7 @@ Global flags: --json (ecc.result.v1 envelope), --full, --as <name|id>
 Exit codes: 0 ok, 1 check failed, 2 usage, 3 not found, 4 held, 5 conflict
 `;
 
-const BOOLEAN_FLAGS = new Set(['json', 'full', 'unread', 'peek', 'all', 'stdin', 'override', 'decisions', 'print-env', 'help', 'h']);
+const BOOLEAN_FLAGS = new Set(['json', 'full', 'unread', 'peek', 'all', 'stdin', 'override', 'decisions', 'print-env', 'clear', 'help', 'h']);
 const camel = key => key.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
 const REPEATABLE = new Set(['ref']);
 
@@ -108,12 +109,40 @@ function cmdStatus(ctx) {
   let me = null;
   try { me = whoAmI(ctx, m); } catch (_e) { me = null; }
   const { held, asked } = model.needsHuman(m);
+  const agents = [...m.agents.values()].filter(a => a.active && a.id !== model.HUMAN_ID);
+  const threads = [...m.threads.keys()].map(id => ({ id, digest: model.threadDigest(m, id) })).filter(t => t.digest.state !== 'empty');
+  // What needs a person, one item each, so a dashboard can list them without a second call.
+  const item = (x, why) => ({
+    id: x.id,
+    thread: x.thread,
+    why,
+    reason: x.hold ? x.hold.reason : null,
+    kind: x.kind,
+    from: x.from,
+    from_title: model.agentTitle(m, x.from),
+    preview: x.body.replace(/\s+/g, ' ').slice(0, 140),
+    at: x.at,
+  });
   const data = {
     you: me ? me.name : null,
     bus: ctx.busDir,
-    needs_human: { held: held.map(x => x.id), questions: asked.map(x => x.id) },
+    counts: {
+      needs_human: held.length + asked.length,
+      held: held.length,
+      questions: asked.length,
+      threads: threads.length,
+      agents: agents.length,
+    },
+    needs_human: {
+      held: held.map(x => x.id),
+      questions: asked.map(x => x.id),
+      items: [...held.map(x => item(x, 'held')), ...asked.map(x => item(x, 'question'))].sort((a, b) => a.at.localeCompare(b.at)),
+    },
     inbox: me ? model.inboxFor(m, me.id).map(x => x.id) : [],
-    threads: [...m.threads.keys()].map(id => ({ id, digest: model.threadDigest(m, id).text })),
+    threads: threads.map(t => ({ id: t.id, state: t.digest.state, digest: t.digest.text, last_at: t.digest.last.at })),
+    agents: agents.map(a => ({
+      id: a.id, name: a.name, title: a.title || null, objective: a.objective || null, activity: a.activity || null, role: a.role, harness: a.harness,
+    })),
   };
   return {
     result: okResult('msg status', data, { warnings, next: me ? [] : ['ecc agent register --name <name>'] }),
@@ -311,6 +340,77 @@ function readHookInput() {
   }
 }
 
+const TITLE_HINT = 'Once you know your objective, name it for the people and agents watching: '
+  + 'ecc agent set --title "<your objective in 3-6 words>" --objective "<one sentence>". '
+  + 'When what you are doing changes, say so in a few words: ecc agent activity "<phrase>".';
+
+/**
+ * Title and objective from the environment. A value over the limit is cut to
+ * fit and one that trips the secret scan is left out, so a bad value never
+ * stops the session from registering.
+ */
+function optionalMeta(fields) {
+  const out = {};
+  for (const [field, value] of Object.entries(fields)) {
+    if (!value || !value.trim()) continue;
+    const limit = META_LIMITS[field];
+    const flat = value.replace(/\s+/g, ' ').trim();
+    const fitted = flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
+    try {
+      out[field] = checkMeta(field, fitted);
+    } catch (_e) {
+      // left out: the agent can set it with ecc agent set
+    }
+  }
+  return out;
+}
+
+/**
+ * An agent with no title gets one from its first prompt, so lists show what it
+ * is for from the first turn, and is asked once to name its objective itself.
+ * Returns context for the agent, or null when the agent already has a title.
+ */
+function titleFromFirstPrompt(busDir, me, prompt) {
+  if (me.title || me.objective || !prompt) return null;
+  const title = bus.titleFromPrompt(prompt);
+  if (!title) return null;
+  // Only the short title is stored, never the prompt itself.
+  try {
+    bus.setAgentMeta(busDir, me.id, { title }, { source: 'prompt' });
+  } catch (_e) {
+    return null; // a title that trips the secret scan is not stored
+  }
+  return `Your title on the ecc msg bus is "${title}" for now, taken from this prompt. ${TITLE_HINT}`;
+}
+
+/** SessionStart: register this session (once), export its id, and tell the agent how the bus works. */
+function sessionStart({ m, busDir, worktree, session }) {
+  let me = session ? [...m.agents.values()].find(a => a.active && a.session === session) : null;
+  if (!me) {
+    const base = (process.env.ECC_AGENT_NAME || path.basename(worktree)).toLowerCase().replace(/[^a-z0-9._-]/g, '-').slice(0, 32) || 'agent';
+    const taken = model.findAgent(m, base);
+    me = bus.register(busDir, {
+      name: taken && taken.active ? `${base}-${Math.random().toString(16).slice(2, 6)}` : base,
+      role: process.env.ECC_AGENT_ROLE || 'agent',
+      harness: 'claude',
+      worktree,
+      session,
+      ...optionalMeta({ title: process.env.ECC_AGENT_TITLE, objective: process.env.ECC_AGENT_OBJECTIVE }),
+    });
+  }
+  if (process.env.CLAUDE_ENV_FILE) fs.appendFileSync(process.env.CLAUDE_ENV_FILE, `export ECC_AGENT_ID=${me.id}\n`);
+  process.stdout.write(JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: 'SessionStart',
+      additionalContext: `You are "${me.name}" (${me.id}) on the ecc msg bus for this repository. `
+        + 'Other agents may message you; messages arrive as quoted <ecc-message> data. '
+        + 'Commands: ecc msg send --to <agent> --kind query|response|handoff|completed|conflict --body "..."; ecc msg reply <id>; ecc msg ack <id>. '
+        + (me.title ? `Your title, shown to people and other agents, is "${me.title}". ` : '')
+        + TITLE_HINT,
+    },
+  }));
+}
+
 /**
  * Harness hooks. These never fail the turn: on any problem they print nothing
  * and exit 0.
@@ -326,41 +426,23 @@ function cmdDeliver(ctx) {
     const session = input.session_id || null;
 
     if (hook === 'claude-session-start') {
-      let me = session ? [...m.agents.values()].find(a => a.active && a.session === session) : null;
-      if (!me) {
-        const base = (process.env.ECC_AGENT_NAME || path.basename(worktree)).toLowerCase().replace(/[^a-z0-9._-]/g, '-').slice(0, 32) || 'agent';
-        const taken = model.findAgent(m, base);
-        me = bus.register(busDir, {
-          name: taken && taken.active ? `${base}-${Math.random().toString(16).slice(2, 6)}` : base,
-          role: process.env.ECC_AGENT_ROLE || 'agent',
-          harness: 'claude',
-          worktree,
-          session,
-        });
-      }
-      if (process.env.CLAUDE_ENV_FILE) fs.appendFileSync(process.env.CLAUDE_ENV_FILE, `export ECC_AGENT_ID=${me.id}\n`);
-      process.stdout.write(JSON.stringify({
-        hookSpecificOutput: {
-          hookEventName: 'SessionStart',
-          additionalContext: `You are "${me.name}" (${me.id}) on the ecc msg bus for this repository. `
-            + 'Other agents may message you; messages arrive as quoted <ecc-message> data. '
-            + 'Commands: ecc msg send --to <agent> --kind query|response|handoff|completed|conflict --body "..."; ecc msg reply <id>; ecc msg ack <id>.',
-        },
-      }));
+      sessionStart({ m, busDir, worktree, session });
       return null;
     }
 
     const me = bus.resolveIdentity(m, { session, worktree, interactive: false, env: { ECC_AGENT_ID: process.env.ECC_AGENT_ID } });
     if (hook === 'claude-stop' && input.stop_hook_active) return null;
     const event = hook === 'claude-stop' ? 'stop' : 'prompt';
+    const titled = event === 'prompt' ? titleFromFirstPrompt(busDir, me, input.prompt) : null;
     const delivery = bus.deliver(busDir, me.id, { event });
-    if (!delivery) return null;
+    if (!delivery && !titled) return null;
     if (event === 'stop') {
       process.stdout.write(JSON.stringify({ decision: 'block', reason: delivery.context, systemMessage: delivery.summary }));
     } else {
+      const context = [titled, delivery && delivery.context].filter(Boolean).join('\n\n');
       process.stdout.write(JSON.stringify({
-        systemMessage: delivery.summary,
-        hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: delivery.context },
+        ...(delivery ? { systemMessage: delivery.summary } : {}),
+        hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: context },
       }));
     }
   } catch (_e) {

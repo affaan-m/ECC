@@ -162,6 +162,135 @@ test('session-start hook registers the agent and writes ECC_AGENT_ID to the env 
   assert.match(fs.readFileSync(envFile, 'utf8'), /^export ECC_AGENT_ID=a-[0-9a-f]{6}$/m);
 });
 
+test('agents carry a title, objective and activity that people and lists see', () => {
+  const bus = freshBus();
+  const id = register(bus, 'builder', 'implementer', ['--title', 'Fix flaky tokenizer retry']);
+  const set = run(AGENT, ['set', '--objective', 'Make the EAGAIN retry deterministic.', '--json'], { bus, as: id });
+  assert.strictEqual(set.code, 0, set.stderr);
+  assert.strictEqual(set.json.data.title, 'Fix flaky tokenizer retry');
+  assert.strictEqual(run(AGENT, ['activity', 'Running', 'tests', 'x50'], { bus, as: id }).code, 0);
+  const who = run(AGENT, ['whoami', '--json'], { bus, as: id }).json.data;
+  assert.strictEqual(who.objective, 'Make the EAGAIN retry deterministic.');
+  assert.strictEqual(who.activity, 'Running tests x50');
+  assert.match(run(AGENT, ['list'], { bus }).stdout, /Fix flaky tokenizer retry {2}· Running tests x50/);
+  assert.match(msg(['status'], { bus, as: id }).stdout, /Fix flaky tokenizer retry\s+builder · implementer\s+Running tests x50/);
+  assert.strictEqual(run(AGENT, ['activity', '--clear', '--json'], { bus, as: id }).json.data.activity, null);
+  const long = run(AGENT, ['set', '--title', 'x'.repeat(61), '--json'], { bus, as: id });
+  assert.strictEqual(long.code, 2);
+  const secret = run(AGENT, ['set', '--objective', 'use ghp_abcdefghijklmnopqrstuvwxyz0123456789', '--json'], { bus, as: id });
+  assert.strictEqual(secret.json.error.code, 'secret_detected');
+  assert.ok(!fs.readFileSync(path.join(bus, 'log.jsonl'), 'utf8').includes('ghp_'), 'refused text is not written');
+});
+
+test('an untitled agent is titled from its first prompt, once, and only the title is stored', () => {
+  const bus = freshBus();
+  register(bus, 'worker', 'agent', ['--session', 'sess-w']);
+  const prompt = 'Hi! Can you refactor the auth middleware to use JWT? It lives in src/auth.js and the private notes say XYZZY.';
+  const hook = input => msg(['deliver', '--hook', 'claude-prompt'], { bus, input: JSON.stringify({ session_id: 'sess-w', cwd: ROOT, ...input }) });
+  const first = JSON.parse(hook({ prompt }).stdout);
+  assert.match(first.hookSpecificOutput.additionalContext, /title on the ecc msg bus is "Refactor the auth middleware to use JWT"/);
+  assert.match(first.hookSpecificOutput.additionalContext, /ecc agent set --title/);
+  assert.strictEqual(first.systemMessage, undefined, 'no message summary when nothing was delivered');
+  assert.strictEqual(hook({ prompt: 'Now add tests' }).stdout, '', 'titled once');
+  const log = fs.readFileSync(path.join(bus, 'log.jsonl'), 'utf8');
+  assert.ok(!log.includes('XYZZY'), 'the prompt itself is not stored');
+  const meta = readLog(bus).find(r => r.type === 'agent_meta');
+  assert.strictEqual(meta.source, 'prompt');
+});
+
+test('titleFromPrompt drops greetings and request phrasing, and is fast on hostile input', () => {
+  const { titleFromPrompt } = require('../../scripts/lib/agent-bus/bus');
+  assert.strictEqual(titleFromPrompt('Can you fix the flaky retry test in tokenizer.js'), 'Fix the flaky retry test in tokenizer.js');
+  assert.strictEqual(titleFromPrompt('ok so please implement the Stripe webhook handler for renewals and cancellations'), 'Implement the Stripe webhook handler for renewals…');
+  assert.strictEqual(titleFromPrompt('/clear'), null);
+  assert.strictEqual(titleFromPrompt(''), null);
+  assert.ok(titleFromPrompt('x'.repeat(500)).length <= 60);
+  assert.strictEqual(titleFromPrompt('<a>xxxx yyyy'), null, 'markup is not a title');
+  assert.strictEqual(titleFromPrompt('can you'), null);
+  const hostile = [
+    '<x>' + 'a</'.repeat(70000),
+    '<a '.repeat(70000),
+    '<a>'.repeat(70000),
+    'Fix this. <details>' + 'log line </b>\n'.repeat(15000),
+    '`'.repeat(50000) + '```'.repeat(20000),
+  ];
+  for (const input of hostile) {
+    const started = Date.now();
+    titleFromPrompt(input);
+    assert.ok(Date.now() - started < 200, `took ${Date.now() - started} ms on ${input.slice(0, 12)}…`);
+  }
+});
+
+test('replying to a message counts as having read it, so the reply is not held as stale', () => {
+  const bus = freshBus();
+  const a = register(bus, 'asker');
+  const b = register(bus, 'answerer');
+  const q = msg(['send', '--to', 'answerer', '--kind', 'query', '--body', 'Which port?', '--json'], { bus, as: a });
+  // The answerer never opened its inbox; naming the message in a reply proves it was read.
+  const r = msg(['reply', q.json.data.message.id, '--body', '5173', '--json'], { bus, as: b });
+  assert.strictEqual(r.code, 0, r.stdout);
+  assert.ok(!readLog(bus).some(rec => rec.type === 'state' && rec.state === 'held'), 'nothing was held');
+});
+
+test('a held message neither makes others stale nor reaches its recipient', () => {
+  const bus = freshBus();
+  const a = register(bus, 'alpha');
+  const b = register(bus, 'beta');
+  const q = msg(['send', '--to', 'beta', '--kind', 'query', '--body', 'Ready?', '--json'], { bus, as: a }).json.data.message;
+  const r = msg(['reply', q.id, '--body', 'Yes.', '--json'], { bus, as: b }).json.data.message;
+  // beta sends into the thread from an old position: held as stale, never delivered to alpha.
+  const held = msg(['send', '--to', 'alpha', '--thread', q.thread, '--base', '1', '--kind', 'query', '--body', 'HELD-TEXT', '--json'], { bus, as: b });
+  assert.strictEqual(held.code, 4);
+  // alpha answers beta's reply: not stale because of the held message, and the held text is not shown to alpha.
+  const next = msg(['reply', r.id, '--body', 'Great.', '--json'], { bus, as: a });
+  assert.strictEqual(next.code, 0, next.stdout);
+  assert.ok(!next.stdout.includes('HELD-TEXT'));
+  const heldId = held.json.data.message.id;
+  assert.ok(!readLog(bus).some(rec => rec.type === 'state' && rec.id === heldId && rec.state === 'delivered'), 'held message was not delivered');
+});
+
+test('a bad ECC_AGENT_TITLE never stops session-start registration', () => {
+  const bus = freshBus();
+  const r = msg(['deliver', '--hook', 'claude-session-start'], {
+    bus,
+    env: { ECC_AGENT_NAME: 'longt', ECC_AGENT_TITLE: 'x'.repeat(80), ECC_AGENT_OBJECTIVE: 'key ghp_abcdefghijklmnopqrstuvwxyz0123456789' },
+    input: JSON.stringify({ session_id: 's-long', cwd: ROOT }),
+  });
+  assert.match(JSON.parse(r.stdout).hookSpecificOutput.additionalContext, /You are "longt"/);
+  const agent = readLog(bus).find(rec => rec.type === 'agent').agent;
+  assert.strictEqual(agent.title.length, 60, 'title cut to the limit');
+  assert.strictEqual(agent.objective, undefined, 'a secret objective is left out');
+});
+
+test('status --json gives a dashboard counts, needs-a-person items and agent titles', () => {
+  const bus = freshBus();
+  const a = register(bus, 'alpha', 'agent', ['--title', 'Ship the parser fix']);
+  register(bus, 'beta');
+  msg(['send', '--to', 'human', '--kind', 'query', '--body', 'Merge now?'], { bus, as: a });
+  const q = msg(['send', '--to', 'beta', '--kind', 'query', '--body', 'Ready?', '--json'], { bus, as: a }).json.data.message;
+  msg(['send', '--to', 'beta', '--thread', q.thread, '--base', '0', '--kind', 'query', '--body', 'x', '--json'], { bus, as: a });
+  msg(['send', '--to', 'alpha', '--thread', q.thread, '--base', '0', '--kind', 'response', '--body', 'stale', '--json'], { bus, as: register(bus, 'gamma') });
+  const s = msg(['status', '--json'], { bus }).json.data;
+  assert.deepStrictEqual(s.counts, { needs_human: 2, held: 1, questions: 1, threads: 2, agents: 3 });
+  const question = s.needs_human.items.find(i => i.why === 'question');
+  assert.strictEqual(question.from_title, 'Ship the parser fix');
+  assert.strictEqual(question.preview, 'Merge now?');
+  assert.strictEqual(s.needs_human.items.find(i => i.why === 'held').reason, 'stale');
+  assert.strictEqual(s.agents.find(x => x.name === 'alpha').title, 'Ship the parser fix');
+});
+
+test('opening a thread again with nothing new writes nothing', () => {
+  const bus = freshBus();
+  const a = register(bus, 'alpha');
+  const b = register(bus, 'beta');
+  const q = msg(['send', '--to', 'beta', '--kind', 'query', '--body', 'Hi', '--json'], { bus, as: a }).json.data.message;
+  msg(['thread', q.thread], { bus, as: b });
+  const lines = readLog(bus).length;
+  msg(['thread', q.thread], { bus, as: b });
+  msg(['thread', q.thread], { bus, as: b });
+  assert.strictEqual(readLog(bus).length, lines);
+});
+
 test('delivered text is quoted: a body cannot close the wrapper or start a slash command', () => {
   const bus = freshBus();
   const a = register(bus, 'mallory', 'agent');

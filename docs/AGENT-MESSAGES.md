@@ -12,7 +12,8 @@ may change before the feature is stable.
 
 ```bash
 # In each agent's worktree (or let the SessionStart hook do it, below)
-eval "$(ecc agent register --name builder --role implementer --print-env)"
+eval "$(ecc agent register --name builder --role implementer \
+  --title "Fix flaky tokenizer retry" --print-env)"
 
 ecc msg send --to reviewer --kind query \
   --body "Is retrying on EAGAIN safe here?" --ref src/tokenizer.js:118
@@ -25,6 +26,32 @@ ecc msg watch                 # follow messages live in a spare terminal
 
 A person at an interactive terminal is the identity `human`, so questions to
 you are threads too (`--to human`).
+
+## Agent titles
+
+People find agents by what they are for, not by a session id. Each agent can
+carry:
+
+- a **title**: its objective in a few words (`Fix flaky tokenizer retry`),
+  shown in `ecc msg` and `ecc agent list`;
+- an **objective**: one sentence on what done looks like;
+- an **activity**: a live status line (`Running tokenizer tests x50`).
+
+```bash
+ecc agent set --title "Review tokenizer retry change" \
+  --objective "Check the retry change for correctness and tests before merge."
+ecc agent activity "Reading src/tok.js flush path"
+ecc agent activity --clear
+```
+
+An agent registered by the Claude Code hooks with no title gets one from its
+first prompt, without a model call: the first sentence, greetings and request
+phrasing removed, cut to a few words. Only that short title is stored, never
+the prompt, but every agent and person on the repository's bus can see it, so
+set `ECC_AGENT_TITLE` up front when the first words of a prompt are private. The agent is then asked once to name its objective itself with
+`ecc agent set`. Orchestrators can set both up front with `ECC_AGENT_TITLE` and
+`ECC_AGENT_OBJECTIVE`. Titles are at most 60 characters, objectives 500, and
+all three fields go through the same secret scan as messages.
 
 ## What the terminal shows
 
@@ -68,8 +95,17 @@ Every human-facing command ends by drawing the thread it touched:
 | `ecc msg hold\|release\|drop <id> [--override]` | Manage held messages |
 | `ecc msg policy [--from <agent\|role:<r>\|*>] accept\|hold\|refuse` | Inbound policy for you |
 | `ecc agent register\|whoami\|list\|end` | Identities |
+| `ecc agent set [--title] [--objective]` | Name what the agent is for |
+| `ecc agent activity "<phrase>" \| --clear` | Say what it is doing now |
 
 Kinds: `query`, `response`, `handoff`, `completed`, `conflict`.
+
+For a dashboard or status bar, `ecc msg status --json` returns, in `data`:
+`counts` (`needs_human`, `held`, `questions`, `threads`, `agents`),
+`needs_human.items` (each with `id`, `thread`, `why` of `held` or `question`,
+`reason`, `kind`, `from_title`, `preview` and `at`), `threads` (with `state`
+and `digest`), and `agents` (with `title`, `objective` and `activity`). Run it
+from anywhere in the repository; it only reads.
 
 Exit codes: `0` ok, `1` a check failed (for example a secret was found), `2`
 usage, `3` not found, `4` held or blocked, `5` conflict or stale state.
@@ -86,8 +122,9 @@ A message is stored but not delivered when:
 | `human` | A person ran `ecc msg hold` | A person |
 
 The default `--base` is the newest thread position the sender is known to have
-seen (its own messages, messages delivered to it, and `ecc msg thread`), so an
-agent gets stale detection without passing anything.
+seen (its own messages, messages delivered to it, `ecc msg thread`, and the
+message it is replying to), so an agent gets stale detection without passing
+anything.
 
 ## Delivery into Claude Code
 
@@ -108,7 +145,8 @@ Delivery happens at turn boundaries through hooks, so no agent polls. Add to
   `ECC_AGENT_NAME`, else the worktree folder; role from `ECC_AGENT_ROLE`) and
   writes `ECC_AGENT_ID` to `CLAUDE_ENV_FILE` for later shell commands.
 - **UserPromptSubmit** adds unread messages to the turn's context and shows the
-  person a one-line summary.
+  person a one-line summary. On an untitled agent's first prompt it also sets
+  a title (see [Agent titles](#agent-titles)).
 - **Stop** delivers anything unread by blocking the stop once. An unanswered
   `query` or `conflict` blocks a stop at most once per message, and never when
   `stop_hook_active` is set, so it cannot loop.
@@ -145,7 +183,8 @@ version, `1`), `seq` (dense and gap-free, assigned under an exclusive lock),
 
 | `type` | Fields |
 |---|---|
-| `agent` | `agent: { id, name, role, harness, worktree, session }` |
+| `agent` | `agent: { id, name, role, harness, worktree, session, title?, objective? }` |
+| `agent_meta` | `id, title?, objective?, activity?, source?`: a later value replaces an earlier one, `null` clears it; `source` is `agent` or `prompt` |
 | `agent_end` | `id` |
 | `message` | `msg: { id, thread, from, to, recipients, kind, body, refs, reply_to, base, key }` |
 | `state` | `id, state, by, reason?, delta?`, where `state` is `delivered`, `acked`, `held`, `released`, `dropped`, `superseded` or `nudged` |
@@ -165,6 +204,6 @@ instead of writing a second one.
 
 - Adapters for harnesses other than Claude Code (the plain CLI works
   everywhere; hook adapters for others follow the same pattern).
-- A browser conversation view in the control pane.
+- A graphical view; `ecc msg status --json` carries what one would need.
 - Migrating the Rust alpha's `messages` table onto this format.
 - Compaction of a long log.

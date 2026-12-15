@@ -215,7 +215,12 @@ function renderStatus(m, me, { busDir, theme } = {}) {
   if (held.length || asked.length) {
     lines.push(t.warn(t.bold('Needs a person')));
     for (const msg of held) lines.push(`  ${t.warn(t.g.held)} ${msg.id} ${model.agentLabel(m, msg.from)} ${t.g.arrow} ${recipientsLabel(m, msg)}: ${msg.hold.reason}  ${t.dim(`ecc msg release ${msg.id}`)}`);
-    for (const msg of asked) lines.push(`  ${t.kind(msg.kind, msg.kind)} ${msg.id} from ${model.agentLabel(m, msg.from)}: ${truncate(msg.body.replace(/\s+/g, ' '), 40, t.g.ell)}  ${t.dim(`ecc msg reply ${msg.id}`)}`);
+    for (const msg of asked) {
+      const head = `  ${t.kind(msg.kind, msg.kind)} ${msg.id} from ${model.agentLabel(m, msg.from)}: `;
+      const tail = `  ${t.dim(`ecc msg reply ${msg.id}`)}`;
+      const room = Math.max(12, t.width - 4 - visible(head) - visible(tail));
+      lines.push(head + truncate(msg.body.replace(/\s+/g, ' '), room, t.g.ell) + tail);
+    }
     lines.push('');
   }
   if (me && me.id !== model.HUMAN_ID) {
@@ -235,7 +240,14 @@ function renderStatus(m, me, { busDir, theme } = {}) {
   }
   const agents = [...m.agents.values()].filter(a => a.active && a.id !== model.HUMAN_ID);
   lines.push('');
-  lines.push(`${t.bold('Agents')}  ${agents.map(a => `${a.name}${t.dim(`(${a.role})`)}`).join('  ') || t.dim('none registered')}`);
+  lines.push(`${t.bold('Agents')}${agents.length ? '' : `  ${t.dim('none registered')}`}`);
+  for (const a of agents) {
+    const what = a.title ? truncate(a.title, 36, t.g.ell) : t.dim('no title yet');
+    const who = truncate(`${a.name} · ${a.role}`, 22, t.g.ell);
+    const room = t.width - 4 - 4 - 36 - 1 - who.length - 2; // box borders, bullet, title column, gaps
+    const now = a.activity && room > 6 ? `  ${t.dim(truncate(a.activity, room, t.g.ell))}` : '';
+    lines.push(`  ${t.good(t.g.dot)} ${padEnd(what, 36)} ${t.dim(who)}${now}`);
+  }
   if (busDir) lines.push(t.dim(`bus: ${busDir}`));
   const title = `${t.bold('ecc msg')} ${t.dim('·')} ${me ? `you are ${me.name}` : 'no identity'}`;
   return box(t, title, t.dim('experimental'), lines);

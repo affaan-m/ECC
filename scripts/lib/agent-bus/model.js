@@ -6,8 +6,11 @@
  * Pure functions over the record list from store.readLog(): nothing here
  * writes. Record types:
  *
- *   agent      { agent: { id, name, role, harness, worktree, session } }
+ *   agent      { agent: { id, name, role, harness, worktree, session, title?, objective? } }
  *   agent_end  { id }
+ *   agent_meta { id, title?, objective?, activity?, source? }
+ *              what the agent is for (title: a few words, objective: a sentence or two)
+ *              and what it is doing now (activity); a null field clears it
  *   message    { msg: ecc.message.v1 fields }
  *   state      { id, state, by, reason?, delta? }
  *              state = delivered | acked | held | released | dropped | superseded | nudged
@@ -40,6 +43,16 @@ function applyAgent(model, record) {
     }
   }
   model.agents.set(agent.id, agent);
+}
+
+function applyAgentMeta(model, record) {
+  const agent = model.agents.get(record.id);
+  if (!agent || agent.id === HUMAN_ID) return;
+  for (const field of ['title', 'objective', 'activity']) {
+    if (record[field] !== undefined) agent[field] = record[field];
+  }
+  if (record.title !== undefined) agent.title_source = record.title ? record.source || 'agent' : null;
+  if (record.activity !== undefined) agent.activity_at = record.activity ? record.at : null;
 }
 
 function applyMessage(model, record) {
@@ -94,6 +107,7 @@ function project(records) {
     model.lastSeq = Math.max(model.lastSeq, record.seq || 0);
     switch (record.type) {
       case 'agent': applyAgent(model, record); break;
+      case 'agent_meta': applyAgentMeta(model, record); break;
       case 'agent_end': {
         const agent = model.agents.get(record.id);
         if (agent && agent.id !== HUMAN_ID) agent.active = false;
@@ -119,6 +133,13 @@ function findAgent(model, ref) {
   if (model.agents.has(ref)) return model.agents.get(ref);
   const active = [...model.agents.values()].filter(a => a.active && a.name === ref);
   return active.length ? active[active.length - 1] : null;
+}
+
+/** What a person should call the agent: its objective title, else its name. */
+function agentTitle(model, id) {
+  const agent = model.agents.get(id);
+  if (!agent) return id;
+  return agent.title || agent.name;
 }
 
 function agentLabel(model, id) {
@@ -156,10 +177,13 @@ function lastSeenSeq(model, agentId, threadId) {
   return seen;
 }
 
-/** Live messages in the thread after `base` written by someone other than the agent. */
+/**
+ * Live messages in the thread after `base` written by someone other than the agent.
+ * A held message has reached no one, so it cannot make anyone's view stale, and
+ * it must not be shown to its recipients before a person releases it.
+ */
 function newerThan(model, threadId, base, agentId) {
-  return threadMessages(model, threadId).filter(m => m.seq > base && m.from !== agentId
-    && (isLive(m) || m.status === 'held'));
+  return threadMessages(model, threadId).filter(m => m.seq > base && m.from !== agentId && isLive(m));
 }
 
 /** Count the trailing run of agent-only messages between one pair in a thread. */
@@ -212,8 +236,9 @@ function threadDigest(model, threadId) {
   for (const m of msgs) counts[m.kind] = (counts[m.kind] || 0) + 1;
   // Any later word from a recipient (an answer, a handoff, a completion) settles a question.
   const answered = q => msgs.some(m => m.seq > q.seq && q.recipients.includes(m.from));
-  const openQueries = msgs.filter(m => m.kind === 'query' && !answered(m));
-  const openConflicts = msgs.filter(m => m.kind === 'conflict' && !answered(m));
+  // A held message has not reached anyone yet, so nobody is waiting on it.
+  const openQueries = msgs.filter(m => m.kind === 'query' && m.status === 'sent' && !answered(m));
+  const openConflicts = msgs.filter(m => m.kind === 'conflict' && m.status === 'sent' && !answered(m));
   const held = msgs.filter(m => m.status === 'held');
   const lastDecision = [...msgs].reverse().find(m => DECISION_KINDS.includes(m.kind));
 
@@ -242,6 +267,7 @@ module.exports = {
   project,
   findAgent,
   agentLabel,
+  agentTitle,
   threadMessages,
   inboxFor,
   lastSeenSeq,

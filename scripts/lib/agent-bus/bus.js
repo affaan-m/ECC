@@ -10,7 +10,7 @@ const crypto = require('crypto');
 const store = require('./store');
 const model = require('./model');
 const { BusError, EXIT } = require('./result');
-const { checkOutbound, limitsFromEnv, wrapForAgent, DELIVERY_NOTE } = require('./safety');
+const { checkOutbound, checkMeta, limitsFromEnv, wrapForAgent, DELIVERY_NOTE, META_LIMITS } = require('./safety');
 
 const { HUMAN_ID, KINDS } = model;
 const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,39}$/i;
@@ -26,13 +26,79 @@ function newAgentId() {
 
 // ---------------------------------------------------------------- identity
 
-function register(busDir, { name, role = 'agent', harness = 'unknown', worktree, session = null }) {
+function register(busDir, { name, role = 'agent', harness = 'unknown', worktree, session = null, title, objective }) {
   if (!name || !NAME_PATTERN.test(name) || name === HUMAN_ID || name.startsWith('role:')) {
     throw new BusError('bad_name', 'name must be 1-40 letters, digits, dot, dash or underscore, and not "human"', { exit: EXIT.USAGE });
   }
-  const agent = { id: newAgentId(), name, role, harness, worktree, session };
+  const meta = cleanMeta({ title, objective });
+  const agent = { id: newAgentId(), name, role, harness, worktree, session, ...meta };
   store.appendRecords(busDir, () => [{ type: 'agent', agent }]);
   return agent;
+}
+
+function cleanMeta(fields) {
+  const out = {};
+  for (const [field, value] of Object.entries(fields)) {
+    if (value === undefined) continue;
+    if (value === null || !String(value).trim()) { out[field] = null; continue; }
+    out[field] = checkMeta(field, String(value).replace(/\s+/g, ' ').trim());
+  }
+  return out;
+}
+
+/**
+ * Set what an agent is for and what it is doing now. title is a few words a
+ * person scans in a list, objective is the full sentence, activity is a live
+ * status line. Pass null to clear a field. source records who chose the title
+ * (agent, or prompt when it was derived from the agent's first prompt).
+ */
+function setAgentMeta(busDir, id, fields, { source = 'agent' } = {}) {
+  const meta = cleanMeta(fields);
+  if (!Object.keys(meta).length) {
+    throw new BusError('usage', 'nothing to set: pass --title, --objective or an activity', { exit: EXIT.USAGE });
+  }
+  let agent;
+  store.appendRecords(busDir, records => {
+    const m = model.project(records);
+    agent = m.agents.get(id);
+    if (!agent || agent.id === HUMAN_ID) throw new BusError('unknown_agent', `no registered agent ${id}`, { exit: EXIT.NOT_FOUND });
+    return [{ type: 'agent_meta', id, ...meta, ...(meta.title ? { source } : {}) }];
+  });
+  return { ...agent, ...meta };
+}
+
+const FILLER = /^(?:(?:hey|hi|hello|ok(?:ay)?|so|now|please|pls|then|also|and|alright)[\s,!.]+)+/i;
+const ASK = /^(?:(?:can|could|would|will) you|i (?:want|need|would like) (?:you )?to|i(?:'d| would) like (?:you )?to|let'?s|we (?:need|should|must) to?|go ahead and|help me(?: to)?|try to|make sure to)(?:\s+|$)/i;
+
+/**
+ * A short title from an agent's first prompt, with no model call: the first
+ * sentence, leading pleasantries and request phrasing removed, cut to a few
+ * words. The agent can replace it with `ecc agent set --title`.
+ */
+function titleFromPrompt(prompt, { maxWords = 7, maxChars = META_LIMITS.title } = {}) {
+  if (!prompt) return null;
+  // A title needs only the opening; cutting first keeps every pass below linear in practice.
+  const text = String(prompt).slice(0, 2000)
+    .replace(/<[^>]+>[\s\S]*?<\/[^>]+>/g, ' ') // drop tagged blocks (pasted content, reminders)
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/`([^`]*)`/g, '$1')
+    .replace(/https?:\/\/\S+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text || text.startsWith('/')) return null;
+  // The first sentence that still has two words once greetings and request phrasing are gone.
+  let words = [];
+  for (const sentence of text.split(/(?<=[.!?])\s+/)) {
+    let clean = sentence.replace(/[.!?]+$/, '').trim();
+    for (let i = 0; i < 3; i++) clean = clean.replace(FILLER, '').replace(ASK, '');
+    words = clean.split(' ').filter(Boolean);
+    if (words.length >= 2) break;
+  }
+  if (!words.length || words[0].startsWith('<')) return null; // markup is not an objective
+  let title = words.slice(0, maxWords).join(' ').replace(/[,;:\-–—]+$/, '');
+  if (title.length > maxChars) title = `${title.slice(0, maxChars - 1).replace(/\s+\S*$/, '')}…`;
+  else if (words.length > maxWords) title = `${title}…`;
+  return title.charAt(0).toUpperCase() + title.slice(1);
 }
 
 function endAgent(busDir, id) {
@@ -112,11 +178,19 @@ function summarize(msg, m) {
   };
 }
 
+/**
+ * The thread position a sender is known to have seen: what lastSeenSeq records,
+ * and at least the message it is replying to (naming it proves it was read).
+ */
+function defaultBase(m, senderId, threadId, parent) {
+  return Math.max(model.lastSeenSeq(m, senderId, threadId), parent ? parent.seq : 0);
+}
+
 /** Decide whether a new message must be held: stale perception, a loop, or recipient policy. */
-function holdDecision(m, { sender, recipients, threadId, base, limits }) {
+function holdDecision(m, { sender, recipients, threadId, base, parent, limits }) {
   if (sender.id === HUMAN_ID) return null; // the person is the authority; never hold them
   if (threadId) {
-    const effectiveBase = base !== undefined ? base : model.lastSeenSeq(m, sender.id, threadId);
+    const effectiveBase = base !== undefined ? base : defaultBase(m, sender.id, threadId, parent);
     const newer = model.newerThan(m, threadId, effectiveBase, sender.id);
     if (newer.length) {
       return {
@@ -196,12 +270,12 @@ function send(busDir, opts) {
       body,
       refs,
       reply_to: parent ? parent.id : null,
-      base: threadId ? (base !== undefined ? base : model.lastSeenSeq(m, sender.id, threadId)) : null,
+      base: threadId ? (base !== undefined ? base : defaultBase(m, sender.id, threadId, parent)) : null,
       key: key || null,
     };
     // A revision answers the stale delta it was written against, so it is checked
     // after the superseded message is set aside.
-    const hold = holdDecision(m, { sender, recipients, threadId, base: revises ? m.lastSeq : base, limits });
+    const hold = holdDecision(m, { sender, recipients, threadId, parent, base: revises ? m.lastSeq : base, limits });
     out.push({ type: 'message', msg });
     if (hold) {
       out.push({ type: 'state', id: msg.id, state: 'held', by: 'system', reason: hold.reason, delta: hold.delta });
@@ -260,6 +334,8 @@ function openThread(busDir, agentId, ref) {
   if (agentId) {
     const upto = msgs.reduce((max, x) => Math.max(max, x.seq), 0);
     const unread = msgs.filter(x => x.status === 'sent' && x.recipients.includes(agentId) && !x.receipts[agentId]);
+    // Opening a thread again with nothing new writes nothing.
+    if (!unread.length && (m.seen.get(`${agentId}|${threadId}`) || 0) >= upto) return { m, threadId };
     store.appendRecords(busDir, () => [
       { type: 'seen', agent: agentId, thread: threadId, upto },
       ...unread.map(x => ({ type: 'state', id: x.id, state: 'delivered', by: agentId })),
@@ -352,6 +428,8 @@ function deliver(busDir, agentId, { event }) {
 module.exports = {
   load,
   register,
+  setAgentMeta,
+  titleFromPrompt,
   endAgent,
   resolveIdentity,
   send,
