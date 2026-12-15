@@ -491,10 +491,11 @@ test('qoder native surface ships in npm package', () => {
 });
 
 // ── Devin plugin manifest ─────────────────────────────────────────────────────
-console.log('\n=== .devin-plugin/plugin.json ===\n');
+console.log('\n=== plugins/devin/.devin-plugin/plugin.json ===\n');
 
-const devinPluginPath = path.join(repoRoot, '.devin-plugin', 'plugin.json');
-const devinPlugin = loadJsonObject(devinPluginPath, '.devin-plugin/plugin.json');
+const devinBundleRoot = path.join(repoRoot, 'plugins', 'devin');
+const devinPluginPath = path.join(devinBundleRoot, '.devin-plugin', 'plugin.json');
+const devinPlugin = loadJsonObject(devinPluginPath, 'plugins/devin/.devin-plugin/plugin.json');
 
 test('devin plugin.json name and version match package.json', () => {
   assert.strictEqual(devinPlugin.name, 'ecc');
@@ -502,11 +503,11 @@ test('devin plugin.json name and version match package.json', () => {
   assert.strictEqual(devinPlugin.version, expectedVersion);
 });
 
-test('devin plugin skills path stays inside the bundle', () => {
-  assert.strictEqual(typeof devinPlugin.skills, 'string', 'Expected Devin manifest skills path');
-  const target = path.resolve(repoRoot, devinPlugin.skills);
-  assert.ok(target.startsWith(repoRoot + path.sep), 'skills escapes the Devin bundle');
-  assert.ok(fs.existsSync(target), `skills target is missing: ${devinPlugin.skills}`);
+test('devin manifest lives only in the isolated bundle', () => {
+  // A root .devin-plugin/ would make Devin load the repository root, including
+  // the Claude Code hooks in hooks/hooks.json and rules/README.md.
+  assert.strictEqual(fs.existsSync(path.join(repoRoot, '.devin-plugin')), false, 'Remove the root .devin-plugin/; the Devin manifest belongs in plugins/devin/');
+  assert.strictEqual(devinPlugin.skills, undefined, 'The bundle uses its default skills/ directory; Devin rejects paths outside the plugin');
 });
 
 test('devin plugin only declares supported platforms', () => {

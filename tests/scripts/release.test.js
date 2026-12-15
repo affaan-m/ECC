@@ -93,13 +93,21 @@ function runTests() {
     assert.ok(source.includes('update_version "$QODER_PLUGIN_JSON"'));
   })) passed++; else failed++;
 
-  if (test('release preserves Devin manifest checks, updates, and staging', () => {
+  if (test('release rebuilds, verifies, and stages the isolated Devin bundle', () => {
     const existenceCheck = source.match(/^for FILE in (.+); do$/m);
     const staging = source.match(/^git add (.+)$/m);
+    assert.ok(source.includes('DEVIN_PLUGIN_DIR="plugins/devin"'));
+    assert.ok(source.includes('DEVIN_PLUGIN_JSON="$DEVIN_PLUGIN_DIR/.devin-plugin/plugin.json"'));
     assert.ok(existenceCheck && existenceCheck[1].includes('"$DEVIN_PLUGIN_JSON"'), 'DEVIN_PLUGIN_JSON must exist before release');
-    assert.ok(staging && staging[1].includes('"$DEVIN_PLUGIN_JSON"'), 'DEVIN_PLUGIN_JSON must be in the release commit');
-    assert.ok(source.includes('DEVIN_PLUGIN_JSON=".devin-plugin/plugin.json"'));
-    assert.ok(source.includes('update_version "$DEVIN_PLUGIN_JSON"'));
+    // The whole directory is staged: a release can add or drop bundled agents and skills.
+    assert.ok(staging && staging[1].includes('"$DEVIN_PLUGIN_DIR"'), 'DEVIN_PLUGIN_DIR must be in the release commit');
+
+    const agentsBumpIndex = source.indexOf('update_agents_version "$ROOT_AGENTS_MD"');
+    const rebuildIndex = source.indexOf('\nnode scripts/build-devin-plugin.js\n');
+    const checkIndex = source.indexOf('node scripts/build-devin-plugin.js --check');
+    const commitIndex = source.indexOf('git commit -m "chore: bump plugin version to $VERSION"');
+    assert.ok(agentsBumpIndex >= 0 && rebuildIndex > agentsBumpIndex, 'Devin bundle must be rebuilt after AGENTS.md and package.json are bumped');
+    assert.ok(checkIndex > rebuildIndex && checkIndex < commitIndex, 'Devin bundle must be verified before the release commit');
   })) passed++; else failed++;
 
   if (test('release script updates and commits the Grok pin before tagging', () => {
