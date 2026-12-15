@@ -97,7 +97,19 @@ function realpathOrNull(target) {
   }
 }
 
+// The OS applies `..` after following the link before it: when `linked` points
+// outside the workspace, `linked/../a.txt` lands outside too, though lexical
+// normalization says root/a.txt. Without resolving each component natively,
+// a literal parent segment has no in-workspace guarantee. Only a whole `..`
+// component counts; names such as `..cache` are ordinary.
+const SEGMENT_SEPARATOR = process.platform === 'win32' ? /[\\/]/ : /\//;
+
+function hasParentSegment(value) {
+  return value.split(SEGMENT_SEPARATOR).includes('..');
+}
+
 function isInside(root, candidate) {
+  if (hasParentSegment(root) || hasParentSegment(candidate)) return false;
   const realRoot = realpathOrNull(path.resolve(root));
   const realTarget = realpathOrNull(path.resolve(root, candidate));
   if (!realRoot || !realTarget) return false;
@@ -189,12 +201,32 @@ function openSettled(dir) {
   }
 }
 
+const IDENTITY_KEYS = ['run_id', 'capsule_id'];
+
+/**
+ * Entries take run_id and capsule_id from the capsule's metadata, so appending
+ * to a capsule that another identity created would file this session's events
+ * under that identity. Refuse before anything is written.
+ */
+function bindToSession(capsule, meta) {
+  const mismatched = IDENTITY_KEYS.filter(key => capsule.meta[key] !== meta[key]);
+  if (mismatched.length === 0) return capsule;
+  const found = mismatched.map(key => `${key} ${JSON.stringify(capsule.meta[key])}`).join(', ');
+  throw new CapsuleError(
+    'capsule.identity_mismatch',
+    `capsule at ${capsule.dir} belongs to another session (${found}); expected ${JSON.stringify(meta.run_id)}`,
+    { expected: Object.fromEntries(IDENTITY_KEYS.map(key => [key, meta[key]])) }
+  );
+}
+
 /**
  * Create the capsule in a sibling staging directory and rename it into place,
- * so two first events of one session cannot interleave metadata writes.
+ * so two first events of one session cannot interleave metadata writes. Every
+ * path that opens an existing capsule (a resume, or losing the creation race)
+ * checks that it belongs to this session.
  */
 function openOrCreateCapsule(dir, meta) {
-  if (fs.existsSync(path.join(dir, META_FILE))) return openSettled(dir);
+  if (fs.existsSync(path.join(dir, META_FILE))) return bindToSession(openSettled(dir), meta);
   fs.mkdirSync(path.dirname(dir), { recursive: true });
   const staging = fs.mkdtempSync(path.join(path.dirname(dir), `.${path.basename(dir)}-`));
   try {
@@ -204,7 +236,7 @@ function openOrCreateCapsule(dir, meta) {
     fs.rmSync(staging, { recursive: true, force: true });
     if (!fs.existsSync(path.join(dir, META_FILE))) throw error;
   }
-  return openSettled(dir);
+  return bindToSession(openSettled(dir), meta);
 }
 
 function capMessage(maxBytes) {

@@ -417,6 +417,95 @@ tests.push(['losing the first-create race keeps the winner\'s journal', () => {
   assert.deepStrictEqual(fs.readdirSync(root), [SESSION], 'no staging directory may remain');
 }]);
 
+tests.push(['a literal parent segment is never declared SE1, even when it would normalize inside cwd', () => {
+  const cwd = makeTempDir();
+  const outside = makeTempDir();
+  fs.mkdirSync(path.join(outside, 'nested'));
+  // linked/.. is `outside` on disk, so linked/../a.txt is written outside cwd.
+  if (!linkOrSkip(path.join(outside, 'nested'), path.join(cwd, 'linked'))) return;
+  const viaLink = ['linked', '..', 'a.txt'].join('/');
+  assert.strictEqual(classifyEffect('Write', { file_path: viaLink }, cwd), 'SE4', 'relative path through a link');
+  assert.strictEqual(classifyEffect('Write', { file_path: `${cwd}/${viaLink}` }, cwd), 'SE4', 'absolute path through a link');
+  assert.strictEqual(classifyEffect('MultiEdit', { edits: [{ file_path: 'a.js' }, { file_path: viaLink }] }, cwd), 'SE4');
+  assert.strictEqual(classifyEffect('Write', { file_path: 'src/../a.js' }, cwd), 'SE4', 'no native path contract for ..');
+  assert.strictEqual(classifyEffect('Write', { file_path: 'a.js' }, `${cwd}/linked/..`), 'SE4', 'parent segment in cwd');
+}]);
+
+tests.push(['ordinary in-root paths and dot-prefixed names stay SE1', () => {
+  const cwd = makeTempDir();
+  for (const file_path of ['a.js', 'src/a.js', './src/a.js', '..cache/a.js', 'src/..cache/a.js', '...js', 'a..js', path.join(cwd, 'b.js')]) {
+    assert.strictEqual(classifyEffect('Write', { file_path }, cwd), 'SE1', file_path);
+  }
+  // A backslash separates segments only on Windows; elsewhere it is part of a name.
+  assert.strictEqual(classifyEffect('Write', { file_path: 'src\\..\\a.js' }, cwd), process.platform === 'win32' ? 'SE4' : 'SE1');
+}]);
+
+const FOREIGN = { run_id: 'run-foreign', capsule_id: 'capsule-foreign' };
+
+/** A capsule created at this session's directory under another identity, with one entry. */
+function foreignCapsule(root, identity = FOREIGN) {
+  const dir = path.join(root, SESSION);
+  const capsule = Capsule.create(dir, { ...identity, harness_version: 'test', task_family: 'session' });
+  capsule.append('interaction', 'tool.call', { tool: 'Read', args_hash: 'a'.repeat(64), response_hash: 'b'.repeat(64), status: 'ok' }, { effect_class: 'SE0' });
+  return dir;
+}
+
+function snapshot(dir) {
+  return fs.readdirSync(dir).sort().map(name => [name, fs.readFileSync(path.join(dir, name), 'utf8')]);
+}
+
+function assertIdentityRefused(fn) {
+  assert.throws(fn, error => error instanceof CapsuleError && error.code === 'capsule.identity_mismatch'
+    && error.message.includes(SESSION));
+}
+
+tests.push(['resuming a session appends to its own capsule', () => {
+  const root = makeTempDir();
+  const env = recordingEnv(root);
+  assert.strictEqual(recordEvent({ hook_event_name: 'SessionStart', session_id: SESSION, source: 'startup' }, env, root), '');
+  assert.strictEqual(recordEvent(toolEvent(), env, root), '');
+  assert.strictEqual(recordEvent({ hook_event_name: 'SessionStart', session_id: SESSION, source: 'resume' }, env, root), '');
+  const state = readCapsule(path.join(root, SESSION));
+  assert.strictEqual(verify(path.join(root, SESSION)).ok, true);
+  assert.deepStrictEqual(state.entries.map(entry => entry.kind), ['session.start', 'tool.call', 'session.start']);
+  assert.ok(state.entries.every(entry => entry.run_id === SESSION && entry.capsule_id === SESSION));
+}]);
+
+tests.push(['an existing capsule under another identity is refused without changing it', () => {
+  for (const identity of [FOREIGN, { run_id: SESSION, capsule_id: 'capsule-foreign' }, { run_id: 'run-foreign', capsule_id: SESSION }]) {
+    const root = makeTempDir();
+    const dir = foreignCapsule(root, identity);
+    const before = snapshot(dir);
+    assertIdentityRefused(() => recordEvent(toolEvent(), recordingEnv(root), root));
+    assert.deepStrictEqual(snapshot(dir), before, JSON.stringify(identity));
+  }
+}]);
+
+tests.push(['losing the first-create race to another identity is refused without changing its journal', () => {
+  const root = makeTempDir();
+  const dir = path.join(root, SESSION);
+  const realWriteFileSync = fs.writeFileSync;
+  let raced = false;
+  let before = null;
+  fs.writeFileSync = (...args) => {
+    if (!raced && path.basename(String(args[0])) === 'capsule.json') {
+      raced = true;
+      fs.writeFileSync = realWriteFileSync;
+      foreignCapsule(root);
+      before = snapshot(dir);
+    }
+    return realWriteFileSync(...args);
+  };
+  try {
+    assertIdentityRefused(() => openOrCreateCapsule(dir, { run_id: SESSION, capsule_id: SESSION, task_family: 'session' }));
+  } finally {
+    fs.writeFileSync = realWriteFileSync;
+  }
+  assert.ok(raced, 'the race path was not exercised');
+  assert.deepStrictEqual(snapshot(dir), before);
+  assert.deepStrictEqual(fs.readdirSync(root), [SESSION], 'no staging directory may remain');
+}]);
+
 let passed = 0;
 let failed = 0;
 console.log('\n=== Testing capsule-recording.js ===\n');

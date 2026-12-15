@@ -402,7 +402,9 @@ Effect classes are declared from the tool name: `Read`, `Grep`, `Glob`, `LS` and
 notebook/todo reads are SE0; `Edit`, `Write`, `MultiEdit` and `NotebookEdit`
 are SE1 only when every target path, including each `edits[].file_path`, is
 inside the session `cwd` once symbolic links are resolved; a target that cannot
-be resolved is SE4. Every other tool, including `Bash`, MCP tools and web
+be resolved, or whose path or `cwd` has a literal `..` segment, is SE4 (the OS
+applies `..` after following a link, so `linked/../a.txt` can land outside
+`cwd`). Names such as `..cache` are ordinary. Every other tool, including `Bash`, MCP tools and web
 fetches, is declared SE4, the upper bound, because the hook cannot see what a
 command did. Replay refuses those.
 
@@ -413,8 +415,12 @@ Node 18: +8 ms per call on a new capsule, +55 ms at 1,000 entries, +170 ms at
 each wait for the lock. A concurrent sibling holding the append lock is retried
 for up to 500 ms, as is an open that sees that sibling's entry half-written. The
 first capsule of a session is staged and renamed into place so concurrent first
-events cannot overwrite each other. Every refusal (cap, lock, damaged journal, non-id session
-id) is a `[CapsuleRecorder]` stderr line; the hook always exits 0.
+events cannot overwrite each other. An existing capsule, whether reopened on
+resume or created by a concurrent first event, must carry this session's
+`run_id` and `capsule_id`; another identity is refused with
+`capsule.identity_mismatch` and left unchanged. Every refusal (cap, lock,
+damaged journal, identity, non-id session id) is a `[CapsuleRecorder]` stderr
+line; the hook always exits 0.
 
 Not recorded: failed tool calls (`PostToolUseFailure`), prompts, model output,
 token counts and other harnesses. Async tool-call entries can land after
