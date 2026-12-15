@@ -179,6 +179,17 @@ tests.push(['events outside the three recorded hooks and nameless tools are igno
   assert.strictEqual(buildRecord({ hook_event_name: 'PostToolUse' }, '/'), null);
 }]);
 
+tests.push(['non-string event names cannot create a capsule or declare a tool effect', () => {
+  const root = makeTempDir();
+  const capsules = path.join(root, 'capsules');
+  for (const hook_event_name of [['PostToolUse'], ['SessionStart'], ['SessionEnd'], null, 1, {}]) {
+    const input = toolEvent({ hook_event_name });
+    assert.strictEqual(buildRecord(input, root), null);
+    assert.strictEqual(recordEvent(input, recordingEnv(capsules), root), '');
+  }
+  assert.strictEqual(fs.existsSync(capsules), false);
+}]);
+
 tests.push(['a recorded session verifies and its journal holds no raw argument or output text', () => {
   const root = makeTempDir();
   const env = recordingEnv(root, { ECC_CAPSULE_TASK_FAMILY: 'slugify' });
@@ -312,6 +323,37 @@ tests.push(['opening while a sibling append is mid-write waits for it instead of
   } finally {
     finisher.kill();
   }
+  assert.strictEqual(verify(dir).ok, true);
+  assert.deepStrictEqual(readCapsule(dir).entries.map(entry => entry.payload.tool_call_id), ['toolu_01', 'toolu_02', 'toolu_03']);
+}]);
+
+tests.push(['a sibling finishing after a partial read is re-read after its lock disappears', () => {
+  const { root, dir, nextLine } = capsuleWithNextLine();
+  const journal = path.join(dir, 'journal.ndjson');
+  const lock = path.join(dir, '.append.lock');
+  const half = Math.floor(nextLine.length / 2);
+  fs.writeFileSync(lock, '');
+  fs.appendFileSync(journal, nextLine.slice(0, half));
+  const realOpen = Capsule.open;
+  let completed = false;
+  Capsule.open = function openDuringSiblingCompletion(...args) {
+    try {
+      return realOpen.apply(this, args);
+    } catch (error) {
+      if (!completed && error.code === 'capsule.truncated_tail') {
+        fs.appendFileSync(journal, nextLine.slice(half));
+        fs.unlinkSync(lock);
+        completed = true;
+      }
+      throw error;
+    }
+  };
+  try {
+    assert.strictEqual(recordEvent(toolEvent({ tool_use_id: 'toolu_03' }), recordingEnv(root), root), '');
+  } finally {
+    Capsule.open = realOpen;
+  }
+  assert.ok(completed, 'the sibling-completion race must be exercised');
   assert.strictEqual(verify(dir).ok, true);
   assert.deepStrictEqual(readCapsule(dir).entries.map(entry => entry.payload.tool_call_id), ['toolu_01', 'toolu_02', 'toolu_03']);
 }]);

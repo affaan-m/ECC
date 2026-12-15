@@ -143,7 +143,7 @@ function toolCallPayload(input) {
 
 /** Build the { lineage, kind, payload, effect_class } record for one hook event, or null. */
 function buildRecord(input, cwd) {
-  if (!Object.hasOwn(EVENTS, input.hook_event_name)) return null;
+  if (typeof input.hook_event_name !== 'string' || !Object.hasOwn(EVENTS, input.hook_event_name)) return null;
   const event = EVENTS[input.hook_event_name];
   if (input.hook_event_name === 'PostToolUse') {
     if (typeof input.tool_name !== 'string' || input.tool_name.length === 0) return null;
@@ -164,17 +164,26 @@ function sleep(ms) {
 
 /**
  * Capsule.open reads without the append lock, so it can see a sibling's entry
- * mid-write as a truncated tail. Retry while that sibling still holds the lock;
- * a tail that is still truncated once the lock is gone is real damage.
+ * mid-write as a truncated tail. Retry while that sibling still holds the lock.
+ * Re-read once without a lock too: a sibling may finish after the partial read
+ * but before the lock check. A second unlocked partial read is refused.
  */
 function openSettled(dir) {
-  for (let attempt = 0; ; attempt += 1) {
+  let recheckedUnlockedTail = false;
+  let waits = 0;
+  for (;;) {
     try {
       return Capsule.open(dir);
     } catch (error) {
-      const appendInFlight = error instanceof CapsuleError && error.code === 'capsule.truncated_tail'
-        && fs.existsSync(path.join(dir, APPEND_LOCK_FILE));
-      if (!appendInFlight || attempt >= BUSY_RETRIES) throw error;
+      const truncatedTail = error instanceof CapsuleError && error.code === 'capsule.truncated_tail';
+      if (!truncatedTail) throw error;
+      if (!fs.existsSync(path.join(dir, APPEND_LOCK_FILE))) {
+        if (recheckedUnlockedTail) throw error;
+        recheckedUnlockedTail = true;
+        continue;
+      }
+      if (waits >= BUSY_RETRIES) throw error;
+      waits += 1;
       sleep(BUSY_WAIT_MS);
     }
   }
