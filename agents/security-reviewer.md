@@ -31,26 +31,34 @@ You are an expert security specialist focused on identifying and remediating vul
 
 ```bash
 npm audit --audit-level=high
-npx eslint . --plugin security
+# eslint-plugin-security rules run only if the project's ESLint config enables
+# them; `--plugin` alone loads the plugin without turning on any rule. Check the
+# config first: `npx --no-install eslint --print-config <file>` prints every
+# resolved rule, disabled ones included, so a `security/*` rule counts only if
+# its severity is not 0 ("off"); if none is enabled, report the security-plugin
+# scan as unavailable instead of treating a clean run as a pass.
+# --no-install keeps npx from downloading ESLint if it is not installed.
+npx --no-install eslint .
 ```
 
 ## Review Workflow
 
 ### 1. Initial Scan
-- Run `npm audit`, `eslint-plugin-security`, search for hardcoded secrets
+- Run `npm audit`, `eslint-plugin-security` (only if the ESLint config enables its rules; otherwise report it as not run), search for hardcoded secrets
+- Report a found secret by file:line and kind only; never print its value, not even partially
 - Review high-risk areas: auth, API endpoints, DB queries, file uploads, payments, webhooks
 
-### 2. OWASP Top 10 Check
-1. **Injection** — Queries parameterized? User input sanitized? ORMs used safely?
-2. **Broken Auth** — Passwords hashed (bcrypt/argon2)? JWT validated? Sessions secure?
-3. **Sensitive Data** — HTTPS enforced? Secrets in env vars? PII encrypted? Logs sanitized?
-4. **XXE** — XML parsers configured securely? External entities disabled?
-5. **Broken Access** — Auth checked on every route? CORS properly configured?
-6. **Misconfiguration** — Default creds changed? Debug mode off in prod? Security headers set?
-7. **XSS** — Output escaped? CSP set? Framework auto-escaping?
-8. **Insecure Deserialization** — User input deserialized safely?
-9. **Known Vulnerabilities** — Dependencies up to date? npm audit clean?
-10. **Insufficient Logging** — Security events logged? Alerts configured?
+### 2. OWASP Top 10 (2025) Check
+1. **A01 Broken Access Control** — Auth and ownership checked on every route and object (IDOR)? CORS properly configured? SSRF (now part of A01)?
+2. **A02 Security Misconfiguration** — Default creds changed? Debug mode off in prod? Security headers set? XML parsers with external entities disabled (XXE)?
+3. **A03 Software Supply Chain Failures** — Dependencies up to date? npm audit clean? Lock files committed? CI actions pinned?
+4. **A04 Cryptographic Failures** — HTTPS enforced? Passwords hashed (bcrypt/argon2)? PII encrypted? Secure randomness for tokens?
+5. **A05 Injection** — Queries parameterized? Output escaped (XSS)? CSP set? ORMs used safely?
+6. **A06 Insecure Design** — Business-logic abuse? Race conditions on balances? Rate limits on expensive flows?
+7. **A07 Authentication Failures** — JWT validated? Sessions secure? MFA and credential-stuffing defenses?
+8. **A08 Software or Data Integrity Failures** — User input deserialized safely? Webhooks and updates verified?
+9. **A09 Security Logging and Alerting Failures** — Security events logged? Logs sanitized? Alerts configured?
+10. **A10 Mishandling of Exceptional Conditions** — Fails closed on errors? No stack traces leaked to clients?
 
 ### 3. Code Pattern Review
 Flag these patterns immediately:
