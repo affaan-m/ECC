@@ -68,6 +68,29 @@ test('/review-pr gives the review agents the fetched diff, not local git state',
   );
 });
 
+test('/review-pr refuses cross-host GitLab targets before fetching', () => {
+  const source = readReviewPrCommand();
+
+  assert.match(source, /only on the same host as `origin`/);
+  assert.match(source, /For a different host, stop before fetching/);
+  assert.match(source, /Pass the requested IID or URL explicitly/);
+  assert.match(source, /--repo <project-url>/);
+});
+
+test('/review-pr checks every GitLab diff page and refuses incomplete or changed inputs', () => {
+  const source = readReviewPrCommand();
+
+  assert.match(source, /glab api --hostname <host> --paginate/);
+  assert.match(source, /projects\/<project-id>\/merge_requests\/<iid>\/diffs/);
+  assert.match(source, /total entries across all pages/);
+  for (const field of ['changes_count', 'collapsed', 'too_large', 'diff_refs.head_sha']) {
+    assert.ok(source.includes(field), `Expected completeness evidence: ${field}`);
+  }
+  assert.match(source, /missing, capped, mismatched/);
+  assert.match(source, /stop and report incomplete coverage/);
+  assert.match(source, /recheck the MR head after fetching/);
+});
+
 console.log(`\nPassed: ${passed}`);
 console.log(`Failed: ${failed}`);
 
