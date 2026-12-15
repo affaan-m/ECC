@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-const { runPreBash } = require('./bash-hook-dispatcher');
+const { preBashMayBlock, runPreBash } = require('./bash-hook-dispatcher');
 const { readStdinRaw, resolveMaxStdin } = require('./hook-input');
 const { isHookEnabled } = require('../lib/hook-flags');
 
@@ -13,9 +13,7 @@ const { isHookEnabled } = require('../lib/hook-flags');
  */
 function runEntry(raw, { truncated = false, maxStdin } = {}) {
   try {
-    if (!isHookEnabled('pre:bash:dispatcher', {
-      profiles: 'minimal,standard,strict'
-    })) {
+    if (!isDispatcherEnabled()) {
       return { stdout: '', stderr: '', exitCode: 0 };
     }
 
@@ -36,6 +34,24 @@ function runEntry(raw, { truncated = false, maxStdin } = {}) {
       exitCode: 2
     };
   }
+}
+
+function isDispatcherEnabled() {
+  return isHookEnabled('pre:bash:dispatcher', {
+    profiles: 'minimal,standard,strict'
+  });
+}
+
+/**
+ * True when runEntry() may run synchronous child-process work (git, linters)
+ * for this payload. An in-process caller cannot interrupt that work, so it
+ * must run this entry in a supervised child process with a timeout instead.
+ */
+function needsSupervisedChild(raw, { truncated = false } = {}) {
+  if (truncated || !isDispatcherEnabled()) {
+    return false;
+  }
+  return preBashMayBlock(raw);
 }
 
 function main() {
@@ -65,4 +81,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { runEntry };
+module.exports = { needsSupervisedChild, runEntry };

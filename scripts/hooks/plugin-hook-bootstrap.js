@@ -170,8 +170,26 @@ function findBashBinary() {
   return null;
 }
 
+// The supervised child's overall budget: 30 s, or less when an upstream
+// bootstrap already set an earlier ECC_HOOK_DEADLINE_MS (as run-with-flags.js
+// does). The child inherits the deadline it runs under.
+const NODE_CHILD_TIMEOUT_MS = 30000;
+
+function resolveChildDeadline(nowMs) {
+  const inherited = Number(process.env.ECC_HOOK_DEADLINE_MS);
+  const ownDeadline = nowMs + NODE_CHILD_TIMEOUT_MS;
+  return Number.isSafeInteger(inherited) && inherited > 0
+    ? Math.min(ownDeadline, inherited)
+    : ownDeadline;
+}
+
 function spawnNode(rootDir, relPath, raw, args, options = {}) {
   ensureAgentDataHomeEnv();
+  const deadline = resolveChildDeadline(Date.now());
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    return { status: null, error: new Error(`time budget exhausted before ${relPath} started`) };
+  }
   const hookEnv = {
     ...process.env,
     CLAUDE_PLUGIN_ROOT: rootDir,
@@ -179,12 +197,13 @@ function spawnNode(rootDir, relPath, raw, args, options = {}) {
     ECC_HOOK_INPUT_MAX_BYTES: String(options.maxStdin),
     ECC_HOOK_INPUT_TRUNCATED_UPSTREAM: options.truncated ? '1' : '0',
     ECC_HOOK_CONTEXT_JSON: JSON.stringify(options.hookContext || {}),
+    ECC_HOOK_DEADLINE_MS: String(deadline),
   };
   const result = spawnSync(process.execPath, [resolveTarget(rootDir, relPath), ...args], {
     input: raw,
     env: hookEnv,
     cwd: process.cwd(),
-    timeout: 30000,
+    timeout: remaining,
     windowsHide: true,
   });
   return withComparisonInput(result, Buffer.from(raw, 'utf8'));
@@ -211,29 +230,57 @@ async function runWithFlagsInProcess(rootDir, target, raw, args, options) {
 // Hook entries that bypass run-with-flags.js but fire on every matching tool
 // call. Each exports runEntry(raw, { truncated, maxStdin }) -> { stdout,
 // stderr, exitCode } and has no module-scope side effects, so it runs here
-// instead of in a second Node process. Listed by path: the bootstrap never
-// require()s an arbitrary target.
+// instead of in a second Node process. Synchronous work in this process
+// cannot be interrupted, so each also exports needsSupervisedChild(raw,
+// { truncated }): when it returns true (a git commit check, a linter), the
+// entry runs in a spawned child under the overall timeout instead. Listed by
+// path: the bootstrap never require()s an arbitrary target.
 const IN_PROCESS_ENTRIES = new Set(['scripts/hooks/pre-bash-dispatcher.js']);
 
 function loadInProcessEntry(rootDir, relPath) {
   const key = path.posix.normalize(String(relPath).replace(/\\/g, '/'));
   if (!IN_PROCESS_ENTRIES.has(key)) return null;
   try {
-    const { runEntry } = require(resolveTarget(rootDir, relPath));
-    return typeof runEntry === 'function' ? runEntry : null;
+    const { runEntry, needsSupervisedChild } = require(resolveTarget(rootDir, relPath));
+    return typeof runEntry === 'function' && typeof needsSupervisedChild === 'function'
+      ? { runEntry, needsSupervisedChild }
+      : null;
   } catch (error) {
     writeStderr(`[Hook] bootstrap: in-process load of ${key} failed (${error.message}); spawning it instead\n`);
     return null;
   }
 }
 
-// Same environment the spawned child would have read; the truncation flag and
-// limit are passed directly instead of through ECC_HOOK_INPUT_* variables.
-function runEntryInProcess(rootDir, runEntry, raw, options) {
+function setInProcessEnv(rootDir, maxStdin) {
   ensureAgentDataHomeEnv();
   process.env.CLAUDE_PLUGIN_ROOT = rootDir;
   process.env.ECC_PLUGIN_ROOT = rootDir;
-  process.env.ECC_HOOK_INPUT_MAX_BYTES = String(options.maxStdin);
+  process.env.ECC_HOOK_INPUT_MAX_BYTES = String(maxStdin);
+}
+
+// A routing check that throws counts as "needs a child": the safe default.
+function entryNeedsChild(entry, raw, truncated) {
+  try {
+    return entry.needsSupervisedChild(raw, { truncated }) !== false;
+  } catch (error) {
+    writeStderr(`[Hook] bootstrap: in-process routing check failed (${error.message}); spawning instead\n`);
+    return true;
+  }
+}
+
+function runNodeEntry(rootDir, relPath, raw, args, options) {
+  const entry = loadInProcessEntry(rootDir, relPath);
+  if (!entry) return spawnNode(rootDir, relPath, raw, args, options);
+  setInProcessEnv(rootDir, options.maxStdin);
+  return entryNeedsChild(entry, raw, options.truncated)
+    ? spawnNode(rootDir, relPath, raw, args, options)
+    : runEntryInProcess(entry.runEntry, raw, options);
+}
+
+// Same environment the spawned child would have read (setInProcessEnv); the
+// truncation flag and limit are passed directly instead of through
+// ECC_HOOK_INPUT_* variables.
+function runEntryInProcess(runEntry, raw, options) {
   const { stdout, stderr, exitCode } = runEntry(raw, {
     truncated: options.truncated,
     maxStdin: options.maxStdin,
@@ -341,10 +388,7 @@ async function main() {
       const target = resolveTarget(rootDir, relPath);
       result = await runWithFlagsInProcess(rootDir, target, raw, args, { maxStdin, truncated, hookContext });
     } else if (mode === 'node') {
-      const runEntry = loadInProcessEntry(rootDir, relPath);
-      result = runEntry
-        ? runEntryInProcess(rootDir, runEntry, raw, { maxStdin, truncated })
-        : spawnNode(rootDir, relPath, raw, args, { maxStdin, truncated, hookContext });
+      result = runNodeEntry(rootDir, relPath, raw, args, { maxStdin, truncated, hookContext });
     } else if (mode === 'shell') {
       result = spawnShell(rootDir, relPath, raw, args, { maxStdin, truncated, hookContext });
     } else {
