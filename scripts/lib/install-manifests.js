@@ -120,13 +120,10 @@ const LEGACY_COMPAT_BASE_MODULE_IDS_BY_TARGET = Object.freeze({
     'platform-configs',
     'workflow-quality',
   ],
-  atomcode: [
-    'rules-core',
-    'agents-core',
-    'commands-core',
-    'platform-configs',
-    'workflow-quality',
-  ],
+  // Skills-only target: legacy language selections resolve to the language
+  // skill module; the adapter's kind filter rejects the non-skill base modules
+  // the other home targets list here.
+  atomcode: ['framework-language'],
 });
 const LEGACY_LANGUAGE_ALIAS_TO_CANONICAL = Object.freeze({
   c: 'c',
@@ -319,36 +316,14 @@ function assertKnownModuleIds(moduleIds, manifests) {
   }
 }
 
-// An adapter may accept modules it does not declare in their `targets` array
-// (see `acceptsUndeclaredModuleTargets`). Component listings must apply the
-// same rule planning does, or a component the planner installs stays hidden
-// from `--list-components`.
-function adapterForTarget(target) {
-  try {
-    return getInstallTargetAdapter(target);
-  } catch (error) {
-    return null;
-  }
-}
-
-function moduleSupportsTarget(module, target, adapter) {
-  const declared = Array.isArray(module.targets) && module.targets.includes(target);
-  const undeclaredAccepted = adapter?.acceptsUndeclaredModuleTargets === true;
-  if (!declared && !undeclaredAccepted) {
-    return false;
-  }
-  return !adapter || adapter.supportsModule(module, {});
-}
-
 function intersectTargets(modules) {
   if (!Array.isArray(modules) || modules.length === 0) {
     return [];
   }
 
-  return SUPPORTED_INSTALL_TARGETS.filter(target => {
-    const adapter = adapterForTarget(target);
-    return modules.every(module => moduleSupportsTarget(module, target, adapter));
-  });
+  return SUPPORTED_INSTALL_TARGETS.filter(target => (
+    modules.every(module => Array.isArray(module.targets) && module.targets.includes(target))
+  ));
 }
 
 function getComponentModuleIds(component, manifests, target = null) {
