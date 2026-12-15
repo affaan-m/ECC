@@ -222,6 +222,27 @@ test('buildRecord keeps ids that are not in the ecc plugin namespace', () => {
   }
 });
 
+test('dropping the ecc namespace never stores an id the identifier bounds reject', () => {
+  const skillIdFor = skillId => {
+    const record = buildRecord(payload({ tool_input: { skill: skillId } }));
+    return record && record.skill_id;
+  };
+  // The qualifier does not rescue free text, shell syntax or an over-long value.
+  for (const skillId of ['ecc:tdd workflow', 'ecc:tdd-workflow\nand a second line', 'ecc:$(id)', `ecc:${'a'.repeat(126)}`]) {
+    assert.strictEqual(skillIdFor(skillId), null);
+  }
+  // A remainder that is not a name on its own keeps the id as written.
+  for (const skillId of ['ecc:../../etc/passwd', 'ecc:/etc/passwd', 'ecc::x', 'ecc:-rf']) {
+    assert.strictEqual(skillIdFor(skillId), skillId);
+  }
+  // A dropped qualifier leaves an id the tracker accepts on its own.
+  for (const skillId of ['ecc:tdd-workflow', 'ecc:a/../b', `ecc:${'a'.repeat(124)}`]) {
+    const stored = skillIdFor(skillId);
+    assert.strictEqual(`ecc:${stored}`, skillId);
+    assert.strictEqual(extractSkillId(stored), stored);
+  }
+});
+
 test('qualified and bare runs of one skill share a skill health row', () => {
   withTempHome(homeDir => {
     const previousHome = process.env.HOME;
