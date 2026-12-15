@@ -299,6 +299,71 @@ test('a partial output write removes its allocation and preserves the previous b
   }
 });
 
+test('an import with no stale copies does not require the cleanup lock', () => {
+  const root = createTempDir();
+  try {
+    const source = writeSource(path.join(root, 'sources'), 'new.yaml', [['new-instinct', 0.8]]);
+    const result = importInProcess(root, source, {
+      before: [
+        'from contextlib import contextmanager',
+        "extra['lock_attempts'] = 0",
+        '@contextmanager',
+        'def unavailable_lock():',
+        "    extra['lock_attempts'] += 1",
+        "    raise OSError('fixture lock unavailable')",
+        '    yield',
+        'm._registry_lock = unavailable_lock',
+      ],
+    });
+
+    assert.strictEqual(result.status, 0);
+    assert.strictEqual(result.extra.lock_attempts, 0);
+    assert.strictEqual(result.stderr, '');
+    assert.deepStrictEqual(storedInstincts(path.join(root, 'instincts')), ['new-instinct=0.8']);
+  } finally {
+    cleanupDir(root);
+  }
+});
+
+test('a cleanup lock failure warns without discarding the saved import or cleaning unlocked', () => {
+  const root = createTempDir();
+  try {
+    const inheritedDir = path.join(root, 'instincts', 'inherited');
+    const oldFile = writeSource(inheritedDir, 'old.yaml', [['updated', 0.6], ['sibling', 0.7]]);
+    const original = fs.readFileSync(oldFile, 'utf8');
+    const source = writeSource(path.join(root, 'sources'), 'update.yaml', [['updated', 0.9]]);
+    const result = importInProcess(root, source, {
+      before: [
+        'from contextlib import contextmanager',
+        "extra['lock_attempts'] = 0",
+        "extra['cleanup_calls'] = 0",
+        '@contextmanager',
+        'def unavailable_lock():',
+        "    extra['lock_attempts'] += 1",
+        "    raise OSError('fixture lock unavailable')",
+        '    yield',
+        'def unsafe_cleanup(stale_file, instinct_ids):',
+        "    extra['cleanup_calls'] += 1",
+        "    raise AssertionError('cleanup must not run without the lock')",
+        'm._registry_lock = unavailable_lock',
+        'm._remove_superseded_instincts = unsafe_cleanup',
+      ],
+    });
+
+    assert.strictEqual(result.status, 0);
+    assert.strictEqual(result.extra.lock_attempts, 1);
+    assert.strictEqual(result.extra.cleanup_calls, 0);
+    assert.match(result.stderr, /Warning: Could not coordinate superseded instinct cleanup: fixture lock unavailable/);
+    assert.strictEqual(fs.readFileSync(oldFile, 'utf8'), original);
+    assert.strictEqual(listFiles(inheritedDir).length, 2);
+    assert.deepStrictEqual(storedInstincts(path.join(root, 'instincts')), [
+      'sibling=0.7', 'updated=0.6', 'updated=0.9',
+    ]);
+  } finally {
+    cleanupDir(root);
+  }
+});
+
 test('re-importing a newer revision keeps the instincts it reports as skipped', () => {
   const root = createTempDir();
   try {

@@ -1094,9 +1094,13 @@ def cmd_import(args) -> int:
     # lock every instinct-cli process takes, so a concurrent import that updates a
     # different instinct from the same file starts from this import's result.
     # Like the registry lock itself, this does nothing without fcntl (Windows).
-    with _registry_lock():
-        for stale_path, inst_ids in stale_ids_by_file.items():
-            _remove_superseded_instincts(stale_path, inst_ids)
+    if stale_ids_by_file:
+        try:
+            with _registry_lock():
+                for stale_path, inst_ids in stale_ids_by_file.items():
+                    _remove_superseded_instincts(stale_path, inst_ids)
+        except OSError as exc:
+            print(f"Warning: Could not coordinate superseded instinct cleanup: {exc}", file=sys.stderr)
 
     print(f"\nImport complete!")
     print(f"   Scope: {target_scope}")
