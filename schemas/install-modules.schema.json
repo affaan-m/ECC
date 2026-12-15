@@ -64,8 +64,10 @@
                 "hermes",
                 "openclaw",
                 "kimi",
+                "kimi-home",
                 "adal",
-                "mistral-vibe"
+                "mistral-vibe",
+                "continue"
               ]
             }
           },
