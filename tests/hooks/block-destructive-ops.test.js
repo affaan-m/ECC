@@ -57,6 +57,10 @@ const blocked = [
   ['Bash', 'rg truncate src; psql -c "drop table users"'],
   ['Bash', 'grep -r truncate $(truncate -s 0 data.db)'],
   ['Bash', 'rg --pre truncate pattern src'],
+  ['Bash', 'grep x f\necho DROP TABLE users | psql'],
+  ['Bash', 'grep x f\ntruncate -s0 f'],
+  ['Bash', 'grep x f\r\ntruncate -s0 f'],
+  ['Bash', '/tmp/x/grep truncate t'],
 ];
 
 for (const [tool, command] of blocked) {

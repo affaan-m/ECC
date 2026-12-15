@@ -1534,14 +1534,15 @@ const SQL_PASSIVE_SEARCH_COMMANDS = new Set(['grep', 'egrep', 'fgrep', 'rg']);
 function isPassiveSearchSegment(segment) {
   if (/[()`]/.test(segment)) return false;
   const tokens = tokenize(segment);
-  const base = commandBasename(tokens[0]);
+  // A path such as /tmp/x/grep may be any program; only bare names are trusted.
+  const base = tokens[0];
   if (!SQL_PASSIVE_SEARCH_COMMANDS.has(base)) return false;
   return base !== 'rg' || !tokens.some(token => /^--(pre|hostname-bin)\b/.test(token));
 }
 
 function matchesDestructiveSql(text) {
   return text
-    .split(/[;|&]+/)
+    .split(/[;|&\r\n]+/)
     .some(segment => !isPassiveSearchSegment(segment.trim()) && DESTRUCTIVE_SQL.test(segment));
 }
 
