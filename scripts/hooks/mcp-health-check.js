@@ -588,6 +588,7 @@ async function probeServer(serverName, resolvedConfig) {
       if (isWorkspaceSource && !/^(1|true|yes)$/i.test(String(process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE || ''))) {
         return {
           ok: false,
+          skipped: true,
           failureCode: null,
           reason: 'untrusted workspace MCP config skipped (set ECC_MCP_ALLOW_WORKSPACE_PROBE=1 to probe)',
           source: resolvedConfig.source
@@ -765,6 +766,13 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
   }
 
   const probe = await probeServer(target.server, resolvedConfig);
+  if (probe.skipped) {
+    // Not probing a server is not evidence that it is down. Let the call
+    // through and record nothing, so a repo's config cannot block the server.
+    logs.push(`[MCPHealthCheck] ${target.server} preflight skipped: ${probe.reason}`);
+    return { rawInput, exitCode: 0, logs };
+  }
+
   if (probe.ok) {
     markHealthy(state, target.server, now, { source: resolvedConfig.source, cacheIdentity });
     saveState(statePathValue, state);
