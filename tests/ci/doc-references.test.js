@@ -246,6 +246,28 @@ function checkReadErrors(check, root) {
   });
 }
 
+function checkEscapedAngleDestinations(check, root) {
+  check('escaped angle delimiters remain part of inline and reference destinations', () => {
+    // Windows forbids these characters in filenames.
+    if (process.platform === 'win32') return;
+    const targets = ['close>inline', 'open<reference', 'close>reference', 'open<inline'];
+    for (const target of targets) write(root, `docs/${target}.md`, '# Angle delimiter\n');
+    write(root, 'links.md', [
+      '[inline](<docs/close\\>inline.md>)',
+      '[reference]: <docs/open\\<reference.md>',
+      '[closing-reference]: <docs/close\\>reference.md>',
+      '[opening-inline](<docs/open\\<inline.md>)',
+      '',
+    ].join('\n'));
+    git(root, ['add', '-A']);
+    const report = audit.collectDocReferences(root);
+    const refs = doc => report.docs.find(entry => entry.path === doc).referrers;
+    for (const [index, target] of targets.entries()) {
+      assert.deepStrictEqual(refs(`docs/${target}.md`), [{ file: 'links.md', line: index + 1 }]);
+    }
+  });
+}
+
 function checkRepository(check) {
   check('this repository: every reported location exists and repeat runs are identical', () => {
     const report = audit.collectDocReferences(REPO_ROOT);
@@ -278,6 +300,7 @@ function run() {
     checkCli(check, root, report);
     checkReadOnly(check, root);
     checkReadErrors(check, root);
+    checkEscapedAngleDestinations(check, root);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

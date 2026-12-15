@@ -47,7 +47,7 @@ const LOCALE_PATTERN = /^docs\/([a-z]{2}(?:-[A-Z]{2})?)\//;
 const SKIPPED_READ_CODES = new Set(['ENOENT', 'ENOTDIR', 'EISDIR']);
 
 const INLINE_LINK_PATTERN = /\]\(\s*/g;
-const REFERENCE_DEFINITION_PATTERN = /^ {0,3}\[[^\]]+\]:\s*(?:<([^<>\n]*)>|(\S+))/gm;
+const REFERENCE_DEFINITION_PATTERN = /^ {0,3}\[[^\]]+\]:\s*/gm;
 const HTML_LINK_PATTERN = /\b(?:href|src)\s*=\s*["']([^"']+)["']/gi;
 const ESCAPED_PUNCTUATION_PATTERN = /\\([!-/:-@[-`{-~])/g;
 const REPO_URL_PATTERN = /(?:github\.com\/affaan-m\/(?:ECC|everything-claude-code)\/(?:blob|tree|raw)|raw\.githubusercontent\.com\/affaan-m\/(?:ECC|everything-claude-code))\/[^/\s)]+\/([^\s)"'#?>`]+)/gi;
@@ -70,9 +70,13 @@ function isAudited(file) {
  */
 function destinationAt(text, start) {
   if (text[start] === '<') {
-    const end = text.indexOf('>', start + 1);
-    const inner = end < 0 ? '' : text.slice(start + 1, end);
-    return /[<\n]/.test(inner) ? '' : inner;
+    for (let end = start + 1; end < text.length; end += 1) {
+      const char = text[end];
+      if (char === '\\') end += 1;
+      else if (char === '>') return text.slice(start + 1, end);
+      else if (char === '<' || char === '\n' || char === '\r') return '';
+    }
+    return '';
   }
   let depth = 0;
   let end = start;
@@ -91,7 +95,7 @@ function destinationAt(text, start) {
 function linkTargets(text) {
   const targets = [];
   for (const match of text.matchAll(INLINE_LINK_PATTERN)) targets.push([destinationAt(text, match.index + match[0].length), match.index]);
-  for (const match of text.matchAll(REFERENCE_DEFINITION_PATTERN)) targets.push([match[1] ?? match[2], match.index]);
+  for (const match of text.matchAll(REFERENCE_DEFINITION_PATTERN)) targets.push([destinationAt(text, match.index + match[0].length), match.index]);
   for (const match of text.matchAll(HTML_LINK_PATTERN)) targets.push([match[1], match.index]);
   return targets;
 }
