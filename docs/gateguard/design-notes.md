@@ -472,26 +472,26 @@ lock is keyed on the denied call and treats "not written" as the same batch.
   in the same state write that marks the file checked: the denied call's id,
   the turn id, and the newest assistant message id in the transcript at that
   moment (`null` at the start of a turn).
-- A later Edit, Write, MultiEdit entry or NotebookEdit of that file in the same
-  turn is denied in three cases: the denied call cannot be located, has no
-  `tool_result`, and the newest assistant message is still `seen` (the batch
-  is streaming); both calls are
-  written under one message id; or the denied call is written, the pending
-  call is not, and the denied call has no `tool_result` yet, remains in the
-  newest message, and is at most ten minutes old (the batch is being written).
-  The denial is recorded as `batch-deny`. It does not add to
-  `fact_force_denials`, so the denial cap and the condensed ordinals are
-  unchanged.
-- A call passes once the transcript shows a later message: the pending call is
-  written under another message id, or the pending call is not located and a
-  newer message, the denied call's result, or the time bound ends inferred
-  membership. That is the retry. A denied call whose
-  record carries no message id is never located; its result alone ends the
-  lock, so a host that writes no message ids still gets its retry through.
-- Once a denial result is observed, its file lock and directory gate remember
-  that inferred membership ended. Evicting the result from the bounded transcript
-  tail cannot restart inference. Exact message-id matches still deny late
-  siblings, including after that result.
+- A later Edit, Write, MultiEdit entry or NotebookEdit of that file is denied
+  whenever both calls are written under one message id, even if the current
+  turn id has left the tail. This exact match has no age limit.
+- Otherwise membership is inferred only within the recorded turn, for an age
+  from zero through ten minutes, with no visible denial result and no saved
+  settlement flag. Either the denied call is not located and the newest
+  assistant message is still `seen`, or the denied call is located, the pending
+  call is not, and the denied message is still newest. The denial is recorded
+  as `batch-deny`. It does not add to `fact_force_denials`, so the denial cap and
+  condensed ordinals are unchanged.
+- A call passes once it is located in another message or the denial result,
+  a positively newer message, or the time bound ends inferred membership.
+  A denied call without a message id can still settle through its result or
+  the inference time bound.
+- Once the matching denial result or a positively newer assistant message is
+  observed, its file lock and directory gate remember that inferred membership
+  ended. Evicting that evidence from the bounded transcript tail cannot restart
+  inference. Exact message-id matches still deny late siblings. Settlement
+  persistence is retried once; if both writes fail the hook emits the existing
+  state warning, while retaining any exact same-message denial.
 - Earlier permitted siblings, such as comment-only edits, are never rolled back.
   Every batch denial keeps a re-read warning; a lock cannot prove the file is unchanged.
 - The newest assistant message is never taken to be the pending call's batch:
@@ -499,7 +499,7 @@ lock is keyed on the denied call and treats "not written" as the same batch.
   stops locking when the transcript shows a newer assistant message without
   the denied call (a host that does not record it), when the turn ends, and
   `UNWRITTEN_BATCH_MAX_MS` (10 minutes) after the denial.
-- With no `tool_use_id`, no transcript or no readable turn, nothing is locked.
+- With no `tool_use_id`, no transcript or no readable turn, no new lock is recorded.
   The same holds for an id the state file would not read back (longer than 128
   characters): it is not recorded, so no denial promises a lock it cannot keep.
   The denial then keeps the #3136 warning that siblings may already have been

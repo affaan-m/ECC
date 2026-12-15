@@ -417,6 +417,13 @@ test('isSameBatchAsDenied: a denied call with a result is answered, even when it
   assert.strictEqual(same(answered, 'toolu_nC'), false, 'the retry is not held once the denied call has its result');
 });
 
+test('exact same-message evidence survives a clipped or absent scanned turn id', () => {
+  const denied = { call: 'exact-call', turn: 'recorded-turn', seen: null, at: 1000, inference_ended: true };
+  const scan = { turnId: null, newestMessageId: 'same-message', batchIds: new Map([['exact-call', 'same-message'], ['exact-sibling', 'same-message']]), resultIds: new Set() };
+  assert.strictEqual(isSameBatchAsDenied(scan, { tool_use_id: 'exact-sibling' }, denied, 1001 + UNWRITTEN_BATCH_MAX_MS), true);
+  assert.strictEqual(isSameBatchAsDenied(scan, { tool_use_id: 'unknown-retry' }, denied, 1500), false, 'inference still requires the recorded turn');
+});
+
 test('settled inference cannot resume, while exact message membership still denies late siblings', () => {
   const denied = { call: 'settled-call', turn: 'settled-turn', seen: null, at: 1000, inference_ended: true };
   const scan = { turnId: 'settled-turn', newestMessageId: null, batchIds: new Map(), resultIds: new Set() };

@@ -243,9 +243,10 @@ function isSameBatchAsDenied(scan, data, denied, now = Date.now()) {
   const pendingId = pendingToolUseId(data);
   if (!pendingId || !isObject(denied) || typeof denied.call !== 'string' || !denied.call) return false;
   if (!isObject(scan) || !(scan.batchIds instanceof Map) || !(scan.resultIds instanceof Set)) return false;
+  const deniedMessage = scan.batchIds.get(denied.call);
+  if (deniedMessage && scan.batchIds.get(pendingId) === deniedMessage) return true;
   if (!denied.turn || currentTurnId(scan) !== denied.turn) return false;
   const answered = scan.resultIds.has(denied.call);
-  const deniedMessage = scan.batchIds.get(denied.call);
   if (!deniedMessage) {
     // Not located: not written yet, or written by a host that records no message id.
     const age = now - denied.at;

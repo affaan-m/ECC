@@ -4552,14 +4552,14 @@ function runTests() {
       return file;
     };
     const editInput = (file_path, old_string) => ({ file_path, old_string, new_string: `${old_string}2` });
-    const batchRun = (toolName, toolInput, transcriptPath, toolUseId) => {
+    const batchRun = (toolName, toolInput, transcriptPath, toolUseId, extraEnv = {}) => {
       const payload = { tool_name: toolName, tool_input: toolInput, cwd: '/proj-batch' };
       if (transcriptPath) payload.transcript_path = transcriptPath;
       if (toolUseId) payload.tool_use_id = toolUseId;
-      const result = runHook(payload, batchEnv);
+      const result = runHook(payload, { ...batchEnv, ...extraEnv });
       const output = parseOutput(result.stdout);
       const hso = output && output.hookSpecificOutput ? output.hookSpecificOutput : {};
-      return { code: result.code, output, decision: hso.permissionDecision, reason: hso.permissionDecisionReason || '' };
+      return { code: result.code, output, stderr: result.stderr, decision: hso.permissionDecision, reason: hso.permissionDecisionReason || '' };
     };
     // A hook that timed out or threw prints no denial either, so a pass is a
     // clean exit with a JSON answer that is not a denial.
@@ -4739,6 +4739,87 @@ function runTests() {
         message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `large-file-${i}`, content: 'x'.repeat(1024) }] }
       }));
       assertBatchPass(batchRun('Edit', edit, writeBatchTranscript([start, answer, ...output]), 'settled-file-later'), 'evicting the result cannot restore inference');
+    });
+
+    batchCase('a newer message keeps inference settled after leaving the transcript tail', () => {
+      const start = { ...userText('go'), promptId: 'settled-newer-file-turn' };
+      const edit = editInput(target, 'x');
+      assert.strictEqual(batchRun('Edit', edit, writeBatchTranscript([start]), 'newer-file-a').decision, 'deny');
+      const newer = assistantCalls('newer-file-message', [['newer-file-read', 'Read', {}]]);
+      assertBatchPass(batchRun('Edit', edit, writeBatchTranscript([start, newer]), 'newer-file-retry'), 'newer message permits retry without result');
+      const output = Array.from({ length: 350 }, (_, i) => ({
+        type: 'user', promptId: start.promptId,
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `newer-file-${i}`, content: 'x'.repeat(1024) }] }
+      }));
+      assertBatchPass(batchRun('Edit', edit, writeBatchTranscript([start, newer, ...output]), 'newer-file-later'), 'evicting the newer message cannot restore inference');
+    });
+
+    const failurePreload = path.join(batchDir, 'state-write-failure.cjs');
+    fs.writeFileSync(failurePreload, `
+const fs = require('fs');
+const write = fs.writeFileSync;
+let remaining = Number(process.env.GATEGUARD_TEST_WRITE_FAILURES);
+fs.writeFileSync = function(file, ...args) {
+  if (typeof file === 'string' && file.startsWith(process.env.GATEGUARD_TEST_STATE_FILE + '.tmp.') && remaining !== 0) {
+    if (remaining > 0) remaining--;
+    const error = new Error('injected state write failure'); error.code = 'EIO'; throw error;
+  }
+  return write.call(this, file, ...args);
+};
+`);
+    const failureEnv = failures => ({
+      NODE_OPTIONS: `--require=${JSON.stringify(failurePreload)}`,
+      GATEGUARD_TEST_WRITE_FAILURES: String(failures), GATEGUARD_TEST_STATE_FILE: stateFile
+    });
+    for (const directory of [false, true]) {
+      const label = directory ? 'directory' : 'file';
+      for (const failures of [1, -1]) {
+        batchCase(`${label} settlement retries transient writes and warns on persistent failures (${failures})`, () => {
+          const start = { ...userText('go'), promptId: `settle-write-${label}-${failures}` };
+          const input = { file_path: target, content: 'module.exports = 1;' };
+          assert.strictEqual(batchRun('Write', input, writeBatchTranscript([start]), 'write-failure-a').decision, 'deny');
+          const answer = writeBatchTranscript([start, deniedResults(['write-failure-a'])]);
+          const retryInput = directory ? { ...input, file_path: '/proj-batch/src/table-child.js' } : input;
+          const retry = batchRun('Write', retryInput, answer, 'write-failure-retry', failureEnv(failures));
+          if (failures === 1) {
+            assertBatchPass(retry, 'retry after observed result');
+            const state = readBatchState();
+            assert.ok(Object.values(state.batch_locks).every(entry => entry.inference_ended === true));
+            assert.ok(Object.values(state.dir_gates).every(entry => entry.inference_ended === true));
+          } else {
+            assert.strictEqual(retry.code, 0, 'warning result exits cleanly');
+            assert.strictEqual(retry.output, null, 'state-warning contract uses stderr only');
+            assert.ok(retry.stderr.includes('state could not be persisted'), retry.stderr);
+          }
+        });
+      }
+    }
+    batchCase('an exact message sibling remains denied when settlement persistence fails', () => {
+      const start = userText('go');
+      const input = editInput(target, 'x');
+      const calls = [['exact-failure-a', 'Edit', input], ['exact-failure-b', 'Edit', input]];
+      assert.strictEqual(batchRun('Edit', input, writeBatchTranscript([start]), calls[0][0]).decision, 'deny');
+      const written = writeBatchTranscript([start, assistantCalls('exact-failure-message', calls), deniedResults([calls[0][0]])]);
+      const sibling = batchRun('Edit', input, written, calls[1][0], failureEnv(-1));
+      assert.strictEqual(sibling.decision, 'deny');
+      assert.ok(sibling.stderr.includes('state could not be persisted'), sibling.stderr);
+    });
+
+    batchCase('a MultiEdit persistence warning cannot skip a later exact-message denial', () => {
+      const start = userText('go');
+      const first = editInput(target, 'x');
+      const second = editInput('/proj-batch/src/other-table.js', 'y');
+      assert.strictEqual(batchRun('Edit', first, writeBatchTranscript([start]), 'multi-warning-a').decision, 'deny');
+      const settledFirst = [start, assistantCalls('multi-warning-first', [['multi-warning-a', 'Edit', first]]), deniedResults(['multi-warning-a'])];
+      assert.strictEqual(batchRun('Edit', second, writeBatchTranscript(settledFirst), 'multi-warning-b').decision, 'deny');
+      const edits = { edits: [first, second] };
+      const written = writeBatchTranscript([...settledFirst, assistantCalls('multi-warning-second', [
+        ['multi-warning-b', 'Edit', second], ['multi-warning-pending', 'MultiEdit', edits]
+      ])]);
+      const combined = batchRun('MultiEdit', edits, written, 'multi-warning-pending', failureEnv(-1));
+      assert.strictEqual(combined.code, 0);
+      assert.strictEqual(combined.decision, 'deny', 'later exact sibling must still be checked');
+      assert.ok(combined.stderr.includes('state could not be persisted'), combined.stderr);
     });
 
     batchCase('a tool_use_id the state file would not read back locks nothing, and the denial says so (#4176)', () => {
@@ -6663,6 +6744,20 @@ function runTests() {
       message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `large-directory-${i}`, content: 'x'.repeat(1024) }] }
     }));
     assertSibling(batchCall(third, writeTranscript([human, answer, ...output], { pending: false })), 'evicting the result cannot restore directory inference');
+  });
+
+  gateCase('a newer directory message stays settled after leaving the transcript tail', () => {
+    const human = { ...humanRecord('add the runner'), promptId: 'settled-newer-directory-turn' };
+    const dir = `${projectRoot}/src/settled-newer-directory`;
+    const [first, second, third] = newFileCalls('newer-dir', [`${dir}/a.js`, `${dir}/b.js`, `${dir}/c.js`]);
+    assertDeniedNoSibling(batchCall(first, writeTranscript([human], { pending: false })), 'first new file');
+    const newer = batchMessage('settled-newer-directory-message', [['newer-dir-read', 'Read', {}]]);
+    assertSibling(batchCall(second, writeTranscript([human, newer], { pending: false })), 'newer message permits sibling without result');
+    const output = Array.from({ length: 350 }, (_, i) => ({
+      type: 'user', promptId: human.promptId,
+      message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `newer-directory-${i}`, content: 'x'.repeat(1024) }] }
+    }));
+    assertSibling(batchCall(third, writeTranscript([human, newer, ...output], { pending: false })), 'evicting the newer message cannot restore directory inference');
   });
 
   gateCase('without a tool_use_id a new sibling collapses as before (#4176)', () => {

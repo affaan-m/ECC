@@ -235,18 +235,21 @@ denial from the denial budget.
 Claude Code runs a call's hook when the call arrives and writes the assistant
 message to the transcript only after the whole message has streamed, so a
 batch is usually not in the transcript while its hooks run. The gate therefore
-counts a later call as the same batch, within the same turn, when:
+denies later calls whose message id exactly matches the denied call's message,
+even if the current turn id has left the transcript tail. This exact match
+has no time bound. Otherwise membership is inferred only in the recorded turn,
+for an age from zero through ten minutes, with no visible denial result and
+no saved settlement flag, when:
 
 - the denied call is not in the transcript yet and no newer assistant message
-  has appeared since the denial;
-- both calls are written under one assistant message id; or
-- the denied call is written in the newest message, the later call is not,
-  and the denied call has no result yet and is at most ten minutes old.
+  has appeared since the denial; or
+- the denied call is written in the newest message and the later call is not.
 
-Once the denied call has its result, a call that is not in its message is the
-retry and passes. A newer assistant message also ends inferred membership
-when a host loses the original result. Only a located call in the denied
-message remains locked without the ten-minute inference bound.
+A matching result or a positively newer assistant message ends inference.
+The gate remembers that evidence, so evicting it from the bounded transcript
+tail cannot restart a settled lock. Only an exact same-message call remains
+locked after that evidence appears. If settlement cannot be persisted after
+one retry, the hook reports a state warning and retains exact-message denials.
 
 The same evidence covers new files. When a Write of a new file is denied, the
 other new files of that batch that would pass by
@@ -263,7 +266,7 @@ batch: that guess could match the retry and deny it forever. A denied call
 that never reaches the transcript stops locking when a newer assistant message
 appears without it, when the turn ends, and ten minutes after the denial. If
 the `tool_use_id` is absent, the transcript is unavailable, or the turn cannot
-be read, nothing is locked. The denial then retains the warning that sibling
+be read, no new lock is recorded. The denial then retains the warning that sibling
 edits may already have applied. A checked file can then pass through without a
 same-batch denial, so partial application remains possible. Treat that warning
 literally:

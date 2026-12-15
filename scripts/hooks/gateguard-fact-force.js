@@ -2312,12 +2312,15 @@ function denyResult(reason, options = {}) {
   };
 }
 
+const STATE_PERSISTENCE_WARNING = '[Fact-Forcing Gate] GateGuard state could not be persisted. Check GATEGUARD_STATE_DIR or filesystem permissions.';
+
+function withPersistenceWarning(result, persisted) {
+  return persisted ? result : { ...result, stderr: STATE_PERSISTENCE_WARNING };
+}
+
 function allowWithStateWarning() {
   recordDecision('pass', 'state-error');
-  return {
-    stderr: '[Fact-Forcing Gate] GateGuard state could not be persisted; allowing this operation to avoid a permanent retry loop. Check GATEGUARD_STATE_DIR or filesystem permissions.',
-    exitCode: 0
-  };
+  return { stderr: `${STATE_PERSISTENCE_WARNING} Allowing this operation to avoid a permanent retry loop.`, exitCode: 0 };
 }
 
 // --- Prior-search credit ---
@@ -2613,6 +2616,7 @@ function gateSingleEdit(ctx) {
 
   const sameBatch = sameBatchDenial(ctx, filePath, fileKey);
   if (sameBatch) return sameBatch;
+  if (ctx.statePersistenceFailed) return allowWithStateWarning();
 
   recordDecision('pass-checked', 'checked', { target: filePath });
   return rawInput; // allow
@@ -2628,30 +2632,42 @@ function pendingDeniedCall(ctx) {
   return isDeniedCall(denied) ? denied : null;
 }
 
-/** True when the pending call is from the batch of the denied call a gate or lock recorded. */
+/** Positive evidence ending inference, rather than absence caused by a clipped tail. */
+function inferenceEnded(scan, denied) {
+  if (!scan || !(scan.resultIds instanceof Set) || !(scan.batchIds instanceof Map) || currentTurnId(scan) !== denied.turn) return false;
+  if (scan.resultIds.has(denied.call)) return true;
+  const newest = scan.newestMessageId;
+  const previous = scan.batchIds.get(denied.call) || denied.seen;
+  return typeof newest === 'string' && newest !== '' && newest !== previous;
+}
+
+/** Batch membership and whether observed settlement could be persisted. */
 function inDeniedBatch(ctx, denied) {
   const scan = ctx.getTurnScan();
-  if (denied.inference_ended !== true && scan && scan.resultIds instanceof Set &&
-      currentTurnId(scan) === denied.turn && scan.resultIds.has(denied.call)) {
-    // Remember settlement after the result leaves the bounded transcript tail.
+  let persisted = true;
+  if (denied.inference_ended !== true && inferenceEnded(scan, denied)) {
+    // Remember positive evidence after it leaves the bounded transcript tail.
     // The directory and file entries may have different creation timestamps.
     const state = loadState();
     const settled = entries => Object.fromEntries(Object.entries(entries).map(([key, entry]) => [
       key, entry.call === denied.call && entry.turn === denied.turn ? { ...entry, inference_ended: true } : entry
     ]));
-    saveState({ ...state, batch_locks: settled(getBatchLocks(state)), dir_gates: settled(getDirGates(state)) });
+    const next = { ...state, batch_locks: settled(getBatchLocks(state)), dir_gates: settled(getDirGates(state)) };
+    persisted = saveState(next) || saveState(next);
     denied = { ...denied, inference_ended: true };
   }
-  return turnScan().isSameBatchAsDenied(scan, ctx.data, denied);
+  return { sameBatch: turnScan().isSameBatchAsDenied(scan, ctx.data, denied), persisted };
 }
 
 /** Deny a checked file's edit when it comes from the batch whose first touch was denied. */
 function sameBatchDenial(ctx, filePath, fileKey) {
   const locks = getBatchLocks(loadState());
   if (!Object.hasOwn(locks, fileKey)) return null;
-  if (!inDeniedBatch(ctx, locks[fileKey])) return null;
+  const { sameBatch, persisted } = inDeniedBatch(ctx, locks[fileKey]);
+  if (!persisted) ctx.statePersistenceFailed = true;
+  if (!sameBatch) return null;
   recordDecision('batch-deny', 'same-batch', { target: filePath, key: fileKey });
-  return denyResult(sameBatchGateMsg(filePath), { includeRecoveryHint: false });
+  return withPersistenceWarning(denyResult(sameBatchGateMsg(filePath), { includeRecoveryHint: false }), persisted);
 }
 
 function singleEditProfile(ctx, filePath, cls, restricted) {
@@ -2694,12 +2710,14 @@ function firstTouchSingleEdit(ctx, filePath, fileKey) {
     return { additionalContext: trivialNote(filePath), exitCode: 0 };
   }
   const { sibling, dirGate } = newFileCollapse(ctx, filePath, cls, isNewFile, restricted);
-  if (sibling && inDeniedBatch(ctx, sibling)) {
+  const siblingBatch = sibling ? inDeniedBatch(ctx, sibling) : { sameBatch: false, persisted: true };
+  if (siblingBatch.sameBatch) {
     // The gate was opened by a denial in this call's own batch, which the model
     // has not read yet. Nothing is marked checked: the resend collapses.
     recordDecision('batch-deny', 'same-batch-dir', { target: filePath, cls, sensitive, profile });
-    return denyResult(sameBatchSiblingGateMsg(filePath, sibling), { includeRecoveryHint: false });
+    return withPersistenceWarning(denyResult(sameBatchSiblingGateMsg(filePath, sibling), { includeRecoveryHint: false }), siblingBatch.persisted);
   }
+  if (!siblingBatch.persisted) return allowWithStateWarning();
   if (sibling) {
     if (!markCheckedAndCountSibling(fileKey)) {
       return allowWithStateWarning();
@@ -2741,17 +2759,17 @@ function gateMultiEdit(ctx) {
     if (batch.trivialKeys.has(fileKey)) continue;
     if (isChecked([fileKey, filePath])) {
       const sameBatch = sameBatchDenial(ctx, filePath, fileKey);
-      if (sameBatch) return sameBatch;
+      if (sameBatch) return withPersistenceWarning(sameBatch, !ctx.statePersistenceFailed);
       recordDecision('pass-checked', 'checked', { target: filePath, key: fileKey });
       continue;
     }
     const result = firstTouchMultiEdit(ctx, edits, filePath, fileKey, batch);
-    if (result) return result;
+    if (result) return withPersistenceWarning(result, !ctx.statePersistenceFailed);
   }
   if (batch.notes.length > 0) {
-    return { additionalContext: batch.notes, exitCode: 0 };
+    return withPersistenceWarning({ additionalContext: batch.notes, exitCode: 0 }, !ctx.statePersistenceFailed);
   }
-  return rawInput; // allow
+  return ctx.statePersistenceFailed ? allowWithStateWarning() : rawInput; // allow
 }
 
 function gateMultiEditSubagent(edits, data, rawInput) {
