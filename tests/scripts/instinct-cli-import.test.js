@@ -97,6 +97,7 @@ function runCli(root, args, options = {}) {
       HOME: path.join(root, 'home'),
       USERPROFILE: path.join(root, 'home'),
       CLAUDE_PROJECT_DIR: '',
+      CLV2_NO_PROJECT: '',
       CLV2_SKIP_PYTHON_EOL_NOTICE: '1',
     },
   });
@@ -183,6 +184,7 @@ function importInProcess(root, sourcePath, { before = [], after = [] } = {}) {
       HOME: path.join(root, 'home'),
       USERPROFILE: path.join(root, 'home'),
       CLAUDE_PROJECT_DIR: '',
+      CLV2_NO_PROJECT: '',
     },
   });
   assert.strictEqual(result.status, 0, result.stderr || result.stdout);
