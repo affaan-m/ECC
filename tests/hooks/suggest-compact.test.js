@@ -1236,6 +1236,36 @@ function runTests() {
   })) passed++;
   else failed++;
 
+  if (test('shipped hook re-arms after a compact boundary without another node process', () => {
+    const ctx = createContextContext();
+    const transcript = writeTranscriptFixture(170000);
+    const payload = { session_id: ctx.sessionId, transcript_path: transcript, tool_name: 'Edit' };
+    const env = { ECC_CONTEXT_WINDOW_TOKENS: '200000', COMPACT_CONTEXT_THRESHOLD: '160000', ECC_CONTEXT_GATE_PCT: '0' };
+    try {
+      const first = runShippedHook(payload, env);
+      assert.strictEqual(first.code, 0, first.stderr);
+      assert.match(JSON.parse(first.stdout).hookSpecificOutput.additionalContext, /Context ~170k tokens/);
+      fs.appendFileSync(transcript, JSON.stringify({ type: 'system', subtype: 'compact_boundary' }) + '\n');
+      fs.appendFileSync(transcript, JSON.stringify({
+        type: 'assistant', message: { model: 'claude-sonnet-4-6', usage: { input_tokens: 40000 } }
+      }) + '\n');
+      const compacted = runShippedHook(payload, env);
+      assert.strictEqual(compacted.code, 0, compacted.stderr);
+      assert.strictEqual(compacted.stdout, '');
+      fs.appendFileSync(transcript, JSON.stringify({
+        type: 'assistant', message: { model: 'claude-sonnet-4-6', usage: { input_tokens: 170000 } }
+      }) + '\n');
+      const regrown = runShippedHook(payload, env);
+      assert.strictEqual(regrown.code, 0, regrown.stderr);
+      assert.match(JSON.parse(regrown.stdout).hookSpecificOutput.additionalContext, /Context ~170k tokens/);
+      for (const result of [first, compacted, regrown]) assert.strictEqual(result.processes, 1);
+    } finally {
+      try { fs.unlinkSync(transcript); } catch (_err) { /* ignore */ }
+      ctx.cleanup();
+    }
+  })) passed++;
+  else failed++;
+
   // Summary
   console.log(`
 Results: Passed: ${passed}, Failed: ${failed}`);
