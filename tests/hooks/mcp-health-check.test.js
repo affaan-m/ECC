@@ -1856,6 +1856,67 @@ async function runTests() {
     })) passed++; else failed++;
   }
 
+  if (test('wrapper preserves a large valid UTF-8 payload through the isolated CLI', () => {
+    const dir = createTempDir();
+    try {
+      const root = path.join(__dirname, '..', '..');
+      const raw = JSON.stringify({ tool_name: 'mcp__large__ping', tool_input: {
+        text: 'α'.repeat(240000), tail: 'literal-end'
+      } });
+      assert.ok(Buffer.byteLength(raw) < 1024 * 1024);
+      const result = spawnSync(process.execPath, [path.join(root, 'scripts/hooks/run-with-flags.js'),
+        'pre:mcp-health-check', 'scripts/hooks/mcp-health-check.js', 'standard,strict'], {
+        input: raw, encoding: 'utf8', timeout: 8000, maxBuffer: 2 * 1024 * 1024,
+        env: buildHookEnv({ CLAUDE_PLUGIN_ROOT: root, ECC_PLUGIN_ROOT: root,
+          CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: path.join(dir, 'missing.json'),
+          ECC_MCP_HEALTH_STATE_PATH: path.join(dir, 'state.json') })
+      });
+      assert.ifError(result.error);
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.strictEqual(Buffer.byteLength(result.stdout), Buffer.byteLength(raw), 'The CLI must flush every payload byte');
+      assert.ok(result.stdout === raw, 'The exact literal payload must survive both stdout pipes');
+      assert.deepStrictEqual(JSON.parse(result.stdout), JSON.parse(raw));
+    } finally { cleanupTempDir(dir); }
+  })) passed++; else failed++;
+
+  if (process.platform !== 'win32') {
+    if (test('wrapper waits for a SIGTERM-ignoring stdio probe to be killed before exiting', () => {
+      const dir = createTempDir();
+      const pidPath = path.join(dir, 'server.pid');
+      let serverPid;
+      try {
+        const root = path.join(__dirname, '..', '..');
+        const configPath = path.join(dir, 'config.json');
+        const serverScript = path.join(dir, 'ignores-term.js');
+        fs.writeFileSync(serverScript, `process.on('SIGTERM', () => {}); require('fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)); setInterval(() => {}, 1000); setTimeout(() => process.exit(0), 15000);`);
+        writeConfig(configPath, { mcpServers: { cleanupOwned: createCommandConfig(serverScript) } });
+        const result = spawnSync(process.execPath, [path.join(root, 'scripts/hooks/run-with-flags.js'),
+          'pre:mcp-health-check', 'scripts/hooks/mcp-health-check.js', 'standard,strict'], {
+          input: JSON.stringify({ tool_name: 'mcp__cleanupOwned__ping' }), encoding: 'utf8', timeout: 8000,
+          env: buildHookEnv({ CLAUDE_PLUGIN_ROOT: root, ECC_PLUGIN_ROOT: root,
+            CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: configPath,
+            ECC_MCP_HEALTH_STATE_PATH: path.join(dir, 'state.json'), ECC_MCP_HEALTH_TIMEOUT_MS: '1000' })
+        });
+        assert.ifError(result.error);
+        assert.strictEqual(result.status, 0, result.stderr);
+        serverPid = Number(fs.readFileSync(pidPath, 'utf8'));
+        assert.ok(Number.isInteger(serverPid) && serverPid > 1, 'The actual probe child must start after installing its SIGTERM handler');
+        let alive = true;
+        try { process.kill(serverPid, 0); } catch (error) {
+          if (error.code === 'ESRCH') alive = false; else throw error;
+        }
+        assert.strictEqual(alive, false, 'The wrapper must not return with its SIGTERM-ignoring probe still alive');
+      } finally {
+        if (!serverPid) { try { serverPid = Number(fs.readFileSync(pidPath, 'utf8')); } catch { /* child never started */ } }
+        if (serverPid > 1) { try { process.kill(serverPid, 'SIGKILL'); } catch { /* already reaped */ } }
+        cleanupTempDir(dir);
+      }
+    })) passed++; else failed++;
+  } else {
+    skipped++;
+    console.log('  - skipped: SIGTERM-ignoring stdio cleanup (POSIX only)');
+  }
+
   for (const event of ['PreToolUse', 'PostToolUseFailure']) {
     for (const stalledFile of ['config', 'state']) {
       if (test(`wrapper honors its inherited deadline during a stalled regular ${stalledFile} read on ${event}`, () => {

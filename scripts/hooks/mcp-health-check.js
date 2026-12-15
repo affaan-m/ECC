@@ -812,9 +812,11 @@ function probeCommandServer(serverName, config, timeoutMs, deadline) {
             const graceMs = Math.min(200, Math.max(0, deadline - Date.now()));
             child.kill(graceMs > 0 ? 'SIGTERM' : 'SIGKILL');
             if (graceMs > 0) {
+              // Keep the grace timer referenced: the isolated CLI must not
+              // finish before forced cleanup has run and its child is reaped.
               setTimeout(() => {
                 try { child.kill('SIGKILL'); } catch { /* already exited */ }
-              }, graceMs).unref?.();
+              }, graceMs);
             }
           }
         } catch {
@@ -1230,11 +1232,13 @@ async function main() {
     truncated,
     maxStdin: Number(process.env.ECC_HOOK_INPUT_MAX_BYTES) || MAX_STDIN
   });
+  // Natural exit drains both output pipes and waits for owned child cleanup.
+  // An immediate process.exit() can drop a valid payload or skip forced kill.
+  process.exitCode = result.exitCode;
   if (result.stderr) {
     process.stderr.write(`${result.stderr}\n`);
   }
   process.stdout.write(result.stdout);
-  process.exit(result.exitCode);
 }
 
 // A dedicated helper export preserves the wrapper's isolated lifecycle.
@@ -1242,7 +1246,7 @@ module.exports = { checkHealth };
 
 if (require.main === module) {
   main().catch(error => {
+    process.exitCode = 0;
     process.stderr.write(`[MCPHealthCheck] Unexpected error: ${error.message}\n`);
-    process.exit(0);
   });
 }
