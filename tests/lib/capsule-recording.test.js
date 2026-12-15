@@ -64,6 +64,17 @@ function test(name, fn) {
 
 const tests = [];
 
+tests.push(['unsupported inherited event names create no capsule', () => {
+  const root = makeTempDir();
+  const capsules = path.join(root, 'capsules');
+  for (const hook_event_name of ['toString', 'constructor', '__proto__']) {
+    const input = { hook_event_name, session_id: SESSION };
+    assert.strictEqual(buildRecord(input, root), null, hook_event_name);
+    assert.strictEqual(recordEvent(input, recordingEnv(capsules), root), '');
+  }
+  assert.strictEqual(fs.existsSync(capsules), false);
+}]);
+
 tests.push(['recording is opt-in and accepts the hook-flags boolean words', () => {
   assert.strictEqual(isRecordingEnabled({}), false);
   assert.strictEqual(isRecordingEnabled({ ECC_CAPSULE_RECORDING: '0' }), false);

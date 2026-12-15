@@ -143,8 +143,8 @@ function toolCallPayload(input) {
 
 /** Build the { lineage, kind, payload, effect_class } record for one hook event, or null. */
 function buildRecord(input, cwd) {
+  if (!Object.hasOwn(EVENTS, input.hook_event_name)) return null;
   const event = EVENTS[input.hook_event_name];
-  if (!event) return null;
   if (input.hook_event_name === 'PostToolUse') {
     if (typeof input.tool_name !== 'string' || input.tool_name.length === 0) return null;
     return {
