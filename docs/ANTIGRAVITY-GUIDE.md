@@ -108,6 +108,26 @@ Get-ChildItem .agents\agents -Recurse -Filter *.md
 In Antigravity, open **Settings > Customizations**, confirm that workspace
 skills appear, start a new conversation, and request one by its exact name.
 
+### TDD package-manager detection (project installs)
+
+When an install includes the detector module closure (such as `--profile minimal`
+or `workflow-quality`), the project target installs the TDD detector and its
+runtime helpers under `.agents/ecc/scripts/`, with an isolated CommonJS package
+scope. Standalone single-skill installs that omit the detector retain the
+canonical Step 0 instructions untouched. Run the installed skill from your
+project root so detection reads your project's settings:
+
+```bash
+node .agents/ecc/scripts/setup-package-manager.js --detect
+```
+
+The installed TDD skill uses this managed project path directly. It does not need
+`CLAUDE_PLUGIN_ROOT` or a separate Claude installation. The helpers remain
+available with `--profile minimal --no-hooks`, including in `type: module`
+projects. Doctor, repair, and uninstall track these files through install-state.
+This mapping applies to `--target antigravity`; the home plugin target uses its
+separate installation layout.
+
 ## Existing `.agent/` installations
 
 Antigravity still reads legacy `.agent/rules` and `.agent/skills`, but ECC now
