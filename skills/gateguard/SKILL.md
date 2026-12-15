@@ -240,11 +240,13 @@ counts a later call as the same batch, within the same turn, when:
 - the denied call is not in the transcript yet and no newer assistant message
   has appeared since the denial;
 - both calls are written under one assistant message id; or
-- the denied call is written, the later call is not, and the denied call has
-  no result yet.
+- the denied call is written in the newest message, the later call is not,
+  and the denied call has no result yet and is at most ten minutes old.
 
 Once the denied call has its result, a call that is not in its message is the
-retry and passes.
+retry and passes. A newer assistant message also ends inferred membership
+when a host loses the original result. Only a located call in the denied
+message remains locked without the ten-minute inference bound.
 
 The same evidence covers new files. When a Write of a new file is denied, the
 other new files of that batch that would pass by
@@ -376,8 +378,9 @@ An Edit, Write, NotebookEdit, or MultiEdit entry is allowed, with an
   never counts.
 - **Not the same batch:** searches sent in the gated call's own assistant
   message never count, since their results were not seen when the edit was
-  decided. If the payload's `tool_use_id` is missing or not in the
-  transcript, the newest assistant message in the turn is excluded instead. A
+  decided. If the payload has no `tool_use_id`, the newest assistant message
+  in the turn is excluded instead. A supplied ID that is not in the transcript
+  has no known batch, so completed searches in earlier messages remain eligible. A
   search without a message id never counts.
 - **Stem match:** the target's stem (basename minus its last extension,
   lowercased, at least 4 characters) must appear as a whole word — bounded by

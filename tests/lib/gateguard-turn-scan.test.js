@@ -380,6 +380,10 @@ test('isSameBatchAsDenied: the denied call\'s batch until the transcript shows a
   assert.strictEqual(same(settling, 'toolu_bC'), true, 'a late hook of the batch, after the first result');
   const partly = writeTranscript([start, ...earlier, batch[0]], { pending: false });
   assert.strictEqual(same(partly, 'toolu_bC'), true, 'denied call written, its result not yet');
+  assert.strictEqual(same(partly, 'toolu_bC', 1001 + UNWRITTEN_BATCH_MAX_MS), false, 'an unlocated pending call is not inferred after the time bound');
+  assert.strictEqual(same(partly, 'toolu_bC', 999), false, 'an unlocated pending call is not inferred from a future denial');
+  const lostResult = writeTranscript([start, ...earlier, batch[0], ...callsOf('msg_after_lost_result', ['toolu_other'])], { pending: false });
+  assert.strictEqual(same(lostResult, 'toolu_retry'), false, 'a newer message ends inferred membership even if the denied result was lost');
 
   const results = ['toolu_bA', 'toolu_bB', 'toolu_bC'].map(id => toolResult(id, true));
   const later = writeTranscript([start, ...earlier, ...batch, ...results], { pending: false });

@@ -477,13 +477,15 @@ lock is keyed on the denied call and treats "not written" as the same batch.
   `tool_result`, and the newest assistant message is still `seen` (the batch
   is streaming); both calls are
   written under one message id; or the denied call is written, the pending
-  call is not, and the denied call has no `tool_result` yet (the batch is being
-  written). The denial is recorded as `batch-deny`. It does not add to
+  call is not, and the denied call has no `tool_result` yet, remains in the
+  newest message, and is at most ten minutes old (the batch is being written).
+  The denial is recorded as `batch-deny`. It does not add to
   `fact_force_denials`, so the denial cap and the condensed ordinals are
   unchanged.
 - A call passes once the transcript shows a later message: the pending call is
-  written under another message id, or the denied call has its result and the
-  pending call is not in its message. That is the retry. A denied call whose
+  written under another message id, or the pending call is not located and a
+  newer message, the denied call's result, or the time bound ends inferred
+  membership. That is the retry. A denied call whose
   record carries no message id is never located; its result alone ends the
   lock, so a host that writes no message ids still gets its retry through.
 - Earlier permitted siblings, such as comment-only edits, are never rolled back.
