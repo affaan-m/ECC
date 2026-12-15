@@ -486,7 +486,7 @@ const ADAPTER_RECORDS = Object.freeze([
       'installer never mutates ~/.atomcode/config.toml or .mcp.json automatically',
     ],
     install_or_onramp: [
-      '`./install.sh --target atomcode`',
+      '`./install.sh --target atomcode --skills accessibility`',
     ],
     verification_commands: [
       '`node tests/lib/atomcode-install-target.test.js`',
