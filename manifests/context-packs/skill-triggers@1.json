@@ -1,7 +1,7 @@
 {
   "coverage": {
-    "skills": 328,
-    "withTriggers": 43
+    "skills": 329,
+    "withTriggers": 44
   },
   "generatedAt": "2026-10-30T00:01:34.569Z",
   "id": "skill-triggers@1",
@@ -10,7 +10,7 @@
     "id": "hand-seeded",
     "source": "manual-curation-pending-regeneration"
   },
-  "registryDigest": "e72e57d0c798f16260985011839b2ba85a422c5157065eb25c52282c8a1597d2",
+  "registryDigest": "eea10492313bae468a9c03a1dea9ee49625286fd5962eb48d50214161997db16",
   "schemaVersion": 1,
   "triggers": {
     "skill:agent-runtime-gateway-smoke-test": [
@@ -386,7 +386,17 @@
       "check the design on mobile and desktop",
       "approve the ui before you implement it",
       "lovable style visual editing"
+    ],
+    "skill:metric-reconciliation": [
+      "reconcile two numbers that disagree",
+      "why do the dashboards not match",
+      "stripe and quickbooks revenue differ",
+      "which revenue number is right",
+      "bridge the gap between two reports",
+      "metric definition mismatch",
+      "same metric different totals",
+      "dashboard export mismatch"
     ]
   },
-  "triggersDigest": "b00be40af04a07aec545fb55cd23ca3fce77d0613ca392a3177bbc2f0238fc9c"
+  "triggersDigest": "5dc42f33b820999f96c093240b2f75552c67533790cce647dd21171d298ed251"
 }
