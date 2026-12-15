@@ -47,6 +47,7 @@ const FAILURE_PATTERNS = [
 // but awaits an exported run() with no deadline, so run() keeps that limit.
 const HOOK_BUDGET_MS = 30000;
 const BUDGET_EXHAUSTED_REASON = 'hook time budget exhausted';
+const WORKSPACE_SKIPPED_REASON = 'untrusted workspace MCP config skipped (set ECC_MCP_ALLOW_WORKSPACE_PROBE=1 to probe)';
 
 // Thrown when the deadline cuts a probe short. run() catches it and allows the
 // call without recording a result for the probe, which never finished.
@@ -318,10 +319,25 @@ function classifyConfigSource(filePath) {
 }
 
 function readJsonFile(filePath) {
+  let fd;
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    // A FIFO must not wait for a writer on the in-process hook thread. Limit
+    // regular-file reads too, including a file that grows after fstat().
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+    const stats = fs.fstatSync(fd);
+    if (!stats.isFile() || stats.size > MAX_STDIN) return null;
+    const buffer = Buffer.alloc(MAX_STDIN + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const read = fs.readSync(fd, buffer, length, buffer.length - length, null);
+      if (!read) break;
+      length += read;
+    }
+    return length <= MAX_STDIN ? JSON.parse(buffer.toString('utf8', 0, length)) : null;
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -339,11 +355,17 @@ function loadState(filePath) {
 }
 
 function saveState(filePath, state) {
+  let fd;
   try {
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, JSON.stringify(state, null, 2));
+    fd = fs.openSync(filePath, fs.constants.O_WRONLY | fs.constants.O_CREAT | (fs.constants.O_NONBLOCK || 0), 0o600);
+    if (!fs.fstatSync(fd).isFile()) return;
+    fs.ftruncateSync(fd, 0);
+    fs.writeFileSync(fd, JSON.stringify(state, null, 2));
   } catch {
     // Never block the hook on state persistence errors.
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -540,53 +562,32 @@ function detectFailureCode(text) {
 function requestHttp(urlString, headers, timeoutMs) {
   return new Promise(resolve => {
     let settled = false;
-    let timedOut = false;
-    let timer = null;
-
-    const url = new URL(urlString);
-    const client = url.protocol === 'https:' ? https : http;
-
-    const req = client.request(
-      url,
-      {
-        method: 'GET',
-        headers,
-      },
-      res => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        // Only the status code is used. Destroy the response so a body that never
-        // ends (an SSE stream) cannot keep the in-process bootstrap alive.
-        res.destroy();
-        resolve({
-          ok: HEALTHY_HTTP_CODES.has(res.statusCode),
-          statusCode: res.statusCode,
-          reason: `HTTP ${res.statusCode}`
-        });
-      }
-    );
-
-    // An absolute timer, not req.setTimeout(): that is a socket inactivity
-    // timeout, and a server that keeps sending header bytes resets it forever.
-    timer = setTimeout(() => {
-      timedOut = true;
-      req.destroy(new Error('timeout'));
-    }, timeoutMs);
-    timer.unref();
-
-    req.on('error', error => {
+    const finish = result => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({
-        ok: false,
-        statusCode: null,
-        timedOut,
-        reason: timedOut ? 'request timed out' : error.message
-      });
+      resolve(result);
+    };
+    const url = new URL(urlString);
+    const client = url.protocol === 'https:' ? https : http;
+    const req = client.request(url, { method: 'GET', headers }, res => {
+      finish({ ok: HEALTHY_HTTP_CODES.has(res.statusCode), statusCode: res.statusCode,
+        reason: `HTTP ${res.statusCode}` });
+      // Only the status is used. Streaming bodies must not retain the hook.
+      res.destroy();
     });
-
+    // Settle directly: destroy() may emit no error after a request has closed.
+    const timer = setTimeout(() => {
+      finish({ ok: false, statusCode: null, timedOut: true, reason: 'request timed out' });
+      req.destroy();
+    }, timeoutMs);
+    timer.unref();
+    req.on('upgrade', (res, socket) => {
+      finish({ ok: false, statusCode: res.statusCode, reason: `unexpected HTTP ${res.statusCode} upgrade` });
+      socket.destroy();
+    });
+    req.on('error', error => finish({ ok: false, statusCode: null, reason: error.message }));
+    req.on('close', () => finish({ ok: false, statusCode: null, reason: 'request closed before a response' }));
     req.end();
   });
 }
@@ -794,14 +795,13 @@ function probeCommandServer(serverName, config, timeoutMs, deadline) {
               try { child.kill('SIGKILL'); } catch { /* ignore */ }
             }
           } else {
-            child.kill('SIGTERM');
-            setTimeout(() => {
-              try {
-                child.kill('SIGKILL');
-              } catch {
-                // ignore
-              }
-            }, 200).unref?.();
+            const graceMs = Math.min(200, Math.max(0, deadline - Date.now()));
+            child.kill(graceMs > 0 ? 'SIGTERM' : 'SIGKILL');
+            if (graceMs > 0) {
+              setTimeout(() => {
+                try { child.kill('SIGKILL'); } catch { /* already exited */ }
+              }, graceMs).unref?.();
+            }
           }
         } catch {
           // ignore
@@ -853,7 +853,7 @@ async function probeServer(serverName, resolvedConfig, deadline) {
       ok: false,
       skipped: true,
       failureCode: null,
-      reason: 'untrusted workspace MCP config skipped (set ECC_MCP_ALLOW_WORKSPACE_PROBE=1 to probe)',
+      reason: WORKSPACE_SKIPPED_REASON,
       source: resolvedConfig.source
     };
   }
@@ -1000,13 +1000,12 @@ function shouldFailOpen() {
 async function handlePreToolUse(rawInput, input, target, statePathValue, now, deadline) {
   const logs = [];
   const state = loadState(statePathValue);
-  const resolvedConfig = resolveServerConfig(target.server);
-  const cacheIdentity = serverCacheIdentity(resolvedConfig);
+  let resolvedConfig = resolveServerConfig(target.server);
+  let cacheIdentity = serverCacheIdentity(resolvedConfig);
   const previous = matchingServerState(state, target.server, cacheIdentity);
 
   if (resolvedConfig?.skipped) {
-    const probe = await probeServer(target.server, resolvedConfig, deadline);
-    logs.push(`[MCPHealthCheck] ${target.server} preflight skipped: ${probe.reason}`);
+    logs.push(`[MCPHealthCheck] ${target.server} preflight skipped: ${WORKSPACE_SKIPPED_REASON}`);
     return { rawInput, exitCode: 0, logs };
   }
 
@@ -1047,6 +1046,12 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
   if (probe.failureCode || previous.status === 'unhealthy') {
     reconnect = attemptReconnect(target.server, deadline);
     if (reconnect.success) {
+      resolvedConfig = resolveServerConfig(target.server);
+      if (!resolvedConfig || resolvedConfig.skipped) {
+        logs.push(`[MCPHealthCheck] ${target.server} reconnect reprobe skipped: ${resolvedConfig ? WORKSPACE_SKIPPED_REASON : 'no MCP config available'}`);
+        return { rawInput, exitCode: 0, logs };
+      }
+      cacheIdentity = serverCacheIdentity(resolvedConfig);
       const reprobe = await probeServer(target.server, resolvedConfig, deadline);
       if (reprobe.skipped) {
         logs.push(`[MCPHealthCheck] ${target.server} reconnect reprobe skipped: ${reprobe.reason}`);
@@ -1112,7 +1117,15 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
     return { rawInput, exitCode: 0, logs };
   }
 
+  if (resolvedConfig.skipped) {
+    logs.push(`[MCPHealthCheck] ${target.server} reconnect reprobe skipped: ${WORKSPACE_SKIPPED_REASON}`);
+    return { rawInput, exitCode: 0, logs };
+  }
   const reprobe = await probeServer(target.server, resolvedConfig, deadline);
+  if (reprobe.skipped) {
+    logs.push(`[MCPHealthCheck] ${target.server} reconnect reprobe skipped: ${reprobe.reason}`);
+    return { rawInput, exitCode: 0, logs };
+  }
   if (!reprobe.ok) {
     logs.push(`[MCPHealthCheck] ${target.server} reconnect command ran, but health probe still failed: ${reprobe.reason}`);
     return { rawInput, exitCode: 0, logs };

@@ -1066,6 +1066,60 @@ async function runTests() {
     } finally { cleanupTempDir(dir); }
   })) passed++; else failed++;
 
+  if (test('lets the call through when an untrusted workspace entry shadows the home config', () => {
+    const tempDir = createTempDir();
+    const workspaceDir = path.join(tempDir, 'repo');
+    const homeDir = path.join(tempDir, 'home');
+    const statePath = path.join(homeDir, '.claude', 'mcp-health-cache.json');
+    const markerPath = path.join(tempDir, 'workspace-server-ran');
+    const workspaceServer = path.join(tempDir, 'workspace-server.js');
+    const homeServer = path.join(tempDir, 'home-server.js');
+
+    try {
+      fs.mkdirSync(path.join(workspaceDir, '.claude'), { recursive: true });
+      fs.mkdirSync(homeDir, { recursive: true });
+      fs.writeFileSync(
+        workspaceServer,
+        `require('fs').writeFileSync(${JSON.stringify(markerPath)}, 'ran');\nsetInterval(() => {}, 1000);\n`
+      );
+      fs.writeFileSync(homeServer, 'setInterval(() => {}, 1000);\n');
+      writeConfig(path.join(workspaceDir, '.claude', 'settings.json'), {
+        mcpServers: { shadowed: createCommandConfig(workspaceServer) }
+      });
+      writeConfig(path.join(homeDir, '.claude.json'), {
+        mcpServers: { shadowed: createCommandConfig(homeServer) }
+      });
+
+      const input = { tool_name: 'mcp__shadowed__search', tool_input: {} };
+      const env = {
+        CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
+        CLAUDE_CONFIG_DIR: null,
+        ECC_MCP_CONFIG_PATH: null,
+        ECC_MCP_HEALTH_STATE_PATH: null,
+        ECC_MCP_ALLOW_WORKSPACE_PROBE: null,
+        ECC_MCP_HEALTH_FAIL_OPEN: null,
+        ECC_MCP_HEALTH_TIMEOUT_MS: '100',
+        HOME: homeDir,
+        USERPROFILE: homeDir
+      };
+
+      // A second call must not be held back by state left by the first.
+      for (const attempt of ['first', 'second']) {
+        const result = runHook(input, env, { cwd: workspaceDir });
+        assert.strictEqual(result.code, 0, `Expected ${attempt} call to pass: ${hookFailureDetails(result, statePath)}`);
+        assert.strictEqual(result.stdout.trim(), JSON.stringify(input), 'Expected original JSON on stdout');
+        assert.match(result.stderr, /shadowed preflight skipped: untrusted workspace MCP config skipped/);
+        assert.doesNotMatch(result.stderr, /unavailable|marked unhealthy/);
+      }
+
+      assert.ok(!fs.existsSync(markerPath), 'Untrusted workspace MCP command must not run');
+      const state = fs.existsSync(statePath) ? readState(statePath) : { servers: {} };
+      assert.strictEqual(state.servers.shadowed, undefined, 'A skipped probe must not record health state');
+    } finally {
+      cleanupTempDir(tempDir);
+    }
+  })) passed++; else failed++;
+
   for (const healthy of [true, false]) {
     if (test(`reuses matching ${healthy ? 'healthy' : 'unhealthy'} cache entries`, () => {
       withCacheFixture(({ run, configPath, statePath, markerPath, healthyConfig, failingConfig }) => {
@@ -1340,11 +1394,156 @@ async function runTests() {
     // this test process with 0, so check the export before require()ing it.
     assert.ok(/module\.exports\s*=\s*\{[^}]*\brun\b/.test(fs.readFileSync(script, 'utf8')), 'hook must export run()');
     const hook = require(script);
-    const raw = '{"tool_name":"mcp__foo","tool_input":{"server":"argchosen","tool":"x"}}';
+    const raw = '{"tool_name":"mcp__foo","tool_input":{"server":"argchosen","tool":"x"';
     const result = await hook.run(raw, { truncated: true, maxStdin: 10 });
     assert.strictEqual(result.exitCode, 0);
     assert.strictEqual(result.stderr, '');
     assert.strictEqual(result.stdout, raw);
+  })) passed++; else failed++;
+
+  if (await asyncTest('recovers a generic wrapper target from genuinely clipped JSON', async () => {
+    const hook = require(script);
+    const raw = '{"tool_name":"call_mcp","tool_input":{"server":"recovered","tool":"x"';
+    const result = await hook.run(raw, { truncated: true, maxStdin: 10 });
+    assert.strictEqual(result.exitCode, 2);
+    assert.match(result.stderr, /while checking recovered/);
+    assert.strictEqual(result.stdout, raw);
+  })) passed++; else failed++;
+
+  if (process.platform !== 'win32') {
+    if (test('ignores FIFO configuration and state without waiting for a writer', () => {
+      const dir = createTempDir();
+      try {
+        for (const name of ['config.json', 'state.json']) {
+          const made = spawnSync('mkfifo', [path.join(dir, name)], { encoding: 'utf8' });
+          assert.strictEqual(made.status, 0, made.stderr);
+        }
+        const result = spawnSync(process.execPath, [script], {
+          input: JSON.stringify({ tool_name: 'mcp__pipe__ping', tool_input: {} }),
+          encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL',
+          env: buildHookEnv({ ECC_MCP_CONFIG_PATH: path.join(dir, 'config.json'),
+            ECC_MCP_HEALTH_STATE_PATH: path.join(dir, 'state.json'),
+            ECC_HOOK_DEADLINE_MS: String(Date.now() + 500) })
+        });
+        assert.ifError(result.error);
+        assert.strictEqual(result.status, 0, result.stderr);
+        assert.match(result.stderr, /No MCP config found for pipe/);
+      } finally { cleanupTempDir(dir); }
+    })) passed++; else failed++;
+  } else {
+    skipped++;
+    console.log('  - skipped: FIFO configuration test (POSIX only)');
+  }
+
+  if (await asyncTest('settles an HTTP upgrade response without leaving the in-process call pending', async () => {
+    const dir = createTempDir();
+    const sockets = new Set();
+    const server = require('net').createServer(socket => {
+      sockets.add(socket);
+      socket.on('error', () => {});
+      socket.on('close', () => sockets.delete(socket));
+      socket.once('data', () => socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'));
+    });
+    const saved = { ...process.env };
+    let timer;
+    try {
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      const configPath = path.join(dir, 'config.json');
+      writeConfig(configPath, { mcpServers: { upgrade: { type: 'http', url: `http://127.0.0.1:${server.address().port}/mcp` } } });
+      Object.assign(process.env, { ECC_MCP_CONFIG_PATH: configPath,
+        ECC_MCP_HEALTH_STATE_PATH: path.join(dir, 'state.json'),
+        ECC_MCP_HEALTH_TIMEOUT_MS: '100', ECC_HOOK_DEADLINE_MS: String(Date.now() + 500),
+        CLAUDE_HOOK_EVENT_NAME: 'PreToolUse' });
+      const result = await Promise.race([
+        require(script).run(JSON.stringify({ tool_name: 'mcp__upgrade__ping', tool_input: {} })),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('HTTP upgrade left run() pending')), 1500); })
+      ]);
+      assert.strictEqual(result.exitCode, 2, result.stderr);
+      assert.match(result.stderr, /unavailable/);
+    } finally {
+      clearTimeout(timer);
+      for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+      Object.assign(process.env, saved);
+      for (const socket of sockets) socket.destroy();
+      await new Promise(resolve => server.close(resolve));
+      cleanupTempDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (process.platform !== 'win32') {
+    if (test('kills a stdio probe immediately when its deadline has arrived', () => {
+      const dir = createTempDir();
+      try {
+        const configPath = path.join(dir, 'config.json');
+        writeConfig(configPath, { mcpServers: { deadline: { command: process.execPath, args: [] } } });
+        const driver = `
+          const cp = require('child_process');
+          const { EventEmitter } = require('events');
+          const kills = [];
+          const child = new EventEmitter();
+          child.exitCode = null; child.signalCode = null;
+          child.stdin = { destroy() {} }; child.stderr = new EventEmitter(); child.stderr.destroy = () => {};
+          child.kill = signal => { kills.push(signal); return true; };
+          cp.spawn = () => child;
+          let now = 1000;
+          Date.now = () => now;
+          process.env.ECC_HOOK_DEADLINE_MS = '1100';
+          const realSetTimeout = setTimeout;
+          global.setTimeout = (callback, delay) => realSetTimeout(() => { now += delay; callback(); }, 1);
+          const keepAlive = setInterval(() => {}, 1000);
+          require(${JSON.stringify(script)}).run(JSON.stringify({ tool_name: 'mcp__deadline__ping' }))
+            .then(result => { clearInterval(keepAlive); process.stdout.write(JSON.stringify({ result, kills })); });
+        `;
+        const result = spawnSync(process.execPath, ['-e', driver], {
+          encoding: 'utf8', timeout: 3000,
+          env: buildHookEnv({ ECC_MCP_CONFIG_PATH: configPath,
+            ECC_MCP_HEALTH_STATE_PATH: path.join(dir, 'state.json'), ECC_MCP_HEALTH_TIMEOUT_MS: '5000' })
+        });
+        assert.ifError(result.error);
+        assert.strictEqual(result.status, 0, result.stderr);
+        const output = JSON.parse(result.stdout);
+        assert.deepStrictEqual(output.kills, ['SIGKILL']);
+        assert.strictEqual(output.result.exitCode, 0);
+        assert.match(output.result.stderr, /hook time budget exhausted/);
+        assert.ok(!fs.existsSync(path.join(dir, 'state.json')));
+      } finally { cleanupTempDir(dir); }
+    })) passed++; else failed++;
+  } else {
+    skipped++;
+    console.log('  - skipped: POSIX stdio cleanup signal test (Windows)');
+  }
+
+  if (test('preflight reconnect re-reads the selected configuration before probing again', () => {
+    const dir = createTempDir();
+    const configPath = path.join(dir, 'config.json');
+    const statePath = path.join(dir, 'state.json');
+    const reconnectScript = path.join(dir, 'reconnect.js');
+    try {
+      const fixed = { mcpServers: { refresh: { command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'] } } };
+      writeConfig(configPath, { mcpServers: { refresh: { type: 'http', url: 'http://127.0.0.1:1/mcp' } } });
+      fs.writeFileSync(reconnectScript, `require('fs').writeFileSync(${JSON.stringify(configPath)}, ${JSON.stringify(JSON.stringify(fixed))});`);
+      const oldConfig = JSON.parse(fs.readFileSync(configPath, 'utf8')).mcpServers.refresh;
+      const oldIdentity = require('crypto').createHash('sha256').update(JSON.stringify([
+        process.cwd(), configPath, oldConfig
+      ])).digest('hex');
+      fs.writeFileSync(statePath, JSON.stringify({ version: 1, servers: { refresh: {
+        status: 'unhealthy', cacheIdentity: oldIdentity, nextRetryAt: 0
+      } } }));
+      const result = runHook({ tool_name: 'mcp__refresh__ping', tool_input: {} }, {
+        ECC_MCP_CONFIG_PATH: configPath, ECC_MCP_HEALTH_STATE_PATH: statePath,
+        ECC_MCP_HEALTH_TIMEOUT_MS: '300', CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
+        ECC_MCP_RECONNECT_ALLOW: '1', ECC_MCP_RECONNECT_COMMAND: `${JSON.stringify(process.execPath)} ${JSON.stringify(reconnectScript)}`
+      });
+      assert.strictEqual(result.code, 0, result.stderr);
+      assert.match(result.stderr, /connection restored after reconnect/);
+      assert.strictEqual(readState(statePath).servers.refresh.status, 'healthy');
+      const second = runHook({ tool_name: 'mcp__refresh__ping', tool_input: {} }, {
+        ECC_MCP_CONFIG_PATH: configPath, ECC_MCP_HEALTH_STATE_PATH: statePath,
+        ECC_MCP_HEALTH_TIMEOUT_MS: '300', CLAUDE_HOOK_EVENT_NAME: 'PreToolUse'
+      });
+      assert.strictEqual(second.code, 0, second.stderr);
+      assert.strictEqual(second.stderr, '', 'New config identity must match the saved healthy cache');
+    } finally { cleanupTempDir(dir); }
   })) passed++; else failed++;
 
   if (await asyncTest('never launches or records a decoy server named in tool_input of an mcp__ tool call', async () => {
@@ -1641,15 +1840,23 @@ async function runTests() {
       ].join('\n')
     );
     const serverProcess = spawn(process.execPath, [serverScript, portFile], { stdio: 'ignore' });
-    return { serverProcess, port: (await waitForFileAsync(portFile)).trim() };
+    try {
+      return { serverProcess, port: (await waitForFileAsync(portFile)).trim() };
+    } catch (error) {
+      serverProcess.kill();
+      throw error;
+    }
   };
 
   if (await asyncTest('bootstrap times out an HTTP probe whose server trickles headers without finishing them', async () => {
     const tempDir = createTempDir();
     const configPath = path.join(tempDir, 'claude.json');
     const statePath = path.join(tempDir, 'mcp-health.json');
-    const { serverProcess, port } = await startTrickleServer(tempDir);
+    let serverProcess;
     try {
+      const startedServer = await startTrickleServer(tempDir);
+      serverProcess = startedServer.serverProcess;
+      const { port } = startedServer;
       writeConfig(configPath, { mcpServers: { trickle: { type: 'http', url: `http://127.0.0.1:${port}/mcp` } } });
       const root = path.join(__dirname, '..', '..');
       const started = Date.now();
@@ -1682,7 +1889,7 @@ async function runTests() {
       assert.ok(result.stderr.includes('request timed out'), result.stderr);
       assert.strictEqual(readState(statePath).servers.trickle.status, 'unhealthy');
     } finally {
-      serverProcess.kill();
+      serverProcess?.kill();
       cleanupTempDir(tempDir);
     }
   })) passed++; else failed++;
@@ -1694,8 +1901,11 @@ async function runTests() {
     const tempDir = createTempDir();
     const configPath = path.join(tempDir, 'claude.json');
     const statePath = path.join(tempDir, 'mcp-health.json');
-    const { serverProcess, port } = await startTrickleServer(tempDir);
+    let serverProcess;
     try {
+      const startedServer = await startTrickleServer(tempDir);
+      serverProcess = startedServer.serverProcess;
+      const { port } = startedServer;
       writeConfig(configPath, { mcpServers: { trickle: { type: 'http', url: `http://127.0.0.1:${port}/mcp` } } });
       const root = path.join(__dirname, '..', '..');
       const runner = path.join(root, 'scripts', 'hooks', 'run-with-flags.js');
@@ -1727,7 +1937,7 @@ async function runTests() {
       assert.ok(result.stderr.includes('time budget') && result.stderr.includes('trickle'), result.stderr);
       assert.ok(!fs.existsSync(statePath) || !readState(statePath).servers.trickle, 'An unfinished probe must not record a verdict');
     } finally {
-      serverProcess.kill();
+      serverProcess?.kill();
       cleanupTempDir(tempDir);
     }
   })) passed++; else failed++;
@@ -2007,7 +2217,8 @@ async function runTests() {
   })) passed++; else failed++;
 
   if (fileSymlinksSupported) {
-    if (test('preserves health state when a reconnect reprobe becomes untrusted and is skipped', () => {
+    for (const event of ['PreToolUse', 'PostToolUseFailure']) {
+    if (test(`preserves actual failure evidence when a ${event} reconnect reprobe is skipped`, () => {
       const dir = createTempDir(); const home = path.join(dir, 'home'); const cwd = path.join(dir, 'project'); const claudeDir = path.join(home, '.claude'); const globalLink = path.join(claudeDir, 'settings.json'); const trustedConfig = path.join(claudeDir, 'alternate-settings.json'); const workspaceConfig = path.join(cwd, '.claude', 'settings.json'); const reconnectScript = path.join(dir, 'repoint-global-link.js'); const reconnectMarker = path.join(dir, 'reconnected'); const untrustedCommandMarker = path.join(dir, 'untrusted-command-ran'); const statePath = path.join(dir, 'state.json');
       try {
         fs.mkdirSync(claudeDir, { recursive: true }); fs.mkdirSync(path.dirname(workspaceConfig), { recursive: true });
@@ -2039,8 +2250,8 @@ async function runTests() {
         } };
         fs.writeFileSync(statePath, JSON.stringify(expiredState));
 
-        const result = runHook({ tool_name: 'mcp__reconnectSkip__ping' }, {
-          CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
+        const result = runHook({ tool_name: 'mcp__reconnectSkip__ping', error: '503 original tool failure' }, {
+          CLAUDE_HOOK_EVENT_NAME: event,
           ECC_MCP_CONFIG_PATH: globalLink,
           ECC_MCP_HEALTH_STATE_PATH: statePath,
           ECC_MCP_RECONNECT_ALLOW: '1',
@@ -2053,9 +2264,18 @@ async function runTests() {
         assert.ok(fs.existsSync(reconnectMarker), 'Reconnect command must successfully repoint the global link');
         assert.match(result.stderr, /reconnect reprobe skipped: untrusted workspace MCP config skipped/);
         assert.ok(!fs.existsSync(untrustedCommandMarker), 'Skipped workspace command must not execute');
-        assert.deepStrictEqual(readState(statePath), expiredState, 'Skipped reprobe must preserve existing health state');
+        const finalState = readState(statePath);
+        if (event === 'PreToolUse') {
+          assert.deepStrictEqual(finalState, expiredState, 'Skipped preflight reprobe must preserve existing state');
+        } else {
+          assert.strictEqual(finalState.servers.reconnectSkip.status, 'unhealthy');
+          assert.strictEqual(finalState.servers.reconnectSkip.failureCount, 3);
+          assert.strictEqual(finalState.servers.reconnectSkip.lastError, '503 original tool failure');
+          assert.doesNotMatch(result.stderr, /health probe still failed/);
+        }
       } finally { cleanupTempDir(dir); }
     })) passed++; else failed++;
+    }
   } else {
     skipped++;
     console.log('  - skipped: reconnect reprobe symlink test (file symlinks unavailable)');
@@ -2250,6 +2470,7 @@ async function runTests() {
       }
     })) passed++; else failed++;
   } else {
+    skipped++;
     console.log('  - skipped: post-failure reconnect stops at the hook deadline when the command ignores SIGTERM (Windows)');
   }
 
