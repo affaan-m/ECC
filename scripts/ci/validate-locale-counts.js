@@ -59,7 +59,22 @@ const TREE_RE = /^(?:\|--|├──|└──)\s*(agents|skills|commands)\/\s+#[
 const TABLE_CELL_RE = new RegExp(`^\\s*(?:\\*\\*)?(?:PASS:|\\u2705)?\\s*${NUMBER}(?:\\*\\*)?(?:\\s*([^\\s|\\d*][^\\s|*]*)(?:\\*\\*)?[^|]*)?\\s*$`);
 const HARNESS_HEADER_RE = /\b(?:claude\s+code|cursor(?:\s+ide)?|codex(?:\s+cli)?|opencode|gemini|copilot|antigravity|qwen|zed|kimi)\b/i;
 const SEPARATOR_RE = /^\|\s*:?-{3,}/;
-const tableCells = line => line.split('|').slice(1, -1).map(cell => cell.trim());
+// Markdown escapes keep a pipe inside its cell. Keep source positions so a
+// repair changes only the selected harness column, including after escapes.
+function tableCellsWithOffsets(line) {
+  const cells = [];
+  let start = 0;
+  let backslashes = 0;
+  for (let index = 0; index < line.length; index += 1) {
+    if (line[index] === '|' && backslashes % 2 === 0) {
+      if (start > 0) cells.push({ text: line.slice(start, index), start });
+      start = index + 1;
+    }
+    backslashes = line[index] === '\\' ? backslashes + 1 : 0;
+  }
+  return cells;
+}
+const tableCells = line => tableCellsWithOffsets(line).map(cell => cell.text.trim());
 const SENTENCE_RE = new RegExp(
   `${NUMBER}[^\\d\\n]{0,12}?${stemGroup('agents')}[^\\d\\n]{0,30}?${NUMBER}[^\\d\\n]{0,12}?${stemGroup('skills')}`
   + `[^\\d\\n]{0,30}?${NUMBER}[^\\d\\n]{0,45}?${stemGroup('commands')}`, 'iu');
@@ -79,16 +94,16 @@ function tableClaim(line, lineNumber, header) {
   const claudeColumn = header ? header.findIndex(cell => /claude\s+code/i.test(cell)) : -1;
   if (header && header.slice(1).some(cell => HARNESS_HEADER_RE.test(cell)) && claudeColumn < 1) return null;
   const column = claudeColumn > 0 ? claudeColumn : 1;
-  const cells = [...line.matchAll(/\|([^|]*)/g)];
+  const cells = tableCellsWithOffsets(line);
   if (!cells[column]) return null;
-  const label = cells[0][1].trim().replace(/^\*\*|\*\*$/g, '');
+  const label = cells[0].text.trim().replace(/^\*\*|\*\*$/g, '');
   const cell = cells[column];
-  const count = cell[1].match(TABLE_CELL_RE);
+  const count = cell.text.match(TABLE_CELL_RE);
   if (!count) return null;
   const category = count[3] ? categoryOfWord(count[3]) : categoryOfWord(label);
   if (!labelled(label, category) || (!count[3] && claudeColumn < 1)) return null;
   const literal = count[1] + count[2];
-  const start = cell.index + 1 + cell[1].indexOf(literal);
+  const start = cell.start + cell.text.indexOf(literal);
   return { line: lineNumber, kind: 'table', category, value: Number(count[1]), plus: count[2] === '+',
     spans: [{ start, end: start + literal.length }] };
 }
