@@ -6,6 +6,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const yaml = require('js-yaml');
 const { execFileSync } = require('child_process');
 
 const INSTALL_SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'install-apply.js');
@@ -156,6 +157,14 @@ function runTests() {
       const statePath = path.join(normalizedProjectRoot, '.cursor', 'ecc-install-state.json');
       const hooksConfigPath = path.join(normalizedProjectRoot, '.cursor', 'hooks.json');
       const expectedContent = fs.readFileSync(managedPath, 'utf8');
+      const convertedPath = path.join(normalizedProjectRoot, '.cursor', 'rules', 'react-patterns.mdc');
+      const convertedContent = fs.readFileSync(convertedPath, 'utf8');
+      const convertedFrontmatter = convertedContent.match(/^---\n([\s\S]*?)\n---\n/);
+      assert.ok(convertedFrontmatter, 'Installed canonical rules need Cursor frontmatter');
+      const convertedMetadata = yaml.load(convertedFrontmatter[1]);
+      assert.strictEqual(convertedMetadata.alwaysApply, false);
+      assert.ok(convertedMetadata.globs.includes('**/*.tsx'));
+      fs.rmSync(convertedPath);
       fs.rmSync(managedPath, { force: true });
 
       const doctorBefore = runNode(DOCTOR_SCRIPT, ['--target', 'cursor', '--json'], {
@@ -175,6 +184,8 @@ function runTests() {
       assert.strictEqual(parsed.results[0].status, 'repaired');
       assert.ok(pathListIncludes(parsed.results[0].repairedPaths, managedPath));
       assert.strictEqual(fs.readFileSync(managedPath, 'utf8'), expectedContent);
+      assert.ok(pathListIncludes(parsed.results[0].repairedPaths, convertedPath));
+      assert.strictEqual(fs.readFileSync(convertedPath, 'utf8'), convertedContent);
       assert.ok(!fs.existsSync(hooksConfigPath));
 
       const repairedState = JSON.parse(fs.readFileSync(statePath, 'utf8'));
