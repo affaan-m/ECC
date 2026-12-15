@@ -78,8 +78,8 @@ function cleanupOldCounters(tempDir, retentionDays, currentStateFiles) {
   let entries;
   try {
     entries = fs.readdirSync(tempDir, { withFileTypes: true });
-  } catch (err) {
-    log(`[StrategicCompact] Skipping counter sweep; readdir failed: ${err.message}`);
+  } catch {
+    log('[StrategicCompact] Skipping counter sweep; directory read failed');
     return;
   }
 
@@ -107,8 +107,8 @@ function cleanupOldCounters(tempDir, retentionDays, currentStateFiles) {
 
     try {
       fs.rmSync(fullPath, { force: true });
-    } catch (err) {
-      log(`[StrategicCompact] Warning: failed to prune stale counter ${fullPath}: ${err.message}`);
+    } catch {
+      log('[StrategicCompact] Warning: failed to prune a stale counter');
     }
   }
 }
@@ -208,8 +208,8 @@ function buildContextSuggestion(transcriptPath, bucketFile, env) {
       ? ''
       : ` (${Math.round((usage.tokens / windowTokens) * 100)}% of ${formatWindowLabel(windowTokens)} window)`;
     return `[StrategicCompact] Context ~${approxTokens} tokens${scale} - consider /compact at the next logical boundary`;
-  } catch (err) {
-    log(`[StrategicCompact] Context signal skipped: ${err.message}`);
+  } catch {
+    log('[StrategicCompact] Context signal skipped: state update failed');
     return null;
   }
 }
@@ -243,7 +243,7 @@ function parseHookInput(inputOrRaw) {
  * skips the second Node process a stdin-only hook costs on every Edit/Write.
  * Accepts the raw stdin string or a parsed payload.
  */
-function run(inputOrRaw) {
+function runWithInput(inputOrRaw) {
   // Claude Code passes hook input via stdin JSON; session_id is the
   // canonical field (legacy env var, then 'default', as fallbacks) and
   // transcript_path points at the session transcript JSONL used by the
@@ -294,6 +294,14 @@ function run(inputOrRaw) {
   return { exitCode: 0, stderr: messages.join('\n'), additionalContext: messages };
 }
 
+function run(inputOrRaw) {
+  try {
+    return runWithInput(inputOrRaw);
+  } catch {
+    return { exitCode: 0, stderr: '[StrategicCompact] Unable to update compaction reminder state' };
+  }
+}
+
 async function main() {
   let input = {};
   try {
@@ -309,8 +317,8 @@ async function main() {
 }
 
 if (require.main === module) {
-  main().catch(err => {
-    console.error('[StrategicCompact] Error:', err.message);
+  main().catch(() => {
+    console.error('[StrategicCompact] Unable to update compaction reminder state');
     process.exit(0);
   });
 }

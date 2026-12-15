@@ -1236,6 +1236,43 @@ function runTests() {
   })) passed++;
   else failed++;
 
+  if (test('unexpected state errors stay non-blocking and omit exception text in both entrypoints', () => {
+    const marker = 'synthetic-sensitive-marker';
+    const faultInjector = path.join(suiteTempDir, 'fail-compact-state.js');
+    fs.writeFileSync(faultInjector,
+      `require(${JSON.stringify(path.join(repoRoot, 'scripts/lib/utils.js'))}).getTempDir = () => { throw new Error(${JSON.stringify(marker)}); };\n`);
+    const direct = spawnSync(process.execPath, ['--require', faultInjector, compactScript], {
+      input: '{}', encoding: 'utf8', timeout: 10000,
+      env: { ...process.env, TMPDIR: suiteTempDir, TMP: suiteTempDir, TEMP: suiteTempDir },
+    });
+    const shipped = runShippedHook({ session_id: 'failed-state', tool_name: 'Edit' }, {
+      NODE_OPTIONS: `--require ${JSON.stringify(faultInjector)}`,
+    });
+    for (const result of [direct, shipped]) {
+      assert.strictEqual(result.status ?? result.code, 0, result.stderr);
+      assert.strictEqual(result.stdout, '');
+      assert.match(result.stderr, /\[StrategicCompact\]/);
+      assert.ok(!result.stderr.includes(marker), 'exception text must stay out of diagnostics');
+    }
+  })) passed++;
+  else failed++;
+
+  if (test('filesystem failures omit environment-derived state paths', () => {
+    const marker = 'synthetic-private-path';
+    const blockedTempDir = path.join(suiteTempDir, marker);
+    fs.writeFileSync(blockedTempDir, 'a regular file cannot hold hook state');
+    const env = { TMPDIR: blockedTempDir, TMP: blockedTempDir, TEMP: blockedTempDir };
+    const direct = runCompactWithInput({ session_id: 'failed-directory' }, env);
+    const shipped = runShippedHook({ session_id: 'failed-directory', tool_name: 'Edit' }, env);
+    for (const result of [direct, shipped]) {
+      assert.strictEqual(result.code, 0, result.stderr);
+      assert.strictEqual(result.stdout, '');
+      assert.match(result.stderr, /directory read failed/);
+      assert.ok(!result.stderr.includes(marker), 'state paths must stay out of diagnostics');
+    }
+  })) passed++;
+  else failed++;
+
   // Summary
   console.log(`
 Results: Passed: ${passed}, Failed: ${failed}`);
