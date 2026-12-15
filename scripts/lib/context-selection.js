@@ -54,14 +54,17 @@ const MIN_ANCHOR_TERMS = 1;
 // v11: a contrastive current-task instruction ends the preceding example scope.
 // v12: preserve current-main evidence floors and anchor checks.
 // v13: dynamic-content detection follows the host grammar: inline !`cmd` only at
-//      line start or after whitespace, plus the fenced ```! multi-line form.
+//      line start or after whitespace, plus the host-recognized ```! form.
 const ROUTING_POLICY_VERSION = 13;
 // Claude Code runs the inline form only when "!" starts a line or follows
 // whitespace (`KEY=!`cmd`` stays literal), so `assert_eq!` or `update!` code
 // spans are not dynamic. The fenced form is a code fence opened with ```!.
 // Source: code.claude.com/docs/en/skills, "Inject dynamic context".
 const DYNAMIC_INLINE = /(?:^|\s)!`[^`\n]*`/m;
-const DYNAMIC_FENCED = /^ {0,3}```!/m;
+// The host parser also recognizes fences with deeper indentation or inline
+// prefixes. Keep every opening marker out of implicit admission, rather than
+// applying Markdown indentation rules the host does not enforce.
+const DYNAMIC_FENCED = /```!/;
 
 function hasDynamicContent(source) {
   return DYNAMIC_INLINE.test(source) || DYNAMIC_FENCED.test(source);
