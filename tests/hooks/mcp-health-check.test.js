@@ -1435,6 +1435,50 @@ async function runTests() {
     console.log('  - skipped: FIFO configuration test (POSIX only)');
   }
 
+  if (process.platform !== 'win32') {
+    if (test('does not wait for a FIFO reader when persisting a completed health probe', () => {
+      const dir = createTempDir();
+      try {
+        const configPath = path.join(dir, 'config.json');
+        const statePath = path.join(dir, 'state.json');
+        const marker = path.join(dir, 'probed');
+        assert.strictEqual(spawnSync('mkfifo', [statePath]).status, 0);
+        writeConfig(configPath, { mcpServers: { pipeSave: { command: process.execPath,
+          args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'yes'); setInterval(() => {}, 1000)`] } } });
+        const result = runHook({ tool_name: 'mcp__pipeSave__ping' }, {
+          ECC_MCP_CONFIG_PATH: configPath, ECC_MCP_HEALTH_STATE_PATH: statePath,
+          ECC_MCP_HEALTH_TIMEOUT_MS: '1000', CLAUDE_HOOK_EVENT_NAME: 'PreToolUse'
+        });
+        assert.strictEqual(result.code, 0, result.stderr);
+        assert.strictEqual(fs.readFileSync(marker, 'utf8'), 'yes', 'A real probe must finish before state persistence');
+        assert.ok(fs.lstatSync(statePath).isFIFO(), 'State persistence must preserve the FIFO');
+      } finally { cleanupTempDir(dir); }
+    })) passed++; else failed++;
+  } else {
+    skipped++;
+    console.log('  - skipped: FIFO state persistence test (POSIX only)');
+  }
+
+  for (const underreportedSize of [false, true]) {
+    if (test(`ignores oversized JSON configuration${underreportedSize ? ' even after its reported size changes' : ''}`, () => {
+      const dir = createTempDir();
+      try {
+        const configPath = path.join(dir, 'config.json');
+        const preloadPath = path.join(dir, 'underreport-size.js');
+        writeConfig(configPath, { mcpServers: { oversized: { command: 'must-not-be-probed' } }, padding: 'x'.repeat(1024 * 1024) });
+        fs.writeFileSync(preloadPath, "const fs = require('fs'); const original = fs.fstatSync; fs.fstatSync = (...args) => { const stats = original(...args); stats.size = 0; return stats; };\n");
+        const result = runHook({ tool_name: 'mcp__oversized__ping' }, {
+          ECC_MCP_CONFIG_PATH: configPath, ECC_MCP_HEALTH_STATE_PATH: path.join(dir, 'state.json'),
+          NODE_OPTIONS: underreportedSize ? `--require ${JSON.stringify(preloadPath)}` : null,
+          CLAUDE_HOOK_EVENT_NAME: 'PreToolUse'
+        });
+        assert.strictEqual(result.code, 0, result.stderr);
+        assert.match(result.stderr, /No MCP config found for oversized/);
+        assert.ok(!fs.existsSync(path.join(dir, 'state.json')), 'Oversized config must not produce a health verdict');
+      } finally { cleanupTempDir(dir); }
+    })) passed++; else failed++;
+  }
+
   if (await asyncTest('settles an HTTP upgrade response without leaving the in-process call pending', async () => {
     const dir = createTempDir();
     const sockets = new Set();
