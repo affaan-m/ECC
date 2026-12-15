@@ -697,7 +697,7 @@ Start with the workflow you need, not the full catalog.
 | Building a feature | `/ecc:plan "describe the feature"`, then `tdd-workflow` |
 | Fixing a bug | Reproduce it with a failing test, then use `tdd-workflow` |
 | Reviewing new code | `/ecc:code-review` (plugin) or `/code-review` (manual install) for an in-session checklist review |
-| Reviewing a pull request | `/review-pr` for a review by specialized agents |
+| Reviewing a pull request | `/ecc:review-pr` (plugin) or `/review-pr` (manual install) for a review by specialized agents |
 | Triaging a GitHub issue | `/ecc:issue-review <number>` (plugin) or `/issue-review <number>` (manual install) to verify it against the code and draft a reply |
 | Repairing a build | `/build-fix` |
 | Cleaning a codebase | `/refactor-clean` |
@@ -1233,7 +1233,7 @@ This repo is the raw code. The guides explain everything.
 | ------------------------------------------------------- | --------------------------------------------------------------------- |
 | Plans disappear into chat history                       | Plans become editable artifacts before implementation starts          |
 | "Please use TDD" is an instruction the model may forget | `tdd-workflow` guides you to record evidence for RED, GREEN, and REFACTOR |
-| The same context writes and reviews the code            | `/review-pr` brings in specialized reviewers for a separate PR review |
+| The same context writes and reviews the code            | Use `/ecc:review-pr` (plugin) or `/review-pr` (manual install) to bring in specialized reviewers |
 | Memory means saving an enormous transcript              | Sessions are distilled into summaries, instincts, and reusable skills |
 | Quality checks depend on reminders                      | Hooks can enforce deterministic checks outside the prompt             |
 | Agent configuration is trusted by default               | AgentShield scans the harness itself as an attack surface             |
