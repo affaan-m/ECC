@@ -37,7 +37,7 @@ Long manifests and command lists live in `references/`, so this file stays under
 
 This skill provides **copy-pasteable, production-grade YAML patterns** and **kubectl debugging commands** organized by task:
 
-1. **Deployment skeleton** - A minimal production `Deployment` with security context, rolling update strategy, all three probe types, resource limits, and environment injection from ConfigMap/Secret. The full manifest is in `references/deployment-template.md`.
+1. **Deployment skeleton** - A minimal production `Deployment` with security context, rolling update strategy, all three probe types, resource limits, and environment injection from a ConfigMap. The full manifest, which also reads a Secret, is in `references/deployment-template.md`.
 2. **Probes** - Decision table for startup vs liveness vs readiness, with correct `failureThreshold × periodSeconds` math.
 3. **Services & Ingress** - ClusterIP, LoadBalancer, and TLS Ingress patterns with cert-manager annotations (`references/networking.md`).
 4. **ConfigMaps & Secrets** - `envFrom`, file-mount, and external secrets guidance (`references/configmaps-and-secrets.md`).
@@ -72,6 +72,11 @@ See the sections below for complete, runnable examples. Quick references:
 
 Minimum production shape. The full manifest, with every section commented, is in
 [references/deployment-template.md](references/deployment-template.md).
+
+Create the `my-app-sa` ServiceAccount first with Pattern A in
+[references/rbac.md](references/rbac.md), and the `my-app-config` ConfigMap with
+[references/configmaps-and-secrets.md](references/configmaps-and-secrets.md).
+Without them the Pods are not created or their containers do not start.
 
 Workloads that call the Kubernetes API (operators, controllers, config watchers)
 need a token. Follow Pattern B in [references/rbac.md](references/rbac.md), which

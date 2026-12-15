@@ -22,18 +22,21 @@ data:
 ```
 
 ```yaml
-# Mount ConfigMap as a file
-volumes:
-  - name: config
-    configMap:
-      name: my-app-config
-      items:
-        - key: app.yaml
-          path: app.yaml
-volumeMounts:
-  - name: config
-    mountPath: /etc/app
-    readOnly: true
+# Mount ConfigMap as a file (Pod spec: volumeMounts belongs to the container)
+spec:
+  containers:
+    - name: my-app
+      volumeMounts:
+        - name: config
+          mountPath: /etc/app
+          readOnly: true
+  volumes:
+    - name: config
+      configMap:
+        name: my-app-config
+        items:
+          - key: app.yaml
+            path: app.yaml
 ```
 
 ## Secrets - Sensitive data

@@ -6,7 +6,9 @@ Copy it and adjust names, namespaces, images, ports, and resource values.
 
 The manifest uses the dedicated `my-app-sa` ServiceAccount with token
 automounting disabled. Create it first with Pattern A in [rbac.md](rbac.md); a
-workload that calls the Kubernetes API needs Pattern B instead.
+workload that calls the Kubernetes API needs Pattern B instead. Also create the
+`my-app-config` ConfigMap and the `my-app-secrets` Secret first, as shown in
+[configmaps-and-secrets.md](configmaps-and-secrets.md).
 
 ```yaml
 apiVersion: apps/v1
