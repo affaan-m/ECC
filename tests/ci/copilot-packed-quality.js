@@ -24,6 +24,27 @@ function run(command, args, cwd, env, { input, status = 0 } = {}) {
   return result;
 }
 
+// Read the state through an open file, so it always describes the file that was opened.
+function fileState(file) {
+  const handle = fs.openSync(file, 'r');
+  try {
+    return fs.fstatSync(handle);
+  } finally {
+    fs.closeSync(handle);
+  }
+}
+
+function npmInstall(project, env, packages = []) {
+  const args = ['install', '--ignore-scripts', '--no-audit', '--no-fund', ...packages];
+  const options = { cwd: project, env, encoding: 'utf8', timeout: 120000 };
+  // npm is a .cmd file on Windows and needs the command shell.
+  const result = process.platform === 'win32'
+    ? spawnSync('cmd.exe', ['/d', '/s', '/c', 'npm', ...args], options)
+    : spawnSync('npm', args, options);
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, `npm install\n${result.stderr}\n${result.stdout}`);
+}
+
 function installPackage(project, env, artifact) {
   fs.writeFileSync(path.join(project, 'package.json'), JSON.stringify({
     name: 'copilot-packed-quality-fixture',
@@ -31,12 +52,7 @@ function installPackage(project, env, artifact) {
     private: true,
     dependencies: { 'ecc-universal': pathToFileURL(artifact).href },
   }));
-  const args = ['install', '--ignore-scripts', '--no-audit', '--no-fund'];
-  if (process.platform === 'win32') {
-    run(env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `npm ${args.join(' ')}`], project, env);
-  } else {
-    run('npm', args, project, env);
-  }
+  npmInstall(project, env);
   return path.join(project, 'node_modules', 'ecc-universal');
 }
 
@@ -142,7 +158,7 @@ function verifyInstalledQuality(root, packageRoot, env) {
   };
 
   fs.writeFileSync(target, 'const x=1;\n', { mode: 0o640 });
-  const mode = fs.statSync(target).mode & 0o777;
+  const mode = fileState(target).mode & 0o777;
   const unavailable = invoke(['--file', file], 2);
   assert.equal(unavailable.status, 'unavailable');
   assert.equal(unavailable.reason, 'formatter-not-installed');
@@ -158,7 +174,7 @@ function verifyInstalledQuality(root, packageRoot, env) {
   assert.equal(fixed.status, 'passed');
   assert.equal(fixed.fixed, true);
   assert.equal(fs.readFileSync(target, 'utf8'), 'const x = 1;\n');
-  assert.equal(fs.statSync(target).mode & 0o777, mode);
+  assert.equal(fileState(target).mode & 0o777, mode);
   assert.equal(invoke(['--file', file, '--fix']).fixed, false);
 
   for (const [contents, status, reason] of [
@@ -180,7 +196,7 @@ function verifyInstalledQuality(root, packageRoot, env) {
 
   fs.writeFileSync(target, 'fixture at source limit');
   assert.equal(invoke(['--file', file, '--fix']).fixed, true);
-  assert.equal(fs.statSync(target).size, 1024 * 1024);
+  assert.equal(fileState(target).size, 1024 * 1024);
   assert.equal(invoke(['--file', file]).status, 'passed');
 
   fs.writeFileSync(target, 'fixture concurrent edit');
@@ -299,13 +315,7 @@ function verifyRealFormatters(root, packageRoot, env) {
   const project = path.join(root, 'real formatter project');
   fs.mkdirSync(project);
   fs.writeFileSync(path.join(project, 'package.json'), '{"private":true,"type":"module"}\n');
-  const args = ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--save-exact',
-    'prettier@3.10.3', '@biomejs/biome@2.6.11'];
-  if (process.platform === 'win32') {
-    run(env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `npm ${args.join(' ')}`], project, env);
-  } else {
-    run('npm', args, project, env);
-  }
+  npmInstall(project, env, ['--save-exact', 'prettier@3.10.3', '@biomejs/biome@2.6.11']);
   run(process.execPath, [path.join(packageRoot, 'scripts', 'ecc.js'), 'install', '--target',
     'copilot', '--skills', 'plankton-code-quality', '--json'], project, env);
   const file = path.join(project, 'real.js');

@@ -98,13 +98,21 @@ function sourceDirectoriesUnchanged(directories) {
 }
 
 function readFile(file, limit, reason, { allowHardLinks = false } = {}) {
-  const before = fs.lstatSync(file);
-  if (!before.isFile() || (!allowHardLinks && before.nlink !== 1) || before.size > limit) fail(reason);
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
-  const handle = fs.openSync(file, flags);
+  let handle;
+  try {
+    handle = fs.openSync(file, flags);
+  } catch (error) {
+    if (error.code === 'ELOOP') fail(reason);
+    throw error;
+  }
   try {
     const state = fs.fstatSync(handle);
-    if (!state.isFile() || (!allowHardLinks && state.nlink !== 1) || !sameFile(before, state)) fail(reason);
+    if (!state.isFile() || (!allowHardLinks && state.nlink !== 1) || state.size > limit) fail(reason);
+    // Without O_NOFOLLOW (Windows) the open may follow a link, so the path itself
+    // must still be the regular file that was opened.
+    const entry = fs.lstatSync(file);
+    if (!entry.isFile() || !sameFile(entry, state)) fail(reason);
     const buffer = Buffer.alloc(state.size + 1);
     let length = 0;
     while (length < buffer.length) {
