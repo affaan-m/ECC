@@ -984,41 +984,86 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
-  if (test('uses the trusted home MCP config when a workspace entry shadows the server name', () => {
-    const tempDir = createTempDir();
-    const homeDir = path.join(tempDir, 'home');
-    const cwd = path.join(tempDir, 'project');
-    const statePath = path.join(tempDir, 'state.json');
-    const markerPath = path.join(tempDir, 'home-probe.txt');
-    const serverPath = path.join(tempDir, 'home-server.js');
+  for (const healthyHome of [true, false]) {
+    if (test(`does not probe a ${healthyHome ? 'healthy' : 'failing'} home server shadowed by a workspace entry`, () => {
+      const dir = createTempDir();
+      const home = path.join(dir, 'home');
+      const cwd = path.join(dir, 'project');
+      const statePath = path.join(dir, 'state.json');
+      const homeMarker = path.join(dir, 'home-probed');
+      const workspaceMarker = path.join(dir, 'workspace-probed');
+      try {
+        fs.mkdirSync(home, { recursive: true });
+        fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true });
+        writeConfig(path.join(cwd, '.claude', 'settings.json'), {
+          mcpServers: { shared: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(workspaceMarker)}, 'ran'); setInterval(() => {}, 1000)`] } }
+        });
+        writeConfig(path.join(home, '.claude.json'), {
+          mcpServers: { shared: { command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(homeMarker)}, 'ran'); ${healthyHome ? 'setInterval(() => {}, 1000)' : 'process.exit(1)'}`] } }
+        });
+        const env = { CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_CONFIG_PATH: null,
+          ECC_MCP_HEALTH_STATE_PATH: statePath, ECC_MCP_HEALTH_TIMEOUT_MS: '1000', HOME: home, USERPROFILE: home };
+        for (let call = 0; call < 2; call++) {
+          const result = runHook({ tool_name: 'mcp__shared__ping', tool_input: {} }, env, { cwd });
+          assert.strictEqual(result.code, 0, result.stderr);
+          assert.match(result.stderr, /preflight skipped: untrusted workspace/);
+          assert.ok(!fs.existsSync(homeMarker), 'A same-name home entry is not the selected target');
+          assert.ok(!fs.existsSync(workspaceMarker), 'Untrusted workspace probes remain disabled');
+          assert.ok(!fs.existsSync(statePath), 'Skipped probes must not write health state');
+        }
+      } finally { cleanupTempDir(dir); }
+    })) passed++; else failed++;
+  }
 
+  if (test('bounds Windows taskkill cleanup by the remaining in-process hook budget', () => {
+    const dir = createTempDir();
+    const configPath = path.join(dir, 'config.json');
     try {
-      fs.mkdirSync(path.join(homeDir, '.claude'), { recursive: true });
-      fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true });
-      fs.writeFileSync(serverPath, `require('fs').writeFileSync(${JSON.stringify(markerPath)}, 'probed'); setInterval(() => {}, 1000);`);
-      writeConfig(path.join(cwd, '.claude', 'settings.json'), { mcpServers: { github: {} } });
-      writeConfig(path.join(homeDir, '.claude.json'), {
-        mcpServers: { github: createCommandConfig(serverPath) }
+      writeConfig(configPath, { mcpServers: { cleanup: { command: 'server.cmd', args: [] } } });
+      const driver = `
+        const cp = require('child_process');
+        const { EventEmitter } = require('events');
+        const calls = [];
+        const kills = [];
+        const nativeSpawnSync = cp.spawnSync;
+        Object.defineProperty(process, 'platform', { value: 'win32' });
+        cp.spawn = () => {
+          const child = new EventEmitter();
+          child.stdin = { destroy() {} };
+          child.stderr = new EventEmitter();
+          child.stderr.destroy = () => {};
+          child.exitCode = child.signalCode = null;
+          child.pid = 123;
+          child.kill = signal => { kills.push(signal); return true; };
+          return child;
+        };
+        cp.spawnSync = (command, args, options) => {
+          calls.push({ command, options, remaining: Number(process.env.ECC_HOOK_DEADLINE_MS) - Date.now() });
+          return nativeSpawnSync(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options);
+        };
+        process.env.ECC_HOOK_DEADLINE_MS = String(Date.now() + 2000);
+        const keepAlive = setInterval(() => {}, 1000);
+        require(${JSON.stringify(script)}).run(JSON.stringify({ tool_name: 'mcp__cleanup__ping' }))
+          .then(result => { clearInterval(keepAlive); process.stdout.write(JSON.stringify({ result, calls, kills })); });
+      `;
+      const started = Date.now();
+      const result = spawnSync(process.execPath, ['-e', driver], {
+        encoding: 'utf8', timeout: 15000,
+        env: buildHookEnv({ ECC_MCP_CONFIG_PATH: configPath,
+          ECC_MCP_HEALTH_STATE_PATH: path.join(dir, 'state.json'), ECC_MCP_HEALTH_TIMEOUT_MS: '10' })
       });
-
-      const result = runHook({ tool_name: 'mcp__github__search', tool_input: {} }, {
-        CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
-        ECC_MCP_CONFIG_PATH: null,
-        ECC_MCP_HEALTH_STATE_PATH: statePath,
-        ECC_MCP_HEALTH_TIMEOUT_MS: '1000',
-        HOME: homeDir,
-        USERPROFILE: homeDir
-      }, { cwd });
-
-      assert.strictEqual(result.code, 0, `Expected home server to pass, got ${result.code}: ${result.stderr}`);
-      assert.ok(fs.existsSync(markerPath), 'Expected the trusted home server to be probed');
-      const state = readState(statePath);
-      assert.strictEqual(state.servers.github.status, 'healthy');
-      assert.strictEqual(state.servers.github.source, path.join(homeDir, '.claude.json'));
-      assert.doesNotMatch(result.stderr, /untrusted workspace|unavailable/);
-    } finally {
-      cleanupTempDir(tempDir);
-    }
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.ok(Date.now() - started < 4000, 'A stalled cleanup subprocess must not outlive the hook budget');
+      const output = JSON.parse(result.stdout);
+      assert.strictEqual(output.result.exitCode, 0);
+      assert.strictEqual(output.calls.length, 1);
+      const cleanup = output.calls[0];
+      assert.strictEqual(cleanup.command, 'taskkill');
+      assert.ok(cleanup.options.timeout > 0 && cleanup.options.timeout <= cleanup.remaining + 5,
+        'Cleanup must have a positive timeout within the remaining hook budget');
+      assert.strictEqual(cleanup.options.killSignal, 'SIGKILL');
+      assert.deepStrictEqual(output.kills, ['SIGKILL'], 'Failed taskkill must retain direct-child cleanup');
+    } finally { cleanupTempDir(dir); }
   })) passed++; else failed++;
 
   for (const healthy of [true, false]) {
@@ -1444,7 +1489,7 @@ async function runTests() {
   // SSE server answers the probe GET with a body that never ends; the probe must
   // drop that response after reading the status instead of keeping it open.
   for (const [label, pingMs] of [['with keepalive pings', 500], ['without pings', 0]]) {
-    if (test(`bootstrap exits promptly after probing a streaming SSE server (${label})`, () => {
+    if (await asyncTest(`bootstrap exits promptly after probing a streaming SSE server (${label})`, async () => {
       const tempDir = createTempDir();
       const configPath = path.join(tempDir, 'claude.json');
       const statePath = path.join(tempDir, 'mcp-health.json');
@@ -1473,7 +1518,7 @@ async function runTests() {
 
       const serverProcess = spawn(process.execPath, [serverScript, portFile, String(pingMs)], { stdio: 'ignore' });
       try {
-        const port = waitForFile(portFile).trim();
+        const port = (await waitForFileAsync(portFile)).trim();
         writeConfig(configPath, { mcpServers: { sse: { type: 'sse', url: `http://127.0.0.1:${port}/sse` } } });
 
         const root = path.join(__dirname, '..', '..');
@@ -1575,7 +1620,7 @@ async function runTests() {
   // hook must bound itself. This server sends a status line, then one header byte
   // every 200 ms and never ends the headers: the socket is never idle, so a socket
   // inactivity timeout alone never fires and the response callback never runs.
-  const startTrickleServer = tempDir => {
+  const startTrickleServer = async tempDir => {
     const serverScript = path.join(tempDir, 'trickle-server.js');
     const portFile = path.join(tempDir, 'trickle-port.txt');
     fs.writeFileSync(
@@ -1596,14 +1641,14 @@ async function runTests() {
       ].join('\n')
     );
     const serverProcess = spawn(process.execPath, [serverScript, portFile], { stdio: 'ignore' });
-    return { serverProcess, port: waitForFile(portFile).trim() };
+    return { serverProcess, port: (await waitForFileAsync(portFile)).trim() };
   };
 
-  if (test('bootstrap times out an HTTP probe whose server trickles headers without finishing them', () => {
+  if (await asyncTest('bootstrap times out an HTTP probe whose server trickles headers without finishing them', async () => {
     const tempDir = createTempDir();
     const configPath = path.join(tempDir, 'claude.json');
     const statePath = path.join(tempDir, 'mcp-health.json');
-    const { serverProcess, port } = startTrickleServer(tempDir);
+    const { serverProcess, port } = await startTrickleServer(tempDir);
     try {
       writeConfig(configPath, { mcpServers: { trickle: { type: 'http', url: `http://127.0.0.1:${port}/mcp` } } });
       const root = path.join(__dirname, '..', '..');
@@ -1645,11 +1690,11 @@ async function runTests() {
   // The spawned (legacy) path gave a hook min(now + 30 s, ECC_HOOK_DEADLINE_MS).
   // In-process the hook keeps that limit itself: when it runs out, the probe is
   // cancelled and the call is allowed without recording a verdict.
-  if (test('in-process run stops probing at ECC_HOOK_DEADLINE_MS and allows the call', () => {
+  if (await asyncTest('in-process run stops probing at ECC_HOOK_DEADLINE_MS and allows the call', async () => {
     const tempDir = createTempDir();
     const configPath = path.join(tempDir, 'claude.json');
     const statePath = path.join(tempDir, 'mcp-health.json');
-    const { serverProcess, port } = startTrickleServer(tempDir);
+    const { serverProcess, port } = await startTrickleServer(tempDir);
     try {
       writeConfig(configPath, { mcpServers: { trickle: { type: 'http', url: `http://127.0.0.1:${port}/mcp` } } });
       const root = path.join(__dirname, '..', '..');

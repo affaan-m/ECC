@@ -443,7 +443,6 @@ function resolveServerConfig(serverName) {
     return null;
   }
   const allowWorkspaceProbe = /^(1|true|yes)$/i.test(String(process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE || ''));
-  let skippedWorkspaceConfig = null;
   for (const filePath of configPaths()) {
     const data = readJsonFile(filePath);
     const server = data?.mcpServers?.[serverName]
@@ -452,8 +451,7 @@ function resolveServerConfig(serverName) {
 
     if (server && typeof server === 'object' && !Array.isArray(server)) {
       if (classifyConfigSource(filePath) === 'workspace' && !allowWorkspaceProbe) {
-        skippedWorkspaceConfig ||= { config: server, source: filePath, skipped: true };
-        continue;
+        return { config: server, source: filePath, skipped: true };
       }
       return {
         config: server,
@@ -462,7 +460,7 @@ function resolveServerConfig(serverName) {
     }
   }
 
-  return skippedWorkspaceConfig;
+  return null;
 }
 
 // Aliases are local names: two projects can both call different servers "db".
@@ -593,7 +591,7 @@ function requestHttp(urlString, headers, timeoutMs) {
   });
 }
 
-function probeCommandServer(serverName, config, timeoutMs) {
+function probeCommandServer(serverName, config, timeoutMs, deadline) {
   return new Promise(resolve => {
     const command = config.command;
     const args = Array.isArray(config.args) ? config.args.map(arg => String(arg)) : [];
@@ -783,7 +781,10 @@ function probeCommandServer(serverName, config, timeoutMs) {
             // taskkill /T kills the entire process tree rooted at cmd.exe.
             const killResult = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
               stdio: 'ignore',
-              windowsHide: true
+              windowsHide: true,
+              // Cleanup runs in-process too, so it shares the probe deadline.
+              timeout: Math.max(1, Math.min(1000, deadline - Date.now())),
+              killSignal: 'SIGKILL'
             });
             if (killResult.error || (typeof killResult.status === 'number' && killResult.status !== 0)) {
               // taskkill not on PATH, permission denied, or already exited.
@@ -835,7 +836,7 @@ async function probeBeforeDeadline(serverName, config, isHttp, deadline) {
   const timeoutMs = Math.min(limitMs, remainingMs);
   const result = isHttp
     ? await requestHttp(config.url, config.headers || {}, timeoutMs)
-    : await probeCommandServer(serverName, config, timeoutMs);
+    : await probeCommandServer(serverName, config, timeoutMs, deadline);
   return result.timedOut && timeoutMs < limitMs ? null : result;
 }
 
