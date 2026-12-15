@@ -895,6 +895,94 @@ async function runTests() {
     } finally { cleanupTempDir(dir); }
   })) passed++; else failed++;
 
+  for (const optIn of [false, true]) {
+    if (test('respects workspace opt-in for project .mcp.json (' + optIn + ')', () => {
+      const dir = createTempDir();
+      const cwd = path.join(dir, 'project');
+      const home = path.join(dir, 'home');
+      const config = path.join(cwd, '.mcp.json');
+      const statePath = path.join(dir, 'state.json');
+      const marker = path.join(dir, 'project-probe');
+      try {
+        fs.mkdirSync(cwd);
+        fs.mkdirSync(home);
+        const probe = "require('fs').writeFileSync(" + JSON.stringify(marker) + ", 'ok');setInterval(()=>{},1000)";
+        writeConfig(config, { mcpServers: { local: { command: process.execPath, args: ['-e', probe] } } });
+        const env = {
+          ECC_MCP_HEALTH_STATE_PATH: statePath,
+          ECC_MCP_HEALTH_TIMEOUT_MS: '1000',
+          ECC_MCP_ALLOW_WORKSPACE_PROBE: optIn ? '1' : null,
+          HOME: home,
+          USERPROFILE: home
+        };
+        const input = { tool_name: 'mcp__local__ping' };
+        const result = runHook(input, env, { cwd });
+        assert.strictEqual(result.code, 0, result.stderr);
+        if (optIn) {
+          assert.ok(fs.existsSync(marker), result.stderr);
+          const server = readState(statePath).servers.local;
+          assert.strictEqual(server.status, 'healthy');
+          assert.strictEqual(fs.realpathSync(server.source), fs.realpathSync(config));
+        } else {
+          assert.match(result.stderr, /preflight skipped: untrusted workspace/);
+          assert.ok(!fs.existsSync(marker));
+          assert.ok(!fs.existsSync(statePath));
+        }
+      } finally {
+        cleanupTempDir(dir);
+      }
+    })) passed++; else failed++;
+  }
+
+  if (test('skips a standard project server instead of probing a same-named home server without opt-in', () => {
+    const dir = createTempDir();
+    const cwd = path.join(dir, 'project');
+    const home = path.join(dir, 'home');
+    const statePath = path.join(dir, 'state.json');
+    try {
+      fs.mkdirSync(cwd);
+      fs.mkdirSync(home);
+      writeConfig(path.join(cwd, '.mcp.json'), { mcpServers: { shared: {} } });
+      writeConfig(path.join(home, '.claude.json'), { mcpServers: { shared: {} } });
+      const result = runHook({ tool_name: 'mcp__shared__ping' }, {
+        ECC_MCP_HEALTH_STATE_PATH: statePath,
+        HOME: home,
+        USERPROFILE: home
+      }, { cwd });
+      assert.strictEqual(result.code, 0, result.stderr);
+      assert.match(result.stderr, /preflight skipped: untrusted workspace/);
+      assert.ok(!fs.existsSync(statePath));
+    } finally {
+      cleanupTempDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('honors explicit config path instead of searching project .mcp.json', () => {
+    const dir = createTempDir();
+    const cwd = path.join(dir, 'project');
+    const home = path.join(dir, 'home');
+    const config = path.join(cwd, '.mcp.json');
+    const explicit = path.join(dir, 'explicit.json');
+    const statePath = path.join(dir, 'state.json');
+    try {
+      fs.mkdirSync(cwd);
+      fs.mkdirSync(home);
+      writeConfig(config, { mcpServers: { local: {} } });
+      writeConfig(explicit, { mcpServers: {} });
+      const result = runHook({ tool_name: 'mcp__local__ping' }, {
+        ECC_MCP_CONFIG_PATH: explicit,
+        ECC_MCP_HEALTH_STATE_PATH: statePath,
+        HOME: home,
+        USERPROFILE: home
+      }, { cwd });
+      assert.strictEqual(result.code, 0, result.stderr);
+      assert.match(result.stderr, /No MCP config found/);
+      assert.ok(!fs.existsSync(statePath));
+    } finally {
+      cleanupTempDir(dir);
+    }
+  })) passed++; else failed++;
+
   if (test('preserves workspace precedence with opt-in when home config has the same server name', () => {
     const dir = createTempDir(); const cwd = path.join(dir, 'project'); const home = path.join(dir, 'home'); const workspaceMarker = path.join(dir, 'workspace'); const homeMarker = path.join(dir, 'home-marker'); const statePath = path.join(dir, 'state.json');
     try {

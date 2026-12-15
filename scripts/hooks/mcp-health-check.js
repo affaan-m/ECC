@@ -106,6 +106,7 @@ function configPaths() {
   return [
     path.join(cwd, '.claude.json'),
     path.join(cwd, '.claude', 'settings.json'),
+    path.join(cwd, '.mcp.json'),
     path.join(home, '.claude.json'),
     path.join(home, '.claude', 'settings.json')
   ];
@@ -176,6 +177,8 @@ function isWorkspaceConfigPath(candidate, lexicalCwd, canonicalCwd, samePath, is
     const claudeRoot = path.join(cwd, '.claude');
     return samePath(candidate, path.join(cwd, '.claude.json'))
       || sameLexicalPath(candidate, path.join(cwd, '.claude.json'))
+      || samePath(candidate, path.join(cwd, '.mcp.json'))
+      || sameLexicalPath(candidate, path.join(cwd, '.mcp.json'))
       || samePath(candidate, path.join(claudeRoot, 'settings.json'))
       || sameLexicalPath(candidate, path.join(claudeRoot, 'settings.json'))
       || isWithinWorkspacePath(candidate, claudeRoot, samePath, isWithin);
