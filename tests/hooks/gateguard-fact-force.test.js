@@ -4533,7 +4533,7 @@ function runTests() {
   // denied too, so the file is not left half-edited. The retry from a later
   // message passes. Without a located batch, the #3136 behavior holds.
   {
-    const batchDir = fs.mkdtempSync(path.join(tmpRoot, 'gateguard-batch-'));
+    const batchDir = path.resolve(fs.mkdtempSync(path.join(tmpRoot, 'gateguard-batch-')));
     const batchEnv = { CLAUDE_PROJECT_DIR: '/proj-batch', CLAUDE_TRANSCRIPT_PATH: '' };
     let batchSeq = 0;
     const userText = text => ({ type: 'user', message: { role: 'user', content: text } });
@@ -4559,14 +4559,23 @@ function runTests() {
       const result = runHook(payload, { ...batchEnv, ...extraEnv });
       const output = parseOutput(result.stdout);
       const hso = output && output.hookSpecificOutput ? output.hookSpecificOutput : {};
-      return { code: result.code, output, stderr: result.stderr, decision: hso.permissionDecision, reason: hso.permissionDecisionReason || '' };
+      return { code: result.code, output, expectedInput: payload, stderr: result.stderr, decision: hso.permissionDecision, reason: hso.permissionDecisionReason || '' };
     };
     // A hook that timed out or threw prints no denial either, so a pass is a
-    // clean exit with a JSON answer that is not a denial.
-    const assertBatchPass = (run, label) => {
+    // clean exit with the original input or the directory sibling note.
+    const assertBatchPass = (run, label, expectSibling = false) => {
       assert.strictEqual(run.code, 0, `${label}: exit code ${run.code}`);
       assert.ok(run.output, `${label}: no JSON answer`);
-      assert.notStrictEqual(run.decision, 'deny', label);
+      if (expectSibling) {
+        assert.deepStrictEqual(Object.keys(run.output), ['hookSpecificOutput'], label);
+        const hso = run.output.hookSpecificOutput;
+        assert.deepStrictEqual(Object.keys(hso).sort(), ['additionalContext', 'hookEventName'], label);
+        assert.strictEqual(hso.hookEventName, 'PreToolUse', label);
+        assert.ok(!Object.hasOwn(hso, 'permissionDecision'), `${label}: pass must not grant permission`);
+        assert.match(hso.additionalContext, /^\[Fact-Forcing Gate\] Sibling of .+proceeding without a repeat denial\.$/, label);
+      } else {
+        assert.deepStrictEqual(run.output, run.expectedInput, `${label}: original input must pass through`);
+      }
     };
     const readBatchState = () => JSON.parse(fs.readFileSync(stateFile, 'utf8'));
     const batchCase = (name, fn) => {
@@ -4786,7 +4795,7 @@ fs.writeFileSync = function(file, ...args) {
           const retryInput = directory ? { ...input, file_path: path.join(nativeRoot, 'src', 'table-child.js') } : input;
           const retry = batchRun('Write', retryInput, answer, 'write-failure-retry', { ...failureEnv(failures), ...nativeEnv });
           if (failures === 1) {
-            assertBatchPass(retry, 'retry after observed result');
+            assertBatchPass(retry, 'retry after observed result', directory);
             const state = readBatchState();
             assert.ok(Object.values(state.batch_locks).every(entry => entry.inference_ended === true));
             assert.ok(Object.values(state.dir_gates).every(entry => entry.inference_ended === true));
@@ -4823,6 +4832,8 @@ fs.writeFileSync = function(file, ...args) {
       const combined = batchRun('MultiEdit', edits, written, 'multi-warning-pending', failureEnv(-1));
       assert.strictEqual(combined.code, 0);
       assert.strictEqual(combined.decision, 'deny', 'later exact sibling must still be checked');
+      assert.ok(combined.reason.includes(second.file_path), 'denial names the second path');
+      assert.ok(combined.reason.includes('in this same batch was denied at first touch'), combined.reason);
       assert.ok(combined.stderr.includes('state could not be persisted'), combined.stderr);
     });
 
@@ -4908,7 +4919,7 @@ process.on('exit', () => write(process.env.GATEGUARD_TEST_COUNTER, String(count)
       const sibling = batchRun('Write', second, next, 'no-call-sibling', {
         ...env, NODE_OPTIONS: `--require=${JSON.stringify(preload)}`, GATEGUARD_TEST_STATE_FILE: stateFile, GATEGUARD_TEST_COUNTER: counter
       });
-      assertBatchPass(sibling, 'unrecorded denial retains normal collapse');
+      assertBatchPass(sibling, 'unrecorded denial retains normal collapse', true);
       assert.strictEqual(fs.readFileSync(counter, 'utf8'), '1', 'only the normal sibling update writes state');
     });
 
@@ -4983,10 +4994,10 @@ process.on('exit', () => write(process.env.GATEGUARD_TEST_COUNTER, String(count)
       ];
       for (const bad of malformed) {
         writeState({ checked: [key], last_active: Date.now(), fact_force_denials: 1, batch_locks: { [key]: bad } });
-        assert.notStrictEqual(batchRun('Edit', editInput(target, 'x'), t, 'toolu_bad').decision, 'deny', `ignored: ${JSON.stringify(bad)}`);
+        assertBatchPass(batchRun('Edit', editInput(target, 'x'), t, 'toolu_bad'), `ignored: ${JSON.stringify(bad)}`);
       }
       writeState({ checked: [key], last_active: Date.now(), fact_force_denials: 1, batch_locks: JSON.parse(`{"__proto__":${JSON.stringify(good)}}`) });
-      assert.notStrictEqual(batchRun('Edit', editInput(target, 'x'), t, 'toolu_bad').decision, 'deny', 'prototype key ignored');
+      assertBatchPass(batchRun('Edit', editInput(target, 'x'), t, 'toolu_bad'), 'prototype key ignored');
     });
 
     fs.rmSync(batchDir, { recursive: true, force: true });
