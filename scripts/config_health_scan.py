@@ -27,11 +27,13 @@ def _split_shell_words(command):
         command (`str`): A raw hook command.
 
     Returns:
-        `list[tuple[str, bool, bool]] | None`: Each shell word, whether any
-            part of it was quoted (a quoted word is one argument verbatim,
-            spaces included), and whether any part of it was single-quoted (a
+        `list[tuple[str, bool, bool, int]] | None`: Each shell word, whether
+            any part of it was quoted (a quoted word is one argument verbatim,
+            spaces included), whether any part of it was single-quoted (a
             single-quoted placeholder is not expanded by the shell, so it
-            cannot be resolved from here). `None` when a quote is left open:
+            cannot be resolved from here), and the length of a leading
+            unquoted `NAME=` (0 when there is none; only such a word can be a
+            shell assignment). `None` when a quote is left open:
             the command is not parseable as written, and what a broken quote
             swallows next is a guess.
     """
@@ -41,6 +43,7 @@ def _split_shell_words(command):
     started = False
     quoted = False
     single = False
+    literal_at = None
     i = 0
     while i < len(command):
         ch = command[i]
@@ -60,18 +63,21 @@ def _split_shell_words(command):
                 chars.append(ch)
         elif ch in '\'"':
             quote = ch
+            literal_at = len(chars) if literal_at is None else literal_at
             quoted = True
             single = single or ch == "'"
             started = True
         elif ch.isspace():
             if started:
-                words.append((''.join(chars), quoted, single))
+                words.append(_word(chars, quoted, single, literal_at))
             chars = []
             quoted = False
             single = False
+            literal_at = None
             started = False
         elif ch == '\\' and i + 1 < len(command) \
                 and command[i + 1] in ESCAPABLE_BACKSLASH:
+            literal_at = len(chars) if literal_at is None else literal_at
             chars.append(command[i + 1])
             started = True
             i += 1
@@ -81,11 +87,12 @@ def _split_shell_words(command):
             # word containing `;`. Keeping them fused discarded the path and
             # made a missing hook look healthy.
             if started:
-                words.append((''.join(chars), quoted, single))
-            words.append((ch, False, False))
+                words.append(_word(chars, quoted, single, literal_at))
+            words.append((ch, False, False, 0))
             chars = []
             quoted = False
             single = False
+            literal_at = None
             started = False
         else:
             chars.append(ch)
@@ -94,8 +101,19 @@ def _split_shell_words(command):
     if quote is not None:
         return None
     if started:
-        words.append((''.join(chars), quoted, single))
+        words.append(_word(chars, quoted, single, literal_at))
     return words
+
+
+def _word(chars, quoted, single, literal_at):
+    """Build one split word; see _split_shell_words for the tuple."""
+    text = ''.join(chars)
+    assignment = ASSIGNMENT_PREFIX_RE.match(text)
+    # `"tenant=acme/check.py"` or `\f=x` is a literal argument: the shell
+    # only reads NAME= as an assignment when the name and `=` are unquoted.
+    if assignment and (literal_at is None or assignment.end() <= literal_at):
+        return text, quoted, single, assignment.end()
+    return text, quoted, single, 0
 
 
 def _is_interpreter(word):
@@ -153,12 +171,21 @@ def scan_command(command, depth=0):
         return [], True, 0, False
     tokens, bodies, too_deep = [], 0, False
     index, interpreter, option_arg = 0, None, False
+    # Only the words before the command word can be assignments, as in
+    # `f="$CLAUDE_PROJECT_DIR/hooks/check.py"; python "$f"`. After it,
+    # `name=guard.py` is an ordinary argument and stays whole.
+    at_command = True
     while index < len(words):
-        word, quoted, single = words[index]
+        word, quoted, single, assign_end = words[index]
         if not quoted and _is_separator(word):
-            interpreter, option_arg = None, False
+            interpreter, option_arg, at_command = None, False, True
             index += 1
             continue
+        if at_command and assign_end:
+            tokens.extend(_word_tokens(word[assign_end:], quoted, single))
+            index += 1
+            continue
+        at_command = False
         if _is_interpreter(word):
             interpreter, option_arg = word, False
             index += 1
@@ -203,7 +230,7 @@ def _scan_program_body(interpreter, quoted, words, index, depth, tokens):
     payload_at = index + 1
     if payload_at >= total:
         return total, 0, False, False, False, False
-    payload, payload_quoted, _ = words[payload_at]
+    payload, payload_quoted = words[payload_at][:2]
     if _is_shell_interpreter(interpreter):
         if depth >= MAX_PAYLOAD_DEPTH:
             # Too deep to follow. Counted, and the tokens collected so far
@@ -238,9 +265,6 @@ def _scan_program_body(interpreter, quoted, words, index, depth, tokens):
 
 def _word_tokens(word, quoted, single):
     """Turn one shell word into script-path tokens."""
-    assignment = ASSIGNMENT_PREFIX_RE.match(word)
-    if assignment:
-        word = word[assignment.end():]
     candidate = word
     if (quoted or ' ' in word) and not word.startswith('-'):
         # `"python3 scripts/hooks/guard.js"` is one shell word, but it is an
