@@ -320,7 +320,7 @@ cannot use this Fetch Metadata policy, which would reject its legitimate
 requests: protect it with a session-bound token.
 
 #### Verification Steps
-- [ ] CSRF protection on state-changing operations (synchronizer token, signed double-submit cookie bound to the session, or Fetch Metadata checks accepting only `Sec-Fetch-Site: same-origin`/`none`, `same-site` only if sibling subdomains are trusted, with an `Origin`/`Referer` fallback)
+- [ ] CSRF protection on state-changing operations (synchronizer token, signed double-submit cookie bound to the session, or Fetch Metadata checks accepting only `Sec-Fetch-Site: same-origin`/`none`, `same-site` only if sibling subdomains are trusted, with an `Origin`/`Referer` fallback that rejects requests sending none of these headers)
 - [ ] Session cookies `SameSite=Lax` (or `Strict` where cross-site entry is not needed)
 - [ ] No state changes on `GET` requests
 
