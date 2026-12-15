@@ -64,7 +64,7 @@ while IFS= read -r -d '' st && IFS= read -r -d '' f; do
                     if (i == n || s[i + 1] ~ k)
                         sub(p "[[:space:]]*" e "[[:space:]]*[;,]?[[:space:]]*$", "", s[i])
                     gsub(a e "([[:space:]]|[]),;]|$)", " ", s[i])
-                    if (s[i] ~ p || s[i] ~ (a "[^-[:space:]][^[:space:]]")) m = 1
+                    if (s[i] ~ p || s[i] ~ (a "([^-[:space:]][^[:space:]]|[a-z0-9]([[:space:]]|$))")) m = 1
                 } }
             END { exit !m }'
     # awk exits 0 on a match, 1 on no match, and above 1 on an error
@@ -105,6 +105,8 @@ npm run test:all || exit 1
 # --text: a file marked -diff or binary in gitattributes is checked too; NUL
 # bytes are dropped (bash cannot hold them in a variable) and awk and grep run
 # with LC_ALL=C, so a line with non-UTF-8 bytes is still matched.
+# Only the current branch (HEAD) is checked. To push another branch, check it out
+# first, or read the pushed refs from stdin (see "git help githooks").
 remote=${1:-origin}
 git remote get-url "$remote" >/dev/null 2>&1 || remote=origin
 range=("refs/remotes/$remote/main...HEAD")
@@ -134,10 +136,14 @@ if ! changes=$(set -o pipefail
     echo "(e.g. git fetch --unshallow $remote), then push again." >&2
     exit 1
 fi
-if printf '%s\n' "$changes" |
-    LC_ALL=C awk '/^diff --git /{h=0} /^@@/{h=1} h' |
-    LC_ALL=C grep -E '^\+.*console\.log' >/dev/null; then
-    echo "Remove console.log statements before pushing." >&2
-    exit 1
-fi
+added=$(printf '%s\n' "$changes" |
+    LC_ALL=C awk '/^diff --git /{h=0} /^@@/{h=1} h') ||
+    { echo "console.log check NOT run: awk failed. Push aborted." >&2; exit 1; }
+printf '%s\n' "$added" | LC_ALL=C grep -E '^\+.*console\.log' >/dev/null
+# grep exits 0 on a match, 1 on no match, and above 1 on an error
+case ${PIPESTATUS[1]} in
+    0) echo "Remove console.log statements before pushing." >&2; exit 1 ;;
+    1) ;;
+    *) echo "console.log check NOT run: grep failed. Push aborted." >&2; exit 1 ;;
+esac
 ```
