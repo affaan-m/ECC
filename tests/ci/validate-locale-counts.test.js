@@ -115,6 +115,28 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('checks and rewrites bold bare counts without consuming the closing emphasis', () => {
+    const content = '| Feature | Claude Code | Cursor IDE |\n|---|---|---|\n| Agents | **9** | **9** |\n| Skills | **9+** | **9+** |';
+    const root = fixture({ 'README.yy.md': content });
+    try {
+      assert.deepStrictEqual(checkLocaleCounts({ root }).drift.map(item => [item.category, item.value]), [['agents', 9], ['skills', 9]]);
+      assert.strictEqual(main(['--write'], { root, log: () => {}, error: () => {} }), 0);
+      assert.strictEqual(fs.readFileSync(path.join(root, 'README.yy.md'), 'utf8'),
+        '| Feature | Claude Code | Cursor IDE |\n|---|---|---|\n| Agents | **3** | **9** |\n| Skills | **4** | **9+** |');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  })) passed++; else failed++;
+
+  if (test('checks and rewrites a later Claude Code column using exact cell offsets', () => {
+    const content = '| Feature | Cursor IDE | Claude Code | Codex CLI |\n|---|---|---|---|\n| Agents | 9 agents | **9** | 9 agents |\n| Skills | **9** | 9 skills | 9 skills |';
+    const root = fixture({ 'README.yy.md': content });
+    try {
+      assert.deepStrictEqual(checkLocaleCounts({ root }).drift.map(item => [item.category, item.value]), [['agents', 9], ['skills', 9]]);
+      assert.strictEqual(main(['--write'], { root, log: () => {}, error: () => {} }), 0);
+      assert.strictEqual(fs.readFileSync(path.join(root, 'README.yy.md'), 'utf8'),
+        '| Feature | Cursor IDE | Claude Code | Codex CLI |\n|---|---|---|---|\n| Agents | 9 agents | **3** | 9 agents |\n| Skills | **9** | 4 skills | 9 skills |');
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  })) passed++; else failed++;
+
   if (test('--write --json keeps stdout parseable and reports progress on stderr', () => {
     const root = fixture({ 'README.yy.md': 'Now you have 9 agents, 4 skills and 2 commands.\n' });
     try {

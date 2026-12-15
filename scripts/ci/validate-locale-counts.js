@@ -54,16 +54,9 @@ function categoryOfWord(word) {
 
 const NUMBER = '(\\d{1,4})(\\+?)';
 const TREE_RE = /^(?:\|--|├──|└──)\s*(agents|skills|commands)\/\s+#[^\d\n]*?(\d{1,4})(\+?)/;
-// The row label (first cell) must itself name the category, so a community
-// project row such as "| [trading-skills](…) | 68 skills … |" is not a claim.
-const TABLE_RE = new RegExp(`^\\|\\s*(?:\\*\\*)?([^|*\\n]+?)(?:\\*\\*)?\\s*\\|\\s*(?:\\*\\*)?(?:PASS:|\\u2705)?\\s*${NUMBER}\\s*([^\\s|\\d][^\\s|]*)[^|\\n]*\\|`);
-// A count cell holding only a number is a catalog claim only in the
-// "Claude Code" column of a harness comparison table; Cursor or Codex tables
-// of the same shape describe other harnesses and are left alone.
-const BARE_TABLE_RE = new RegExp(`^\\|\\s*(?:\\*\\*)?([^|*\\n]+?)(?:\\*\\*)?\\s*\\|\\s*(?:\\*\\*)?(?:PASS:|\\u2705)?\\s*${NUMBER}(?:\\*\\*)?\\s*\\|`);
-// In a harness comparison, only the first value column is parsed below.
-// Worded counts need the same scope check as bare counts: another harness's
-// installed subset must never be rewritten into the full catalog inventory.
+// Parse the selected value cell separately so closing bold markers cannot
+// become a category word. Other harness columns retain their own inventories.
+const TABLE_CELL_RE = new RegExp(`^\\s*(?:\\*\\*)?(?:PASS:|\\u2705)?\\s*${NUMBER}(?:\\*\\*)?(?:\\s*([^\\s|\\d*][^\\s|*]*)(?:\\*\\*)?[^|]*)?\\s*$`);
 const HARNESS_HEADER_RE = /\b(?:claude\s+code|cursor(?:\s+ide)?|codex(?:\s+cli)?|opencode|gemini|copilot|antigravity|qwen|zed|kimi)\b/i;
 const SEPARATOR_RE = /^\|\s*:?-{3,}/;
 const tableCells = line => line.split('|').slice(1, -1).map(cell => cell.trim());
@@ -81,29 +74,23 @@ function labelled(label, category) {
   return Boolean(category) && /^[\p{L}\s]+$/u.test(text) && categoryOfWord(text) === category;
 }
 
-function spanAfterLabel(line, literal) {
-  const start = line.indexOf(literal, line.indexOf('|', 1));
-  return [{ start, end: start + literal.length }];
-}
-
-/** A labelled table row: "| Agents | 72 agents |", or a bare "| Agents | 72 |"
- * when the count sits in a "Claude Code" column. */
+/** Select the Claude Code column by its header, retaining exact cell offsets. */
 function tableClaim(line, lineNumber, header) {
-  if (header && header.slice(1).some(cell => HARNESS_HEADER_RE.test(cell))
-    && !/claude code/i.test(header[1] || '')) return null;
-  const worded = line.match(TABLE_RE);
-  if (worded) {
-    const category = categoryOfWord(worded[4]);
-    if (!labelled(worded[1], category)) return null;
-    return { line: lineNumber, kind: 'table', category, value: Number(worded[2]), plus: worded[3] === '+',
-      spans: spanAfterLabel(line, worded[2] + worded[3]) };
-  }
-  const bare = line.match(BARE_TABLE_RE);
-  if (!bare || !header || !/claude code/i.test(header[1] || '')) return null;
-  const category = categoryOfWord(bare[1].trim());
-  if (!labelled(bare[1], category)) return null;
-  return { line: lineNumber, kind: 'table', category, value: Number(bare[2]), plus: bare[3] === '+',
-    spans: spanAfterLabel(line, bare[2] + bare[3]) };
+  const claudeColumn = header ? header.findIndex(cell => /claude\s+code/i.test(cell)) : -1;
+  if (header && header.slice(1).some(cell => HARNESS_HEADER_RE.test(cell)) && claudeColumn < 1) return null;
+  const column = claudeColumn > 0 ? claudeColumn : 1;
+  const cells = [...line.matchAll(/\|([^|]*)/g)];
+  if (!cells[column]) return null;
+  const label = cells[0][1].trim().replace(/^\*\*|\*\*$/g, '');
+  const cell = cells[column];
+  const count = cell[1].match(TABLE_CELL_RE);
+  if (!count) return null;
+  const category = count[3] ? categoryOfWord(count[3]) : categoryOfWord(label);
+  if (!labelled(label, category) || (!count[3] && claudeColumn < 1)) return null;
+  const literal = count[1] + count[2];
+  const start = cell.index + 1 + cell[1].indexOf(literal);
+  return { line: lineNumber, kind: 'table', category, value: Number(count[1]), plus: count[2] === '+',
+    spans: [{ start, end: start + literal.length }] };
 }
 
 function sentenceClaims(line, lineNumber) {
