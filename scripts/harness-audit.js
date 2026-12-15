@@ -146,16 +146,20 @@ function readText(rootDir, relativePath) {
 
 function countFiles(rootDir, relativeDir, extension) {
   const dirPath = path.join(rootDir, relativeDir);
-  if (!fs.existsSync(dirPath)) {
-    return 0;
-  }
-
   const stack = [dirPath];
   let count = 0;
 
   while (stack.length > 0) {
     const current = stack.pop();
-    const entries = fs.readdirSync(current, { withFileTypes: true });
+    let entries;
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+        continue;
+      }
+      throw error;
+    }
 
     for (const entry of entries) {
       const nextPath = path.join(current, entry.name);
@@ -371,12 +375,20 @@ function findPluginInstallMarketplaceCache(candidateRoots) {
   return null;
 }
 
+function isEccPluginManifest(pluginJson) {
+  if (!pluginJson) {
+    return false;
+  }
+  const manifest = safeParseJson(safeRead(path.dirname(pluginJson), path.basename(pluginJson)));
+  return ECC_CACHE_PLUGIN_NAMES.includes(manifest?.name);
+}
+
 function findPluginJsonUnderTree(rootDir, maxDepth = ECC_DIRECTORY_MARKETPLACE_MAX_DEPTH) {
   if (!rootDir || !fs.existsSync(rootDir)) {
     return null;
   }
 
-  // Breadth-first so the shallowest plugin.json wins; marketplaces keep each
+  // Breadth-first so the shallowest ECC plugin.json wins; marketplaces keep each
   // plugin in its own subdirectory at the top level.
   const queue = [{ dir: rootDir, depth: 0 }];
   const seen = new Set();
@@ -389,7 +401,7 @@ function findPluginJsonUnderTree(rootDir, maxDepth = ECC_DIRECTORY_MARKETPLACE_M
     seen.add(dir);
 
     const direct = findPluginJsonUnder(dir);
-    if (direct) {
+    if (isEccPluginManifest(direct)) {
       return direct;
     }
     if (depth === maxDepth) {
@@ -418,7 +430,7 @@ function findPluginJsonUnderTree(rootDir, maxDepth = ECC_DIRECTORY_MARKETPLACE_M
 }
 
 function readKnownMarketplaces(marketsPaths) {
-  const marketplaces = {};
+  let marketplaces = {};
 
   for (const marketplacesPath of marketsPaths) {
     const data = safeParseJson(
@@ -429,8 +441,8 @@ function readKnownMarketplaces(marketsPaths) {
     }
 
     for (const [name, entry] of Object.entries(data)) {
-      if (entry && typeof entry === 'object' && !marketplaces[name]) {
-        marketplaces[name] = entry;
+      if (entry && typeof entry === 'object' && !Object.prototype.hasOwnProperty.call(marketplaces, name)) {
+        marketplaces = { ...marketplaces, [name]: entry };
       }
     }
   }
@@ -493,7 +505,9 @@ function findPluginInstallDirectoryMarketplaces(installedPluginsPaths, marketsPa
         const marketplaceName = key.includes('@')
           ? key.slice(key.lastIndexOf('@') + 1)
           : key;
-        const marketplace = marketplaces[marketplaceName];
+        const marketplace = Object.prototype.hasOwnProperty.call(marketplaces, marketplaceName)
+          ? marketplaces[marketplaceName]
+          : null;
         const root = directoryMarketplaceRoot(
           marketplace && marketplace.source,
           path.dirname(installedPath)

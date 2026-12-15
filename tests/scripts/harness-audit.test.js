@@ -932,10 +932,9 @@ function runTests() {
         path.join(installRoot, '.claude-plugin', 'plugin.json'),
         JSON.stringify({ name: 'ecc', version: '2.3.0' }, null, 2)
       );
-      // A non-ECC plugin in the same marketplace must not be picked up.
-      fs.mkdirSync(path.join(marketplaceRoot, 'other-plugin'), { recursive: true });
+      // A shallower unrelated manifest must not win the breadth-first search.
       fs.writeFileSync(
-        path.join(marketplaceRoot, 'other-plugin', 'plugin.json'),
+        path.join(marketplaceRoot, 'plugin.json'),
         JSON.stringify({ name: 'other-plugin' }, null, 2)
       );
       fs.mkdirSync(pluginsDir, { recursive: true });
@@ -963,12 +962,29 @@ function runTests() {
       process.env.HOME = homeDir;
       process.env.USERPROFILE = homeDir;
       try {
-        const found = findPluginInstall(projectRoot);
-        assert.ok(found, 'expected the directory marketplace install to be found');
-        assert.ok(
-          found.includes(`${path.sep}ecc-local${path.sep}ecc${path.sep}`),
-          `expected the directory marketplace install, got ${found}`
-        );
+        const expected = path.join(installRoot, '.claude-plugin', 'plugin.json');
+        assert.strictEqual(findPluginInstall(projectRoot), expected);
+
+        // Legacy manifests are supported, too.
+        fs.writeFileSync(expected, JSON.stringify({ name: 'everything-claude-code' }));
+        assert.strictEqual(findPluginInstall(projectRoot), expected);
+
+        // Inherited property names must behave like ordinary marketplace names.
+        for (const name of ['constructor', '__proto__']) {
+          fs.writeFileSync(path.join(pluginsDir, 'known_marketplaces.json'), JSON.stringify({
+            [name]: { source: { source: 'directory', path: marketplaceRoot } },
+          }));
+          fs.writeFileSync(path.join(pluginsDir, 'installed_plugins.json'), JSON.stringify({
+            plugins: { [`ecc@${name}`]: [{ installPath: 'missing-cache' }] },
+          }));
+          assert.strictEqual(findPluginInstall(projectRoot), expected);
+        }
+
+        // Unreadable/malformed or missing ECC manifests must not count.
+        fs.writeFileSync(expected, '{invalid json');
+        assert.strictEqual(findPluginInstall(projectRoot), null);
+        fs.rmSync(installRoot, { recursive: true, force: true });
+        assert.strictEqual(findPluginInstall(projectRoot), null);
       } finally {
         if (originalHome === undefined) {
           delete process.env.HOME;
@@ -1013,6 +1029,17 @@ function runTests() {
       const check = parsed.checks.find(item => item.id === 'consumer-eval-coverage');
       assert.ok(check, 'consumer-eval-coverage check missing');
       assert.ok(check.pass, 'expected .claude/evals to satisfy consumer-eval-coverage');
+
+      const evalsPath = path.join(projectRoot, '.claude', 'evals');
+      fs.rmSync(evalsPath, { recursive: true, force: true });
+      fs.writeFileSync(evalsPath, 'not a directory\n');
+      const withoutEvals = JSON.parse(run(['repo', '--format', 'json'], { cwd: projectRoot, homeDir }));
+      assert.strictEqual(withoutEvals.checks.find(item => item.id === 'consumer-eval-coverage').pass, false);
+
+      fs.writeFileSync(path.join(projectRoot, 'tests', 'second.test.js'), 'test placeholder\n');
+      fs.writeFileSync(path.join(projectRoot, 'tests', 'third.test.js'), 'test placeholder\n');
+      const withTests = JSON.parse(run(['repo', '--format', 'json'], { cwd: projectRoot, homeDir }));
+      assert.strictEqual(withTests.checks.find(item => item.id === 'consumer-eval-coverage').pass, true);
     } finally {
       cleanup(homeDir);
       cleanup(projectRoot);
