@@ -92,12 +92,9 @@ test('Claude-scoped skill module is rejected', () => {
   assert.strictEqual(atomcodeAdapter.supportsModule({ id: 'config-health', kind: 'skills' }), false);
 });
 
-test('harness-agnostic skill modules are accepted', () => {
+test('harness-agnostic skill modules without platform dependencies are accepted', () => {
   const accepted = [
-    { id: 'framework-language', kind: 'skills' },
-    { id: 'database', kind: 'skills' },
-    { id: 'workflow-quality', kind: 'skills' },
-    { id: 'security', kind: 'skills' },
+    { id: 'some-harness-agnostic-bundle', kind: 'skills', dependencies: ['skill-accessibility'] },
   ];
   for (const mod of accepted) {
     assert.strictEqual(atomcodeAdapter.supportsModule(mod), true, mod.id);
@@ -141,6 +138,61 @@ test('planner installs a synthetic single-skill component for atomcode under the
       `unexpected destination: ${operation.destinationPath}`
     );
   }
+});
+
+const SKILL_COLLECTIONS_REQUIRING_PLATFORM_ASSETS = [
+  'framework-language',
+  'database',
+  'workflow-quality',
+];
+
+for (const moduleId of SKILL_COLLECTIONS_REQUIRING_PLATFORM_ASSETS) {
+  test(`planner rejects ${moduleId} for atomcode instead of planning an empty install`, () => {
+    // These skill collections transitively depend on platform-configs, which
+    // atomcode does not install. They must be reported as unsupported (rejected
+    // by the target filter), never silently resolve to zero operations.
+    assert.strictEqual(
+      atomcodeAdapter.supportsModule(
+        { id: moduleId, kind: 'skills', dependencies: ['platform-configs'] },
+        { repoRoot: REPO_ROOT }
+      ),
+      false,
+      `${moduleId} should be rejected for atomcode`
+    );
+    assert.ok(
+      !atomcodeAdapter.supportsModule(
+        { id: 'skill-unified-memory', kind: 'skills', dependencies: ['platform-configs'] },
+        { repoRoot: REPO_ROOT }
+      ),
+      'skill-unified-memory transitively requires platform-configs'
+    );
+  });
+}
+
+test('synthetic single-skill surface for config-health is excluded for atomcode', () => {
+  assert.strictEqual(
+    atomcodeAdapter.supportsModule({ id: 'config-health', kind: 'skills', paths: ['skills/config-health'] }),
+    false
+  );
+  assert.strictEqual(
+    atomcodeAdapter.supportsModule({
+      id: 'skill-config-health',
+      kind: 'skills',
+      paths: ['skills/config-health'],
+      synthetic: true,
+    }),
+    false
+  );
+});
+
+test('skills without platform dependencies stay supported for atomcode', () => {
+  assert.strictEqual(
+    atomcodeAdapter.supportsModule(
+      { id: 'skill-accessibility', kind: 'skills', dependencies: [] },
+      { repoRoot: REPO_ROOT }
+    ),
+    true
+  );
 });
 
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);

@@ -82,9 +82,28 @@ function writeUserFiles(homeDir) {
   };
 }
 
-function assertUserFilesPreserved(userFiles) {
+// Capture original contents so every lifecycle phase is checked against what
+// the user actually wrote, not merely that the path still exists — existence
+// alone would miss truncation or overwrite.
+function snapshotUserFiles(userFiles) {
+  const contents = new Map();
+  for (const [label, filePath] of Object.entries(userFiles)) {
+    contents.set(label, fs.readFileSync(filePath, 'utf8'));
+  }
+  return contents;
+}
+
+function assertUserFilesPreserved(userFiles, originalContents) {
   for (const [label, filePath] of Object.entries(userFiles)) {
     assert.ok(fs.existsSync(filePath), `user file should be preserved: ${label} (${filePath})`);
+    const before = originalContents.get(label);
+    if (before === undefined) continue;
+    const after = fs.readFileSync(filePath, 'utf8');
+    assert.strictEqual(
+      after,
+      before,
+      `user file content should be unchanged: ${label} (${filePath})`
+    );
   }
 }
 
@@ -148,6 +167,7 @@ test('discovers and doctors an installed atomcode skill while preserving user fi
 
   try {
     const userFiles = writeUserFiles(homeDir);
+    const originalContents = snapshotUserFiles(userFiles);
     const options = createAtomcodeStateOptions(homeDir);
     materializeManagedSkill(options);
     writeState(options.installStatePath, options);
@@ -161,7 +181,7 @@ test('discovers and doctors an installed atomcode skill while preserving user fi
     assert.strictEqual(doctor.results.length, 1);
     assert.strictEqual(doctor.results[0].installStatePath, options.installStatePath);
 
-    assertUserFilesPreserved(userFiles);
+    assertUserFilesPreserved(userFiles, originalContents);
   } finally {
     cleanup(homeDir);
     cleanup(projectRoot);
@@ -174,6 +194,7 @@ test('repair restores a missing managed skill and preserves user config and skil
 
   try {
     const userFiles = writeUserFiles(homeDir);
+    const originalContents = snapshotUserFiles(userFiles);
     const options = createAtomcodeStateOptions(homeDir);
     // The managed skill file is deliberately absent (deleted/corrupted scenario).
     writeState(options.installStatePath, options);
@@ -183,7 +204,7 @@ test('repair restores a missing managed skill and preserves user config and skil
     assert.strictEqual(result.results.length, 1);
     assert.ok(fs.existsSync(options.operations[0].destinationPath), 'managed skill should be restored by repair');
 
-    assertUserFilesPreserved(userFiles);
+    assertUserFilesPreserved(userFiles, originalContents);
   } finally {
     cleanup(homeDir);
     cleanup(projectRoot);
@@ -196,6 +217,7 @@ test('uninstall removes the managed skill and state while preserving user config
 
   try {
     const userFiles = writeUserFiles(homeDir);
+    const originalContents = snapshotUserFiles(userFiles);
     const options = createAtomcodeStateOptions(homeDir);
     materializeManagedSkill(options);
     writeState(options.installStatePath, options);
@@ -205,7 +227,7 @@ test('uninstall removes the managed skill and state while preserving user config
     assert.ok(!fs.existsSync(options.operations[0].destinationPath), 'managed skill should be removed');
     assert.ok(!fs.existsSync(options.installStatePath), 'install state should be removed');
 
-    assertUserFilesPreserved(userFiles);
+    assertUserFilesPreserved(userFiles, originalContents);
   } finally {
     cleanup(homeDir);
     cleanup(projectRoot);

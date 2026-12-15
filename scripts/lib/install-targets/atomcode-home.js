@@ -1,3 +1,6 @@
+const fs = require('fs');
+const path = require('path');
+
 const { createInstallTargetAdapter, HOME_INSTALL_EXCLUDED_SOURCE_PATHS } = require('./helpers');
 
 /**
@@ -21,7 +24,65 @@ const { createInstallTargetAdapter, HOME_INSTALL_EXCLUDED_SOURCE_PATHS } = requi
  */
 
 // kind:'skills' but Claude-scoped health scripts; not applicable to AtomCode.
-const EXCLUDED_MODULE_IDS = new Set(['config-health']);
+// The synthetic single-skill module for the same directory carries the id
+// `skill-config-health`, so the canonical skill path is checked too.
+const EXCLUDED_MODULE_IDS = new Set(['config-health', 'skill-config-health']);
+const EXCLUDED_MODULE_PATHS = new Set(['skills/config-health']);
+
+// Skill modules whose transitive dependencies reach a non-skills module (e.g.
+// `platform-configs`, kind 'configs') would resolve to an empty plan with no
+// error for this target, because the shared planner silently skips modules the
+// target filter rejects. Such collections are rejected up front instead, so
+// users get an explicit "not supported for atomcode" result rather than a
+// successful no-op install.
+function loadNonSkillsDependencyClosureIds(repoRoot) {
+  const manifestPath = path.join(repoRoot, 'manifests', 'install-modules.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const modules = Array.isArray(manifest) ? manifest : manifest.modules;
+  const byId = new Map(modules.map(module => [module.id, module]));
+  const nonSkillsClosure = new Set();
+
+  function closureRequiresNonSkills(moduleId, visiting) {
+    if (nonSkillsClosure.has(moduleId)) return true;
+    if (nonSkillsClosure.has(`ok:${moduleId}`) || visiting.has(moduleId)) {
+      return nonSkillsClosure.has(moduleId);
+    }
+    const module = byId.get(moduleId);
+    if (!module) return false;
+    if (module.kind !== 'skills') {
+      nonSkillsClosure.add(moduleId);
+      return true;
+    }
+    visiting.add(moduleId);
+    let result = false;
+    for (const dependencyId of module.dependencies || []) {
+      if (closureRequiresNonSkills(dependencyId, visiting)) result = true;
+    }
+    visiting.delete(moduleId);
+    if (result) nonSkillsClosure.add(moduleId);
+    else nonSkillsClosure.add(`ok:${moduleId}`);
+    return result;
+  }
+
+  for (const moduleId of byId.keys()) {
+    closureRequiresNonSkills(moduleId, new Set());
+  }
+  return nonSkillsClosure;
+}
+
+const nonSkillsClosureCache = new Map(); // repoRoot -> Set
+
+function modulesRequiringPlatformAssets(repoRoot) {
+  if (!repoRoot) return null;
+  if (!nonSkillsClosureCache.has(repoRoot)) {
+    try {
+      nonSkillsClosureCache.set(repoRoot, loadNonSkillsDependencyClosureIds(repoRoot));
+    } catch (_error) {
+      nonSkillsClosureCache.set(repoRoot, new Set());
+    }
+  }
+  return nonSkillsClosureCache.get(repoRoot);
+}
 
 module.exports = createInstallTargetAdapter({
   id: 'atomcode-home',
@@ -32,8 +93,16 @@ module.exports = createInstallTargetAdapter({
   installStatePathSegments: ['ecc-install-state.json'],
   nativeRootRelativePath: '.atomcode',
   excludedSourcePaths: HOME_INSTALL_EXCLUDED_SOURCE_PATHS,
-  supportsModule(module) {
+  supportsModule(module, input = {}) {
     if (!module || module.kind !== 'skills') return false;
-    return !EXCLUDED_MODULE_IDS.has(module.id);
+    if (EXCLUDED_MODULE_IDS.has(module.id)) return false;
+    if ((module.paths || []).some(modulePath => EXCLUDED_MODULE_PATHS.has(modulePath))) {
+      return false;
+    }
+    const platformDependent = modulesRequiringPlatformAssets(
+      input.repoRoot || path.resolve(__dirname, '..', '..', '..')
+    );
+    if (platformDependent && platformDependent.has(module.id)) return false;
+    return true;
   },
 });

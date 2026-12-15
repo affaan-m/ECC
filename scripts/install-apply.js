@@ -54,7 +54,7 @@ Targets:
   adal         - Install shared rules/skills/commands into ./.adal/
   mistral-vibe - Install selected skills into ./.vibe/skills/ (Vibe hooks and agents not configured)
   continue     - Install selected skills into ./.continue/skills/ for the Continue CLI (cn rules, agents, MCP, and hooks not configured)
-  atomcode     - Install rules, agents, commands, and skills into ~/.atomcode/
+  atomcode     - Install skills into ~/.atomcode/ (agents, commands, rules, and hooks not configured)
 
 Options:
   --profile <name>    Resolve and install a manifest profile
