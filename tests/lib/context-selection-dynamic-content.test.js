@@ -35,3 +35,15 @@ test('a code span ending in "!" does not block automatic invocation', () => with
   const result = resolve(repoRoot, { proposedIds: ['skill:feature'] }, { load: true });
   assert.deepEqual(result.selectedIds, ['skill:feature']);
 }));
+
+
+test('host-recognized fences stay dynamic regardless of indentation or inline position', () => {
+  for (const source of ['    ```!\nfixture-text\n```', 'prefix ```!\nfixture-text\n```']) {
+    assert.equal(hasDynamicContent(source), true, source);
+  }
+});
+
+test('a host-recognized indented fence cannot enter automatic routing', () => withFixture(repoRoot => {
+  write(repoRoot, 'skills/feature/SKILL.md', '---\nname: feature\ndescription: Feature work\n---\n    ```!\nfixture-text\n```\n');
+  assert.throws(() => resolve(repoRoot, { proposedIds: ['skill:feature'] }, { load: true }), /authority|dynamic/);
+}));
