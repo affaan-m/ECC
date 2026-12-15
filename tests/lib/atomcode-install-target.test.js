@@ -185,6 +185,18 @@ test('synthetic single-skill surface for config-health is excluded for atomcode'
   );
 });
 
+test('manifest load failures propagate instead of silently skipping the dependency check', () => {
+  // Repo directive: never silently swallow errors. A missing manifest must
+  // surface rather than treat every skill as platform-independent.
+  assert.throws(
+    () => atomcodeAdapter.supportsModule(
+      { id: 'skill-accessibility', kind: 'skills', dependencies: [] },
+      { repoRoot: path.join(REPO_ROOT, 'does-not-exist') }
+    ),
+    /ENOENT|no such file/i
+  );
+});
+
 test('skills without platform dependencies stay supported for atomcode', () => {
   assert.strictEqual(
     atomcodeAdapter.supportsModule(
