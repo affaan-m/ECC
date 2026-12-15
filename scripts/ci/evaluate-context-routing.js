@@ -21,6 +21,7 @@ const SCHEMA = 'ecc.routing-quality.v1';
 const SETS = Object.freeze(['direct', 'paraphrased']);
 const THRESHOLDS = Object.freeze({ 'direct.top3Rate': 0.88, 'direct.top1Rate': 0.80 });
 const METRICS = Object.freeze(['top1Rate', 'top3Rate', 'admissionPrecision']);
+const SKILL_ID = new RegExp(require('../../schemas/context-profile.schema.json').definitions.skillIds.items.pattern);
 
 const rate = (count, total) => (total ? Number((count / total).toFixed(3)) : null);
 
@@ -62,13 +63,18 @@ function score(rows) {
     thresholds: { ...THRESHOLDS, wrongLoads: 0 }, sets, breaches, wrongLoads };
 }
 
+function validPrompt(prompt) {
+  return prompt && typeof prompt.query === 'string'
+    && Array.isArray(prompt.expected) && prompt.expected.length > 0
+    && prompt.expected.every(id => typeof id === 'string' && SKILL_ID.test(id));
+}
+
 /** Reads the corpus and rejects a missing or empty set, or a malformed prompt, before any resolve. */
 function readCorpus(corpusPath) {
   const corpus = JSON.parse(fs.readFileSync(corpusPath, 'utf8'));
   for (const set of SETS) {
     const prompts = corpus && corpus[set];
-    const valid = Array.isArray(prompts) && prompts.length > 0 && prompts.every(prompt => prompt
-      && typeof prompt.query === 'string' && Array.isArray(prompt.expected) && prompt.expected.length > 0);
+    const valid = Array.isArray(prompts) && prompts.length > 0 && prompts.every(validPrompt);
     if (!valid) throw new Error(`routing corpus ${corpusPath}: "${set}" must be a non-empty array of { query, expected } prompts`);
   }
   return corpus;
@@ -81,8 +87,7 @@ function readCorpus(corpusPath) {
 function evaluateHoldout({ repoRoot = DEFAULT_REPO_ROOT, corpusPath = HOLDOUT_CORPUS, resolve = resolveTaskContext } = {}) {
   const corpus = JSON.parse(fs.readFileSync(corpusPath, 'utf8'));
   const prompts = corpus && corpus.paraphrased;
-  if (!Array.isArray(prompts) || !prompts.length || !prompts.every(prompt => prompt
-    && typeof prompt.query === 'string' && Array.isArray(prompt.expected) && prompt.expected.length > 0)) {
+  if (!Array.isArray(prompts) || !prompts.length || !prompts.every(validPrompt)) {
     throw new Error(`holdout corpus ${corpusPath}: "paraphrased" must be a non-empty array of { query, expected } prompts`);
   }
   const rows = prompts.map(({ query, expected }, index) => {

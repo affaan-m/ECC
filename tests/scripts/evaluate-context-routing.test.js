@@ -153,7 +153,8 @@ test('an incomplete corpus fails before any prompt is resolved', () => {
   try {
     for (const corpus of [{}, { paraphrased: [prompt] }, { direct: [], paraphrased: [] }, { direct: [prompt], paraphrased: [] },
       { direct: [{ query: 'x' }], paraphrased: [prompt] }, { direct: [{ query: 42, expected: ['skill:a'] }], paraphrased: [prompt] },
-      { direct: [{ query: 'x', expected: [] }], paraphrased: [prompt] }]) {
+      { direct: [{ query: 'x', expected: [] }], paraphrased: [prompt] },
+      ...[[null], [42], [''], ['agent:a'], ['skill:bad--id']].map(expected => ({ direct: [{ query: 'q', expected }], paraphrased: [prompt] }))]) {
       const corpusPath = path.join(directory, 'corpus.json');
       fs.writeFileSync(corpusPath, JSON.stringify(corpus));
       const errors = [];
@@ -232,7 +233,8 @@ test('evaluateHoldout rejects a malformed corpus', () => {
   try {
     const corpusPath = path.join(dir, 'holdout.json');
     const resolve = () => { throw new Error('resolver must not run on a malformed corpus'); };
-    for (const corpus of [{}, { paraphrased: [] }, { paraphrased: [{ query: 'q', expected: [] }] }, { paraphrased: [{ expected: ['skill:a'] }] }]) {
+    for (const corpus of [{}, { paraphrased: [] }, { paraphrased: [{ query: 'q', expected: [] }] }, { paraphrased: [{ expected: ['skill:a'] }] },
+      ...[[null], [42], [''], ['agent:a'], ['skill:bad--id']].map(expected => ({ paraphrased: [{ query: 'q', expected }] }))]) {
       fs.writeFileSync(corpusPath, JSON.stringify(corpus));
       assert.throws(() => evaluateHoldout({ corpusPath, resolve }), /non-empty array of \{ query, expected \}/);
     }
