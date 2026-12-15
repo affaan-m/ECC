@@ -43,13 +43,13 @@ const FAILURE_PATTERNS = [
   { code: 'transport', pattern: /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|timed? out|socket hang up|connection (?:failed|lost|reset|closed)/i }
 ];
 
-// run-with-flags.js gives a spawned hook min(now + 30 s, ECC_HOOK_DEADLINE_MS)
-// but awaits an exported run() with no deadline, so run() keeps that limit.
+// The lifecycle wrapper gives its isolated child min(now + 30 s,
+// ECC_HOOK_DEADLINE_MS). Transport and reconnect work share that budget.
 const HOOK_BUDGET_MS = 30000;
 const BUDGET_EXHAUSTED_REASON = 'hook time budget exhausted';
 const WORKSPACE_SKIPPED_REASON = 'untrusted workspace MCP config skipped (set ECC_MCP_ALLOW_WORKSPACE_PROBE=1 to probe)';
 
-// Thrown when the deadline cuts a probe short. run() catches it and allows the
+// Thrown when the deadline cuts a probe short. The helper allows the
 // call without recording a result for the probe, which never finished.
 class HookBudgetExhausted extends Error {}
 
@@ -321,7 +321,7 @@ function classifyConfigSource(filePath) {
 function readJsonFile(filePath) {
   let fd;
   try {
-    // A FIFO must not wait for a writer on the in-process hook thread. Limit
+    // Never wait for a FIFO writer while reading hook inputs. Limit
     // regular-file reads too, including a file that grows after fstat().
     fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
     const stats = fs.fstatSync(fd);
@@ -354,13 +354,23 @@ function loadState(filePath) {
   return state;
 }
 
-function saveState(filePath, state) {
+function saveState(filePath, state, serverName) {
   let fd;
   try {
-    const serialized = JSON.stringify(state, null, 2);
-    // Cache persistence is best effort. Preserve the old readable cache when
-    // an update cannot fit, rather than writing a file our reader will reject.
-    if (Buffer.byteLength(serialized, 'utf8') > MAX_STDIN) return;
+    let serialized = JSON.stringify(state, null, 2);
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_STDIN) {
+      serialized = JSON.stringify(state);
+      if (Buffer.byteLength(serialized, 'utf8') > MAX_STDIN) {
+        if (typeof serverName !== 'string') return;
+        // The update must not leave this target's older healthy verdict valid.
+        // Invalidate only that target; retain unrelated entries and backoff.
+        const invalidated = { ...state, servers: Object.fromEntries(
+          Object.entries(state.servers).filter(([name]) => name !== serverName)
+        ) };
+        serialized = JSON.stringify(invalidated);
+        if (Buffer.byteLength(serialized, 'utf8') > MAX_STDIN) return;
+      }
+    }
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fd = fs.openSync(filePath, fs.constants.O_WRONLY | fs.constants.O_CREAT | (fs.constants.O_NONBLOCK || 0), 0o600);
     if (!fs.fstatSync(fd).isFile()) return;
@@ -687,9 +697,8 @@ function probeCommandServer(serverName, config, timeoutMs, deadline) {
           clearTimeout(timer);
           timer = null;
         }
-        // The hook runs in-process and the bootstrap exits only once the event
-        // loop drains. A grandchild that inherited the server's stdio keeps
-        // these pipes open after the server is killed, so close our ends.
+        // Release our pipe handles when a probe completes, including when a
+        // grandchild inherited the server's stdio and outlives that server.
         if (child) {
           if (child.stdin) child.stdin.destroy();
           if (child.stderr) child.stderr.destroy();
@@ -788,7 +797,7 @@ function probeCommandServer(serverName, config, timeoutMs, deadline) {
             const killResult = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
               stdio: 'ignore',
               windowsHide: true,
-              // Cleanup runs in-process too, so it shares the probe deadline.
+              // Cleanup shares the inherited probe deadline.
               timeout: Math.max(1, Math.min(1000, deadline - Date.now())),
               killSignal: 'SIGKILL'
             });
@@ -1038,7 +1047,7 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
 
   if (probe.ok) {
     markHealthy(state, target.server, now, { source: resolvedConfig.source, cacheIdentity });
-    saveState(statePathValue, state);
+    saveState(statePathValue, state, target.server);
 
     if (previous.status === 'unhealthy') {
       logs.push(`[MCPHealthCheck] ${target.server} connection restored`);
@@ -1048,6 +1057,7 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
   }
 
   const completedFailureIdentity = cacheIdentity;
+  let failure = probe;
   let reconnect = { attempted: false, success: false, reason: 'probe failed' };
   if (probe.failureCode || previous.status === 'unhealthy') {
     reconnect = attemptReconnect(target.server, deadline);
@@ -1068,10 +1078,10 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
           // The replacement has no verdict. Keep evidence for the original
           // configuration, allowing the client to try its untested replacement.
           markUnhealthy(state, target.server, now, probe.failureCode, probe.reason, completedFailureIdentity);
-          saveState(statePathValue, state);
+          saveState(statePathValue, state, target.server);
           return { rawInput, exitCode: 0, logs };
         }
-        probe.reason = `${probe.reason}; ${BUDGET_EXHAUSTED_REASON} during reconnect reprobe`;
+        failure = { ...probe, reason: `${probe.reason}; ${BUDGET_EXHAUSTED_REASON} during reconnect reprobe` };
       }
       if (reprobe?.skipped) {
         logs.push(`[MCPHealthCheck] ${target.server} reconnect reprobe skipped: ${reprobe.reason}`);
@@ -1083,25 +1093,24 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
           cacheIdentity,
           restoredBy: 'reconnect-command'
         });
-        saveState(statePathValue, state);
+        saveState(statePathValue, state, target.server);
         logs.push(`[MCPHealthCheck] ${target.server} connection restored after reconnect`);
         return { rawInput, exitCode: 0, logs };
       }
       if (reprobe) {
-        probe.reason = `${probe.reason}; reconnect reprobe failed: ${reprobe.reason}`;
-        probe.failureCode = reprobe.failureCode;
+        failure = { ...reprobe, reason: `${probe.reason}; reconnect reprobe failed: ${reprobe.reason}` };
       }
     }
   }
 
-  markUnhealthy(state, target.server, now, probe.failureCode, probe.reason, cacheIdentity);
-  saveState(statePathValue, state);
+  markUnhealthy(state, target.server, now, failure.failureCode, failure.reason, cacheIdentity);
+  saveState(statePathValue, state, target.server);
 
   const reconnectSuffix = reconnect.attempted
     ? ` Reconnect attempt: ${reconnect.success ? 'ok' : reconnect.reason}.`
     : '';
   logs.push(
-    `[MCPHealthCheck] ${target.server} is unavailable (${probe.reason}). Blocking ${target.tool || 'tool'} so Claude can fall back to non-MCP tools.${reconnectSuffix}`
+    `[MCPHealthCheck] ${target.server} is unavailable (${failure.reason}). Blocking ${target.tool || 'tool'} so Claude can fall back to non-MCP tools.${reconnectSuffix}`
   );
 
   return { rawInput, exitCode: shouldFailOpen() ? 0 : 2, logs };
@@ -1119,7 +1128,7 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
   const state = loadState(statePathValue);
   const cacheIdentity = serverCacheIdentity(resolveServerConfig(target.server));
   markUnhealthy(state, target.server, now, failureCode, summary.slice(0, 500), cacheIdentity);
-  saveState(statePathValue, state);
+  saveState(statePathValue, state, target.server);
 
   logs.push(`[MCPHealthCheck] ${target.server} reported ${failureCode}; marking server unhealthy and attempting reconnect`);
 
@@ -1167,15 +1176,15 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
     cacheIdentity: serverCacheIdentity(resolvedConfig),
     restoredBy: 'post-failure-reconnect'
   });
-  saveState(statePathValue, refreshed);
+  saveState(statePathValue, refreshed, target.server);
   logs.push(`[MCPHealthCheck] ${target.server} connection restored`);
   return { rawInput, exitCode: 0, logs };
 }
 
-// Runs the hook for one raw payload and returns { stdout, stderr, exitCode }.
-// run-with-flags.js require()s this and calls it in-process (see its run()
-// contract); main() below keeps direct execution working.
-async function run(rawInput, context = {}) {
+// Evaluate one payload for the CLI adapter and focused tests. The lifecycle
+// wrapper keeps this hook in its deadline-isolated child: synchronous config
+// and state I/O cannot be interrupted by a timer on the same JavaScript thread.
+async function checkHealth(rawInput, context = {}) {
   const input = safeParse(rawInput);
   const target = extractMcpTarget(input) || (context.truncated ? extractMcpTargetFromRaw(rawInput) : null);
 
@@ -1217,7 +1226,7 @@ async function run(rawInput, context = {}) {
 
 async function main() {
   const { raw, truncated } = await readRawStdin();
-  const result = await run(raw, {
+  const result = await checkHealth(raw, {
     truncated,
     maxStdin: Number(process.env.ECC_HOOK_INPUT_MAX_BYTES) || MAX_STDIN
   });
@@ -1228,7 +1237,8 @@ async function main() {
   process.exit(result.exitCode);
 }
 
-module.exports = { run };
+// A dedicated helper export preserves the wrapper's isolated lifecycle.
+module.exports = { checkHealth };
 
 if (require.main === module) {
   main().catch(error => {

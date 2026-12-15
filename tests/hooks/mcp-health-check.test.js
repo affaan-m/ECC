@@ -135,17 +135,28 @@ async function waitForFileAsync(filePath, timeoutMs = 5000, childDiagnostics = (
   throw new Error(`Timed out waiting for ${filePath}; ${childDiagnostics()}`);
 }
 
-async function runInProcess(raw, context = {}, env = {}) {
+async function runHelper(raw, context = {}, env = {}) {
   const saved = { ...process.env };
   const isolated = buildHookEnv(env);
   try {
     for (const key of Object.keys(process.env)) if (!(key in isolated)) delete process.env[key];
     Object.assign(process.env, isolated);
-    return await require(script).run(raw, context);
+    return await require(script).checkHealth(raw, context);
   } finally {
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved);
   }
+}
+
+function writeStalledReadPreload(preloadPath, filePath, markerPath, stallMs) {
+  fs.writeFileSync(preloadPath, [
+    "const fs = require('fs'); const tracked = new Set(); let stalled = false;",
+    "const open = fs.openSync; const read = fs.readSync; const readFile = fs.readFileSync;",
+    `const block = () => { if (!stalled) { stalled = true; fs.writeFileSync(${JSON.stringify(markerPath)}, 'started'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${stallMs}); } };`,
+    `fs.openSync = (file, ...args) => { const fd = open(file, ...args); if (file === ${JSON.stringify(filePath)}) tracked.add(fd); return fd; };`,
+    "fs.readSync = (fd, ...args) => { if (tracked.has(fd)) block(); return read(fd, ...args); };",
+    `fs.readFileSync = (file, ...args) => { if (file === ${JSON.stringify(filePath)}) block(); return readFile(file, ...args); };`
+  ].join('\n'));
 }
 
 function runHook(input, env = {}, options = {}) {
@@ -1078,7 +1089,7 @@ async function runTests() {
         Date.now = () => logicalNow;
         process.env.ECC_HOOK_DEADLINE_MS = String(logicalNow + 300);
         const keepAlive = setInterval(() => {}, 1000);
-        require(${JSON.stringify(script)}).run(JSON.stringify({ tool_name: 'mcp__cleanup__ping' }))
+        require(${JSON.stringify(script)}).checkHealth(JSON.stringify({ tool_name: 'mcp__cleanup__ping' }))
           .then(result => { clearInterval(keepAlive); process.stdout.write(JSON.stringify({ result, calls, kills })); });
       `;
       const started = Date.now();
@@ -1425,11 +1436,11 @@ async function runTests() {
   }
 
   if (await asyncTest('ignores tool_input server arguments for an unparseable mcp__ tool name in truncated input', async () => {
-    // A hook without the run() export would execute main() at require time and exit
-    // this test process with 0, so check the export before require()ing it.
-    assert.ok(/module\.exports\s*=\s*\{[^}]*\brun\b/.test(fs.readFileSync(script, 'utf8')), 'hook must export run()');
+    // Require only after checking the dedicated helper export; lifecycle entry
+    // points must remain behind require.main so importing cannot exit this suite.
+    assert.ok(/module\.exports\s*=\s*\{[^}]*\bcheckHealth\b/.test(fs.readFileSync(script, 'utf8')), 'hook must export checkHealth()');
     const raw = '{"tool_name":"mcp__foo","tool_input":{"server":"argchosen","tool":"x"';
-    const result = await runInProcess(raw, { truncated: true, maxStdin: 10 });
+    const result = await runHelper(raw, { truncated: true, maxStdin: 10 });
     assert.strictEqual(result.exitCode, 0);
     assert.strictEqual(result.stderr, '');
     assert.strictEqual(result.stdout, raw);
@@ -1437,7 +1448,7 @@ async function runTests() {
 
   if (await asyncTest('recovers a generic wrapper target from genuinely clipped JSON', async () => {
     const raw = '{"tool_name":"call_mcp","tool_input":{"server":"recovered","tool":"x"';
-    const result = await runInProcess(raw, { truncated: true, maxStdin: 10 });
+    const result = await runHelper(raw, { truncated: true, maxStdin: 10 });
     assert.strictEqual(result.exitCode, 2);
     assert.match(result.stderr, /while checking recovered/);
     assert.strictEqual(result.stdout, raw);
@@ -1514,7 +1525,7 @@ async function runTests() {
 
   for (const raw of ['null', '[]', 'false', '1', '"plain"']) {
     if (await asyncTest(`passes through non-object JSON root ${raw}`, async () => {
-      const result = await runInProcess(raw);
+      const result = await runHelper(raw);
       assert.deepStrictEqual(result, { stdout: raw, stderr: '', exitCode: 0 });
     })) passed++; else failed++;
   }
@@ -1522,7 +1533,7 @@ async function runTests() {
   if (await asyncTest('does not start configuration work after the inherited budget expires', async () => {
     const dir = createTempDir();
     try {
-      const result = await runInProcess(JSON.stringify({ tool_name: 'mcp__expired__ping' }), {}, {
+      const result = await runHelper(JSON.stringify({ tool_name: 'mcp__expired__ping' }), {}, {
         ECC_HOOK_DEADLINE_MS: String(Date.now() - 1000),
         ECC_MCP_CONFIG_PATH: path.join(dir, 'missing.json'),
         ECC_MCP_HEALTH_STATE_PATH: path.join(dir, 'state.json')
@@ -1540,7 +1551,7 @@ async function runTests() {
       const reconnectScript = path.join(dir, 'reconnect.js');
       const statePath = path.join(dir, 'state.json');
       fs.writeFileSync(reconnectScript, `require('fs').writeFileSync(${JSON.stringify(marker)}, 'started');`);
-      const result = await runInProcess(JSON.stringify({ tool_name: 'mcp__expiredPost__ping', error: '503 actual failure' }), {}, {
+      const result = await runHelper(JSON.stringify({ tool_name: 'mcp__expiredPost__ping', error: '503 actual failure' }), {}, {
         CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure', ECC_HOOK_DEADLINE_MS: String(Date.now() - 1000),
         ECC_MCP_CONFIG_PATH: path.join(dir, 'missing.json'), ECC_MCP_HEALTH_STATE_PATH: statePath,
         ECC_MCP_RECONNECT_ALLOW: '1', ECC_MCP_RECONNECT_COMMAND: `${JSON.stringify(process.execPath)} ${JSON.stringify(reconnectScript)}`
@@ -1574,6 +1585,59 @@ async function runTests() {
     } finally { cleanupTempDir(dir); }
   })) passed++; else failed++;
 
+  if (test('invalidates only the selected healthy target when a near-limit failure update overflows', () => {
+    const dir = createTempDir();
+    try {
+      const configPath = path.join(dir, 'config.json');
+      const statePath = path.join(dir, 'state.json');
+      const modePath = path.join(dir, 'mode');
+      const targetMarker = path.join(dir, 'target-probes');
+      const otherMarker = path.join(dir, 'other-probes');
+      const targetScript = path.join(dir, 'target.js');
+      const otherScript = path.join(dir, 'other.js');
+      fs.writeFileSync(modePath, 'healthy');
+      fs.writeFileSync(targetScript, `const fs = require('fs'); fs.appendFileSync(${JSON.stringify(targetMarker)}, 'probe\\n'); if (fs.readFileSync(${JSON.stringify(modePath)}, 'utf8') === 'healthy') setInterval(() => {}, 1000); else { console.error('503 Service Unavailable'); process.exit(1); }`);
+      fs.writeFileSync(otherScript, `require('fs').appendFileSync(${JSON.stringify(otherMarker)}, 'probe\\n'); console.error('429 Too Many Requests'); process.exit(1);`);
+      writeConfig(configPath, { mcpServers: {
+        overflowTarget: createCommandConfig(targetScript), otherBackoff: createCommandConfig(otherScript)
+      } });
+      const env = { ECC_MCP_CONFIG_PATH: configPath, ECC_MCP_HEALTH_STATE_PATH: statePath,
+        ECC_MCP_HEALTH_TIMEOUT_MS: '1000', ECC_MCP_HEALTH_BACKOFF_MS: '60000',
+        CLAUDE_HOOK_EVENT_NAME: 'PreToolUse' };
+      assert.strictEqual(runHook({ tool_name: 'mcp__overflowTarget__ping' }, env).code, 0);
+      assert.strictEqual(runHook({ tool_name: 'mcp__otherBackoff__ping' }, env).code, 2);
+      const state = readState(statePath);
+      assert.strictEqual(state.servers.overflowTarget.status, 'healthy');
+      assert.ok(state.servers.overflowTarget.expiresAt > Date.now());
+      const unrelatedBackoff = state.servers.otherBackoff;
+      assert.ok(unrelatedBackoff.nextRetryAt > Date.now());
+      state.padding = '';
+      state.padding = 'x'.repeat(1024 * 1024 - Buffer.byteLength(JSON.stringify(state)) - 10);
+      fs.writeFileSync(statePath, JSON.stringify(state));
+      const targetBefore = fs.readFileSync(targetMarker, 'utf8');
+      const otherBefore = fs.readFileSync(otherMarker, 'utf8');
+      fs.writeFileSync(modePath, 'down');
+
+      const failed = runHook({ tool_name: 'mcp__overflowTarget__ping', error: `503 ${'x'.repeat(500)}` },
+        { ...env, CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure' });
+      assert.strictEqual(failed.code, 0, failed.stderr);
+      const afterFailure = readState(statePath);
+      assert.notStrictEqual(afterFailure.servers.overflowTarget?.status, 'healthy', 'A known failure must invalidate its old healthy verdict');
+      assert.deepStrictEqual(afterFailure.servers.otherBackoff, unrelatedBackoff, 'Unrelated active backoff must remain intact');
+      assert.ok(afterFailure.padding === state.padding, 'Invalidation must preserve unrelated cache metadata');
+      assert.ok(fs.statSync(statePath).size <= 1024 * 1024);
+
+      const next = runHook({ tool_name: 'mcp__overflowTarget__ping' }, env);
+      assert.strictEqual(next.code, 2, next.stderr);
+      assert.notStrictEqual(fs.readFileSync(targetMarker, 'utf8'), targetBefore, 'The next preflight must probe instead of reusing stale healthy state');
+      const unrelated = runHook({ tool_name: 'mcp__otherBackoff__ping' }, env);
+      assert.strictEqual(unrelated.code, 2, unrelated.stderr);
+      assert.match(unrelated.stderr, /marked unhealthy until/);
+      assert.strictEqual(fs.readFileSync(otherMarker, 'utf8'), otherBefore, 'Unrelated backoff must still suppress its probe');
+      assert.deepStrictEqual(readState(statePath).servers.otherBackoff, unrelatedBackoff);
+    } finally { cleanupTempDir(dir); }
+  })) passed++; else failed++;
+
   for (const scenario of ['replacement-failure', 'deadline-unchanged', 'deadline-replacement', 'deadline-postfailure']) {
     if (test(`keeps completed failure evidence for ${scenario}`, () => {
       const dir = createTempDir();
@@ -1604,7 +1668,7 @@ async function runTests() {
           };
           process.env.ECC_HOOK_DEADLINE_MS = String(Date.now() + 1000);
           const keepAlive = setInterval(() => {}, 1000);
-          require(${JSON.stringify(script)}).run(JSON.stringify({ tool_name: 'mcp__verdict__ping', error: '503 original failure' }))
+          require(${JSON.stringify(script)}).checkHealth(JSON.stringify({ tool_name: 'mcp__verdict__ping', error: '503 original failure' }))
             .then(result => { clearInterval(keepAlive); process.stdout.write(JSON.stringify(result)); });
         `;
         const result = spawnSync(process.execPath, ['-e', driver], { encoding: 'utf8', timeout: 8000,
@@ -1628,7 +1692,7 @@ async function runTests() {
     })) passed++; else failed++;
   }
 
-  if (await asyncTest('settles an HTTP upgrade response without leaving the in-process call pending', async () => {
+  if (await asyncTest('settles an HTTP upgrade response without leaving the helper call pending', async () => {
     const dir = createTempDir();
     const sockets = new Set();
     const server = require('net').createServer(socket => {
@@ -1648,8 +1712,8 @@ async function runTests() {
         ECC_MCP_HEALTH_TIMEOUT_MS: '100', ECC_HOOK_DEADLINE_MS: String(Date.now() + 500),
         CLAUDE_HOOK_EVENT_NAME: 'PreToolUse', ECC_MCP_HEALTH_FAIL_OPEN: '0' });
       const result = await Promise.race([
-        require(script).run(JSON.stringify({ tool_name: 'mcp__upgrade__ping', tool_input: {} })),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('HTTP upgrade left run() pending')), 1500); })
+        require(script).checkHealth(JSON.stringify({ tool_name: 'mcp__upgrade__ping', tool_input: {} })),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('HTTP upgrade left checkHealth() pending')), 1500); })
       ]);
       assert.strictEqual(result.exitCode, 2, result.stderr);
       assert.match(result.stderr, /unavailable/);
@@ -1684,7 +1748,7 @@ async function runTests() {
           const realSetTimeout = setTimeout;
           global.setTimeout = (callback, delay) => realSetTimeout(() => { now += delay; callback(); }, 1);
           const keepAlive = setInterval(() => {}, 1000);
-          require(${JSON.stringify(script)}).run(JSON.stringify({ tool_name: 'mcp__deadline__ping' }))
+          require(${JSON.stringify(script)}).checkHealth(JSON.stringify({ tool_name: 'mcp__deadline__ping' }))
             .then(result => { clearInterval(keepAlive); process.stdout.write(JSON.stringify({ result, kills })); });
         `;
         const result = spawnSync(process.execPath, ['-e', driver], {
@@ -1792,7 +1856,42 @@ async function runTests() {
     })) passed++; else failed++;
   }
 
-  if (test('runs in-process through run-with-flags without spawning a second node process', () => {
+  for (const event of ['PreToolUse', 'PostToolUseFailure']) {
+    for (const stalledFile of ['config', 'state']) {
+      if (test(`wrapper honors its inherited deadline during a stalled regular ${stalledFile} read on ${event}`, () => {
+        const dir = createTempDir();
+        try {
+          const root = path.join(__dirname, '..', '..');
+          const configPath = path.join(dir, 'trusted-config.json');
+          const statePath = path.join(dir, 'state.json');
+          const marker = path.join(dir, 'stalled-read-started');
+          const preload = path.join(dir, 'stalled-read.cjs');
+          writeConfig(configPath, { mcpServers: { ioBound: { command: process.execPath, args: ['-e', 'process.exit(1)'] } } });
+          fs.writeFileSync(statePath, JSON.stringify({ version: 1, servers: {} }));
+          writeStalledReadPreload(preload, stalledFile === 'config' ? configPath : statePath, marker, 4000);
+          const started = Date.now();
+          const result = spawnSync(process.execPath, [path.join(root, 'scripts/hooks/run-with-flags.js'),
+            event === 'PostToolUseFailure' ? 'post:mcp-health-check' : 'pre:mcp-health-check',
+            'scripts/hooks/mcp-health-check.js', 'standard,strict'], {
+            input: JSON.stringify({ tool_name: 'mcp__ioBound__ping', error: '503 actual tool failure' }),
+            encoding: 'utf8', timeout: 8000, killSignal: 'SIGKILL',
+            env: buildHookEnv({ CLAUDE_PLUGIN_ROOT: root, ECC_PLUGIN_ROOT: root,
+              CLAUDE_HOOK_EVENT_NAME: event, ECC_MCP_CONFIG_PATH: configPath,
+              ECC_MCP_HEALTH_STATE_PATH: statePath, ECC_HOOK_DEADLINE_MS: String(Date.now() + 1500),
+              NODE_OPTIONS: `--require ${JSON.stringify(preload)}` })
+          });
+          const elapsed = Date.now() - started;
+          assert.ifError(result.error);
+          assert.ok(fs.existsSync(marker), 'Fixture must actually reach the stalled regular-file read');
+          assert.ok(elapsed < 3000, `Wrapper exceeded its inherited deadline: ${elapsed}ms`);
+          assert.strictEqual(result.status, 1, result.stderr);
+          assert.match(result.stderr, /legacy hook execution failed.*ETIMEDOUT/);
+        } finally { cleanupTempDir(dir); }
+      })) passed++; else failed++;
+    }
+  }
+
+  if (test('keeps the MCP lifecycle isolated instead of loading its helper into the wrapper', () => {
     const tempDir = createTempDir();
     try {
       const root = path.join(__dirname, '..', '..');
@@ -1814,7 +1913,7 @@ async function runTests() {
         timeout: 15000
       });
       const parsed = JSON.parse(result.stdout.split('RESULT=')[1]);
-      assert.strictEqual(parsed.loaded, true, 'hook module must be require()d in-process: ' + result.stderr);
+      assert.strictEqual(parsed.loaded, false, 'wrapper must keep synchronous MCP file I/O in its isolated child: ' + result.stderr);
       assert.deepStrictEqual(parsed.r, { stdout: raw, exitCode: 0 });
       assert.ok(result.stderr.includes('No MCP config found for inproc;'), result.stderr);
     } finally {
@@ -1822,7 +1921,7 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
-  if (test('in-process truncation still blocks, and fail-open still allows', () => {
+  if (test('isolated lifecycle truncation still blocks, and explicit fail-open still allows', () => {
     const tempDir = createTempDir();
     try {
       const root = path.join(__dirname, '..', '..');
@@ -1849,8 +1948,8 @@ async function runTests() {
   })) passed++; else failed++;
 
   // post:mcp-health-check is not in run-with-flags' fail-closed truncation set, so the
-  // hook's own in-process run() is what blocks a truncated PostToolUseFailure payload.
-  if (test('in-process post:mcp-health-check blocks truncated input from the hook run()', () => {
+  // isolated hook's own helper blocks a truncated PostToolUseFailure payload.
+  if (test('isolated post:mcp-health-check blocks truncated input from its helper', () => {
     const tempDir = createTempDir();
     try {
       const root = path.join(__dirname, '..', '..');
@@ -1872,7 +1971,7 @@ async function runTests() {
         timeout: 15000
       });
       const parsed = JSON.parse(result.stdout.split('RESULT=')[1]);
-      assert.strictEqual(parsed.loaded, true, 'hook module must be require()d in-process: ' + result.stderr);
+      assert.strictEqual(parsed.loaded, false, 'wrapper must keep synchronous MCP file I/O in its isolated child: ' + result.stderr);
       assert.deepStrictEqual(parsed.r, { stdout: '', exitCode: 2 });
       assert.ok(result.stderr.includes('[MCPHealthCheck]') && result.stderr.includes('blocking') && result.stderr.includes('inproc'), result.stderr);
       assert.ok(!result.stderr.includes('BLOCKED: Hook input exceeded'), 'The block must come from the hook, not the runner: ' + result.stderr);
@@ -1881,10 +1980,8 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
-  // The plugin bootstrap runs the hook in-process and ends with process.exitCode,
-  // not process.exit(), so the process exits only once its event loop drains. An
-  // SSE server answers the probe GET with a body that never ends; the probe must
-  // drop that response after reading the status instead of keeping it open.
+  // Streaming responses must not hold the isolated lifecycle open. Drop the
+  // response after reading its status rather than waiting for an endless body.
   for (const [label, pingMs] of [['with keepalive pings', 500], ['without pings', 0]]) {
     if (await asyncTest(`bootstrap exits promptly after probing a streaming SSE server (${label})`, async () => {
       const tempDir = createTempDir();
@@ -2013,8 +2110,8 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
-  // In-process, run-with-flags.js awaits run() with no deadline of its own, so the
-  // hook must bound itself. This server sends a status line, then one header byte
+  // Transport work must stop within its probe budget, even inside the isolated
+  // lifecycle. This server sends a status line, then one header byte
   // every 200 ms and never ends the headers: the socket is never idle, so a socket
   // inactivity timeout alone never fires and the response callback never runs.
   const startTrickleServer = async tempDir => {
@@ -2092,10 +2189,9 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
-  // The spawned (legacy) path gave a hook min(now + 30 s, ECC_HOOK_DEADLINE_MS).
-  // In-process the hook keeps that limit itself: when it runs out, the probe is
-  // cancelled and the call is allowed without recording a verdict.
-  if (await asyncTest('in-process run stops probing at ECC_HOOK_DEADLINE_MS and allows the call', async () => {
+  // Test the dedicated helper's transport budget separately from the wrapper's
+  // hard child-process deadline. An unfinished helper probe records no verdict.
+  if (await asyncTest('dedicated helper stops an unfinished probe at ECC_HOOK_DEADLINE_MS', async () => {
     const tempDir = createTempDir();
     const configPath = path.join(tempDir, 'claude.json');
     const statePath = path.join(tempDir, 'mcp-health.json');
@@ -2106,12 +2202,13 @@ async function runTests() {
       const { port } = startedServer;
       writeConfig(configPath, { mcpServers: { trickle: { type: 'http', url: `http://127.0.0.1:${port}/mcp` } } });
       const root = path.join(__dirname, '..', '..');
-      const runner = path.join(root, 'scripts', 'hooks', 'run-with-flags.js');
       const raw = JSON.stringify({ tool_name: 'mcp__trickle__search', tool_input: {} });
       const driver = `
-        const { runHook } = require(${JSON.stringify(runner)});
-        runHook('pre:mcp-health-check', 'scripts/hooks/mcp-health-check.js', 'standard,strict', { raw: ${JSON.stringify(raw)}, truncated: false })
-          .then(r => process.stdout.write('RESULT=' + JSON.stringify(r)));
+        require(${JSON.stringify(script)}).checkHealth(${JSON.stringify(raw)})
+          .then(r => {
+            if (r.stderr) process.stderr.write(r.stderr);
+            process.stdout.write('RESULT=' + JSON.stringify({ stdout: r.stdout, exitCode: r.exitCode }));
+          });
       `;
       const started = Date.now();
       const result = spawnSync(process.execPath, ['-e', driver], {
