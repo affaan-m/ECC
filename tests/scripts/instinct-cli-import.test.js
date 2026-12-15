@@ -224,6 +224,81 @@ test('updating one instinct keeps the other instincts imported from the same fil
   }
 });
 
+test('same-source imports in one clock second retain the updated instinct and its sibling', () => {
+  const root = createTempDir();
+  try {
+    const source = writeSource(path.join(root, 'sources'), 'team.yaml', [
+      ['updated', 0.6], ['sibling', 0.7],
+    ]);
+    const result = importInProcess(root, source, {
+      before: [
+        'class FrozenDateTime(m.datetime):',
+        '    @classmethod',
+        '    def now(cls, tz=None):',
+        '        return cls(2026, 12, 15, 12, 0, 0, tzinfo=tz)',
+        'm.datetime = FrozenDateTime',
+      ],
+      after: [
+        `m.Path(args.source).write_text(${JSON.stringify(instinctBlock('updated', 0.9))}, encoding='utf-8')`,
+        "extra['second_status'] = m.cmd_import(args)",
+      ],
+    });
+
+    assert.strictEqual(result.status, 0);
+    assert.strictEqual(result.extra.second_status, 0);
+    assert.strictEqual(result.stderr, '');
+    assert.deepStrictEqual(storedInstincts(path.join(root, 'instincts')), ['sibling=0.7', 'updated=0.9']);
+    const files = listFiles(path.join(root, 'instincts', 'inherited'));
+    assert.strictEqual(files.length, 2, 'each import needs its own output file');
+    for (const file of files) assert.match(file, /^team-20261215-120000-/);
+  } finally {
+    cleanupDir(root);
+  }
+});
+
+test('a partial output write removes its allocation and preserves the previous bundle', () => {
+  const root = createTempDir();
+  try {
+    const inheritedDir = path.join(root, 'instincts', 'inherited');
+    const oldFile = writeSource(inheritedDir, 'old.yaml', [['updated', 0.6], ['sibling', 0.7]]);
+    const original = fs.readFileSync(oldFile, 'utf8');
+    const source = writeSource(path.join(root, 'sources'), 'team.yaml', [['updated', 0.9]]);
+    const result = importInProcess(root, source, {
+      before: [
+        'from contextlib import contextmanager',
+        'real_fdopen = m.os.fdopen',
+        '@contextmanager',
+        'def broken_output(fd, *args, **kwargs):',
+        '    with real_fdopen(fd, *args, **kwargs) as handle:',
+        '        class PartialWriter:',
+        '            def write(self, text):',
+        '                handle.write(text[:20])',
+        '                handle.flush()',
+        "                raise OSError('fixture partial write')",
+        '        yield PartialWriter()',
+        'm.os.fdopen = broken_output',
+        'import_impl = m.cmd_import',
+        'def capture_failure(args):',
+        '    try:',
+        '        return import_impl(args)',
+        '    except OSError as exc:',
+        "        extra['error'] = str(exc)",
+        '        return 1',
+        'm.cmd_import = capture_failure',
+      ],
+    });
+
+    assert.strictEqual(result.status, 1);
+    assert.strictEqual(result.extra.error, 'fixture partial write');
+    assert.deepStrictEqual(result.rewrites, [], 'stale cleanup must not start after a failed output write');
+    assert.deepStrictEqual(listFiles(inheritedDir), ['old.yaml'], 'partial output must not survive');
+    assert.strictEqual(fs.readFileSync(oldFile, 'utf8'), original);
+    assert.deepStrictEqual(storedInstincts(path.join(root, 'instincts')), ['sibling=0.7', 'updated=0.6']);
+  } finally {
+    cleanupDir(root);
+  }
+});
+
 test('re-importing a newer revision keeps the instincts it reports as skipped', () => {
   const root = createTempDir();
   try {

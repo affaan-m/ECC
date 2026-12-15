@@ -1052,7 +1052,6 @@ def cmd_import(args) -> int:
     # Write new file first (safe: if this fails, stale files are preserved)
     timestamp = datetime.now().strftime('%Y%m%d-%H%M%S')
     source_name = Path(source).stem if not source.startswith('http') else 'web-import'
-    output_file = output_dir / f"{source_name}-{timestamp}.yaml"
 
     all_to_write = to_add + to_update
     output_content = f"# Imported from {source}\n# Date: {datetime.now().isoformat()}\n# Scope: {target_scope}\n"
@@ -1077,7 +1076,18 @@ def cmd_import(args) -> int:
         output_content += "---\n\n"
         output_content += inst.get('content', '') + "\n\n"
 
-    output_file.write_text(output_content, encoding="utf-8")
+    # Exclusive allocation prevents same-source imports within one second from
+    # overwriting the previous bundle before stale-copy cleanup can retain it.
+    output_fd, output_name = tempfile.mkstemp(
+        prefix=f"{source_name}-{timestamp}-", suffix=".yaml", dir=output_dir, text=True,
+    )
+    output_file = Path(output_name)
+    try:
+        with os.fdopen(output_fd, "w", encoding="utf-8") as output:
+            output.write(output_content)
+    except BaseException:
+        output_file.unlink()
+        raise
 
     # Remove the stale copies only after the new file has been written successfully.
     # Each old file is read, checked and replaced under the registry lock, the one
