@@ -205,9 +205,11 @@ This path does not require cloning the repository. The `npx.cmd` command selects
 
 If npm reports a version or cache error, confirm the registry version before retrying:
 
-```powershell
-npm.cmd view ecc-universal version
+```bash
+npm view ecc-universal version
 ```
+
+In Windows PowerShell, run `npm.cmd view ecc-universal version` for the same reason as `npx.cmd` above.
 
 ECC 2.2 supports the same guided setup through modern package runners:
 
