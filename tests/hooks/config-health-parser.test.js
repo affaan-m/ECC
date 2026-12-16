@@ -352,6 +352,9 @@ print(json.dumps({'unchanged': True, 'body_count': 3, 'unreadable_count': 1}))
     for (const command of [
       'export f=.claude/hooks/check.py; python "$f"',
       'true\nf=.claude/hooks/check.py; python "$f"',
+      // A continued line is still the same command: the inline Python body
+      // must not be read as a script path.
+      'python3 -c \\\n"print(\'unused.py\')"; f=.claude/hooks/check.py; python "$f"',
     ]) {
       writeSettings(fx.home, ONE_HOOK(command, 'Stop'));
       const r = run('--check', fx);
@@ -370,6 +373,9 @@ print(json.dumps({'unchanged': True, 'body_count': 3, 'unreadable_count': 1}))
       'python3 "tenant=acme/hooks/check.py"',
       '"tenant=acme/hooks/check.py"',
       '"tenant"=acme/hooks/check.py',
+      // A backslash-newline only continues the line, so the next word is
+      // still an argument and not a fresh command that could be assigned.
+      'python3 \\\nname=guard.py',
     ]) {
       writeSettings(fx.home, ONE_HOOK(command, 'Stop'));
       const r = run('--check', fx);

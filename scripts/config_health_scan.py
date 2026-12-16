@@ -54,7 +54,11 @@ def _split_shell_words(command):
             else:
                 chars.append(ch)
         elif quote == '"':
-            if ch == '\\' and i + 1 < len(command) \
+            if ch == '\\' and command[i + 1:i + 2] == '\n':
+                # Backslash-newline is a line continuation; the shell drops
+                # both characters, inside double quotes as well.
+                i += 1
+            elif ch == '\\' and i + 1 < len(command) \
                     and command[i + 1] in ESCAPABLE_BACKSLASH:
                 chars.append(command[i + 1])
                 i += 1
@@ -68,6 +72,10 @@ def _split_shell_words(command):
             quoted = True
             single = single or ch == "'"
             started = True
+        elif ch == '\\' and command[i + 1:i + 2] == '\n':
+            # A line continuation joins the next line onto this command, so
+            # it is neither a word break nor a command separator.
+            i += 1
         elif ch.isspace():
             if started:
                 words.append(_word(chars, quoted, single, literal_at))
