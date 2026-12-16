@@ -39,7 +39,7 @@ Run tests only against local or dedicated test resources. If the test
 configuration points at a shared or production database or API, stop and
 report instead of running it.
 
-Run the relevant local test suites and use the project's coverage command and threshold when applicable. Record executed, passed, failed, and skipped tests and measured coverage. Identify checks that were blocked, cached, or found no tests.
+Run the relevant local test suites and use the project's coverage command and threshold when applicable. Apply any coverage minimum required by project instructions, including ECC's 80% minimum where applicable; do not substitute a lower configured threshold or report missing coverage as passing. Record executed, passed, failed, and skipped tests and measured coverage. Identify checks that were blocked, cached, or found no tests.
 
 ### Phase 5: Security Scan
 
@@ -63,15 +63,27 @@ cd "$(git rev-parse --show-toplevel)" || exit 1  # scan the whole repository
 # top-level files only), which would leave files unscanned
 unset GIT_LITERAL_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_GLOB_PATHSPECS
 
+# Keep diagnostics private, and check them before declaring a scan successful.
+scan_tmp=$(mktemp -d "${TMPDIR:-/tmp}/verification-scan.XXXXXX") ||
+  { echo "secret scan NOT run: cannot create private diagnostic directory" >&2; exit 1; }
+trap 'rm -rf -- "$scan_tmp"' EXIT
+
 # Check for secrets (file:line only, first 20, then the total count)
 # Bytewise matching also covers text with invalid UTF-8 bytes.
 # git grep exits 1 when nothing matches, which is a success here, also under
 # set -e and pipefail; above 1 is an error and stays a failure
 scan() {
+  scan_rc=0
   LC_ALL=C git grep --no-color --no-recurse-submodules -iE "$@" \
     '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[A-Za-z0-9_.-]*[]"'\'']*[[:space:]]*[:=]|(^|:)_auth(token)?[[:space:]]*=|BEGIN [A-Z ]*PRIVATE KEY)' \
     -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.py' '*.json' '*.yml' '*.yaml' \
-       '*.pem' '*.key' '*.env*' '*.npmrc' || [ $? -eq 1 ]
+       '*.pem' '*.key' '*.env*' '*.npmrc' 2>"$scan_tmp/stderr" || scan_rc=$?
+  if [ -s "$scan_tmp/stderr" ] || [ "$scan_rc" -gt 1 ]; then
+    echo "secret scan NOT run: git grep reported an error; inspect Git diagnostics locally with a redacted rerun" >&2
+    return 2
+  fi
+  # Normalize match/no-match only after checking both status and diagnostics.
+  return 0
 }
 # No -I: a text file marked -diff or binary in gitattributes counts as binary,
 # and -I would skip it; a binary match is listed as "Binary file X matches".
@@ -87,6 +99,10 @@ total() {
   if c=$(scan "$@" -c); then echo "$(printf '%s\n' "$c" | count) match(es) in $where"
   else echo "secret scan NOT run in $where: git grep failed" >&2; fi
 }
+# Scan tracked files separately: ignore rules can hide their unstaged changes
+# from --untracked --exclude-standard. These working-tree sets overlap; do not sum them.
+scan -nz | list || :
+where="tracked working-tree files"; total
 # "|| :" lets a failed listing continue to total, which reports the error
 scan --untracked --exclude-standard -nz | list || :
 where="the working tree"; total --untracked --exclude-standard
@@ -96,9 +112,13 @@ where="the index"; total --cached
 
 # Check for console.log (-F: a fixed string whatever grep.patternType says);
 # no match (exit 1) is a success, also under pipefail; above 1 is an error
-{ LC_ALL=C git grep --no-color --no-recurse-submodules --untracked --exclude-standard -nzF 'console.log' \
-    -- '*.ts' '*.tsx' '*.js' '*.jsx' ||
-    [ $? -eq 1 ] || echo "console.log check NOT run: git grep failed" >&2; } | list
+{ console_rc=0
+  LC_ALL=C git grep --no-color --no-recurse-submodules --untracked --exclude-standard -nzF 'console.log' \
+    -- '*.ts' '*.tsx' '*.js' '*.jsx' 2>"$scan_tmp/console-stderr" || console_rc=$?
+  if [ -s "$scan_tmp/console-stderr" ] || [ "$console_rc" -gt 1 ]; then
+    echo "console.log check NOT run: git grep reported an error; inspect Git diagnostics locally with a redacted rerun" >&2
+  fi
+} | list
 ```
 
 The parent repository tracks submodules by commit ID. For each initialized submodule in scope, including nested submodules, repeat both checks from the submodule root with explicit paths relative to it. If an in-scope submodule is unavailable, report its scan as blocked.
@@ -108,6 +128,8 @@ Checking recorded submodule commits without fetching requires Git 2.45 or newer.
 Before each recorded-commit check, unset `GIT_LITERAL_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`, and `GIT_GLOB_PATHSPECS` in the same shell that runs the check.
 
 For each in-scope submodule recorded in the parent index, read its stage-0 gitlink (mode `160000`) with `git ls-files --stage -- <submodule-path>`. Scan that recorded commit from the submodule root with `LC_ALL=C git --no-lazy-fetch grep --no-color --no-recurse-submodules -iE --files-with-matches -e <pattern> <recorded-commit> -- <in-scope-paths>`, even when it matches the submodule's checked-out commit. Use the same reviewed patterns and paths relative to the submodule.
+
+Also scan each in-scope submodule's checked-out commit (`HEAD`) with that same recorded-commit command, even if its index or working tree has removed a match. The parent can record that checked-out commit before those removals are committed. Check both the parent-recorded and checked-out trees for nested gitlinks.
 
 For an in-scope nested submodule in the recorded tree, read its gitlink from the containing recorded commit using `git --no-lazy-fetch ls-tree <containing-commit> -- <submodule-path>` and scan its recorded commit in the nested repository. Report the affected scan as blocked if the gitlink is ambiguous or a required local repository or object is unavailable.
 
