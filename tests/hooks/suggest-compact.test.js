@@ -1322,6 +1322,7 @@ function runTests() {
             ECC_HOOK_DEADLINE_MS: String(Date.now() + 300) },
         });
         assert.ifError(result.error);
+        assert.doesNotMatch(result.stderr, /watchdog|time budget exhausted|deadline exceeded/i);
         assert.strictEqual(result.status, 0, result.stderr);
         assert.strictEqual(result.stdout, '');
         assert.strictEqual(fs.readFileSync(ctx.counterFile, 'utf8'), '1');
@@ -1354,6 +1355,7 @@ function runTests() {
               ECC_CONTEXT_GATE_PCT: '0', ECC_HOOK_DEADLINE_MS: String(Date.now() + 300) },
           });
           assert.ifError(result.error);
+          assert.doesNotMatch(result.stderr, /watchdog|time budget exhausted|deadline exceeded/i);
           assert.strictEqual(result.status, 0, result.stderr);
           assert.strictEqual(result.stdout, '');
           assert.ok(fs.lstatSync(fifo).isFIFO(), 'special state must not be replaced');
@@ -1366,6 +1368,66 @@ function runTests() {
       else failed++;
     }
   }
+
+  if (test('an inferred window increase does not re-arm without compaction', () => {
+    const ctx = createCounterContext('test-window-growth');
+    const transcript = writeTranscriptFixture(170000, 'unmarked-example-model');
+    const tokens = [170000, 195000, 201000, 249000, 251000, 311000];
+    try {
+      const fired = tokens.map(value => {
+        fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant',
+          message: { model: 'unmarked-example-model', usage: { input_tokens: value } } }) + '\n');
+        const result = runShippedHook({ session_id: ctx.sessionId, transcript_path: transcript }, {
+          ECC_CONTEXT_WINDOW_TOKENS: '', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '',
+          COMPACT_CONTEXT_THRESHOLD: '', COMPACT_CONTEXT_INTERVAL: '60000',
+          COMPACT_THRESHOLD: '10000', ECC_CONTEXT_GATE_PCT: '0',
+        });
+        assert.strictEqual(result.code, 0, result.stderr);
+        return result.stdout.includes('Context ~');
+      });
+      assert.deepStrictEqual(fired, [true, false, false, false, false, true]);
+    } finally { fs.rmSync(transcript, { force: true }); ctx.cleanup(); }
+  })) passed++;
+  else failed++;
+
+  if (test('sidechain usage cannot re-arm the main session reminder', () => {
+    const ctx = createCounterContext('test-sidechain');
+    const transcript = writeTranscriptFixture(170000);
+    try {
+      const call = () => runShippedHook({ session_id: ctx.sessionId, transcript_path: transcript }, {
+        ECC_CONTEXT_WINDOW_TOKENS: '200000', COMPACT_CONTEXT_THRESHOLD: '160000',
+        COMPACT_THRESHOLD: '10000', ECC_CONTEXT_GATE_PCT: '0',
+      });
+      assert.match(call().stdout, /Context ~170k/);
+      fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant', isSidechain: true,
+        message: { model: 'claude-sonnet-4-6', usage: { input_tokens: 12000 } } }) + '\n');
+      assert.strictEqual(call().stdout, '');
+      fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant',
+        message: { model: 'claude-sonnet-4-6', usage: { input_tokens: 171000 } } }) + '\n');
+      assert.strictEqual(call().stdout, '');
+    } finally { fs.rmSync(transcript, { force: true }); ctx.cleanup(); }
+  })) passed++;
+  else failed++;
+
+  if (test('missing temporary directories recover in direct and shipped entrypoints', () => {
+    for (const kind of ['direct', 'shipped']) {
+      const ctx = createCounterContext(`test-missing-${kind}`);
+      const temp = path.join(suiteTempDir, `missing-${kind}`);
+      try {
+        const env = { TMPDIR: temp, TMP: temp, TEMP: temp, COMPACT_THRESHOLD: '2',
+          COMPACT_CONTEXT_THRESHOLD: '0' };
+        const call = () => kind === 'direct'
+          ? runCompactWithInput({ session_id: ctx.sessionId }, env)
+          : runShippedHook({ session_id: ctx.sessionId }, env);
+        assert.strictEqual(call().code, 0);
+        const result = call();
+        assert.strictEqual(result.code, 0, result.stderr);
+        assert.match(result.stdout, /2 tool calls reached/);
+        assert.strictEqual(fs.readFileSync(path.join(temp, `claude-tool-count-${ctx.sessionId}`), 'utf8'), '2');
+      } finally { fs.rmSync(temp, { recursive: true, force: true }); ctx.cleanup(); }
+    }
+  })) passed++;
+  else failed++;
 
   // Summary
   console.log(`

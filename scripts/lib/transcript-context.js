@@ -84,6 +84,7 @@ function extractUsageTokens(record) {
  * @param {string} transcriptPath - Absolute path to the transcript JSONL.
  * @param {object} [options]
  * @param {number} [options.tailBytes] - How many trailing bytes to scan.
+ * @param {boolean} [options.ignoreSidechain] - Ignore sidechain usage for a main-session signal.
  * @returns {{ tokens: number, model: string } | null} Latest context size, or
  *   null when the transcript is missing, unreadable, or has no usage records.
  */
@@ -116,6 +117,7 @@ function readLatestContextTokens(transcriptPath, options = {}) {
       continue;
     }
 
+    if (options.ignoreSidechain && record && record.isSidechain === true) continue;
     const tokens = extractUsageTokens(record);
     if (tokens > 0) {
       const model = record.message && typeof record.message.model === 'string' ? record.message.model : '';

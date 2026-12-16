@@ -80,6 +80,15 @@ function tracked(filePath) {
   return filePath;
 }
 
+test('main-session filtering is opt-in and preserves the default reader', () => {
+  const file = writeTranscript([
+    JSON.stringify({ type: 'assistant', message: { model: 'main', usage: { input_tokens: 170000 } } }),
+    JSON.stringify({ type: 'assistant', isSidechain: true, message: { model: 'child', usage: { input_tokens: 12000 } } }),
+  ]);
+  assert.deepStrictEqual(readLatestContextTokens(file), { tokens: 12000, model: 'child' });
+  assert.deepStrictEqual(readLatestContextTokens(file, { ignoreSidechain: true }), { tokens: 170000, model: 'main' });
+});
+
 // ── readLatestContextTokens ──
 console.log('readLatestContextTokens:');
 

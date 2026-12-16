@@ -33,6 +33,7 @@ const {
   output
 } = require('../lib/utils');
 const {
+  STANDARD_CONTEXT_WINDOW_TOKENS,
   readLatestContextTokens,
   readFileTail,
   resolveContextWindow,
@@ -115,6 +116,7 @@ function cleanupOldCounters(tempDir, retentionDays, currentStateFiles) {
 
 /** Write only regular reminder state, without waiting on a FIFO open. */
 function writeRegularState(filePath, value) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const fd = fs.openSync(filePath,
     fs.constants.O_WRONLY | fs.constants.O_CREAT | (fs.constants.O_NONBLOCK || 0), 0o600);
   try {
@@ -189,7 +191,7 @@ function readLastContextBucket(bucketFile) {
  */
 function buildContextSuggestion(transcriptPath, bucketFile, env) {
   try {
-    const usage = readLatestContextTokens(transcriptPath);
+    const usage = readLatestContextTokens(transcriptPath, { ignoreSidechain: true });
     if (!usage) return null;
 
     const { windowTokens, inferred } = resolveContextWindow(usage.tokens, usage.model, env);
@@ -209,7 +211,11 @@ function buildContextSuggestion(transcriptPath, bucketFile, env) {
     if (bucket < 0) {
       // Back below the threshold, for example after /compact (which keeps the
       // session id). Forget the fired bucket so the next growth reminds again.
-      if (lastBucket >= 0) writeRegularState(bucketFile, '-1');
+      // Inference can raise the threshold during ordinary growth above 200k.
+      // Require a drop below the standard threshold before re-arming there.
+      const rearmThreshold = inferred
+        ? resolveContextThreshold(env, STANDARD_CONTEXT_WINDOW_TOKENS) : threshold;
+      if (lastBucket >= 0 && usage.tokens < rearmThreshold) writeRegularState(bucketFile, '-1');
       return null;
     }
 
