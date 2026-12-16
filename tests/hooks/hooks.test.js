@@ -608,6 +608,56 @@ async function runTests() {
   else failed++;
 
   if (
+    await asyncTest('keeps the top copy of each action per scope before applying the instinct cap (#4286)', async () => {
+      const isoHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-distinct-actions-'));
+      const homunculusDir = path.join(isoHome, 'homunculus');
+      const instinctsDir = path.join(homunculusDir, 'instincts', 'personal');
+      try {
+        fs.mkdirSync(instinctsDir, { recursive: true });
+        const projectDir = path.join(homunculusDir, 'projects', 'demo', 'instincts', 'personal');
+        fs.mkdirSync(projectDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(homunculusDir, 'projects.json'),
+          JSON.stringify({ demo: { id: 'demo', root: isoHome } })
+        );
+        const rules = [
+          [instinctsDir, 'a-copy', 0.85, 'Run the tests.'],
+          [instinctsDir, 'b-original', 0.95, 'Run the tests.'],
+          [projectDir, 'project-copy', 0.9, 'Run the tests.'],
+          [instinctsDir, 'c-next', 0.8, 'Run the tests twice.'],
+          [instinctsDir, 'd-extra', 0.75, 'Check the logs.'],
+        ];
+        for (const [dir, id, confidence, action] of rules) {
+          fs.writeFileSync(
+            path.join(dir, `${id}.md`),
+            `---\nid: ${id}\nconfidence: ${confidence}\n---\n## Action\n${action}\n`
+          );
+        }
+        const result = await runScript(path.join(scriptsDir, 'session-start.js'), '', {
+          HOME: isoHome,
+          USERPROFILE: isoHome,
+          CLV2_HOMUNCULUS_DIR: homunculusDir,
+          CLAUDE_PROJECT_DIR: isoHome,
+          ECC_MAX_INJECTED_INSTINCTS: '3',
+          ECC_INSTINCT_CONFIDENCE_THRESHOLD: '0.7',
+          ECC_INSTINCT_RELEVANCE_RANKING: 'off',
+        });
+        assert.strictEqual(result.code, 0, result.stderr);
+        const context = getSessionStartAdditionalContext(result.stdout);
+        assert.deepStrictEqual(context.split('\n').filter(line => /^- \[(global|project) /.test(line)), [
+          '- [global 95%] Run the tests.',
+          '- [project 90%] Run the tests.',
+          '- [global 80%] Run the tests twice.',
+        ]);
+      } finally {
+        fs.rmSync(isoHome, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     await asyncTest('honors ECC_INSTINCT_CONFIDENCE_THRESHOLD for injected instincts', async () => {
       const isoHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-instinct-threshold-'));
       const homunculusDir = path.join(isoHome, 'homunculus');
