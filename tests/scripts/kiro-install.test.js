@@ -86,6 +86,7 @@ function runTests() {
       fs.mkdirSync(path.join(skillDir, 'examples'), { recursive: true });
       fs.mkdirSync(path.join(skillDir, 'references', 'deep'), { recursive: true });
       fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '# Demo skill\n');
+      fs.writeFileSync(path.join(skillDir, '.skill-config'), 'hidden resource\n');
       fs.writeFileSync(path.join(skillDir, 'examples', 'sample.sql'), 'select 1;\n');
       fs.writeFileSync(path.join(skillDir, 'references', 'deep', 'notes.md'), 'deep notes\n');
       const scriptCopy = path.join(sourceRoot, 'install.sh');
@@ -95,6 +96,7 @@ function runTests() {
 
       const installedSkill = path.join(projectRoot, '.kiro', 'skills', 'demo-skill');
       assert.deepStrictEqual(listFiles(installedSkill), [
+        '.skill-config',
         'SKILL.md',
         'examples/sample.sql',
         'references/deep/notes.md',
