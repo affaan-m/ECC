@@ -34,6 +34,8 @@ WHOLE_WORD_SCRIPT_RE = re.compile(r'[^"\']*\.(?:py|js|mjs|cjs|sh)\Z')
 # `f="$CLAUDE_PROJECT_DIR/hooks/check.py"` assigns a path to a shell variable.
 # The `f=` is the variable's name, not part of the path.
 ASSIGNMENT_PREFIX_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*=')
+# Builtins whose NAME=value arguments are assignments, as in `export f=x`.
+DECLARATION_BUILTINS = ('export', 'readonly', 'local', 'declare', 'typeset')
 
 # A finding never quotes a whole command. The whole-word rule above can pick
 # up an argument that is itself a command line, and a hook command can be

@@ -2,6 +2,7 @@
 
 from config_health_constants import (
     ASSIGNMENT_PREFIX_RE,
+    DECLARATION_BUILTINS,
     ESCAPABLE_BACKSLASH,
     INTERPRETERS,
     MAX_PAYLOAD_DEPTH,
@@ -70,6 +71,10 @@ def _split_shell_words(command):
         elif ch.isspace():
             if started:
                 words.append(_word(chars, quoted, single, literal_at))
+            if ch == '\n':
+                # An unquoted newline ends a command like `;` does, so the
+                # next line can start with an assignment again.
+                words.append(('\n', False, False, 0))
             chars = []
             quoted = False
             single = False
@@ -183,6 +188,11 @@ def scan_command(command, depth=0):
             continue
         if at_command and assign_end:
             tokens.extend(_word_tokens(word[assign_end:], quoted, single))
+            index += 1
+            continue
+        if at_command and not quoted and word in DECLARATION_BUILTINS:
+            # `export f=...` assigns too: keep reading assignments after it.
+            tokens.extend(_word_tokens(word, quoted, single))
             index += 1
             continue
         at_command = False
