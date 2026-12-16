@@ -1270,12 +1270,14 @@ function runTests() {
     const marker = 'synthetic-sensitive-marker';
     const faultInjector = path.join(suiteTempDir, 'fail-compact-state.js');
     fs.writeFileSync(faultInjector,
-      `require(${JSON.stringify(path.join(repoRoot, 'scripts/lib/utils.js'))}).getTempDir = () => { throw new Error(${JSON.stringify(marker)}); };\n`);
+      "require(process.env.ECC_TEST_COMPACT_UTILS).getTempDir = () => { throw new Error('synthetic-sensitive-marker'); };\n");
+    const faultEnv = { ECC_TEST_COMPACT_UTILS: path.join(repoRoot, 'scripts/lib/utils.js') };
     const direct = spawnSync(process.execPath, ['--require', faultInjector, compactScript], {
       input: '{}', encoding: 'utf8', timeout: 10000,
-      env: { ...process.env, TMPDIR: suiteTempDir, TMP: suiteTempDir, TEMP: suiteTempDir },
+      env: { ...process.env, ...faultEnv, TMPDIR: suiteTempDir, TMP: suiteTempDir, TEMP: suiteTempDir },
     });
     const shipped = runShippedHook({ session_id: 'failed-state', tool_name: 'Edit' }, {
+      ...faultEnv,
       NODE_OPTIONS: `--require ${JSON.stringify(faultInjector)}`,
     });
     for (const result of [direct, shipped]) {
