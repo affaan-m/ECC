@@ -1283,6 +1283,7 @@ function runTests() {
       assert.strictEqual(result.stdout, '');
       assert.match(result.stderr, /\[StrategicCompact\]/);
       assert.ok(!result.stderr.includes(marker), 'exception text must stay out of diagnostics');
+      assert.match(result.stderr, /\[StrategicCompact\] Error:/);
     }
   })) passed++;
   else failed++;

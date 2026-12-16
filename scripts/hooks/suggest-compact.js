@@ -323,7 +323,7 @@ function run(inputOrRaw) {
   try {
     return runWithInput(inputOrRaw);
   } catch {
-    return { exitCode: 0, stderr: '[StrategicCompact] Unable to update compaction reminder state' };
+    return { exitCode: 0, stderr: '[StrategicCompact] Error: Unable to update compaction reminder state' };
   }
 }
 
@@ -343,7 +343,7 @@ async function main() {
 
 if (require.main === module) {
   main().catch(() => {
-    console.error('[StrategicCompact] Unable to update compaction reminder state');
+    console.error('[StrategicCompact] Error: Unable to update compaction reminder state');
     process.exit(0);
   });
 }
