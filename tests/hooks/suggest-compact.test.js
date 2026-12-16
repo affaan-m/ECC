@@ -1429,6 +1429,26 @@ function runTests() {
   })) passed++;
   else failed++;
 
+  if (test('the actual enforcing gate keeps priority over filtered reminder usage', () => {
+    const ctx = createCounterContext('test-gate-sidechain');
+    const transcript = writeTranscriptFixture(170000);
+    try {
+      fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant', isSidechain: true,
+        message: { model: 'claude-sonnet-4-6', usage: { input_tokens: 190000 } } }) + '\n');
+      const env = { ECC_CONTEXT_GATE_MODE: 'enforce', ECC_CONTEXT_GATE_PCT: '90',
+        ECC_CONTEXT_WINDOW_TOKENS: '200000', ECC_HOOK_PROFILE: 'standard', ECC_HOOKS_ENABLED: 'true' };
+      const gate = require('../../scripts/hooks/context-gate.js').run(
+        JSON.stringify({ transcript_path: transcript }), { env });
+      assert.match(gate, /context-gate/);
+      const reminder = runShippedHook({ session_id: ctx.sessionId, transcript_path: transcript }, {
+        ...env, COMPACT_THRESHOLD: '10000', COMPACT_CONTEXT_THRESHOLD: '160000',
+      });
+      assert.strictEqual(reminder.code, 0, reminder.stderr);
+      assert.strictEqual(reminder.stdout, '', 'the reminder must defer to the actual gate decision');
+    } finally { fs.rmSync(transcript, { force: true }); ctx.cleanup(); }
+  })) passed++;
+  else failed++;
+
   // Summary
   console.log(`
 Results: Passed: ${passed}, Failed: ${failed}`);

@@ -42,7 +42,7 @@ const {
   computeContextBucket,
   formatWindowLabel
 } = require('../lib/transcript-context');
-const { isGateActive, gateOwnsTranscript } = require('../lib/context-gate-state');
+const { isGateActive, isGateEnabled, gateOwnsTranscript } = require('../lib/context-gate-state');
 const { buildPreToolUseAdditionalContext } = require('./pretooluse-visible-output');
 
 const COUNTER_FILE_PREFIX = 'claude-tool-count-';
@@ -200,7 +200,8 @@ function buildContextSuggestion(transcriptPath, bucketFile, env) {
     // checkpoint-and-restart there, and a /compact suggestion in the same
     // band is a contradictory instruction (compaction is the lossy path the
     // gate exists to preempt).
-    if (isGateActive({ tokens: usage.tokens, windowTokens, env })) return null;
+    if (isGateActive({ tokens: usage.tokens, windowTokens, env })
+        || (isGateEnabled(env) && gateOwnsTranscript(transcriptPath, env))) return null;
 
     const threshold = resolveContextThreshold(env, windowTokens);
     if (threshold <= 0) return null; // COMPACT_CONTEXT_THRESHOLD=0 disables
