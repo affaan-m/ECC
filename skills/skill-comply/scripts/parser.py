@@ -90,8 +90,8 @@ def dump_spec(spec: ComplianceSpec, path: Path) -> None:
             "detector": detector,
         })
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        yaml.safe_dump(
+    with path.open("x", encoding="utf-8") as handle:
+        handle.write(yaml.safe_dump(
             {
                 "id": spec.id,
                 "name": spec.name,
@@ -102,9 +102,7 @@ def dump_spec(spec: ComplianceSpec, path: Path) -> None:
             },
             sort_keys=False,
             allow_unicode=True,
-        ),
-        encoding="utf-8",
-    )
+        ))
 
 
 def parse_spec(path: Path) -> ComplianceSpec:
@@ -112,6 +110,11 @@ def parse_spec(path: Path) -> ComplianceSpec:
     if not path.is_file():
         raise FileNotFoundError(f"Spec file not found: {path}")
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+
+    if not isinstance(raw, dict):
+        raise ValueError("spec must be a mapping")
+    if not isinstance(raw["steps"], list) or not raw["steps"]:
+        raise ValueError("steps must be a non-empty list")
 
     steps: list[Step] = []
     for s in raw["steps"]:
@@ -130,7 +133,7 @@ def parse_spec(path: Path) -> ComplianceSpec:
     if "scoring" not in raw:
         raise KeyError("Missing 'scoring' section in compliance spec")
 
-    return ComplianceSpec(
+    spec = ComplianceSpec(
         id=raw["id"],
         name=raw["name"],
         source_rule=raw["source_rule"],
@@ -138,3 +141,36 @@ def parse_spec(path: Path) -> ComplianceSpec:
         steps=tuple(steps),
         threshold_promote_to_hook=raw["scoring"]["threshold_promote_to_hook"],
     )
+
+    return _validate_spec(spec)
+
+
+def _validate_spec(spec: ComplianceSpec) -> ComplianceSpec:
+    for field in ("id", "name", "source_rule"):
+        _require_text(getattr(spec, field), field)
+    if isinstance(spec.version, bool) or not isinstance(spec.version, (str, int, float)):
+        raise ValueError("version must be a string or number")
+    threshold = spec.threshold_promote_to_hook
+    if (isinstance(threshold, bool) or not isinstance(threshold, (int, float))
+            or not 0 <= threshold <= 1):
+        raise ValueError("scoring.threshold_promote_to_hook must be between 0 and 1")
+    for index, step in enumerate(spec.steps):
+        _require_text(step.id, f"steps[{index}].id")
+        _require_text(step.description, f"steps[{index}].description")
+        _require_text(step.detector.description, f"steps[{index}].detector.description")
+        if not isinstance(step.required, bool):
+            raise ValueError(f"steps[{index}].required must be a boolean")
+    ids = [step.id for step in spec.steps]
+    if len(ids) != len(set(ids)):
+        raise ValueError("step ids must be unique")
+    for step in spec.steps:
+        for field in ("after_step", "before_step"):
+            target = getattr(step.detector, field)
+            if target is not None and (not isinstance(target, str) or target == step.id or target not in ids):
+                raise ValueError(f"step {step.id!r}: {field} must name another declared step")
+    return spec
+
+
+def _require_text(value: object, field: str) -> None:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{field} must be a non-empty string")

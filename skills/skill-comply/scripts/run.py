@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import itertools
 import logging
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -11,9 +13,9 @@ from typing import Any
 import yaml
 
 from scripts.grader import grade
-from scripts.parser import dump_spec, parse_spec
+from scripts.parser import ComplianceSpec, dump_spec, parse_spec
 from scripts.report import generate_report
-from scripts.runner import DEFAULT_ALLOWED_TOOLS, run_scenario
+from scripts.runner import DEFAULT_ALLOWED_TOOLS, _redact_home_path, run_scenario
 from scripts.scenario_generator import generate_scenarios
 from scripts.spec_generator import generate_spec
 from scripts.utils import DEFAULT_GEN_TIMEOUT
@@ -28,7 +30,46 @@ def _positive_int(value: str) -> int:
     return number
 
 
+def _tool_list(value: str) -> str:
+    if not value.replace(",", " ").strip():
+        raise argparse.ArgumentTypeError("must name at least one tool")
+    return value
+
+
+def _save_new_spec(spec: ComplianceSpec, output_path: Path) -> Path:
+    """Keep each generated baseline instead of replacing a previous report's spec."""
+    stem = output_path.name.removesuffix(".md")
+    for number in itertools.count(1):
+        suffix = "" if number == 1 else f".{number}"
+        path = output_path.with_name(f"{stem}{suffix}.spec.yaml")
+        try:
+            dump_spec(spec, path)
+        except FileExistsError:
+            if not path.exists() and not path.is_symlink():
+                raise
+            continue
+        return path
+    raise RuntimeError("unreachable")
+
+
+def _same_file(first: Path, second: Path) -> bool:
+    return first.resolve() == second.resolve() or (
+        first.exists() and second.exists() and first.samefile(second)
+    )
+
+
 def main() -> None:
+    try:
+        _main()
+    except subprocess.TimeoutExpired as exc:
+        logger.error(
+            "Error: generation or classification exceeded %ss; no new report was "
+            "written. Raise --gen-timeout and rerun.", exc.timeout,
+        )
+        sys.exit(1)
+
+
+def _main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
     parser = argparse.ArgumentParser(
@@ -75,8 +116,8 @@ def main() -> None:
         default=None,
         help=(
             "Reuse a saved compliance spec instead of generating one. Every run "
-            "that generates a spec saves it beside the report as <report>.spec.yaml; "
-            "runs are comparable only when they share a spec"
+            "that generates a spec saves a new, numbered baseline beside the report; "
+            "reusing it fixes the measured steps, while scenarios are regenerated"
         ),
     )
 
@@ -100,11 +141,12 @@ def main() -> None:
     )
     parser.add_argument(
         "--allowed-tools",
+        type=_tool_list,
         default=DEFAULT_ALLOWED_TOOLS,
         help=(
-            "Comma-separated tools the agent may use in each scenario "
-            f"(default: {DEFAULT_ALLOWED_TOOLS}). Add Skill to measure whether "
-            "a routing skill is invoked."
+            "Comma-separated tools pre-approved in each scenario, replacing the "
+            f"default ({DEFAULT_ALLOWED_TOOLS}). Other tools are not blocked; "
+            "naming Skill does not install the skill being routed to."
         ),
     )
 
@@ -124,19 +166,31 @@ def main() -> None:
     skill_name = args.skill.parent.name if args.skill.stem == "SKILL" else args.skill.stem
     output_path = args.output or results_dir / f"{skill_name}.md"
 
+    if output_path.is_dir():
+        logger.error("Error: Output path is a directory: %s", output_path)
+        sys.exit(1)
+    if any(p is not None and _same_file(output_path, p) for p in (args.skill, args.spec)):
+        logger.error("Error: Output path would overwrite an input: %s", output_path)
+        sys.exit(1)
+    try:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.error("Error: Cannot create output directory %s: %s", output_path.parent, exc)
+        sys.exit(1)
+
     # Step 1: Generate compliance spec, or reuse a saved one so runs stay comparable
     if args.spec is not None:
+        spec_path = args.spec
         logger.info("[1/4] Reusing compliance spec %s", args.spec)
         try:
             spec = parse_spec(args.spec)
-        except (OSError, yaml.YAMLError, KeyError, TypeError) as exc:
+        except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError) as exc:
             logger.error("Error: Cannot read compliance spec %s: %s", args.spec, exc)
             sys.exit(1)
     else:
         logger.info("[1/4] Generating compliance spec from %s...", args.skill.name)
         spec = generate_spec(args.skill, model=args.gen_model, timeout=args.gen_timeout)
-        spec_path = output_path.with_suffix(".spec.yaml")
-        dump_spec(spec, spec_path)
+        spec_path = _save_new_spec(spec, output_path)
         logger.info("       Spec saved to %s (pass it back with --spec to re-measure the same steps)", spec_path)
     logger.info("       %d steps extracted", len(spec.steps))
 
@@ -199,6 +253,7 @@ def main() -> None:
     conditions = [
         "> Execution boundary: setup supplies a local gh simulation and a local bare origin. "
         "This report verifies no live GitHub pull request, merge, or hosted CI result.",
+        f"> Spec file: `{_redact_home_path(str(spec_path))}`. Pre-approved tools: `{_redact_home_path(args.allowed_tools)}`.",
     ]
     if timed_out_levels:
         conditions += [

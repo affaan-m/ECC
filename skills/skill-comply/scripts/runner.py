@@ -91,15 +91,15 @@ def run_scenario(
 ) -> ScenarioRun:
     """Execute a scenario with local fixture GitHub responses, never real PRs.
 
-    ``allowed_tools`` is the ``claude -p --allowedTools`` list the agent may use
-    in the sandbox. Measuring whether a routing skill is invoked needs ``Skill``
-    added to it; without it the agent cannot call any skill.
+    ``allowed_tools`` replaces the ``claude -p --allowedTools`` pre-approval
+    list. It does not block other tools or install skills. Routing targets
+    must already be discoverable from the scenario's working directory.
     """
     if model not in ALLOWED_MODELS:
         raise ValueError(f"Unknown model: {model!r}. Allowed: {ALLOWED_MODELS}")
     if max_turns < 1 or timeout < 1:
         raise ValueError("max_turns and timeout must be positive")
-    if not allowed_tools.strip():
+    if not allowed_tools.replace(",", " ").strip():
         raise ValueError("allowed_tools must not be empty")
     sandbox_dir = _safe_sandbox_dir(scenario.id)
     if fixtures_dir is None:
