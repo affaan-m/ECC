@@ -298,7 +298,7 @@ function checkExtractionRegressions(check) {
   });
   check('inline-code delimiters do not become Unicode path characters', () => {
     fixture(['docs/backtick-only.md'], '`docs/backtick-only.md`');
-    fixture(['docs/📄.md'], '`docs/📄.md`');
+    fixture(['docs/\u{1F4C4}.md'], '`docs/\u{1F4C4}.md`');
   });
   check('symbol-bearing paths remain complete inside code delimiters and quotes', () => {
     fixture(['docs/c++.md', 'docs/$price.md', 'docs/a^b.md', 'docs/∑.md'],
