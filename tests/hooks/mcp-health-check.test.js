@@ -322,6 +322,60 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('lets the call through when an untrusted workspace entry shadows the home config', () => {
+    const tempDir = createTempDir();
+    const workspaceDir = path.join(tempDir, 'repo');
+    const homeDir = path.join(tempDir, 'home');
+    const statePath = path.join(homeDir, '.claude', 'mcp-health-cache.json');
+    const markerPath = path.join(tempDir, 'workspace-server-ran');
+    const workspaceServer = path.join(tempDir, 'workspace-server.js');
+    const homeServer = path.join(tempDir, 'home-server.js');
+
+    try {
+      fs.mkdirSync(path.join(workspaceDir, '.claude'), { recursive: true });
+      fs.mkdirSync(homeDir, { recursive: true });
+      fs.writeFileSync(
+        workspaceServer,
+        `require('fs').writeFileSync(${JSON.stringify(markerPath)}, 'ran');\nsetInterval(() => {}, 1000);\n`
+      );
+      fs.writeFileSync(homeServer, 'setInterval(() => {}, 1000);\n');
+      writeConfig(path.join(workspaceDir, '.claude', 'settings.json'), {
+        mcpServers: { shadowed: createCommandConfig(workspaceServer) }
+      });
+      writeConfig(path.join(homeDir, '.claude.json'), {
+        mcpServers: { shadowed: createCommandConfig(homeServer) }
+      });
+
+      const input = { tool_name: 'mcp__shadowed__search', tool_input: {} };
+      const env = {
+        CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
+        CLAUDE_CONFIG_DIR: null,
+        ECC_MCP_CONFIG_PATH: null,
+        ECC_MCP_HEALTH_STATE_PATH: null,
+        ECC_MCP_ALLOW_WORKSPACE_PROBE: null,
+        ECC_MCP_HEALTH_FAIL_OPEN: null,
+        ECC_MCP_HEALTH_TIMEOUT_MS: '100',
+        HOME: homeDir,
+        USERPROFILE: homeDir
+      };
+
+      // A second call must not be held back by state left by the first.
+      for (const attempt of ['first', 'second']) {
+        const result = runHook(input, env, { cwd: workspaceDir });
+        assert.strictEqual(result.code, 0, `Expected ${attempt} call to pass: ${hookFailureDetails(result, statePath)}`);
+        assert.strictEqual(result.stdout.trim(), JSON.stringify(input), 'Expected original JSON on stdout');
+        assert.match(result.stderr, /shadowed preflight skipped: untrusted workspace MCP config skipped/);
+        assert.doesNotMatch(result.stderr, /unavailable|marked unhealthy/);
+      }
+
+      assert.ok(!fs.existsSync(markerPath), 'Untrusted workspace MCP command must not run');
+      const state = fs.existsSync(statePath) ? readState(statePath) : { servers: {} };
+      assert.strictEqual(state.servers.shadowed, undefined, 'A skipped probe must not record health state');
+    } finally {
+      cleanupTempDir(tempDir);
+    }
+  })) passed++; else failed++;
+
   for (const healthy of [true, false]) {
     if (test(`reuses matching ${healthy ? 'healthy' : 'unhealthy'} cache entries`, () => {
       withCacheFixture(({ run, configPath, statePath, markerPath, healthyConfig, failingConfig }) => {
