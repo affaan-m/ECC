@@ -49,13 +49,14 @@ const SKIPPED_READ_CODES = new Set(['ENOENT', 'ENOTDIR', 'EISDIR']);
 
 const INLINE_LINK_PATTERN = /\]\(\s*/g;
 const REFERENCE_DEFINITION_PATTERN = /^ {0,3}\[[^\]]+\]:\s*/gm;
-const HTML_LINK_PATTERN = /\b(?:href|src)\s*=\s*["']([^"']+)["']/gi;
+const HTML_LINK_PATTERN = /\b(?:href|src)\s*=\s*(["'])(.*?)\1/gis;
 // Match the repository prefix first; destinationAt retains balanced parentheses.
 const REPO_PREFIX = /(?:github\.com\/affaan-m\/(?:ECC|everything-claude-code)\/(?:blob|tree|raw)|raw\.githubusercontent\.com\/affaan-m\/(?:ECC|everything-claude-code))\//i;
 const REPO_URL_PATTERN = new RegExp(`(?<![\\w./-])(?:https?://)?${REPO_PREFIX.source}`, 'gi');
 // Backticks delimit inline code, while other symbols can belong to filenames.
 const PATH_CHARACTER = String.raw`(?!\x60)[\p{L}\p{N}\p{M}\p{S}_.@-]`;
 const PATH_LITERAL_PATTERN = new RegExp(String.raw`(?<![\p{L}\p{N}\p{M}_./-])((?:\.{1,2}/)*(?:${PATH_CHARACTER})+(?:/(?:${PATH_CHARACTER})+)*\.mdx?)(?![\p{L}\p{N}\p{M}_-])`, 'giu');
+const QUOTED_PATH_PATTERN = /(["'`])((?:\\[\s\S]|(?!\1)[^\\\r\n])+?\.mdx?)\1/gi;
 const MARKDOWN_ESCAPE_OR_ENTITY = /\\([!-/:-@[-`{-~])|&(?:#[xX][0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z][a-zA-Z0-9]{1,31});/g;
 
 function trackedFiles(root) {
@@ -101,7 +102,7 @@ function linkTargets(text) {
   const targets = [];
   for (const match of text.matchAll(INLINE_LINK_PATTERN)) targets.push([destinationAt(text, match.index + match[0].length), match.index]);
   for (const match of text.matchAll(REFERENCE_DEFINITION_PATTERN)) targets.push([destinationAt(text, match.index + match[0].length), match.index]);
-  for (const match of text.matchAll(HTML_LINK_PATTERN)) targets.push([match[1], match.index, 'html']);
+  for (const match of text.matchAll(HTML_LINK_PATTERN)) targets.push([match[2], match.index, 'html']);
   return targets;
 }
 
@@ -156,6 +157,9 @@ function candidates(text, file) {
   for (const match of text.matchAll(REPO_URL_PATTERN)) {
     const raw = destinationAt(text, match.index).split(/["'<>`]/, 1)[0];
     addTarget(raw, match.index);
+  }
+  for (const match of text.matchAll(QUOTED_PATH_PATTERN)) {
+    add(resolveTarget(match[2], dir, { rootToo: true }), match.index);
   }
   for (const match of text.matchAll(PATH_LITERAL_PATTERN)) add(resolveTarget(match[1], dir, { rootToo: true }), match.index);
   return found;

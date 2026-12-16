@@ -305,6 +305,18 @@ function checkExtractionRegressions(check) {
       '`docs/c++.md` `docs/$price.md` `docs/a^b.md` `docs/∑.md`');
     fixture(['docs/c++.md'], "const doc = 'docs/c++.md';", 'scripts/use.js');
   });
+  check('quoted script paths retain punctuation and spaces', () => {
+    fixture(['docs/guide(draft).md', 'docs/with space.md'],
+      "const docs = ['docs/guide(draft).md', 'docs/with space.md'];", 'scripts/use.js');
+  });
+  check('HTML attribute destinations close only at their opening quote', () => {
+    fixture(["docs/href'only.md", "docs/src'only.md"],
+      '<a href="docs/href\'only.md"><img src="docs/src\'only.md">');
+    if (process.platform !== 'win32') {
+      fixture(['docs/href"only.md', 'docs/src"only.md'],
+        "<a href='docs/href\"only.md'><img src='docs/src\"only.md'>");
+    }
+  });
   check('Markdown destinations decode entities once while preserving escaped entities', () => {
     fixture(['docs/a&b.md', 'docs/α.md', 'docs/keep&amp;.md'],
       '[inline](docs/a&amp;b.md) ' +
