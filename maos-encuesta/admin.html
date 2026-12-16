@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="es-MX">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Panel de investigación · MAOS</title>
+  <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/css/styles.css">
+  <link rel="stylesheet" href="assets/css/admin.css">
+</head>
+<body class="admin">
+  <header class="admin-cabecera">
+    <div class="contenedor admin-cabecera-interior">
+      <a class="marca" href="index.html">
+        <span class="marca-logo" aria-hidden="true">M</span>
+        <span class="marca-texto"><strong>MAOS</strong><small>Panel del equipo de investigación</small></span>
+      </a>
+      <div class="admin-usuario" id="admin-usuario" hidden>
+        <span id="usuario-correo"></span>
+        <button type="button" class="boton boton-secundario boton-chico" id="btn-salir">Cerrar sesión</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="contenedor admin-main">
+    <!-- ============ LOGIN ============ -->
+    <section id="vista-login" class="login" hidden>
+      <div class="login-tarjeta">
+        <h1>Acceso restringido</h1>
+        <p>Solo para administradores autorizados de la investigación. Las cuentas se crean en Supabase y se habilitan en la tabla <code>administradores</code>.</p>
+        <form id="form-login" novalidate>
+          <label for="login-correo">Correo electrónico</label>
+          <input type="email" id="login-correo" autocomplete="username" required>
+          <label for="login-clave">Contraseña</label>
+          <input type="password" id="login-clave" autocomplete="current-password" required minlength="6">
+          <p class="error-form" id="login-error" role="alert"></p>
+          <button type="submit" class="boton" id="btn-entrar">Iniciar sesión</button>
+        </form>
+        <p class="nota"><a href="index.html">Volver al sitio de la investigación</a></p>
+      </div>
+    </section>
+
+    <section id="vista-sin-permiso" class="login" hidden>
+      <div class="login-tarjeta">
+        <h1>Sin permisos de administración</h1>
+        <p>La cuenta <strong id="sin-permiso-correo"></strong> inició sesión correctamente, pero no está registrada como administradora de la investigación. Solicita al responsable del proyecto que la agregue a la tabla <code>administradores</code>.</p>
+        <button type="button" class="boton" id="btn-salir-2">Cerrar sesión</button>
+      </div>
+    </section>
+
+    <section id="vista-config" class="login" hidden>
+      <div class="login-tarjeta">
+        <h1>Conexión pendiente</h1>
+        <p id="config-motivo"></p>
+        <p>Consulta el archivo <code>README.md</code> para conectar el sitio con Supabase.</p>
+      </div>
+    </section>
+
+    <!-- ============ PANEL ============ -->
+    <section id="vista-panel" hidden>
+      <div class="panel-titulo">
+        <div>
+          <h1>Panel de resultados</h1>
+          <p class="nota" id="estado-carga">Cargando respuestas…</p>
+        </div>
+        <div class="panel-acciones">
+          <button type="button" class="boton boton-secundario boton-chico" id="btn-recargar">Actualizar datos</button>
+          <a class="boton boton-chico" href="index.html?modo=presencial#encuesta" target="_blank" rel="noopener">Captura presencial</a>
+        </div>
+      </div>
+
+      <form class="filtros" id="filtros" aria-label="Filtros">
+        <div class="filtro"><label for="f-desde">Desde</label><input type="date" id="f-desde"></div>
+        <div class="filtro"><label for="f-hasta">Hasta</label><input type="date" id="f-hasta"></div>
+        <div class="filtro"><label for="f-metodo">Método</label>
+          <select id="f-metodo"><option value="">Todos</option><option value="digital">Digital</option><option value="presencial">Presencial</option></select></div>
+        <div class="filtro"><label for="f-pregunta">Pregunta</label><select id="f-pregunta"><option value="">Cualquiera</option></select></div>
+        <div class="filtro"><label for="f-respuesta">Respuesta</label><select id="f-respuesta" disabled><option value="">—</option></select></div>
+        <div class="filtro filtro-chico"><label for="f-duracion">Duración mín. (s)</label><input type="number" id="f-duracion" min="0" step="5" placeholder="0"></div>
+        <div class="filtro filtro-boton"><button type="reset" class="boton boton-secundario boton-chico" id="btn-limpiar">Limpiar filtros</button></div>
+      </form>
+      <p class="filtro-resumen" id="filtro-resumen" aria-live="polite"></p>
+
+      <div class="pestanas" role="tablist" aria-label="Secciones del panel">
+        <button type="button" role="tab" class="pestana" aria-selected="true" aria-controls="tab-resumen" id="t-resumen">Resumen</button>
+        <button type="button" role="tab" class="pestana" aria-selected="false" aria-controls="tab-estadisticas" id="t-estadisticas">Estadísticas</button>
+        <button type="button" role="tab" class="pestana" aria-selected="false" aria-controls="tab-respuestas" id="t-respuestas">Respuestas</button>
+        <button type="button" role="tab" class="pestana" aria-selected="false" aria-controls="tab-abiertas" id="t-abiertas">Recomendaciones</button>
+        <button type="button" role="tab" class="pestana" aria-selected="false" aria-controls="tab-analisis" id="t-analisis">Análisis y conclusiones</button>
+        <button type="button" role="tab" class="pestana" aria-selected="false" aria-controls="tab-config" id="t-config">Configuración</button>
+      </div>
+
+      <!-- Resumen -->
+      <div class="tab" id="tab-resumen" role="tabpanel" aria-labelledby="t-resumen">
+        <div class="kpis" id="kpis"></div>
+        <div class="admin-grid-2">
+          <article class="admin-tarjeta">
+            <h2>Exportar información</h2>
+            <p class="nota">Las exportaciones respetan los filtros activos.</p>
+            <div class="botonera">
+              <button type="button" class="boton boton-chico" id="btn-csv">Respuestas (CSV)</button>
+              <button type="button" class="boton boton-chico" id="btn-xlsx">Libro de Excel (.xlsx)</button>
+              <button type="button" class="boton boton-secundario boton-chico" id="btn-frecuencias">Tablas de frecuencia (CSV)</button>
+              <button type="button" class="boton boton-secundario boton-chico" id="btn-pngs">Todas las gráficas (PNG)</button>
+              <button type="button" class="boton boton-secundario boton-chico" id="btn-imprimir">Informe imprimible / PDF</button>
+            </div>
+            <p class="nota" id="export-estado" aria-live="polite"></p>
+          </article>
+          <article class="admin-tarjeta">
+            <h2>Respuestas por día</h2>
+            <div id="por-dia"></div>
+          </article>
+        </div>
+        <article class="admin-tarjeta">
+          <h2>Intención de contratación según reconocimiento de MAOS</h2>
+          <p class="nota">Tabla cruzada de la pregunta 2 (filas) y la pregunta 8 (columnas). Porcentajes por fila.</p>
+          <div class="tabla-scroll" id="cruce"></div>
+        </article>
+      </div>
+
+      <!-- Estadísticas -->
+      <div class="tab" id="tab-estadisticas" role="tabpanel" aria-labelledby="t-estadisticas" hidden>
+        <div class="graficas-grid" id="admin-graficas"></div>
+      </div>
+
+      <!-- Respuestas -->
+      <div class="tab" id="tab-respuestas" role="tabpanel" aria-labelledby="t-respuestas" hidden>
+        <article class="admin-tarjeta">
+          <div class="tabla-cabecera">
+            <h2>Respuestas individuales</h2>
+            <p class="nota">Selecciona una fila para ver el detalle completo.</p>
+          </div>
+          <div class="tabla-scroll"><table class="tabla" id="tabla-respuestas"></table></div>
+          <div class="paginacion">
+            <button type="button" class="boton boton-secundario boton-chico" id="pag-anterior">Anterior</button>
+            <span id="pag-info"></span>
+            <button type="button" class="boton boton-secundario boton-chico" id="pag-siguiente">Siguiente</button>
+          </div>
+        </article>
+      </div>
+
+      <!-- Abiertas -->
+      <div class="tab" id="tab-abiertas" role="tabpanel" aria-labelledby="t-abiertas" hidden>
+        <article class="admin-tarjeta">
+          <div class="tabla-cabecera">
+            <h2>Pregunta 10 · Recomendaciones de los consumidores</h2>
+            <div class="buscador">
+              <label class="sr" for="buscar-p10">Buscar en recomendaciones</label>
+              <input type="search" id="buscar-p10" placeholder="Buscar palabra…">
+              <button type="button" class="boton boton-secundario boton-chico" id="btn-csv-p10">Exportar (CSV)</button>
+            </div>
+          </div>
+          <div class="terminos" id="terminos-p10"></div>
+          <ul class="abiertas" id="lista-p10"></ul>
+        </article>
+      </div>
+
+      <!-- Análisis -->
+      <div class="tab" id="tab-analisis" role="tabpanel" aria-labelledby="t-analisis" hidden>
+        <p class="nota">Redacta aquí el procedimiento de muestreo, la interpretación de cada eje y pregunta, las conclusiones y las propuestas. Solo los textos marcados como <strong>publicados</strong> aparecen en el sitio. La lectura automática se calcula con los filtros activos y sirve como apoyo.</p>
+        <div class="editores" id="editores"></div>
+      </div>
+
+      <!-- Configuración -->
+      <div class="tab" id="tab-config" role="tabpanel" aria-labelledby="t-config" hidden>
+        <article class="admin-tarjeta admin-estrecha">
+          <h2>Publicación de resultados</h2>
+          <form id="form-config">
+            <label for="c-meta">Meta de la muestra</label>
+            <input type="number" id="c-meta" min="1" max="100000" required>
+            <label for="c-umbral">Respuestas mínimas para publicar gráficas</label>
+            <input type="number" id="c-umbral" min="1" max="10000" required>
+            <label class="casilla"><input type="checkbox" id="c-mostrar"> Mostrar resultados agregados en el sitio público</label>
+            <p class="nota">Un umbral mínimo evita publicar porcentajes con muy pocas respuestas y protege el anonimato.</p>
+            <button type="submit" class="boton boton-chico">Guardar configuración</button>
+            <p class="nota" id="config-estado" aria-live="polite"></p>
+          </form>
+        </article>
+      </div>
+    </section>
+
+    <!-- Informe imprimible (solo visible al imprimir) -->
+    <section id="informe" class="informe" aria-hidden="true"></section>
+  </main>
+
+  <dialog id="detalle" class="detalle">
+    <form method="dialog" class="detalle-cabecera">
+      <h2>Detalle de la respuesta</h2>
+      <button class="boton-texto" value="cerrar" aria-label="Cerrar">Cerrar</button>
+    </form>
+    <div id="detalle-cuerpo"></div>
+    <div class="detalle-pie">
+      <button type="button" class="boton boton-secundario boton-chico" id="btn-borrar">Eliminar respuesta</button>
+    </div>
+  </dialog>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+  <script src="assets/js/config.js"></script>
+  <script src="assets/js/conexion.js"></script>
+  <script src="assets/js/encuesta-datos.js"></script>
+  <script src="assets/js/graficas.js"></script>
+  <script src="assets/js/analisis.js"></script>
+  <script src="assets/js/admin.js"></script>
+</body>
+</html>

@@ -32,6 +32,15 @@ module.exports = [
         }
     },
     {
+        files: ['maos-encuesta/assets/js/**/*.js'],
+        languageOptions: {
+            sourceType: 'script',
+            globals: {
+                ...globals.browser
+            }
+        }
+    },
+    {
         files: ['**/*.mjs'],
         languageOptions: {
             sourceType: 'module'
