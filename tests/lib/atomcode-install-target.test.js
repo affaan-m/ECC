@@ -207,5 +207,49 @@ test('skills without platform dependencies stay supported for atomcode', () => {
   );
 });
 
+test('explicit skill selection resolves a skill already grouped in a broader module', () => {
+  const plan = resolveInstallPlan({
+    target: 'atomcode',
+    repoRoot: REPO_ROOT,
+    homeDir: HOME,
+    includeComponentIds: ['skill:tdd-workflow'],
+  });
+  assert.deepStrictEqual(plan.selectedModuleIds, ['skill-tdd-workflow']);
+  assert.strictEqual(plan.operations.length, 1);
+  assert.strictEqual(plan.operations[0].sourceRelativePath, 'skills/tdd-workflow');
+  const listed = require('../../scripts/lib/install-manifests').listInstallComponents({
+    target: 'atomcode', repoRoot: REPO_ROOT, family: 'skill',
+  }).find(component => component.id === 'skill:tdd-workflow');
+  assert.ok(listed, 'a selectable skill must also be discoverable');
+  assert.deepStrictEqual(listed.moduleIds, ['skill-tdd-workflow']);
+});
+
+test('unsupported profiles fail with skill-selection guidance instead of an empty successful plan', () => {
+  for (const profileId of ['minimal', 'developer']) {
+    assert.throws(() => resolveInstallPlan({
+      target: 'atomcode', repoRoot: REPO_ROOT, homeDir: HOME, profileId,
+    }), /AtomCode.*--skills/);
+  }
+});
+
+test('fully unsupported explicit selections fail instead of producing empty plans', () => {
+  for (const selection of [
+    { includeComponentIds: ['skill:config-health'] },
+    { moduleIds: ['framework-language'] },
+  ]) {
+    assert.throws(() => resolveInstallPlan({
+      target: 'atomcode', repoRoot: REPO_ROOT, homeDir: HOME, ...selection,
+    }), /AtomCode.*--skills/);
+  }
+});
+
+test('legacy language installs fail with the supported skill-selection path', () => {
+  const { createLegacyCompatInstallPlan } = require('../../scripts/lib/install-executor');
+  assert.throws(() => createLegacyCompatInstallPlan({
+    target: 'atomcode', sourceRoot: REPO_ROOT, homeDir: HOME,
+    legacyLanguages: ['typescript'],
+  }), /atomcode.*--skills/i);
+});
+
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
 process.exit(failed === 0 ? 0 : 1);

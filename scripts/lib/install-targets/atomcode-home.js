@@ -19,8 +19,8 @@ const { createInstallTargetAdapter, HOME_INSTALL_EXCLUDED_SOURCE_PATHS } = requi
  * `acceptsUndeclaredModuleTargets` stays true (same approach as `grok`) so the
  * shared skill modules install for AtomCode without editing every module's
  * `targets` array; the kind filter below is what scopes the target. Listing
- * semantics stay declared-only (install-manifests.intersectTargets): synthetic
- * single-skill components list AtomCode through SUPPORTED_INSTALL_TARGETS.
+ * semantics stay declared-only (install-manifests.intersectTargets). Exact
+ * single-skill projections are scoped to AtomCode by the shared skill selector.
  */
 
 // kind:'skills' but Claude-scoped health scripts; not applicable to AtomCode.

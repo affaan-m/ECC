@@ -11,6 +11,7 @@ const SUPPORTED_INSTALL_TARGETS = ['claude', 'claude-project', 'cursor', 'antigr
 const EXPLICIT_SKILL_ONLY_TARGET_LABELS = Object.freeze({
   'mistral-vibe': 'Mistral Vibe',
   continue: 'Continue CLI',
+  atomcode: 'AtomCode',
 });
 
 function isExplicitSkillOnlyTarget(target) {
@@ -138,10 +139,6 @@ const LEGACY_COMPAT_BASE_MODULE_IDS_BY_TARGET = Object.freeze({
     'platform-configs',
     'workflow-quality',
   ],
-  // Skills-only target: legacy language selections resolve to the language
-  // skill module; the adapter's kind filter rejects the non-skill base modules
-  // the other home targets list here.
-  atomcode: ['framework-language'],
 });
 const LEGACY_LANGUAGE_ALIAS_TO_CANONICAL = Object.freeze({
   c: 'c',
