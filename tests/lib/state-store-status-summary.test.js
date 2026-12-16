@@ -124,6 +124,7 @@ async function run() {
         cwd: directory,
         encoding: 'utf8',
         env: { ...process.env, HOME: directory, USERPROFILE: directory,
+          CLAUDE_CONFIG_DIR: path.join(directory, '.claude'),
           XDG_CONFIG_HOME: path.join(directory, '.config'),
           OPENCODE_CONFIG_DIR: path.join(directory, '.config/opencode') },
       });

@@ -33,15 +33,27 @@ function snapshot(title) {
   }, { type: 'claude-history', value: 'recording-session' });
 }
 
+/** Forward metadata only through a descriptor owned by the recording transaction. */
+function writeDescriptor(destination, content) {
+  assert.ok(Number.isInteger(destination) && destination >= 0, 'forwarded writes must use an open descriptor');
+  const bytes = Buffer.isBuffer(content) ? content : Buffer.from(content);
+  let offset = 0;
+  while (offset < bytes.length) {
+    const written = fs.writeSync(destination, bytes, offset, bytes.length - offset);
+    assert.ok(written > 0, 'a descriptor write must make progress');
+    offset += written;
+  }
+}
+
 function failAfterPartialWrite(callback, observe) {
   const originalWrite = fs.writeFileSync;
   const error = Object.assign(new Error('Simulated disk full after partial write'), { code: 'ENOSPC' });
   let calls = 0;
-  fs.writeFileSync = (destination, content, ...options) => {
+  fs.writeFileSync = (destination, content) => {
     // Lock metadata is a separate write. Inject failure into the actual
     // recording publication, after its transaction has acquired the lock.
     if (!String(content).includes('"ecc.session.recording.v1"')) {
-      return originalWrite(destination, content, ...options);
+      return writeDescriptor(destination, content);
     }
     calls += 1;
     // The atomic writer stages through an open descriptor; write the partial
@@ -165,9 +177,9 @@ if (process.platform !== 'win32') {
         const next = snapshot(`Permissions ${mode.toString(8)}`);
         const originalWrite = fs.writeFileSync;
         const observedModes = [];
-        fs.writeFileSync = (destination, contents, ...writeOptions) => {
+        fs.writeFileSync = (destination, contents) => {
           if (!String(contents).includes('"ecc.session.recording.v1"')) {
-            return originalWrite(destination, contents, ...writeOptions);
+            return writeDescriptor(destination, contents);
           }
           assert.strictEqual(typeof destination, 'number', 'staging must write through a descriptor');
           const readMode = () => fs.fstatSync(destination).mode & 0o777;
