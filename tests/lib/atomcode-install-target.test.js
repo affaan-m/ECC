@@ -251,5 +251,33 @@ test('legacy language installs fail with the supported skill-selection path', ()
   }), /atomcode.*--skills/i);
 });
 
+test('every advertised AtomCode skill resolves to a nonempty skill-only plan', () => {
+  const { listInstallComponents } = require('../../scripts/lib/install-manifests');
+  for (const target of ['atomcode', null]) {
+    const components = listInstallComponents({ repoRoot: REPO_ROOT, target, family: 'skill' })
+      .filter(component => component.targets.includes('atomcode'));
+    assert.ok(components.length > 0);
+    assert.ok(!components.some(component => component.id === 'skill:config-health'));
+    assert.ok(!components.some(component => component.id === 'skill:unified-memory'));
+    for (const component of components) {
+      const plan = resolveInstallPlan({
+        target: 'atomcode', repoRoot: REPO_ROOT, homeDir: HOME,
+        includeComponentIds: [component.id],
+      });
+      assert.ok(plan.operations.length > 0, component.id);
+      assert.ok(plan.operations.every(operation => operation.sourceRelativePath.startsWith('skills/')));
+    }
+  }
+});
+
+test('unsupported exact skills name the rejected selection in their error', () => {
+  for (const skill of ['config-health', 'unified-memory']) {
+    assert.throws(() => resolveInstallPlan({
+      target: 'atomcode', repoRoot: REPO_ROOT, homeDir: HOME,
+      includeComponentIds: [`skill:${skill}`],
+    }), new RegExp(`AtomCode.*skill-${skill}.*--skills`));
+  }
+});
+
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
 process.exit(failed === 0 ? 0 : 1);

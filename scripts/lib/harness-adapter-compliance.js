@@ -478,7 +478,7 @@ const ADAPTER_RECORDS = Object.freeze([
     harness: 'AtomCode',
     state: 'Adapter-backed',
     supported_assets: [
-      'skills installed under ~/.atomcode/skills/ (single-skill and skill-collection surfaces)',
+      'explicitly selected skills installed under ~/.atomcode/skills/',
     ],
     unsupported_surfaces: [
       'Claude agents are not converted: AtomCode role files require permission/difficulty fields that ECC agents lack, and unparseable role files are skipped, so agents-core is not installed',
