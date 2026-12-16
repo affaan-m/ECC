@@ -499,6 +499,12 @@ How you tested this.
 
 Run `npm test` locally. It is the same gauntlet CI runs, and it catches almost everything below.
 
+Install [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`) with PCRE2 support first. CI has it, and without it the Codex pre-commit secret-scanner tests are skipped on your machine. CI checks it with:
+
+```bash
+printf 'ecc-pcre2-probe\n' | rg --pcre2 -- '^ecc-pcre2-probe$'
+```
+
 - **Changed `package.json`?** If you touched `bin`, `files`, or dependencies, run `yarn install --mode=update-lockfile` and commit the `yarn.lock` change. CI runs Yarn in hardened mode on public PRs and fails if the lockfile would be modified, so a stale `yarn.lock` breaks the build on its own.
 - **Added a skill, command, agent, hook, or CLI tool?** Wire up every surface it belongs to:
   - `package.json` (`bin` and `files`), `manifests/install-components.json`, `manifests/install-modules.json`, and `agent.yaml`
