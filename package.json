@@ -579,6 +579,7 @@
   "dependencies": {
     "@iarna/toml": "2.2.5",
     "ajv": "8.20.0",
+    "entities": "4.5.0",
     "js-yaml": "5.5.0",
     "sql.js": "1.16.0",
     "zod": "4.6.7"

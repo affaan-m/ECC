@@ -268,6 +268,47 @@ function checkEscapedAngleDestinations(check, root) {
   });
 }
 
+
+function checkExtractionRegressions(check) {
+  const fixture = (targets, content, source = 'links.txt') => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-reference-regression-'));
+    try {
+      for (const target of targets) write(root, target, '# Target\n');
+      write(root, source, content);
+      git(root, ['init', '-q']);
+      git(root, ['add', '-A']);
+      const report = audit.collectDocReferences(root);
+      for (const target of targets) {
+        assert.deepStrictEqual(report.docs.find(row => row.path === target).referrers,
+          [{ file: source, line: target === 'docs/©.md' ? 2 : 1 }], target);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  };
+  check('repository URLs retain slash-containing refs and balanced parentheses', () => {
+    fixture(['docs/url-only/README.md', 'docs/url-only(draft).md', 'docs/raw-only.md'],
+      'https://github.com/affaan-m/ECC/tree/feature/docs/docs/url-only/ ' +
+      '[draft](https://github.com/affaan-m/ECC/blob/main/docs/url-only(draft).md) ' +
+      'https://raw.githubusercontent.com/affaan-m/ECC/feature/x/docs/raw-only.md');
+  });
+  check('path literals preserve Unicode components', () => {
+    fixture(['docs/指南.md', 'docs/école/guide.md'],
+      "const docs = ['docs/指南.md', 'docs/école/guide.md'];", 'scripts/use.js');
+  });
+  check('Markdown destinations decode entities once while preserving escaped entities', () => {
+    fixture(['docs/a&b.md', 'docs/α.md', 'docs/keep&amp;.md'],
+      '[inline](docs/a&amp;b.md) ' +
+      '[greek](docs/&alpha;.md) [literal](docs/keep\\&amp;.md)');
+    fixture(['docs/ref&only.md', 'docs/©.md'], '[ref]: docs/ref&amp;only.md\n[copy]: docs/&#169;.md');
+  });
+  check('HTML attributes use attribute decoding with legacy reference boundaries', () => {
+    fixture(['docs/html&only.md', 'docs/copy©.md', 'docs/not&amp=entity.md'],
+      '<a href="docs/html&amp;only.md"><img src="docs/copy&copy.md">' +
+      '<a href="docs/not&amp=entity.md">');
+  });
+}
+
 function checkRepository(check) {
   check('this repository: every reported location exists and repeat runs are identical', () => {
     const report = audit.collectDocReferences(REPO_ROOT);
@@ -304,6 +345,7 @@ function run() {
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
+  checkExtractionRegressions(check);
   checkRepository(check);
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);

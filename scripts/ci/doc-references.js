@@ -38,6 +38,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { decodeHTMLStrict, decodeHTMLAttribute } = require('entities');
 
 const SCHEMA = 'ecc.doc-references/v1';
 const DOC_PATTERN = /\.mdx?$/i;
@@ -49,9 +50,11 @@ const SKIPPED_READ_CODES = new Set(['ENOENT', 'ENOTDIR', 'EISDIR']);
 const INLINE_LINK_PATTERN = /\]\(\s*/g;
 const REFERENCE_DEFINITION_PATTERN = /^ {0,3}\[[^\]]+\]:\s*/gm;
 const HTML_LINK_PATTERN = /\b(?:href|src)\s*=\s*["']([^"']+)["']/gi;
-const ESCAPED_PUNCTUATION_PATTERN = /\\([!-/:-@[-`{-~])/g;
-const REPO_URL_PATTERN = /(?:github\.com\/affaan-m\/(?:ECC|everything-claude-code)\/(?:blob|tree|raw)|raw\.githubusercontent\.com\/affaan-m\/(?:ECC|everything-claude-code))\/[^/\s)]+\/([^\s)"'#?>`]+)/gi;
-const PATH_LITERAL_PATTERN = /(?<![\w./-])((?:\.{1,2}\/)*[\w.@-]+(?:\/[\w.@-]+)*\.mdx?)(?![\w-])/gi;
+// Match the repository prefix first; destinationAt retains balanced parentheses.
+const REPO_PREFIX = /(?:github\.com\/affaan-m\/(?:ECC|everything-claude-code)\/(?:blob|tree|raw)|raw\.githubusercontent\.com\/affaan-m\/(?:ECC|everything-claude-code))\//i;
+const REPO_URL_PATTERN = new RegExp(`(?<![\\w./-])(?:https?://)?${REPO_PREFIX.source}`, 'gi');
+const PATH_LITERAL_PATTERN = /(?<![\p{L}\p{N}\p{M}\p{S}_./-])((?:\.{1,2}\/)*[\p{L}\p{N}\p{M}\p{S}_.@-]+(?:\/[\p{L}\p{N}\p{M}\p{S}_.@-]+)*\.mdx?)(?![\p{L}\p{N}\p{M}_-])/giu;
+const MARKDOWN_ESCAPE_OR_ENTITY = /\\([!-/:-@[-`{-~])|&(?:#[xX][0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z][a-zA-Z0-9]{1,31});/g;
 
 function trackedFiles(root) {
   const output = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
@@ -96,12 +99,15 @@ function linkTargets(text) {
   const targets = [];
   for (const match of text.matchAll(INLINE_LINK_PATTERN)) targets.push([destinationAt(text, match.index + match[0].length), match.index]);
   for (const match of text.matchAll(REFERENCE_DEFINITION_PATTERN)) targets.push([destinationAt(text, match.index + match[0].length), match.index]);
-  for (const match of text.matchAll(HTML_LINK_PATTERN)) targets.push([match[1], match.index]);
+  for (const match of text.matchAll(HTML_LINK_PATTERN)) targets.push([match[1], match.index, 'html']);
   return targets;
 }
 
-function cleanTarget(raw) {
-  let target = raw.replace(ESCAPED_PUNCTUATION_PATTERN, '$1').replace(/[#?].*$/, '');
+function cleanTarget(raw, syntax = 'markdown') {
+  // A single pass keeps escaped ampersands literal and avoids recursive decoding.
+  let target = syntax === 'html' ? decodeHTMLAttribute(raw)
+    : raw.replace(MARKDOWN_ESCAPE_OR_ENTITY, (match, escaped) => escaped ?? decodeHTMLStrict(match));
+  target = target.replace(/[#?].*$/, '');
   try {
     target = decodeURIComponent(target);
   } catch {
@@ -132,8 +138,23 @@ function candidates(text, file) {
   const add = (paths, index) => {
     for (const candidate of paths) if (!found.has(candidate) || index < found.get(candidate)) found.set(candidate, index);
   };
-  for (const [target, index] of linkTargets(text)) add(resolveTarget(cleanTarget(target), dir, { rootToo: false }), index);
-  for (const match of text.matchAll(REPO_URL_PATTERN)) add([path.posix.normalize(cleanTarget(match[1]).replace(/\/+$/, ''))], match.index);
+  const addTarget = (raw, index, syntax) => {
+    const target = cleanTarget(raw, syntax);
+    add(resolveTarget(target, dir, { rootToo: false }), index);
+    const repo = target.match(REPO_PREFIX);
+    if (!repo || !/^(?:https?:\/\/)?$/i.test(target.slice(0, repo.index))) return;
+    const segments = target.slice(repo.index + repo[0].length).split('/');
+    // A ref can contain slashes. Keep every possible path suffix; only tracked
+    // audited documents (or their README.md) receive credit downstream.
+    for (let start = 1; start < segments.length; start += 1) {
+      add([path.posix.normalize(segments.slice(start).join('/').replace(/\/+$/, ''))], index);
+    }
+  };
+  for (const [target, index, syntax] of linkTargets(text)) addTarget(target, index, syntax);
+  for (const match of text.matchAll(REPO_URL_PATTERN)) {
+    const raw = destinationAt(text, match.index).split(/["'<>`]/, 1)[0];
+    addTarget(raw, match.index);
+  }
   for (const match of text.matchAll(PATH_LITERAL_PATTERN)) add(resolveTarget(match[1], dir, { rootToo: true }), match.index);
   return found;
 }
