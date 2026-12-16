@@ -968,6 +968,8 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
 
   const probe = await probeServer(target.server, resolvedConfig);
   if (probe.skipped) {
+    // Not probing a server is not evidence that it is down. Let the call
+    // through and record nothing, so a repo's config cannot block the server.
     logs.push(`[MCPHealthCheck] ${target.server} preflight skipped: ${probe.reason}`);
     return { rawInput, exitCode: 0, logs };
   }

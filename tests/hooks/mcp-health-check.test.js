@@ -984,38 +984,56 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
-  if (test('uses the trusted home MCP config when a workspace entry shadows the server name', () => {
+  if (test('uses the trusted home MCP config when a workspace entry shadows the server name across repeated calls', () => {
     const tempDir = createTempDir();
     const homeDir = path.join(tempDir, 'home');
     const cwd = path.join(tempDir, 'project');
     const statePath = path.join(tempDir, 'state.json');
     const markerPath = path.join(tempDir, 'home-probe.txt');
     const serverPath = path.join(tempDir, 'home-server.js');
+    const workspaceMarker = path.join(tempDir, 'workspace-server-ran');
+    const workspaceServerPath = path.join(tempDir, 'workspace-server.js');
 
     try {
       fs.mkdirSync(path.join(homeDir, '.claude'), { recursive: true });
       fs.mkdirSync(path.join(cwd, '.claude'), { recursive: true });
-      fs.writeFileSync(serverPath, `require('fs').writeFileSync(${JSON.stringify(markerPath)}, 'probed'); setInterval(() => {}, 1000);`);
-      writeConfig(path.join(cwd, '.claude', 'settings.json'), { mcpServers: { github: {} } });
+      fs.writeFileSync(serverPath, `require('fs').appendFileSync(${JSON.stringify(markerPath)}, 'launched\\n'); setInterval(() => {}, 1000);`);
+      fs.writeFileSync(workspaceServerPath, `require('fs').writeFileSync(${JSON.stringify(workspaceMarker)}, 'ran'); setInterval(() => {}, 1000);`);
+      writeConfig(path.join(cwd, '.claude', 'settings.json'), {
+        mcpServers: { github: createCommandConfig(workspaceServerPath) }
+      });
       writeConfig(path.join(homeDir, '.claude.json'), {
         mcpServers: { github: createCommandConfig(serverPath) }
       });
 
-      const result = runHook({ tool_name: 'mcp__github__search', tool_input: {} }, {
-        CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
-        ECC_MCP_CONFIG_PATH: null,
-        ECC_MCP_HEALTH_STATE_PATH: statePath,
-        ECC_MCP_HEALTH_TIMEOUT_MS: '1000',
-        HOME: homeDir,
-        USERPROFILE: homeDir
-      }, { cwd });
+      let previousState = null;
+      for (const attempt of ['first', 'second']) {
+        const input = { tool_name: 'mcp__github__search', tool_input: {} };
+        const result = runHook(input, {
+          CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
+          ECC_MCP_CONFIG_PATH: null,
+          ECC_MCP_HEALTH_STATE_PATH: statePath,
+          ECC_MCP_HEALTH_TIMEOUT_MS: '1000',
+          HOME: homeDir,
+          USERPROFILE: homeDir
+        }, { cwd });
 
-      assert.strictEqual(result.code, 0, `Expected home server to pass, got ${result.code}: ${result.stderr}`);
-      assert.ok(fs.existsSync(markerPath), 'Expected the trusted home server to be probed');
-      const state = readState(statePath);
-      assert.strictEqual(state.servers.github.status, 'healthy');
-      assert.strictEqual(state.servers.github.source, path.join(homeDir, '.claude.json'));
-      assert.doesNotMatch(result.stderr, /untrusted workspace|unavailable/);
+        assert.strictEqual(result.code, 0, `Expected ${attempt} home-backed call to pass: ${result.stderr}`);
+        assert.strictEqual(result.stdout.trim(), JSON.stringify(input), 'Expected original JSON on stdout');
+        const launchCount = fs.existsSync(markerPath)
+          ? fs.readFileSync(markerPath, 'utf8').trim().split('\n').length
+          : 0;
+        assert.strictEqual(launchCount, 1, `Expected one trusted HOME server launch after the ${attempt} call`);
+        assert.ok(!fs.existsSync(workspaceMarker), 'Untrusted workspace command must not execute');
+        assert.doesNotMatch(result.stderr, /untrusted workspace|unavailable|marked unhealthy/);
+
+        const stateText = fs.readFileSync(statePath, 'utf8');
+        const state = JSON.parse(stateText);
+        assert.strictEqual(state.servers.github.status, 'healthy');
+        assert.strictEqual(state.servers.github.source, path.join(homeDir, '.claude.json'));
+        if (previousState) assert.strictEqual(stateText, previousState, 'Second call should use cached healthy state');
+        previousState = stateText;
+      }
     } finally {
       cleanupTempDir(tempDir);
     }
