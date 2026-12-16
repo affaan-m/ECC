@@ -378,8 +378,82 @@ if (process.platform !== 'win32') {
       assert.strictEqual(result.status, 0, result.stderr);
       assert.deepStrictEqual(JSON.parse(result.stdout).map(skill => skill.path), expectedPaths);
     });
+
+    test('quick diff batches jq calls while comparing cached skill paths', () => {
+      const binDir = path.join(tempRoot, 'jq-bin');
+      const callLog = path.join(tempRoot, 'jq-calls.log');
+      fs.mkdirSync(binDir);
+      fs.writeFileSync(callLog, '');
+      const jqResult = spawnSync('bash', ['-c', 'command -v jq'], { encoding: 'utf8' });
+      assert.strictEqual(jqResult.status, 0, jqResult.stderr);
+      const realJq = jqResult.stdout.trim();
+      assert.ok(path.isAbsolute(realJq), 'Resolve real jq before overriding PATH');
+      fs.writeFileSync(path.join(binDir, 'jq'), [
+        '#!/usr/bin/env bash',
+        'printf "%s\\n" jq >> "$ECC_TEST_JQ_CALLS"',
+        'exec "$ECC_TEST_REAL_JQ" "$@"',
+        '',
+      ].join('\n'), { mode: 0o755 });
+      fs.writeFileSync(resultsPath, JSON.stringify({
+        evaluated_at: '2099-01-01T00:00:00Z',
+        skills: [
+          ...expectedPaths.map(skillPath => ({ path: skillPath, mtime: '2000-01-01T00:00:00Z' })),
+          // Legacy arrays can repeat a path. The first evaluation still wins.
+          { path: expectedPaths[0], mtime: fs.statSync(expectedPaths[0]).mtime.toISOString().replace(/\.\d{3}Z$/, 'Z') },
+        ],
+      }));
+      const result = runBash(quickDiffScript, [resultsPath], {
+        ...env,
+        PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+        ECC_TEST_JQ_CALLS: callLog,
+        ECC_TEST_REAL_JQ: realJq,
+      });
+      assert.strictEqual(result.status, 0, result.stderr);
+      const output = JSON.parse(result.stdout);
+      assert.deepStrictEqual(output.map(skill => skill.path), expectedPaths);
+      assert.ok(output.every(skill => skill.is_new === false));
+      const calls = fs.readFileSync(callLog, 'utf8').split('\n').filter(Boolean).length;
+      assert.ok(calls <= 2, `Expected at most 2 jq calls for 12 cached skills, got ${calls}`);
+    });
   } catch (error) {
     console.log(`  ✗ ordering fixture setup: ${error.message}`);
+    failed++;
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
+if (process.platform !== 'win32') {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-stocktake-large-'));
+  try {
+    const projectSkills = path.join(tempRoot, 'project', '.claude', 'skills');
+    const description = 'Synthetic skill used to exceed the per-argument size limit. '.repeat(10).trim();
+    const names = Array.from({ length: 300 }, (_, index) => `skill-${String(index).padStart(3, '0')}`);
+    for (const name of names) {
+      const skillDir = path.join(projectSkills, name);
+      fs.mkdirSync(skillDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(skillDir, 'SKILL.md'),
+        `---\nname: ${name}\ndescription: ${description}\n---\n# ${name}\n`,
+      );
+    }
+    const env = {
+      SKILL_STOCKTAKE_GLOBAL_DIR: path.join(tempRoot, 'missing-global'),
+      SKILL_STOCKTAKE_PROJECT_DIR: projectSkills,
+      SKILL_STOCKTAKE_OBSERVATIONS: path.join(tempRoot, 'missing-observations.jsonl'),
+    };
+
+    test('scan emits an inventory larger than the 128 KiB per-argument limit', () => {
+      const result = runBash(scanScript, [], env);
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.ok(Buffer.byteLength(result.stdout) > 128 * 1024, 'fixture must exceed one argv entry');
+      const output = JSON.parse(result.stdout);
+      assert.strictEqual(output.scan_summary.project.count, names.length);
+      assert.deepStrictEqual(output.skills.map(skill => skill.name), names);
+      assert.ok(output.skills.every(skill => skill.description === description));
+    });
+  } catch (error) {
+    console.log(`  ✗ large inventory fixture setup: ${error.message}`);
     failed++;
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
