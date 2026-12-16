@@ -497,7 +497,7 @@ function summarizeActiveInstincts(observerContext) {
     }
   }
 
-  const ranked = Array.from(deduped.values())
+  const candidates = Array.from(deduped.values())
     .map(instinct => ({
       ...instinct,
       action: extractInstinctAction(instinct.content),
@@ -514,8 +514,19 @@ function summarizeActiveInstincts(observerContext) {
       if (rightScore !== leftScore) return rightScore - leftScore;
       if (left._scopeLabel !== right._scopeLabel) return left._scopeLabel === 'project' ? -1 : 1;
       return String(left.id).localeCompare(String(right.id));
-    })
-    .slice(0, maxInjected);
+    });
+
+  // Different IDs can render the same instruction. Keep the highest-ranked
+  // copy in each scope before applying the cap.
+  const ranked = [];
+  const seenActions = new Set();
+  for (const instinct of candidates) {
+    const key = `${instinct._scopeLabel}:${instinct.action}`;
+    if (seenActions.has(key)) continue;
+    seenActions.add(key);
+    ranked.push(instinct);
+    if (ranked.length === maxInjected) break;
+  }
 
   if (ranked.length === 0) {
     return '';
