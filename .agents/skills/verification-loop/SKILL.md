@@ -34,6 +34,10 @@ Run the configured lint target, such as `npm run lint` or a pinned, installed `r
 
 ### Phase 4: Test Suite
 
+Run tests only against local or dedicated test resources. If the test
+configuration points at a shared or production database or API, stop and
+report instead of running it.
+
 Run the relevant local test suites and use the project's coverage command and threshold when applicable. Record executed, passed, failed, and skipped tests and measured coverage. Identify checks that were blocked, cached, or found no tests.
 
 ### Phase 5: Security Scan

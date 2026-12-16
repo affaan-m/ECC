@@ -1,7 +1,6 @@
 ---
 name: verification-loop
 description: Verify coding changes with project-pinned build, type, lint, test, security, and diff checks before handoff or a PR.
-  A comprehensive verification system for Kiro sessions.
 metadata:
   origin: ECC
 ---
@@ -35,6 +34,10 @@ Run the repository's configured type-check command, such as `npm run typecheck` 
 Run the configured lint target, such as `npm run lint` or a pinned, installed `ruff` for Python. Report the exit status, relevant diagnostics, and any warnings. Summarize or truncate logs only after saving the status of the original command.
 
 ### Phase 4: Test Suite
+
+Run tests only against local or dedicated test resources. If the test
+configuration points at a shared or production database or API, stop and
+report instead of running it.
 
 Run the relevant local test suites and use the project's coverage command and threshold when applicable. Record executed, passed, failed, and skipped tests and measured coverage. Identify checks that were blocked, cached, or found no tests.
 
