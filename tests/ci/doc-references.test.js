@@ -335,6 +335,12 @@ function checkExtractionRegressions(check) {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+  check('prose and enclosing quotes do not hide quoted paths with spaces', () => {
+    for (const text of ["Don't forget `docs/with space.md`.",
+      "Don't forget 'docs/with space.md'.", '"See `docs/with space.md`."']) {
+      fixture(['docs/with space.md'], text);
+    }
+  });
   check('Markdown destinations decode entities once while preserving escaped entities', () => {
     fixture(['docs/a&b.md', 'docs/α.md', 'docs/keep&amp;.md'],
       '[inline](docs/a&amp;b.md) ' +

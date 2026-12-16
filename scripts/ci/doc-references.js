@@ -108,18 +108,20 @@ function linkTargets(text) {
 /** Scan quoted literals once, including escape pairs, without rescanning suffixes. */
 function quotedPathTargets(text) {
   const targets = [];
+  const previous = new Map();
+  // Each quote type is independent, so prose apostrophes cannot hide code paths.
+  // Adjacent spans total at most three passes over the text, including escapes.
   for (let index = 0; index < text.length; index += 1) {
-    if (text[index] === '\\') { index += 1; continue; }
     const quote = text[index];
+    if (quote === '\\') { index += 1; continue; }
+    if (quote === '\n' || quote === '\r') { previous.clear(); continue; }
     if (quote !== '"' && quote !== "'" && quote !== '`') continue;
-    const start = index;
-    for (index += 1; index < text.length; index += 1) {
-      if (text[index] === '\\') index += 1;
-      else if (text[index] === quote || text[index] === '\n' || text[index] === '\r') break;
+    const start = previous.get(quote);
+    if (start !== undefined) {
+      const target = text.slice(start + 1, index);
+      if (DOC_PATTERN.test(target)) targets.push([target, start]);
     }
-    if (text[index] !== quote) continue;
-    const target = text.slice(start + 1, index);
-    if (DOC_PATTERN.test(target)) targets.push([target, start]);
+    previous.set(quote, index);
   }
   return targets;
 }
