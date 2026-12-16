@@ -1266,6 +1266,107 @@ function runTests() {
   })) passed++;
   else failed++;
 
+  if (test('unexpected state errors stay non-blocking and omit exception text in both entrypoints', () => {
+    const marker = 'synthetic-sensitive-marker';
+    const faultInjector = path.join(suiteTempDir, 'fail-compact-state.js');
+    fs.writeFileSync(faultInjector,
+      `require(${JSON.stringify(path.join(repoRoot, 'scripts/lib/utils.js'))}).getTempDir = () => { throw new Error(${JSON.stringify(marker)}); };\n`);
+    const direct = spawnSync(process.execPath, ['--require', faultInjector, compactScript], {
+      input: '{}', encoding: 'utf8', timeout: 10000,
+      env: { ...process.env, TMPDIR: suiteTempDir, TMP: suiteTempDir, TEMP: suiteTempDir },
+    });
+    const shipped = runShippedHook({ session_id: 'failed-state', tool_name: 'Edit' }, {
+      NODE_OPTIONS: `--require ${JSON.stringify(faultInjector)}`,
+    });
+    for (const result of [direct, shipped]) {
+      assert.strictEqual(result.status ?? result.code, 0, result.stderr);
+      assert.strictEqual(result.stdout, '');
+      assert.match(result.stderr, /\[StrategicCompact\]/);
+      assert.ok(!result.stderr.includes(marker), 'exception text must stay out of diagnostics');
+    }
+  })) passed++;
+  else failed++;
+
+  if (test('filesystem failures omit environment-derived state paths', () => {
+    const marker = 'synthetic-private-path';
+    const blockedTempDir = path.join(suiteTempDir, marker);
+    fs.writeFileSync(blockedTempDir, 'a regular file cannot hold hook state');
+    const env = { TMPDIR: blockedTempDir, TMP: blockedTempDir, TEMP: blockedTempDir };
+    const direct = runCompactWithInput({ session_id: 'failed-directory' }, env);
+    const shipped = runShippedHook({ session_id: 'failed-directory', tool_name: 'Edit' }, env);
+    for (const result of [direct, shipped]) {
+      assert.strictEqual(result.code, 0, result.stderr);
+      assert.strictEqual(result.stdout, '');
+      assert.match(result.stderr, /directory read failed/);
+      assert.ok(!result.stderr.includes(marker), 'state paths must stay out of diagnostics');
+    }
+  })) passed++;
+  else failed++;
+
+  if (process.platform !== 'win32') {
+    if (test('direct runner skips a FIFO transcript without blocking its deadline', () => {
+      const ctx = createCounterContext('test-fifo');
+      const fifo = path.join(suiteTempDir, 'transcript.fifo');
+      try {
+        const created = spawnSync('mkfifo', [fifo], { encoding: 'utf8' });
+        assert.strictEqual(created.status, 0, created.stderr);
+        const result = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/hooks/run-with-flags.js'),
+          'pre:edit-write:suggest-compact', 'scripts/hooks/suggest-compact.js', 'standard,strict'], {
+          input: JSON.stringify({ session_id: ctx.sessionId, transcript_path: fifo }),
+          encoding: 'utf8', timeout: 1500,
+          env: { ...process.env, TMPDIR: suiteTempDir, TMP: suiteTempDir, TEMP: suiteTempDir,
+            CLAUDE_PLUGIN_ROOT: repoRoot, ECC_PLUGIN_ROOT: repoRoot, ECC_HOOKS_ENABLED: 'true',
+            ECC_HOOK_PROFILE: 'standard', ECC_DISABLED_HOOKS: '', ECC_DRY_RUN: '', ECC_HOOK_CONFIG: '',
+            COMPACT_THRESHOLD: '50', COMPACT_CONTEXT_THRESHOLD: '160000', ECC_CONTEXT_WINDOW_TOKENS: '200000',
+            ECC_HOOK_INPUT_MAX_BYTES: '1048576', ECC_HOOK_INPUT_TRUNCATED: '0',
+            ECC_HOOK_DEADLINE_MS: String(Date.now() + 300) },
+        });
+        assert.ifError(result.error);
+        assert.strictEqual(result.status, 0, result.stderr);
+        assert.strictEqual(result.stdout, '');
+        assert.strictEqual(fs.readFileSync(ctx.counterFile, 'utf8'), '1');
+      } finally {
+        fs.rmSync(fifo, { force: true });
+        ctx.cleanup();
+      }
+    })) passed++;
+    else failed++;
+  }
+
+  if (process.platform !== 'win32') {
+    for (const kind of ['counter', 'bucket']) {
+      if (test(`direct runner skips FIFO ${kind} state without blocking`, () => {
+        const ctx = createCounterContext(`test-fifo-${kind}`);
+        const transcript = kind === 'bucket' ? writeTranscriptFixture(170000) : '';
+        const fifo = kind === 'counter' ? ctx.counterFile
+          : path.join(suiteTempDir, `claude-context-bucket-${ctx.sessionId}`);
+        try {
+          assert.strictEqual(spawnSync('mkfifo', [fifo]).status, 0);
+          const result = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/hooks/run-with-flags.js'),
+            'pre:edit-write:suggest-compact', 'scripts/hooks/suggest-compact.js', 'standard,strict'], {
+            input: JSON.stringify({ session_id: ctx.sessionId, transcript_path: transcript }),
+            encoding: 'utf8', timeout: 1500,
+            env: { ...process.env, TMPDIR: suiteTempDir, TMP: suiteTempDir, TEMP: suiteTempDir,
+              CLAUDE_PLUGIN_ROOT: repoRoot, ECC_PLUGIN_ROOT: repoRoot, ECC_HOOKS_ENABLED: 'true',
+              ECC_HOOK_PROFILE: 'standard', ECC_DISABLED_HOOKS: '', ECC_DRY_RUN: '', ECC_HOOK_CONFIG: '',
+            COMPACT_THRESHOLD: '50', COMPACT_CONTEXT_THRESHOLD: '160000', ECC_CONTEXT_WINDOW_TOKENS: '200000',
+            ECC_HOOK_INPUT_MAX_BYTES: '1048576', ECC_HOOK_INPUT_TRUNCATED: '0',
+              ECC_CONTEXT_GATE_PCT: '0', ECC_HOOK_DEADLINE_MS: String(Date.now() + 300) },
+          });
+          assert.ifError(result.error);
+          assert.strictEqual(result.status, 0, result.stderr);
+          assert.strictEqual(result.stdout, '');
+          assert.ok(fs.lstatSync(fifo).isFIFO(), 'special state must not be replaced');
+        } finally {
+          fs.rmSync(fifo, { force: true });
+          if (transcript) fs.rmSync(transcript, { force: true });
+          ctx.cleanup();
+        }
+      })) passed++;
+      else failed++;
+    }
+  }
+
   // Summary
   console.log(`
 Results: Passed: ${passed}, Failed: ${failed}`);
