@@ -1449,6 +1449,26 @@ function runTests() {
   })) passed++;
   else failed++;
 
+  if (test('observed above-floor compaction re-arms an inferred large window', () => {
+    const ctx = createCounterContext('test-inferred-drop');
+    const transcript = writeTranscriptFixture(320000, 'unmarked-example-model');
+    try {
+      const fired = [320000, 220000, 260000].map(value => {
+        fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant',
+          message: { model: 'unmarked-example-model', usage: { input_tokens: value } } }) + '\n');
+        const result = runShippedHook({ session_id: ctx.sessionId, transcript_path: transcript }, {
+          ECC_CONTEXT_WINDOW_TOKENS: '', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '',
+          COMPACT_CONTEXT_THRESHOLD: '', COMPACT_CONTEXT_INTERVAL: '60000',
+          COMPACT_THRESHOLD: '10000', ECC_CONTEXT_GATE_PCT: '0',
+        });
+        assert.strictEqual(result.code, 0, result.stderr);
+        return result.stdout.includes('Context ~');
+      });
+      assert.deepStrictEqual(fired, [true, false, true]);
+    } finally { fs.rmSync(transcript, { force: true }); ctx.cleanup(); }
+  })) passed++;
+  else failed++;
+
   // Summary
   console.log(`
 Results: Passed: ${passed}, Failed: ${failed}`);

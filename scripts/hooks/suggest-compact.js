@@ -191,7 +191,7 @@ function readLastContextBucket(bucketFile) {
  */
 function buildContextSuggestion(transcriptPath, bucketFile, env) {
   try {
-    const usage = readLatestContextTokens(transcriptPath, { ignoreSidechain: true });
+    const usage = readLatestContextTokens(transcriptPath, { ignoreSidechain: true, includePreviousUsage: true });
     if (!usage) return null;
 
     const { windowTokens, inferred } = resolveContextWindow(usage.tokens, usage.model, env);
@@ -213,10 +213,11 @@ function buildContextSuggestion(transcriptPath, bucketFile, env) {
       // Back below the threshold, for example after /compact (which keeps the
       // session id). Forget the fired bucket so the next growth reminds again.
       // Inference can raise the threshold during ordinary growth above 200k.
-      // Require a drop below the standard threshold before re-arming there.
+      // Use the standard floor unless the transcript proves a downward crossing.
       const rearmThreshold = inferred
         ? resolveContextThreshold(env, STANDARD_CONTEXT_WINDOW_TOKENS) : threshold;
-      if (lastBucket >= 0 && usage.tokens < rearmThreshold) writeRegularState(bucketFile, '-1');
+      const observedDrop = Number.isFinite(usage.previousTokens) && usage.previousTokens >= threshold;
+      if (lastBucket >= 0 && (usage.tokens < rearmThreshold || observedDrop)) writeRegularState(bucketFile, '-1');
       return null;
     }
 
