@@ -25,6 +25,14 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
+// Skip when bash is missing or is the Windows WSL stub (System32\bash.exe)
+// rather than a POSIX shell (msys/cygwin): observe.sh cannot run there.
+const probe = spawnSync('bash', ['-c', 'printf "%s" "$OSTYPE"'], { encoding: 'utf8' });
+if (probe.status !== 0 || (process.platform === 'win32' && !/^(msys|cygwin)/.test(probe.stdout || ''))) {
+  console.log('Skipping observe.sh entrypoint allowlist tests: no POSIX bash on PATH\n');
+  process.exit(0);
+}
+
 const repoRoot = path.resolve(__dirname, '..', '..');
 const observeShPath = path.join(
   repoRoot,
