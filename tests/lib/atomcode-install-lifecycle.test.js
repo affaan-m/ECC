@@ -179,6 +179,8 @@ test('discovers and doctors an installed atomcode skill while preserving user fi
 
     const doctor = buildDoctorReport({ repoRoot: REPO_ROOT, homeDir, projectRoot, targets: ['atomcode'] });
     assert.strictEqual(doctor.results.length, 1);
+    assert.strictEqual(doctor.results[0].status, 'ok');
+    assert.strictEqual(doctor.summary.errorCount, 0);
     assert.strictEqual(doctor.results[0].installStatePath, options.installStatePath);
 
     assertUserFilesPreserved(userFiles, originalContents);
@@ -202,6 +204,9 @@ test('repair restores a missing managed skill and preserves user config and skil
 
     const result = repairInstalledStates({ repoRoot: REPO_ROOT, homeDir, projectRoot, targets: ['atomcode'] });
     assert.strictEqual(result.results.length, 1);
+    assert.strictEqual(result.results[0].status, 'repaired');
+    assert.strictEqual(result.results[0].error, null);
+    assert.strictEqual(result.results[0].stateRefreshed, true);
     assert.ok(fs.existsSync(options.operations[0].destinationPath), 'managed skill should be restored by repair');
 
     assertUserFilesPreserved(userFiles, originalContents);
