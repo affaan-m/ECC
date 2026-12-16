@@ -296,6 +296,10 @@ function checkExtractionRegressions(check) {
     fixture(['docs/指南.md', 'docs/école/guide.md'],
       "const docs = ['docs/指南.md', 'docs/école/guide.md'];", 'scripts/use.js');
   });
+  check('inline-code delimiters do not become Unicode path characters', () => {
+    fixture(['docs/backtick-only.md'], '`docs/backtick-only.md`');
+    fixture(['docs/📄.md'], '`docs/📄.md`');
+  });
   check('Markdown destinations decode entities once while preserving escaped entities', () => {
     fixture(['docs/a&b.md', 'docs/α.md', 'docs/keep&amp;.md'],
       '[inline](docs/a&amp;b.md) ' +
