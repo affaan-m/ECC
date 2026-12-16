@@ -348,6 +348,16 @@ print(json.dumps({'unchanged': True, 'body_count': 3, 'unreadable_count': 1}))
     const missing = run('--check', fx);
     assert.ok(missing.stdout.includes('missing script: $CLAUDE_PROJECT_DIR/.claude/hooks/gone.py'),
       `the assigned path must still be checked, got: ${missing.stdout.trim()}`);
+
+    for (const command of [
+      'export f=.claude/hooks/check.py; python "$f"',
+      'true\nf=.claude/hooks/check.py; python "$f"',
+    ]) {
+      writeSettings(fx.home, ONE_HOOK(command, 'Stop'));
+      const r = run('--check', fx);
+      assert.ok(!r.stdout.includes('missing script'),
+        `an assignment after export or a newline is still an assignment, got for ${command}: ${r.stdout.trim()}`);
+    }
   });
 
   t('an argument containing = is not read as a shell assignment', () => {
@@ -355,7 +365,12 @@ print(json.dumps({'unchanged': True, 'body_count': 3, 'unreadable_count': 1}))
     fs.writeFileSync(path.join(fx.proj, 'name=guard.py'), '', 'utf8');
     fs.mkdirSync(path.join(fx.proj, 'tenant=acme', 'hooks'), { recursive: true });
     fs.writeFileSync(path.join(fx.proj, 'tenant=acme', 'hooks', 'check.py'), '', 'utf8');
-    for (const command of ['python3 name=guard.py', 'python3 "tenant=acme/hooks/check.py"']) {
+    for (const command of [
+      'python3 name=guard.py',
+      'python3 "tenant=acme/hooks/check.py"',
+      '"tenant=acme/hooks/check.py"',
+      '"tenant"=acme/hooks/check.py',
+    ]) {
       writeSettings(fx.home, ONE_HOOK(command, 'Stop'));
       const r = run('--check', fx);
       assert.ok(!r.stdout.includes('missing script'),
