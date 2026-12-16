@@ -1,6 +1,6 @@
 ---
 name: verification-loop
-description: Verify coding changes with project-pinned build, type, lint, test, security, and diff checks before handoff or a PR.
+description: Verify coding changes with project-pinned build, type, lint, test, security, and diff checks. Use when verifying work after completing a feature or refactor, before creating a PR, or when quality gates must pass.
 metadata:
   origin: ECC
 ---
@@ -45,9 +45,61 @@ Run the relevant local test suites and use the project's coverage command and th
 
 Review files in scope for exposed credentials, unsafe logging, and permission changes. Run the project's configured local scanner in redacted or summary mode and interpret its exit codes according to its documented contract and configuration. For example, Gitleaks defaults to exit status 1 for a leak or an error.
 
-For a lightweight working-tree check, use `git grep --untracked --exclude-standard --no-recurse-submodules --files-with-matches` with the project's reviewed patterns and pass explicit in-scope paths after `--`. This includes new, non-ignored files. Use the configured local scanner in redacted or summary mode for ignored files explicitly in scope.
+When no project scanner is configured, the POSIX-shell example below is a limited local fallback. Review its patterns and file scope for the project. Use the native equivalent on other shells while preserving the redaction, working-tree and index coverage, pathspec safeguards, and error reporting. Ignored files explicitly in scope require the configured scanner or an explicitly reviewed separate scan.
 
-Separately, use `git grep --cached --no-recurse-submodules --files-with-matches` with the same patterns and paths to check what is staged in the index.
+Print file names and line numbers only, never the matching text: a match may be
+a real secret, and printing it copies it into the session transcript and logs.
+With `--untracked --exclude-standard`, `git grep` searches tracked files and new
+files not yet staged, but skips ignored ones such as `node_modules/` and build
+output. The scan covers only the file types listed below and a few key shapes:
+zero matches do not prove there are no secrets. A dedicated scanner (gitleaks,
+trufflehog) is far more reliable.
+```bash
+# git grep needs a git work tree: outside one, stop rather than report 0 matches
+[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] ||
+  { echo "secret scan NOT run: not a git work tree" >&2; exit 1; }
+cd "$(git rev-parse --show-toplevel)" || exit 1  # scan the whole repository
+# These settings change how git reads the '*.ts' pathspecs below (literally, or
+# top-level files only), which would leave files unscanned
+unset GIT_LITERAL_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_GLOB_PATHSPECS
+
+# Check for secrets (file:line only, first 20, then the total count)
+# Bytewise matching also covers text with invalid UTF-8 bytes.
+# git grep exits 1 when nothing matches, which is a success here, also under
+# set -e and pipefail; above 1 is an error and stays a failure
+scan() {
+  LC_ALL=C git grep --no-color --no-recurse-submodules -iE "$@" \
+    '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[A-Za-z0-9_.-]*[]"'\'']*[[:space:]]*[:=]|(^|:)_auth(token)?[[:space:]]*=|BEGIN [A-Z ]*PRIVATE KEY)' \
+    -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.py' '*.json' '*.yml' '*.yaml' \
+       '*.pem' '*.key' '*.env*' '*.npmrc' || [ $? -eq 1 ]
+}
+# No -I: a text file marked -diff or binary in gitattributes counts as binary,
+# and -I would skip it; a binary match is listed as "Binary file X matches".
+# -z ends the file name and the line number with NUL, so names with ":" stay whole
+# (no positional awk fields here: a skill invoked with arguments may replace them)
+# LC_ALL=C: in a UTF-8 locale gawk's "." stops at a non-UTF-8 byte, which would
+# leave the rest of the matched line (part of the secret) in the output
+list() { LC_ALL=C tr '\000' '\001' | LC_ALL=C awk '{ sub(/\001/, ":"); sub(/\001.*/, ""); print }' | sed -n '1,20p'; }
+# -c prints file:count; the count is the last field even if the name has ":"
+count() { awk -F: '{ n += $NF } END { print n + 0 }'; }
+# Report an error as NOT run, not as 0 matches
+total() {
+  if c=$(scan "$@" -c); then echo "$(printf '%s\n' "$c" | count) match(es) in $where"
+  else echo "secret scan NOT run in $where: git grep failed" >&2; fi
+}
+# "|| :" lets a failed listing continue to total, which reports the error
+scan --untracked --exclude-standard -nz | list || :
+where="the working tree"; total --untracked --exclude-standard
+# The index is what the next commit contains, even if the file was changed since
+scan --cached -nz | list || :
+where="the index"; total --cached
+
+# Check for console.log (-F: a fixed string whatever grep.patternType says);
+# no match (exit 1) is a success, also under pipefail; above 1 is an error
+{ LC_ALL=C git grep --no-color --no-recurse-submodules --untracked --exclude-standard -nzF 'console.log' \
+    -- '*.ts' '*.tsx' '*.js' '*.jsx' ||
+    [ $? -eq 1 ] || echo "console.log check NOT run: git grep failed" >&2; } | list
+```
 
 The parent repository tracks submodules by commit ID. For each initialized submodule in scope, including nested submodules, repeat both checks from the submodule root with explicit paths relative to it. If an in-scope submodule is unavailable, report its scan as blocked.
 
@@ -59,7 +111,7 @@ For an in-scope nested submodule in the recorded tree, read its gitlink from the
 
 For each `git grep` check, save its exit status and inspect stderr locally before classifying the result. If stderr reports a read error or another scan failure, report the affected scan as blocked or failed regardless of the exit status. Otherwise, exit status 0 indicates matches, 1 indicates no matches, and a status greater than 1 indicates a check error.
 
-Report findings by rule, count, and applicable file location. Keep raw matches and private logs out of the report, tool output, PRs, and external services. Use synthetic examples to explain findings.
+Filename-only submodule checks report affected-file counts, not individual match counts. Report findings by rule, count, and applicable file location. Keep raw matches and private logs out of the report, tool output, PRs, and external services. Use synthetic examples to explain findings.
 
 ### Phase 6: Diff Review
 
@@ -80,17 +132,17 @@ next step: an authorized maintainer runs the staging smoke test.
 
 ## Output Format
 
-After running all phases, produce a verification report:
+After running all phases, produce a verification report. A blocked or failed required check means NOT READY. Never report an unexecuted required check as PASS:
 
 ```
 VERIFICATION REPORT
 ==================
 
-Build:     [PASS/FAIL]
-Types:     [PASS/FAIL] (X errors)
-Lint:      [PASS/FAIL] (X warnings)
-Tests:     [PASS/FAIL] (X/Y passed, Z% coverage)
-Security:  [PASS/FAIL] (X issues)
+Build:     [PASS/FAIL/BLOCKED/NOT APPLICABLE]
+Types:     [PASS/FAIL/BLOCKED/NOT APPLICABLE] (X errors)
+Lint:      [PASS/FAIL/BLOCKED/NOT APPLICABLE] (X warnings)
+Tests:     [PASS/FAIL/BLOCKED/NOT APPLICABLE] (X/Y passed, Z% coverage)
+Security:  [PASS/FAIL/BLOCKED/NOT APPLICABLE] (X issues)
 Diff:      [X files changed]
 
 Overall:   [READY/NOT READY] for PR

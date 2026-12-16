@@ -254,6 +254,8 @@ synthetic fixture server. Publish only approved, reviewed output.
 # Test step after the repository's pinned setup.
 - name: Run E2E tests against the local fixture
   run: npm run test:e2e
+  env:
+    E2E_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
 ```
 
 ## Test Report Template
@@ -273,14 +275,14 @@ synthetic fixture server. Publish only approved, reviewed output.
 ### test-name
 **File:** `tests/e2e/feature.spec.ts:45`
 **Error:** Expected element to be visible
-**Screenshot:** artifacts/failed.png
+**Screenshot:** artifacts/playwright/<test>/test-failed-1.png
 **Recommended Fix:** [description]
 
-## Artifacts
+## Artifacts (only captures enabled for this run)
 - HTML Report: playwright-report/index.html
 - Screenshots: artifacts/*.png
-- Videos: artifacts/videos/*.webm
-- Traces: artifacts/*.zip
+- Videos: artifacts/playwright/<test>/*.webm
+- Traces: artifacts/playwright/<test>/*.zip
 ```
 
 ## Wallet / Web3 Testing
