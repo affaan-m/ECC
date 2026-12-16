@@ -317,6 +317,24 @@ function checkExtractionRegressions(check) {
         "<a href='docs/href\"only.md'><img src='docs/src\"only.md'>");
     }
   });
+  check('nested JSON with escaped quotes is scanned within the CLI timeout', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-reference-quotes-'));
+    try {
+      write(root, 'docs/quoted target.md', '# Target\n');
+      write(root, 'payload.json', JSON.stringify({ payload: JSON.stringify(Array(60000).fill('a')) }) +
+        '\n"docs/quoted target.md"\n');
+      git(root, ['init', '-q']);
+      git(root, ['add', '-A']);
+      const result = spawnSync(process.execPath, [SCRIPT_PATH, '--root', root, '--json'],
+        { encoding: 'utf8', timeout: 10000 });
+      assert.ifError(result.error);
+      assert.strictEqual(result.status, 0, result.stderr);
+      const row = JSON.parse(result.stdout).docs.find(doc => doc.path === 'docs/quoted target.md');
+      assert.deepStrictEqual(row.referrers, [{ file: 'payload.json', line: 2 }]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
   check('Markdown destinations decode entities once while preserving escaped entities', () => {
     fixture(['docs/a&b.md', 'docs/α.md', 'docs/keep&amp;.md'],
       '[inline](docs/a&amp;b.md) ' +

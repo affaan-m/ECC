@@ -56,7 +56,6 @@ const REPO_URL_PATTERN = new RegExp(`(?<![\\w./-])(?:https?://)?${REPO_PREFIX.so
 // Backticks delimit inline code, while other symbols can belong to filenames.
 const PATH_CHARACTER = String.raw`(?!\x60)[\p{L}\p{N}\p{M}\p{S}_.@-]`;
 const PATH_LITERAL_PATTERN = new RegExp(String.raw`(?<![\p{L}\p{N}\p{M}_./-])((?:\.{1,2}/)*(?:${PATH_CHARACTER})+(?:/(?:${PATH_CHARACTER})+)*\.mdx?)(?![\p{L}\p{N}\p{M}_-])`, 'giu');
-const QUOTED_PATH_PATTERN = /(["'`])((?:\\[\s\S]|(?!\1)[^\\\r\n])+?\.mdx?)\1/gi;
 const MARKDOWN_ESCAPE_OR_ENTITY = /\\([!-/:-@[-`{-~])|&(?:#[xX][0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z][a-zA-Z0-9]{1,31});/g;
 
 function trackedFiles(root) {
@@ -103,6 +102,25 @@ function linkTargets(text) {
   for (const match of text.matchAll(INLINE_LINK_PATTERN)) targets.push([destinationAt(text, match.index + match[0].length), match.index]);
   for (const match of text.matchAll(REFERENCE_DEFINITION_PATTERN)) targets.push([destinationAt(text, match.index + match[0].length), match.index]);
   for (const match of text.matchAll(HTML_LINK_PATTERN)) targets.push([match[2], match.index, 'html']);
+  return targets;
+}
+
+/** Scan quoted literals once, including escape pairs, without rescanning suffixes. */
+function quotedPathTargets(text) {
+  const targets = [];
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === '\\') { index += 1; continue; }
+    const quote = text[index];
+    if (quote !== '"' && quote !== "'" && quote !== '`') continue;
+    const start = index;
+    for (index += 1; index < text.length; index += 1) {
+      if (text[index] === '\\') index += 1;
+      else if (text[index] === quote || text[index] === '\n' || text[index] === '\r') break;
+    }
+    if (text[index] !== quote) continue;
+    const target = text.slice(start + 1, index);
+    if (DOC_PATTERN.test(target)) targets.push([target, start]);
+  }
   return targets;
 }
 
@@ -158,8 +176,8 @@ function candidates(text, file) {
     const raw = destinationAt(text, match.index).split(/["'<>`]/, 1)[0];
     addTarget(raw, match.index);
   }
-  for (const match of text.matchAll(QUOTED_PATH_PATTERN)) {
-    add(resolveTarget(match[2], dir, { rootToo: true }), match.index);
+  for (const [target, index] of quotedPathTargets(text)) {
+    add(resolveTarget(target, dir, { rootToo: true }), index);
   }
   for (const match of text.matchAll(PATH_LITERAL_PATTERN)) add(resolveTarget(match[1], dir, { rootToo: true }), match.index);
   return found;
