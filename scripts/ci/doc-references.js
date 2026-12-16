@@ -53,7 +53,9 @@ const HTML_LINK_PATTERN = /\b(?:href|src)\s*=\s*["']([^"']+)["']/gi;
 // Match the repository prefix first; destinationAt retains balanced parentheses.
 const REPO_PREFIX = /(?:github\.com\/affaan-m\/(?:ECC|everything-claude-code)\/(?:blob|tree|raw)|raw\.githubusercontent\.com\/affaan-m\/(?:ECC|everything-claude-code))\//i;
 const REPO_URL_PATTERN = new RegExp(`(?<![\\w./-])(?:https?://)?${REPO_PREFIX.source}`, 'gi');
-const PATH_LITERAL_PATTERN = /(?<![\p{L}\p{N}\p{M}\p{So}_./-])((?:\.{1,2}\/)*[\p{L}\p{N}\p{M}\p{So}_.@-]+(?:\/[\p{L}\p{N}\p{M}\p{So}_.@-]+)*\.mdx?)(?![\p{L}\p{N}\p{M}_-])/giu;
+// Backticks delimit inline code, while other symbols can belong to filenames.
+const PATH_CHARACTER = String.raw`(?!\x60)[\p{L}\p{N}\p{M}\p{S}_.@-]`;
+const PATH_LITERAL_PATTERN = new RegExp(String.raw`(?<![\p{L}\p{N}\p{M}_./-])((?:\.{1,2}/)*(?:${PATH_CHARACTER})+(?:/(?:${PATH_CHARACTER})+)*\.mdx?)(?![\p{L}\p{N}\p{M}_-])`, 'giu');
 const MARKDOWN_ESCAPE_OR_ENTITY = /\\([!-/:-@[-`{-~])|&(?:#[xX][0-9a-fA-F]{1,6}|#[0-9]{1,7}|[a-zA-Z][a-zA-Z0-9]{1,31});/g;
 
 function trackedFiles(root) {

@@ -300,6 +300,11 @@ function checkExtractionRegressions(check) {
     fixture(['docs/backtick-only.md'], '`docs/backtick-only.md`');
     fixture(['docs/📄.md'], '`docs/📄.md`');
   });
+  check('symbol-bearing paths remain complete inside code delimiters and quotes', () => {
+    fixture(['docs/c++.md', 'docs/$price.md', 'docs/a^b.md', 'docs/∑.md'],
+      '`docs/c++.md` `docs/$price.md` `docs/a^b.md` `docs/∑.md`');
+    fixture(['docs/c++.md'], "const doc = 'docs/c++.md';", 'scripts/use.js');
+  });
   check('Markdown destinations decode entities once while preserving escaped entities', () => {
     fixture(['docs/a&b.md', 'docs/α.md', 'docs/keep&amp;.md'],
       '[inline](docs/a&amp;b.md) ' +
