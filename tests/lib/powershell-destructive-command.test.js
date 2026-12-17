@@ -445,6 +445,12 @@ test('fails closed when script blocks exceed their own bound', () => {
   expectRules(nestInIfBlocks(deferred, 32), [RULES.SCAN_DEPTH_EXCEEDED]);
 });
 
+test('fails closed on an unresolved hashtable member invocation', () => {
+  const command = nestInIfBlocks('$h = @{ a = { Remove-Item -Force C:/tmp/demo } }; $h.a.Invoke()', 5);
+  expectRules(command, [RULES.DYNAMIC_EXECUTION]);
+  expectSafe(nestInIfBlocks('Get-Content C:/tmp/demo', 5));
+});
+
 test('fails closed when deeply nested blocks change tracked state', () => {
   expectRules(
     `Set-Alias wipe Write-Output\n${nestInIfBlocks('Set-Alias wipe Remove-Item', 5)}\nwipe -Recurse C:/tmp/demo`,

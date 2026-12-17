@@ -768,7 +768,7 @@ Slash forms below are shown where they remain part of the maintained command sur
 git switch -c feat/oauth-login                -> keep TDD checkpoint commits off main
 tdd-workflow skill                            -> confirm RED before implementation: a test fails for the expected reason, or compilation fails because the test references missing functionality
 /code-review                                  -> run the in-session review checklist
-/pr                                           -> push the branch and open a pull request
+/pr main                                      -> push the branch and open a pull request against main; pass the repository's actual base branch
 ```
 
 **Fixing a bug:**

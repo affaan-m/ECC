@@ -176,6 +176,10 @@ function createSessionStore({ stateDir = resolveStateDir() } = {}) {
     }
     session.status = 'open';
     delete session.endedBy;
+    const claimed = new Set((session.inFlightFeedback || []).map(item => item?.id));
+    session.pendingFeedback = session.pendingFeedback.filter(item => !claimed.has(item?.id));
+    session.inFlightFeedback = [];
+    session.inFlightSince = null;
     session.updatedAt = nowIso();
     state.sessions[key] = session;
     persist();
@@ -254,13 +258,31 @@ function createSessionStore({ stateDir = resolveStateDir() } = {}) {
   // ended (with attribution) so agents know to stop polling.
   function takeFeedback(key) {
     const result = peekFeedback(key);
-    if (result.status === 'feedback') confirmFeedback(key, result.items.map(item => item?.id));
+    if (result.status === 'feedback') {
+      const session = get(key);
+      commitSession(key, {
+        ...session,
+        inFlightFeedback: result.items,
+        inFlightSince: nowIso(),
+        updatedAt: nowIso()
+      });
+    }
     return result;
   }
 
   function peekFeedback(key) {
     const session = get(key);
     if (!session) return { status: 'missing' };
+    if (session.inFlightFeedback?.length) {
+      const claimed = new Set(session.inFlightFeedback.map(item => item?.id));
+      const hasNewItems = session.pendingFeedback.some(item => !claimed.has(item?.id));
+      if (hasNewItems) {
+        completeFeedbackDelivery(key);
+      } else {
+        if (session.status === 'ended') return { status: 'ended', endedBy: session.endedBy };
+        return { status: 'waiting' };
+      }
+    }
     if (session.pendingFeedback.length > 0) {
       const result = { status: 'feedback', items: session.pendingFeedback };
       if (session.status === 'ended') {
@@ -278,6 +300,10 @@ function createSessionStore({ stateDir = resolveStateDir() } = {}) {
   function confirmFeedback(key, ids) {
     const session = get(key);
     if (!session) return null;
+    if (session.inFlightFeedback?.length) {
+      const confirmed = new Set(ids);
+      return session.inFlightFeedback.every(item => confirmed.has(item?.id)) ? completeFeedbackDelivery(key) : 0;
+    }
     const confirmed = new Set(ids);
     const pendingFeedback = session.pendingFeedback.filter(item => !confirmed.has(item?.id));
     const delivered = session.pendingFeedback.length - pendingFeedback.length;
@@ -286,6 +312,35 @@ function createSessionStore({ stateDir = resolveStateDir() } = {}) {
       commitSession(key, { ...session, pendingFeedback, status, updatedAt: nowIso() });
     }
     return delivered;
+  }
+
+  function completeFeedbackDelivery(key) {
+    const session = get(key);
+    if (!session) return null;
+    const inFlight = session.inFlightFeedback || [];
+    const confirmed = new Set(inFlight.map(item => item?.id));
+    const pendingFeedback = session.pendingFeedback.filter(item => !confirmed.has(item?.id));
+    if (inFlight.length > 0) {
+      const status = session.status === 'ended' || pendingFeedback.length > 0 ? session.status : 'open';
+      commitSession(key, { ...session, pendingFeedback, inFlightFeedback: [], inFlightSince: null, status, updatedAt: nowIso() });
+    }
+    return inFlight.length;
+  }
+
+  function abortFeedbackDelivery(key) {
+    const session = get(key);
+    if (!session) return null;
+    const items = session.inFlightFeedback || [];
+    if (items.length > 0) {
+      commitSession(key, {
+        ...session,
+        inFlightFeedback: [],
+        inFlightSince: null,
+        status: session.status === 'ended' ? 'ended' : 'feedback',
+        updatedAt: nowIso()
+      });
+    }
+    return items.length;
   }
 
   function addAgentReply(key, text) {
@@ -329,6 +384,8 @@ function createSessionStore({ stateDir = resolveStateDir() } = {}) {
     queueFeedback,
     peekFeedback,
     confirmFeedback,
+    completeFeedbackDelivery,
+    abortFeedbackDelivery,
     takeFeedback,
     acknowledgeUiBatches,
     addAgentReply,

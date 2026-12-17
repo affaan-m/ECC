@@ -217,9 +217,14 @@ CREATE POLICY "Users update own data"
   USING (auth.uid() = id);
 
 -- RLS limits rows, not columns. Grant updates only on safe profile columns
--- so users cannot change role/is_admin on their own row.
-REVOKE UPDATE ON TABLE users FROM authenticated;
+-- so users cannot change role/is_admin on their own row. Include PUBLIC and
+-- inherited grants in the effective-privilege check.
+REVOKE UPDATE ON TABLE users FROM PUBLIC, anon, authenticated;
 GRANT UPDATE (display_name, avatar_url) ON TABLE users TO authenticated;
+
+-- Keep profile creation on a trusted server path that sets authorization fields.
+-- Do not grant INSERT to clients unless its policy enforces the same restriction.
+REVOKE INSERT ON TABLE users FROM PUBLIC, anon, authenticated;
 ```
 
 Prefer keeping roles in a separate table with RLS enabled and no policy for

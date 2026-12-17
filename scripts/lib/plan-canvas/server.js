@@ -564,7 +564,7 @@ function createPlanCanvasServer({
       return sendJson(res, 200, { status: 'ended', endedBy: 'agent' });
     }
 
-    const sessionMatch = pathname.match(/^\/api\/session\/([a-f0-9]{12})\/(feedback|delivered|end|reply|typing)$/);
+    const sessionMatch = pathname.match(/^\/api\/session\/([a-f0-9]{12})\/(feedback|delivered|aborted|end|reply|typing)$/);
     if (sessionMatch && req.method === 'POST') {
       const [, key, action] = sessionMatch;
       const session = store.get(key);
@@ -620,6 +620,12 @@ function createPlanCanvasServer({
           batches: result.accepted.filter(item => item.kind === 'edits').map(item => ({ id: item.id, snapshotHash: item.snapshotHash, includedBatches: item.includedBatches || [], edits: item.edits.filter(edit => !edit.stale) })),
           presence: presenceFor(key)
         });
+      }
+
+      if (action === 'aborted') {
+        const requeued = store.abortFeedbackDelivery(key);
+        broadcastPresence(key);
+        return sendJson(res, 200, { status: 'ok', requeued, pending: store.get(key).pendingFeedback.length });
       }
 
       if (action === 'delivered') {

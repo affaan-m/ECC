@@ -1251,6 +1251,7 @@ function createScanState() {
   return {
     deferredFunctions: new Map(),
     invokedCommands: new Set(),
+    invokedVariables: new Set(),
     pendingInvocations: [],
     resolvingFunctions: false,
     scannedFunctions: new Set(),
@@ -2056,7 +2057,10 @@ function recordClassInvocations(commandName, tokens, executable, scan) {
   const invokedVariable = commandName.match(
     /^((?:\$\{[^}]+\}|\$(?:[a-z_][\w-]*:)?[a-z_][\w-]*(?:\[[^\]]+\]|\.[a-z_][\w-]*)*))(?:\.getnewclosure\(\))*\.(?:invoke|invokereturnasis|invokewithcontext)(?:\(|$)/i
   );
-  if (invokedVariable) recordInvocation(state, invokedVariable[1].toLowerCase());
+  if (invokedVariable) {
+    state.invokedVariables.add(invokedVariable[1].toLowerCase());
+    recordInvocation(state, invokedVariable[1].toLowerCase());
+  }
   if (commandName === '.' && tokens[1]) {
     recordInvocation(state, commandBasename(tokens[1]));
   }
@@ -2255,6 +2259,12 @@ function resolveDeferredFunctions(findings, analysis, state) {
   state.resolvingFunctions = false;
 }
 
+function flagUnresolvedVariableInvocations(findings, state) {
+  for (const commandName of state.invokedVariables) {
+    if (!state.deferredFunctions.has(commandName)) findings.add(RULE_IDS.DYNAMIC_EXECUTION);
+  }
+}
+
 function classifyPowerShellDestructiveCommand(command) {
   if (typeof command !== 'string' || !command.trim()) return [];
 
@@ -2262,6 +2272,7 @@ function classifyPowerShellDestructiveCommand(command) {
   const state = createScanState();
   scanPowerShell(command, 0, findings, null, {}, state);
   resolveDeferredFunctions(findings, null, state);
+  flagUnresolvedVariableInvocations(findings, state);
   return [...findings];
 }
 
@@ -2273,6 +2284,7 @@ function isElevatedPowerShellCommand(command) {
   const findings = new Set();
   scanPowerShell(command, 0, findings, analysis, {}, state);
   resolveDeferredFunctions(findings, analysis, state);
+  flagUnresolvedVariableInvocations(findings, state);
   return analysis.elevated;
 }
 

@@ -87,12 +87,13 @@ scan() {
   # Normalize match/no-match only after checking both status and diagnostics.
   return 0
 }
+# xargs reports a no-match child as 1 on macOS and 123 on GNU; both are success.
 scan_tracked() {
   scan_rc=0
-  LC_ALL=C git ls-files -z | LC_ALL=C xargs -0 git grep --no-index --no-color -iE "$@" \
+  LC_ALL=C git ls-files -z 2>"$scan_tmp/ls-files-stderr" | LC_ALL=C xargs -0 git grep --no-index --no-color -iE "$@" \
     '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[A-Za-z0-9_.-]*[]"'\'']*[[:space:]]*[:=]|(^|:)_auth(token)?[[:space:]]*=|BEGIN [A-Z ]*PRIVATE KEY)' \
     2>"$scan_tmp/tracked-stderr" || scan_rc=$?
-  if [ -s "$scan_tmp/tracked-stderr" ] || [ "$scan_rc" -gt 1 ]; then
+  if [ -s "$scan_tmp/ls-files-stderr" ] || [ -s "$scan_tmp/tracked-stderr" ] || { [ "$scan_rc" -gt 1 ] && [ "$scan_rc" -ne 123 ]; }; then
     echo "secret scan NOT run: explicit tracked-file scan reported an error; inspect Git diagnostics locally with a redacted rerun" >&2
     return 2
   fi

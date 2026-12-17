@@ -196,7 +196,7 @@ bash ~/.claude/plugins/cache/*/hooks/pre-bash.sh <<< '{"command":"echo test"}'
 # Install Python 3 (if missing)
 # macOS: brew install python3
 # Ubuntu: sudo apt install python3
-# openSUSE: sudo zypper install python3
+# openSUSE Leap 15.6: sudo zypper install python311 (Leap 16.1: python3)
 # Windows: Download from python.org
 
 # Install Node.js (if missing)

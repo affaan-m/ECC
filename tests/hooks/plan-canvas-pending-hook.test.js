@@ -292,7 +292,7 @@ async function runTests() {
       assert.strictEqual(store.get(foreign.key).pendingFeedback.length, 1);
       const host = `127.0.0.1:${bound.port}`;
       assert.deepStrictEqual(requests, [
-        { path: `/api/await?key=${own.key}&timeoutMs=0&peek=1`, host },
+        { path: `/api/await?key=${own.key}&timeoutMs=0`, host },
         { path: `/api/session/${own.key}/delivered`, host }
       ]);
       assert.match(own.key, /^[a-f0-9]{12}$/);
@@ -381,19 +381,15 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
-  if (await test('a lost confirmation delivers the feedback again instead of dropping it', async () => {
+  if (await test('a completed response does not deliver the same feedback twice', async () => {
     const canvas = await startSlowCanvas(1);
     try {
       const hook = loadHook(canvas.stateDir);
       const raw = JSON.stringify({ cwd: canvas.root });
-      canvas.slow.POST = null;
-      assert.ok((await hook.run(raw)).stdout.includes(`note ${canvas.keys[0]}`));
-      assert.deepStrictEqual(canvas.queued(), canvas.keys);
-      assert.strictEqual((await hook.run(JSON.stringify({ cwd: canvas.root, stop_hook_active: true }))).stdout.includes('"decision"'), false);
-
-      canvas.slow.POST = 0;
       assert.ok((await hook.run(raw)).stdout.includes(`note ${canvas.keys[0]}`));
       assert.deepStrictEqual(canvas.queued(), []);
+      assert.strictEqual((await hook.run(raw)).stdout, raw);
+      assert.strictEqual((await hook.run(JSON.stringify({ cwd: canvas.root, stop_hook_active: true }))).stdout.includes('"decision"'), false);
     } finally {
       await canvas.close();
     }

@@ -122,6 +122,15 @@ function requestServer(port, key, method, requestPath, body) {
   // Validate at the HTTP boundary as well as during session selection.
   if (!validServerPort(port) || !validSessionKey(key)) return Promise.resolve(null);
   return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      req.destroy();
+      finish(null);
+    }, SERVER_TIMEOUT_MS);
+    timer.unref();
+    const finish = value => {
+      clearTimeout(timer);
+      resolve(value);
+    };
     const req = http.request(
       {
         host: LOOPBACK_HOST,
@@ -133,36 +142,42 @@ function requestServer(port, key, method, requestPath, body) {
       res => {
         if (res.statusCode !== 200) {
           res.resume();
-          resolve(null);
+          finish({ __httpError: true });
           return;
         }
-        res.on('close', () => resolve(null));
+        res.on('close', () => finish(null));
         let data = '';
         res.on('data', chunk => {
           data += chunk;
         });
         res.on('end', () => {
           try {
-            resolve(JSON.parse(data.trim() || '{}'));
+            finish(JSON.parse(data.trim() || '{}'));
           } catch {
-            resolve(null);
+            finish(null);
           }
         });
       }
     );
     req.setTimeout(SERVER_TIMEOUT_MS, () => {
       req.destroy();
-      resolve(null);
+      finish(null);
     });
-    req.on('error', () => resolve(null));
+    req.on('error', () => finish(null));
     req.end(body);
   });
 }
 
-// The running server owns sessions.json; timeoutMs=0 keeps servers without peek from long polling.
+// The running server owns sessions.json and completes each delivery atomically; timeoutMs=0 avoids long polling.
 async function readViaServer(port, key) {
-  const parsed = await requestServer(port, key, 'GET', `/api/await?key=${key}&timeoutMs=0&peek=1`);
-  return parsed && parsed.status === 'feedback' && Array.isArray(parsed.items) ? parsed : null;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const parsed = await requestServer(port, key, 'GET', `/api/await?key=${key}&timeoutMs=0`);
+    if (parsed && parsed.status === 'feedback' && Array.isArray(parsed.items)) return parsed;
+    if (parsed !== null) return null;
+    const aborted = await requestServer(port, key, 'POST', `/api/session/${key}/aborted`);
+    if (!aborted || aborted.status !== 'ok' || !aborted.requeued) return null;
+  }
+  return null;
 }
 
 function confirmViaServer(port, key, items) {

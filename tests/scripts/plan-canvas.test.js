@@ -1249,6 +1249,22 @@ async function main(suite = createTestRunner()) {
       assert.deepStrictEqual(await peek(), { status: 'waiting' });
     });
 
+    await integrationTest('concurrent await calls deliver one batch only once', async ({ request }) => {
+      const artifact = path.join(tmp, 'concurrent.plan.md');
+      fs.writeFileSync(artifact, '# Plan: Concurrent\n');
+      const { key } = jsonBody(await request(port, 'POST', '/api/sessions', { body: { file: artifact } }));
+      await request(port, 'POST', `/api/session/${key}/feedback`, { body: { items: [{ kind: 'chat', text: 'only once' }] } });
+      const [first, second] = await Promise.all([
+        jsonBody(await request(port, 'GET', `/api/await?key=${key}&timeoutMs=0`)),
+        jsonBody(await request(port, 'GET', `/api/await?key=${key}&timeoutMs=0`)),
+      ]);
+      assert.deepStrictEqual([first.status, second.status].sort(), ['feedback', 'waiting']);
+      const delivered = first.status === 'feedback' ? first : second;
+      assert.strictEqual(delivered.items[0].text, 'only once');
+      await request(port, 'POST', `/api/session/${key}/delivered`, { body: { ids: delivered.items.map(item => item.id) } });
+      assert.deepStrictEqual(jsonBody(await request(port, 'GET', `/api/await?key=${key}&timeoutMs=0&peek=1`)), { status: 'waiting' });
+    });
+
     await integrationTest('a delivery that cannot be saved is logged and answered without details', async ({ request, ownServer }) => {
       const artifact = path.join(tmp, 'unsaved.plan.md');
       fs.writeFileSync(artifact, '# Plan: Unsaved\n');

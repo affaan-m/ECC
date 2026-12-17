@@ -264,6 +264,20 @@ function listSessionLeases(context) {
     .map(name => path.join(leaseDir, name));
 }
 
+function removeSessionLeaseEverywhere(rawSessionId) {
+  const sessionId = resolveSessionId(rawSessionId);
+  if (!sessionId) return 0;
+  const projectsDir = getProjectsDir();
+  if (!fs.existsSync(projectsDir)) return 0;
+  let removed = 0;
+  for (const entry of fs.readdirSync(projectsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !isSafeProjectId(entry.name)) continue;
+    const context = { projectId: entry.name, projectDir: path.join(getProjectsDir(), entry.name) };
+    if (removeSessionLease(context, sessionId)) removed += 1;
+  }
+  return removed;
+}
+
 function stopObserverForContext(context) {
   const pidFile = getObserverPidFile(context);
   if (!fs.existsSync(pidFile)) return false;
@@ -302,6 +316,7 @@ module.exports = {
   getSessionLeaseDir,
   writeSessionLease,
   removeSessionLease,
+  removeSessionLeaseEverywhere,
   listSessionLeases,
   stopObserverForContext,
   resolveSessionId

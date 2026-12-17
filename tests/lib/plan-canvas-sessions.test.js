@@ -138,6 +138,22 @@ function runTests() {
     assert.strictEqual(fx.store.takeFeedback(session.key).status, 'waiting');
   })) passed++; else failed++;
 
+  if (test('takeFeedback requeues an interrupted delivery and completes only once', () => {
+    const fx = makeFixture();
+    fixtures.push(fx);
+    const { key } = fx.store.open(fx.artifact).session;
+    fx.store.queueFeedback(key, [{ kind: 'chat', text: 'one' }]);
+    const first = fx.store.takeFeedback(key);
+    assert.strictEqual(first.status, 'feedback');
+    assert.strictEqual(fx.store.takeFeedback(key).status, 'waiting');
+    assert.strictEqual(fx.store.abortFeedbackDelivery(key), 1);
+    assert.deepStrictEqual(fx.store.takeFeedback(key).items.map(item => item.text), ['one']);
+    assert.strictEqual(fx.store.completeFeedbackDelivery(key), 1);
+    assert.strictEqual(fx.store.takeFeedback(key).status, 'waiting');
+    const reloaded = createSessionStore({ stateDir: fx.store.stateDir });
+    assert.deepStrictEqual(reloaded.peekFeedback(key), { status: 'waiting' });
+  })) passed++; else failed++;
+
   if (test('peekFeedback keeps the queue until the delivered ids are confirmed', () => {
     const fx = makeFixture();
     fixtures.push(fx);

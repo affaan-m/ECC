@@ -106,12 +106,19 @@ function withEnv(overrides, fn) {
   }
 }
 
-function loadEndMarkerWithStubbedStop(stops) {
+function loadEndMarkerWithStubbedStop(stops, resolveError = null) {
   const filename = path.join(hooksDir, 'session-end-marker.js');
   const localRequire = createRequire(filename);
   const module = { exports: {} };
   const requireStub = id => id === '../lib/observer-sessions'
-    ? { ...localRequire(id), stopObserverForContext: context => { stops.push(context.projectId); return true; } }
+    ? {
+        ...localRequire(id),
+        resolveProjectContext: () => {
+          if (resolveError) throw new Error(resolveError);
+          return localRequire(id).resolveProjectContext();
+        },
+        stopObserverForContext: context => { stops.push(context.projectId); return true; },
+      }
     : localRequire(id);
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
     require: requireStub, module,
@@ -169,6 +176,18 @@ test('in-process SessionEnd stops the observer only after the final payload leas
     assert.strictEqual(run(second), second);
     assert.ok(!fs.existsSync(leaseFile(fixture, 'second')));
     assert.deepStrictEqual(stops, ['fixture-project']);
+  }));
+});
+
+test('in-process SessionEnd removes the lease even when project resolution fails', () => {
+  withFixture(fixture => withEnv(fixture.overrides, () => {
+    seedLease(fixture, 'deadline-session');
+    const stops = [];
+    const { run } = loadEndMarkerWithStubbedStop(stops, 'Observer Git deadline expired');
+    const input = '{"session_id":"deadline-session"}\n';
+    assert.strictEqual(run(input), input);
+    assert.ok(!fs.existsSync(leaseFile(fixture, 'deadline-session')));
+    assert.deepStrictEqual(stops, []);
   }));
 });
 
