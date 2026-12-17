@@ -177,6 +177,21 @@ test('findRolloutById + direct file target + isCodexRolloutFileTarget', () => {
   assert.strictEqual(byFile.session.id, '019eUNIQUEID0001');
 });
 
+test('parseCodexRollout keeps a Markdown task heading after the injected preamble', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-heading-'));
+  try {
+    const fp = path.join(dir, 'rollout-heading.jsonl');
+    const messages = ['# AGENTS.md instructions for /repo', '## Fix the parser', 'continue'];
+    const rows = messages.map(text => JSON.stringify({
+      type: 'response_item', payload: { type: 'message', role: 'user', content: text }
+    }));
+    fs.writeFileSync(fp, rows.join('\n'), 'utf8');
+    assert.strictEqual(parseCodexRollout(fp).objective, '## Fix the parser');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('parseCodexRollout: model fallbacks, objective truncation, corrupt-line skip, mtime fallback', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-parse-'));
   const longObjective = 'x'.repeat(400);
