@@ -178,8 +178,7 @@ function stripLeadingMessageId(text) {
 function isPreambleText(text) {
   // The first user record in a Codex rollout is the injected harness preamble
   // (AGENTS.md / environment context), not the operator's actual objective.
-  return text.startsWith('#')
-    || text.startsWith('<')
+  return text.startsWith('<')
     || text.includes('<cwd>')
     || text.includes('AGENTS.md instructions');
 }
