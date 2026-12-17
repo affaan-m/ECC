@@ -75,7 +75,11 @@ if [ -d "$SOURCE_KIRO/skills" ]; then
       # If the copy fails, drop the directory this run created so a retry
       # does not skip a half-installed skill, and stop instead of counting it.
       if ! cp -R "$d". "$TARGET/.kiro/skills/$skill_name/"; then
-        rm -rf "$TARGET/.kiro/skills/$skill_name"
+        chmod -R u+rwX "$TARGET/.kiro/skills/$skill_name" 2>/dev/null || true
+        if ! rm -rf "$TARGET/.kiro/skills/$skill_name"; then
+          echo "Error: failed to install skill '$skill_name' and remove its partial files" >&2
+          exit 1
+        fi
         echo "Error: failed to install skill '$skill_name'" >&2
         exit 1
       fi
