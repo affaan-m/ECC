@@ -46,7 +46,7 @@ See [Claude Code model configuration](https://code.claude.com/docs/en/model-conf
 and [environment variables](https://code.claude.com/docs/en/env-vars) for supported controls.
 
 For complex tasks requiring deep reasoning:
-1. Check the current level and choose a higher supported one with `/effort`; Opus 4.7 already starts at `xhigh`, so `high` would lower it
+1. Check the effective level with `/effort` and choose a higher supported one when appropriate; Opus 4.7 defaults to `xhigh`, so `high` lowers it only from `xhigh`, while it raises reasoning from a lower saved or session-selected level
 2. Enable **Plan Mode** for structured approach
 3. Use multiple critique rounds for thorough analysis
 4. Use split role sub-agents for diverse perspectives

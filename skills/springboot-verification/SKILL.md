@@ -67,14 +67,14 @@ integration test task executed in the current run. If Gradle reports
 build cache disabled. Use this command for the default `test` task.
 
 ```bash
-./gradlew cleanTest test --no-build-cache
+./gradlew cleanTest test jacocoTestReport --no-build-cache
 ```
 
 For a separate integration test task, use its matching clean task and module
 path.
 
 ```bash
-./gradlew :app:cleanIntegrationTest :app:integrationTest --no-build-cache
+./gradlew :app:cleanIntegrationTest :app:integrationTest :app:jacocoTestReport --no-build-cache
 ```
 
 Inspect this run's JUnit XML. Gradle writes these reports to
@@ -244,7 +244,7 @@ VERIFICATION REPORT
 ===================
 Build:     [PASS/FAIL]
 Static:    [PASS/FAIL] (spotbugs/pmd/checkstyle)
-Tests:     [PASS/FAIL] (X passed, Y failed, Z skipped, C% coverage)
+Tests:     [PASS/FAIL] (X passed, Y failed, R required skips, O optional skips, L% line coverage, B% branch coverage)
 Security:  [PASS/FAIL] (CVE findings: N)
 Diff:      [X files changed]
 
