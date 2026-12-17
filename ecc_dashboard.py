@@ -15,6 +15,7 @@ except ImportError:
         "Install it, then re-run `npm run dashboard`:\n"
         "  Debian/Ubuntu: sudo apt-get install python3-tk\n"
         "  Fedora:        sudo dnf install python3-tkinter\n"
+        "  openSUSE:      sudo zypper install python3-tk\n"
         "  macOS (brew):  brew install python-tk\n"
         "  Windows:       re-run the python.org installer and enable 'tcl/tk and IDLE'\n"
         "Alternatively, use the browser dashboard (no Tkinter needed): npm run dashboard:web\n"

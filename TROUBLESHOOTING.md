@@ -196,11 +196,13 @@ bash ~/.claude/plugins/cache/*/hooks/pre-bash.sh <<< '{"command":"echo test"}'
 # Install Python 3 (if missing)
 # macOS: brew install python3
 # Ubuntu: sudo apt install python3
+# openSUSE: sudo zypper install python3
 # Windows: Download from python.org
 
 # Install Node.js (if missing)
 # macOS: brew install node
 # Ubuntu: sudo apt install nodejs npm
+# openSUSE: sudo zypper install nodejs npm
 # Windows: Download from nodejs.org
 
 # Verify installations
@@ -530,6 +532,7 @@ find ~/.claude/plugins -name "*.sh" -exec dos2unix {} \;
 # Or install dos2unix
 # macOS: brew install dos2unix
 # Ubuntu: sudo apt install dos2unix
+# openSUSE: sudo zypper install dos2unix
 ```
 
 ---

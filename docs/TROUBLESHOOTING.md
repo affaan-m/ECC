@@ -76,6 +76,7 @@ exit 2
 - The GUI dashboard needs Tkinter, which many Python installs omit:
   - Debian/Ubuntu: `sudo apt-get install python3-tk`
   - Fedora: `sudo dnf install python3-tkinter`
+  - openSUSE: `sudo zypper install python3-tk`
   - macOS (Homebrew): `brew install python-tk`
   - Windows: re-run the python.org installer and enable "tcl/tk and IDLE"
 - Or use the browser dashboard, which only needs Node: `npm run dashboard:web`, then open the printed localhost URL.
