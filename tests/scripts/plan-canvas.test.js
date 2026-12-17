@@ -1249,6 +1249,25 @@ async function main(suite = createTestRunner()) {
       assert.deepStrictEqual(await peek(), { status: 'waiting' });
     });
 
+    await integrationTest('a delivery that cannot be saved is logged and answered without details', async ({ request, ownServer }) => {
+      const artifact = path.join(tmp, 'unsaved.plan.md');
+      fs.writeFileSync(artifact, '# Plan: Unsaved\n');
+      const lines = [];
+      const store = {
+        ...createSessionStore({ stateDir: path.join(tmp, 'unsaved-state') }),
+        confirmFeedback() { throw new Error('disk is full'); }
+      };
+      const unsavedCanvas = createPlanCanvasServer({ store, idleTimeoutMs: 0, log: line => lines.push(line) });
+      const closeUnsavedCanvas = ownServer(unsavedCanvas);
+      const bound = await unsavedCanvas.listen(0);
+      const { key } = jsonBody(await request(bound.port, 'POST', '/api/sessions', { body: { file: artifact } }));
+      const answer = await request(bound.port, 'POST', `/api/session/${key}/delivered`, { body: { ids: ['fb-1'] } });
+      assert.strictEqual(answer.statusCode, 500);
+      assert.deepStrictEqual(jsonBody(answer), { error: 'could not persist feedback delivery' });
+      assert.deepStrictEqual(lines, [`[plan-canvas] could not persist feedback delivery for ${key}: disk is full`]);
+      await closeUnsavedCanvas();
+    });
+
     await integrationTest('typing endpoint drives the indicator and reply clears it', async ({ request, openSse }) => {
       const typingArtifact = path.join(tmp, 'typing.plan.md');
       fs.writeFileSync(typingArtifact, '# Plan: Typing\n');

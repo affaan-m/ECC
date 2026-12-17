@@ -629,7 +629,10 @@ function createPlanCanvasServer({
         }
         let delivered;
         try { delivered = store.confirmFeedback(key, ids); }
-        catch { return sendJson(res, 500, { error: 'could not persist feedback delivery' }); }
+        catch (error) {
+          log(`[plan-canvas] could not persist feedback delivery for ${key}: ${error.message}`);
+          return sendJson(res, 500, { error: 'could not persist feedback delivery' });
+        }
         if (delivered > 0) markThinking(key);
         broadcastPresence(key);
         return sendJson(res, 200, { status: 'ok', delivered, pending: store.get(key).pendingFeedback.length });
