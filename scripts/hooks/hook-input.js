@@ -167,9 +167,57 @@ function getToolResultText(input) {
   return [result.stdout, result.stderr].filter(part => typeof part === 'string' && part !== '').join('\n');
 }
 
+/**
+ * The hook event a payload was sent for. Claude Code sends it as
+ * `hook_event_name` in the stdin JSON and exports no event variable to the
+ * hook process, so CLAUDE_HOOK_EVENT_NAME is only a fallback for callers that
+ * set it. A truncated payload that no longer parses (`input` is null) can
+ * still name its event in its raw text. Returns '' when nothing names the event.
+ */
+function truncatedRootHookEvent(raw) {
+  if (typeof raw !== 'string') return null;
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  for (let index = 0; index < raw.length; index += 1) {
+    const character = raw[index];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === '"') quoted = false;
+      continue;
+    }
+    if (character === '{' || character === '[') {
+      depth += 1;
+      continue;
+    }
+    if (character === '}' || character === ']') {
+      depth -= 1;
+      continue;
+    }
+    if (character !== '"') continue;
+    if (depth === 1) {
+      const match = raw.slice(index).match(/^"hook_event_name"\s*:\s*"([A-Za-z]+)"/);
+      if (match) return match[1];
+    }
+    quoted = true;
+  }
+  return null;
+}
+
+function getHookEventName(input, raw = '', env = process.env) {
+  const fallback = typeof env.CLAUDE_HOOK_EVENT_NAME === 'string' ? env.CLAUDE_HOOK_EVENT_NAME : '';
+  if (input && typeof input === 'object' && !Array.isArray(input)) {
+    return typeof input.hook_event_name === 'string' && input.hook_event_name ? input.hook_event_name : fallback;
+  }
+  // Only an unparsed payload is scanned, and only at root depth.
+  return truncatedRootHookEvent(raw) || fallback;
+}
+
 module.exports = {
   DEFAULT_MAX_STDIN,
   DEFAULT_STDIN_IDLE_TIMEOUT_MS,
+  getHookEventName,
   getToolResult,
   getToolResultText,
   readStdinRaw,
