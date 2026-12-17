@@ -76,16 +76,17 @@ test('tracked scan excludes gitlinks and deleted files and preserves binary loca
     const result = run('bash', ['-o', 'pipefail', '-c', script], { cwd: repo, timeout: 20000 });
     assert.strictEqual(result.status, 0, result.stderr);
     assert.doesNotMatch(result.stderr, /NOT run|formatter failed/);
-    assert.match(result.stdout, /(?:^|\n)Binary file fixture\.js matches\n/);
-    assert.match(result.stdout, /(?:^|\n)normal\.js:1\n/);
-    if (process.platform !== 'win32') assert.match(result.stdout, /line\\nbreak\.js:1\n/);
-    assert.doesNotMatch(result.stdout, /matches\\nnormal\.js/);
-    assert.ok(result.stdout.includes(`${literalFile}:1`));
-    assert.match(result.stdout, /bracket\[1\]\.js:1/);
-    assert.match(result.stdout, /\d+ match\(es\) in tracked working-tree files/);
-    const trackedList = result.stdout.split(' match(es) in tracked working-tree files')[0];
+    const output = result.stdout.replace(/\r\n/g, '\n');
+    assert.match(output, /(?:^|\n)Binary file fixture\.js matches\n/);
+    assert.match(output, /(?:^|\n)normal\.js:1\n/);
+    if (process.platform !== 'win32') assert.match(output, /line\\nbreak\.js:1\n/);
+    assert.doesNotMatch(output, /matches\\nnormal\.js/);
+    assert.ok(output.includes(`${literalFile}:1`));
+    assert.match(output, /bracket\[1\]\.js:1/);
+    assert.match(output, /\d+ match\(es\) in tracked working-tree files/);
+    const trackedList = output.split(' match(es) in tracked working-tree files')[0];
     assert.doesNotMatch(trackedList, /deleted\.js|vendor\/ignored\.js/);
-    assert.doesNotMatch(result.stdout, /deleted\.js|synthetic|gitlink-must-not-be-read/);
+    assert.doesNotMatch(output, /deleted\.js|synthetic|gitlink-must-not-be-read/);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
