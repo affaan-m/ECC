@@ -879,6 +879,7 @@ __metadata:
     "@x402/express": "npm:2.31.0"
     ajv: "npm:8.20.0"
     c8: "npm:11.0.0"
+    entities: "npm:4.5.0"
     eslint: "npm:10.15.0"
     express: "npm:4.22.3"
     globals: "npm:17.14.0"
@@ -920,7 +921,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"entities@npm:^4.5.0":
+"entities@npm:4.5.0, entities@npm:^4.5.0":
   version: 4.5.0
   resolution: "entities@npm:4.5.0"
   checksum: 10c0/5b039739f7621f5d1ad996715e53d964035f75ad3b9a4d38c6b3804bb226e282ffeae2443624d8fdd9c47d8e926ae9ac009c54671243f0c3294c26af7cc85250
