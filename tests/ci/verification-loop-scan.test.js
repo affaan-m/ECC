@@ -59,7 +59,8 @@ test('tracked scan excludes gitlinks and deleted files and preserves binary loca
     }
     fs.writeFileSync(path.join(repo, 'deleted.js'), 'module.exports = true;\n');
     fs.writeFileSync(path.join(repo, 'normal.js'), 'api_key = "synthetic"\n');
-    fs.writeFileSync(path.join(repo, 'star*literal.js'), 'api_key = "synthetic"\n');
+    const literalFile = process.platform === 'win32' ? 'star?literal.js' : 'star*literal.js';
+    fs.writeFileSync(path.join(repo, literalFile), 'api_key = "synthetic"\n');
     fs.writeFileSync(path.join(repo, 'bracket[1].js'), 'api_key = "synthetic"\n');
     fs.writeFileSync(path.join(repo, 'line\nbreak.js'), 'api_key = "synthetic"\n');
     fs.writeFileSync(path.join(repo, 'fixture.js'), Buffer.concat([
@@ -79,7 +80,7 @@ test('tracked scan excludes gitlinks and deleted files and preserves binary loca
     assert.match(result.stdout, /(?:^|\n)normal\.js:1\n/);
     assert.match(result.stdout, /line\\nbreak\.js:1\n/);
     assert.doesNotMatch(result.stdout, /matches\\nnormal\.js/);
-    assert.match(result.stdout, /star\*literal\.js:1/);
+    assert.ok(result.stdout.includes(`${literalFile}:1`));
     assert.match(result.stdout, /bracket\[1\]\.js:1/);
     assert.match(result.stdout, /\d+ match\(es\) in tracked working-tree files/);
     const trackedList = result.stdout.split(' match(es) in tracked working-tree files')[0];
