@@ -116,12 +116,7 @@ function pendingSessions(state, cwd, env = process.env) {
     .sort((a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || '')));
 }
 
-/**
- * Ask the running server to hand over the batch. The server owns sessions.json
- * while it is up, so this is the only race-free way to drain. timeoutMs=0
- * makes /api/await return immediately instead of long polling.
- */
-function drainViaServer(port, key) {
+function requestServer(port, key, method, requestPath, body) {
   // Expected local IPC: server.json locates the bound loopback port; the only
   // file-derived query value is a non-secret 12-hex artifact identifier.
   // Validate at the HTTP boundary as well as during session selection.
@@ -131,8 +126,8 @@ function drainViaServer(port, key) {
       {
         host: LOOPBACK_HOST,
         port,
-        method: 'GET',
-        path: `/api/await?key=${key}&timeoutMs=0`,
+        method,
+        path: requestPath,
         agent: false
       },
       res => {
@@ -147,8 +142,7 @@ function drainViaServer(port, key) {
         });
         res.on('end', () => {
           try {
-            const parsed = JSON.parse(data.trim() || '{}');
-            resolve(parsed.status === 'feedback' && Array.isArray(parsed.items) ? parsed : null);
+            resolve(JSON.parse(data.trim() || '{}'));
           } catch {
             resolve(null);
           }
@@ -160,8 +154,19 @@ function drainViaServer(port, key) {
       resolve(null);
     });
     req.on('error', () => resolve(null));
-    req.end();
+    req.end(body);
   });
+}
+
+// The running server owns sessions.json; timeoutMs=0 keeps servers without peek from long polling.
+async function readViaServer(port, key) {
+  const parsed = await requestServer(port, key, 'GET', `/api/await?key=${key}&timeoutMs=0&peek=1`);
+  return parsed && parsed.status === 'feedback' && Array.isArray(parsed.items) ? parsed : null;
+}
+
+function confirmViaServer(port, key, items) {
+  const ids = items.map(item => item && item.id).filter(id => typeof id === 'string');
+  return requestServer(port, key, 'POST', `/api/session/${key}/delivered`, JSON.stringify({ ids }));
 }
 
 /**
@@ -254,18 +259,21 @@ function buildReason(delivered) {
 
 async function collectDeliveries(sessions, port) {
   const delivered = [];
+  const confirmations = [];
   const deadline = Number(process.env.ECC_HOOK_DEADLINE_MS);
   for (const session of sessions) {
-    const reserve = port ? SERVER_TIMEOUT_MS : 0;
+    const reserve = port ? 3 * SERVER_TIMEOUT_MS : 0;
     if (Number.isSafeInteger(deadline) && deadline > 0 && deadline - Date.now() <= reserve) break;
-    const result = port ? await drainViaServer(port, session.key) : drainViaFile(session.key);
+    const result = port ? await readViaServer(port, session.key) : drainViaFile(session.key);
     // A failed drain is deliberately not reported: blocking on feedback that
     // is still queued would re-fire on every subsequent Stop.
     if (!result) continue;
+    if (port) confirmations.push([session.key, result.items]);
     const messages = result.items.map(describeItem).filter(Boolean);
     if (messages.length === 0) continue;
     delivered.push({ key: session.key, file: session.file, mode: session.mode === 'ui' ? 'ui' : 'plan', messages, sessionEnded: Boolean(result.sessionEnded) });
   }
+  await Promise.all(confirmations.map(([key, items]) => confirmViaServer(port, key, items)));
   return delivered;
 }
 
@@ -299,4 +307,4 @@ async function run(rawInput) {
   };
 }
 
-module.exports = { run, pendingSessions, describeItem, buildReason, drainViaFile, drainViaServer };
+module.exports = { run, pendingSessions, describeItem, buildReason, drainViaFile, readViaServer };

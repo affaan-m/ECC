@@ -1227,6 +1227,28 @@ async function main(suite = createTestRunner()) {
       await sse.close();
     });
 
+    await integrationTest('peek leaves feedback queued until its ids are confirmed', async ({ request }) => {
+      const peekArtifact = path.join(tmp, 'peek.plan.md');
+      fs.writeFileSync(peekArtifact, '# Plan: Peek\n');
+      const { key } = jsonBody(await request(port, 'POST', '/api/sessions', { body: { file: peekArtifact } }));
+      const peek = async () => jsonBody(await request(port, 'GET', `/api/await?key=${key}&timeoutMs=0&peek=1`));
+      const confirm = ids => request(port, 'POST', `/api/session/${key}/delivered`, { body: { ids } });
+      assert.deepStrictEqual(await peek(), { status: 'waiting' });
+
+      await request(port, 'POST', `/api/session/${key}/feedback`, { body: { items: [{ kind: 'chat', text: 'read me twice' }] } });
+      const first = await peek();
+      assert.deepStrictEqual(await peek(), first);
+      assert.strictEqual(canvas.presenceFor(key), 'queued');
+
+      for (const ids of [undefined, [], 'fb-1', [1], ['nope']]) {
+        assert.strictEqual((await confirm(ids)).statusCode, 400);
+      }
+      const done = await confirm(first.items.map(item => item.id));
+      assert.deepStrictEqual(jsonBody(done), { status: 'ok', delivered: 1, pending: 0 });
+      assert.strictEqual(canvas.presenceFor(key), 'thinking');
+      assert.deepStrictEqual(await peek(), { status: 'waiting' });
+    });
+
     await integrationTest('typing endpoint drives the indicator and reply clears it', async ({ request, openSse }) => {
       const typingArtifact = path.join(tmp, 'typing.plan.md');
       fs.writeFileSync(typingArtifact, '# Plan: Typing\n');

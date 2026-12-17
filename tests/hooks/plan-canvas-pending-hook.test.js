@@ -59,6 +59,54 @@ function readPending(stateDir, key) {
   return state.sessions[key].pendingFeedback;
 }
 
+async function startSlowCanvas(count) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'plan-canvas-slow-')));
+  const stateDir = path.join(root, 'state');
+  const store = createSessionStore({ stateDir });
+  const keys = Array.from({ length: count }, (_, index) => {
+    const artifact = path.join(root, `plan-${index}.md`);
+    fs.writeFileSync(artifact, '# Plan');
+    const { key } = store.open(artifact).session;
+    store.queueFeedback(key, [{ kind: 'chat', text: `note ${key}` }]);
+    return key;
+  });
+  const canvas = createPlanCanvasServer({ store, idleTimeoutMs: 0 });
+  const { port: canvasPort } = await canvas.listen(0);
+  const slow = { GET: 0, POST: 0 };
+  const proxy = http.createServer((req, res) => {
+    const chunks = [];
+    req.on('data', chunk => chunks.push(chunk));
+    req.on('end', () => slow[req.method] === null ? req.destroy() : setTimeout(() => {
+      const forward = http.request({ host: '127.0.0.1', port: canvasPort, method: req.method, path: req.url, agent: false }, answer => {
+        res.writeHead(answer.statusCode, answer.headers);
+        answer.pipe(res);
+      });
+      forward.end(Buffer.concat(chunks));
+    }, slow[req.method]));
+  });
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  const { port } = proxy.address();
+  fs.writeFileSync(path.join(stateDir, 'server.json'), JSON.stringify({ port }));
+  return {
+    root, stateDir, store, keys, slow,
+    queued: () => keys.filter(key => store.get(key).pendingFeedback.length > 0),
+    async close() {
+      proxy.closeAllConnections?.();
+      await new Promise(resolve => proxy.close(resolve));
+      await canvas.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  };
+}
+
+async function waitUntil(check, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    assert.ok(Date.now() < deadline, 'condition was not reached in time');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+}
+
 // The hook resolves the state dir at call time, so the env var has to be set
 // before each invocation; a fresh require keeps the cases independent.
 function loadHook(stateDir) {
@@ -239,7 +287,11 @@ async function runTests() {
       assert.ok(!result.stdout.includes('OTHER_FEEDBACK'));
       assert.deepStrictEqual(store.get(own.key).pendingFeedback, []);
       assert.strictEqual(store.get(foreign.key).pendingFeedback.length, 1);
-      assert.deepStrictEqual(requests, [{ path: `/api/await?key=${own.key}&timeoutMs=0`, host: `127.0.0.1:${bound.port}` }]);
+      const host = `127.0.0.1:${bound.port}`;
+      assert.deepStrictEqual(requests, [
+        { path: `/api/await?key=${own.key}&timeoutMs=0&peek=1`, host },
+        { path: `/api/session/${own.key}/delivered`, host }
+      ]);
       assert.match(own.key, /^[a-f0-9]{12}$/);
       assert.strictEqual((await hook.run(raw)).stdout, raw, 'empty queue passes through');
       await canvas.close(); closed = true;
@@ -258,34 +310,18 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
-  if (await test('a slow server cannot make the lifecycle budget discard drained feedback', async () => {
-    const stateDir = freshStateDir();
-    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-canvas-project-'));
-    const keys = Array.from({ length: 6 }, (_, index) => `aaaaaaaaaaa${index}`);
-    const queue = Object.fromEntries(keys.map(key => [key, [{ id: key, kind: 'chat', text: `note ${key}` }]]));
-    writeState(stateDir, Object.fromEntries(keys.map(key => [
-      key, sessionRecord(key, path.join(projectDir, `${key}.plan.md`), queue[key])
-    ])));
-    const server = http.createServer((req, res) => {
-      const key = new URL(req.url, 'http://127.0.0.1').searchParams.get('key');
-      setTimeout(() => {
-        const items = queue[key];
-        queue[key] = [];
-        res.setHeader('Content-Type', 'application/json');
-        res.end(JSON.stringify({ status: 'feedback', items }));
-      }, 800);
-    });
+  if (await test('a slow server cannot make the lifecycle budget discard feedback', async () => {
+    const canvas = await startSlowCanvas(6);
     try {
-      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-      fs.writeFileSync(path.join(stateDir, 'server.json'), JSON.stringify({ port: server.address().port }));
+      canvas.slow.GET = 800;
       const child = spawn(process.execPath, [
         LIFECYCLE_BOOTSTRAP, 'stop:plan-canvas-pending', 'scripts/hooks/plan-canvas-pending.js',
-        'minimal,standard,strict', '4000'
+        'minimal,standard,strict', '5000'
       ], {
         env: {
           ...process.env,
           CLAUDE_PLUGIN_ROOT: path.join(__dirname, '..', '..'),
-          ECC_PLAN_CANVAS_STATE_DIR: stateDir,
+          ECC_PLAN_CANVAS_STATE_DIR: canvas.stateDir,
           ECC_HOOK_PROFILE: 'standard',
           ECC_DISABLED_HOOKS: '',
           ECC_HOOK_DEADLINE_MS: ''
@@ -294,14 +330,87 @@ async function runTests() {
       });
       let stdout = '';
       child.stdout.on('data', chunk => { stdout += chunk; });
-      child.stdin.end(JSON.stringify({ hook_event_name: 'Stop', cwd: projectDir }));
+      child.stdin.end(JSON.stringify({ hook_event_name: 'Stop', cwd: canvas.root }));
       await new Promise((resolve, reject) => child.on('error', reject).on('close', resolve));
 
-      const delivered = keys.filter(key => stdout.includes(`note ${key}`));
-      const queued = keys.filter(key => queue[key].length > 0);
-      assert.deepStrictEqual([...delivered, ...queued].sort(), keys, 'feedback was lost or delivered twice');
+      const delivered = canvas.keys.filter(key => stdout.includes(`note ${key}`));
+      const queued = canvas.queued();
+      assert.deepStrictEqual([...delivered, ...queued].sort(), [...canvas.keys].sort(), 'feedback was lost or delivered twice');
       assert.ok(delivered.length > 0, 'nothing was delivered');
       assert.ok(queued.length > 0, 'the fixture never ran out of budget');
+    } finally {
+      await canvas.close();
+    }
+  })) passed++; else failed++;
+
+  if (await test('feedback stays queued when the server answers after the hook gave up', async () => {
+    const canvas = await startSlowCanvas(1);
+    try {
+      const hook = loadHook(canvas.stateDir);
+      const raw = JSON.stringify({ cwd: canvas.root });
+      canvas.slow.GET = 1400;
+      assert.strictEqual((await hook.run(raw)).stdout, raw);
+      await new Promise(resolve => setTimeout(resolve, 800));
+      assert.deepStrictEqual(canvas.queued(), canvas.keys, 'the late answer removed feedback nobody received');
+
+      canvas.slow.GET = 0;
+      assert.ok((await hook.run(raw)).stdout.includes(`note ${canvas.keys[0]}`));
+      assert.deepStrictEqual(canvas.queued(), []);
+      assert.strictEqual((await hook.run(raw)).stdout, raw);
+    } finally {
+      await canvas.close();
+    }
+  })) passed++; else failed++;
+
+  if (await test('a late confirmation still delivers and only removes what was delivered', async () => {
+    const canvas = await startSlowCanvas(1);
+    try {
+      const [key] = canvas.keys;
+      const hook = loadHook(canvas.stateDir);
+      canvas.slow.POST = 1400;
+      const result = await hook.run(JSON.stringify({ cwd: canvas.root }));
+      assert.ok(result.stdout.includes(`note ${key}`));
+      canvas.store.queueFeedback(key, [{ kind: 'chat', text: 'sent meanwhile' }]);
+      await waitUntil(() => canvas.store.get(key).pendingFeedback.length === 1);
+      assert.strictEqual(canvas.store.get(key).pendingFeedback[0].text, 'sent meanwhile');
+    } finally {
+      await canvas.close();
+    }
+  })) passed++; else failed++;
+
+  if (await test('a lost confirmation delivers the feedback again instead of dropping it', async () => {
+    const canvas = await startSlowCanvas(1);
+    try {
+      const hook = loadHook(canvas.stateDir);
+      const raw = JSON.stringify({ cwd: canvas.root });
+      canvas.slow.POST = null;
+      assert.ok((await hook.run(raw)).stdout.includes(`note ${canvas.keys[0]}`));
+      assert.deepStrictEqual(canvas.queued(), canvas.keys);
+      assert.strictEqual((await hook.run(JSON.stringify({ cwd: canvas.root, stop_hook_active: true }))).stdout.includes('"decision"'), false);
+
+      canvas.slow.POST = 0;
+      assert.ok((await hook.run(raw)).stdout.includes(`note ${canvas.keys[0]}`));
+      assert.deepStrictEqual(canvas.queued(), []);
+    } finally {
+      await canvas.close();
+    }
+  })) passed++; else failed++;
+
+  if (await test('an older server that drains on read still delivers', async () => {
+    const stateDir = freshStateDir();
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-canvas-project-'));
+    const items = [{ id: 'fb-1', kind: 'chat', text: 'from an older server' }];
+    writeState(stateDir, { aaaaaaaaaaaa: sessionRecord('aaaaaaaaaaaa', path.join(projectDir, 'plan.md'), items) });
+    const server = http.createServer((req, res) => {
+      const known = req.method === 'GET' && req.url.startsWith('/api/await?');
+      res.writeHead(known ? 200 : 404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(known ? { status: 'feedback', items } : { error: 'not found' }));
+    });
+    try {
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      fs.writeFileSync(path.join(stateDir, 'server.json'), JSON.stringify({ port: server.address().port }));
+      const result = await loadHook(stateDir).run(JSON.stringify({ cwd: projectDir }));
+      assert.ok(result.stdout.includes('from an older server'));
     } finally {
       server.closeAllConnections?.();
       await new Promise(resolve => server.close(resolve));
@@ -356,7 +465,7 @@ async function runTests() {
         const raw = JSON.stringify({ cwd: root });
         assert.strictEqual((await hook.run(raw)).stdout, raw);
         assert.strictEqual(readPending(stateDir, 'aaaaaaaaaaaa').length, 1);
-        assert.strictEqual(await hook.drainViaServer(port, 'aaaaaaaaaaaa'), null);
+        assert.strictEqual(await hook.readViaServer(port, 'aaaaaaaaaaaa'), null);
       }
       fs.writeFileSync(path.join(stateDir, 'server.json'), JSON.stringify({ port: 4321 }));
       for (const key of ['bad?key=SECRET&other=1', 'A'.repeat(12), 'a'.repeat(13), 'a'.repeat(12) + '\n', 'a'.repeat(12) + '\r\n', 'a'.repeat(100000), {}, null]) {
@@ -364,7 +473,7 @@ async function runTests() {
         const raw = JSON.stringify({ cwd: root });
         assert.strictEqual((await hook.run(raw)).stdout, raw);
         assert.strictEqual(readPending(stateDir, 'aaaaaaaaaaaa').length, 1);
-        assert.strictEqual(await hook.drainViaServer(4321, key), null);
+        assert.strictEqual(await hook.readViaServer(4321, key), null);
       }
       assert.strictEqual(calls, 0);
     } finally {

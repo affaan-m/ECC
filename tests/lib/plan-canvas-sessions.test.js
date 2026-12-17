@@ -138,6 +138,39 @@ function runTests() {
     assert.strictEqual(fx.store.takeFeedback(session.key).status, 'waiting');
   })) passed++; else failed++;
 
+  if (test('peekFeedback keeps the queue until the delivered ids are confirmed', () => {
+    const fx = makeFixture();
+    fixtures.push(fx);
+    const { key } = fx.store.open(fx.artifact).session;
+    assert.deepStrictEqual(fx.store.peekFeedback(key), { status: 'waiting' });
+    fx.store.queueFeedback(key, [{ kind: 'chat', text: 'one' }, { kind: 'chat', text: 'two' }]);
+    const ids = fx.store.peekFeedback(key).items.map(item => item.id);
+    assert.strictEqual(fx.store.peekFeedback(key).items.length, 2);
+
+    assert.strictEqual(fx.store.confirmFeedback(key, [ids[0], 'fb-999']), 1);
+    assert.deepStrictEqual(fx.store.peekFeedback(key).items.map(item => item.text), ['two']);
+    assert.strictEqual(fx.store.get(key).status, 'feedback');
+    assert.strictEqual(fx.store.confirmFeedback(key, [ids[0]]), 0);
+
+    assert.strictEqual(fx.store.confirmFeedback(key, [ids[1]]), 1);
+    assert.strictEqual(fx.store.get(key).status, 'open');
+    const reloaded = createSessionStore({ stateDir: fx.store.stateDir });
+    assert.deepStrictEqual(reloaded.peekFeedback(key), { status: 'waiting' });
+  })) passed++; else failed++;
+
+  if (test('confirming the last batch of an ended session keeps it ended', () => {
+    const fx = makeFixture();
+    fixtures.push(fx);
+    const { key } = fx.store.open(fx.artifact).session;
+    fx.store.queueFeedback(key, [{ kind: 'chat', text: 'last words' }], { endSession: true });
+    const peeked = fx.store.peekFeedback(key);
+    assert.strictEqual(peeked.sessionEnded, true);
+    assert.strictEqual(fx.store.confirmFeedback(key, peeked.items.map(item => item.id)), 1);
+    assert.deepStrictEqual(fx.store.peekFeedback(key), { status: 'ended', endedBy: 'user' });
+    assert.strictEqual(fx.store.peekFeedback('deadbeef0000').status, 'missing');
+    assert.strictEqual(fx.store.confirmFeedback('deadbeef0000', ['fb-1']), null);
+  })) passed++; else failed++;
+
   if (test('takeFeedback reports missing for unknown sessions', () => {
     const fx = makeFixture();
     fixtures.push(fx);

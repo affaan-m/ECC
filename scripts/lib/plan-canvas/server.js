@@ -486,6 +486,7 @@ function createPlanCanvasServer({
       const session = keyParam ? store.get(keyParam) : store.findByFile(file);
       if (!session) return sendJson(res, 200, { status: 'missing' });
       const key = session.key;
+      if (url.searchParams.get('peek') === '1') return sendJson(res, 200, store.peekFeedback(key));
       const descriptor = agentFromParam(url.searchParams.get('agent'));
       if (descriptor) store.setAgent(key, descriptor);
       const timeoutRaw = url.searchParams.get('timeoutMs');
@@ -563,7 +564,7 @@ function createPlanCanvasServer({
       return sendJson(res, 200, { status: 'ended', endedBy: 'agent' });
     }
 
-    const sessionMatch = pathname.match(/^\/api\/session\/([a-f0-9]{12})\/(feedback|end|reply|typing)$/);
+    const sessionMatch = pathname.match(/^\/api\/session\/([a-f0-9]{12})\/(feedback|delivered|end|reply|typing)$/);
     if (sessionMatch && req.method === 'POST') {
       const [, key, action] = sessionMatch;
       const session = store.get(key);
@@ -619,6 +620,19 @@ function createPlanCanvasServer({
           batches: result.accepted.filter(item => item.kind === 'edits').map(item => ({ id: item.id, snapshotHash: item.snapshotHash, includedBatches: item.includedBatches || [], edits: item.edits.filter(edit => !edit.stale) })),
           presence: presenceFor(key)
         });
+      }
+
+      if (action === 'delivered') {
+        const { ids } = await readJsonBody(req);
+        if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== 'string' || !/^fb-[1-9][0-9]{0,15}$/.test(id))) {
+          return sendJson(res, 400, { error: 'ids must be a nonempty list of feedback IDs' });
+        }
+        let delivered;
+        try { delivered = store.confirmFeedback(key, ids); }
+        catch { return sendJson(res, 500, { error: 'could not persist feedback delivery' }); }
+        if (delivered > 0) markThinking(key);
+        broadcastPresence(key);
+        return sendJson(res, 200, { status: 'ok', delivered, pending: store.get(key).pendingFeedback.length });
       }
 
       if (action === 'end') {

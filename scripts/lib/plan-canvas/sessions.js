@@ -253,22 +253,39 @@ function createSessionStore({ stateDir = resolveStateDir() } = {}) {
   // which the session flips back to open. An ended session keeps reporting
   // ended (with attribution) so agents know to stop polling.
   function takeFeedback(key) {
+    const result = peekFeedback(key);
+    if (result.status === 'feedback') confirmFeedback(key, result.items.map(item => item?.id));
+    return result;
+  }
+
+  function peekFeedback(key) {
     const session = get(key);
     if (!session) return { status: 'missing' };
     if (session.pendingFeedback.length > 0) {
-      const items = session.pendingFeedback;
-      const result = { status: 'feedback', items };
+      const result = { status: 'feedback', items: session.pendingFeedback };
       if (session.status === 'ended') {
         result.sessionEnded = true;
         result.endedBy = session.endedBy;
       }
-      commitSession(key, { ...session, pendingFeedback: [], status: session.status === 'ended' ? 'ended' : 'open', updatedAt: nowIso() });
       return result;
     }
     if (session.status === 'ended') {
       return { status: 'ended', endedBy: session.endedBy };
     }
     return { status: 'waiting' };
+  }
+
+  function confirmFeedback(key, ids) {
+    const session = get(key);
+    if (!session) return null;
+    const confirmed = new Set(ids);
+    const pendingFeedback = session.pendingFeedback.filter(item => !confirmed.has(item?.id));
+    const delivered = session.pendingFeedback.length - pendingFeedback.length;
+    if (delivered > 0) {
+      const status = session.status === 'ended' || pendingFeedback.length > 0 ? session.status : 'open';
+      commitSession(key, { ...session, pendingFeedback, status, updatedAt: nowIso() });
+    }
+    return delivered;
   }
 
   function addAgentReply(key, text) {
@@ -310,6 +327,8 @@ function createSessionStore({ stateDir = resolveStateDir() } = {}) {
     get,
     findByFile,
     queueFeedback,
+    peekFeedback,
+    confirmFeedback,
     takeFeedback,
     acknowledgeUiBatches,
     addAgentReply,
