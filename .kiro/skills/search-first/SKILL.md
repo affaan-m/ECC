@@ -147,12 +147,14 @@ Result: Zero custom code if approved, battle-tested solution
 
 ### Example 2: "Add HTTP client wrapper"
 ```
-Need: Resilient HTTP client with retries and timeout handling
-Search: npm "http client retry", PyPI "httpx retry"
-Found: got (Node) with retry plugin, httpx (Python) with built-in retry
-Action: ADOPT — recommend `got`/`httpx` directly with retry config and ask before changing dependencies
-Result: Zero custom code if approved, production-proven libraries
+Need: Retry connection failures and HTTP 503 responses in a Python client
+Search: PyPI "httpx retry" and the HTTPX transport documentation
+Found: HTTPTransport(retries=...) retries ConnectError and ConnectTimeout
+Action: Recommend HTTPX for connection retries and a separate retry policy for HTTP 503. Ask before changing dependencies.
+Result: The client handles both failure types with explicit retry settings once approved
 ```
+
+See the [HTTPX transport documentation](https://www.python-httpx.org/advanced/transports/#http-transport).
 
 ### Example 3: "Add config file linter"
 ```
