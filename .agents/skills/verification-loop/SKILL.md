@@ -1,14 +1,14 @@
 ---
 name: verification-loop
-description: "A comprehensive verification system for Claude Code sessions. Use when verifying a Claude Code session's work before claiming it is complete."
+description: Verify coding changes with project-pinned build, type, lint, test, security, and diff checks. Use when verifying work after completing a feature or refactor, before creating a PR, or when quality gates must pass.
 license: MIT
 ---
 
 # Verification Loop Skill
 
-A comprehensive verification system for Claude Code sessions.
+Verify the completed work with the project's local checks.
 
-## When to Use
+## When to Activate
 
 Invoke this skill:
 - After completing a feature or significant code change
@@ -18,72 +18,151 @@ Invoke this skill:
 
 ## Verification Phases
 
-### Phase 1: Build Verification
-```bash
-# Check if project builds
-npm run build 2>&1 | tail -20
-# OR
-pnpm build 2>&1 | tail -20
-```
+Review the repository's check definitions and use its installed, pinned toolchain. Select commands for the affected project and use the host's native shell. Review changed or unfamiliar scripts before running them. If a required command is missing, report the prerequisite and use the repository's pinned setup only when installation is in scope.
 
-If build fails, STOP and fix before continuing.
+### Phase 1: Build Verification
+
+Run the configured build for the affected package, such as `npm run build` or `pnpm build` when the corresponding script is present. Check its actual exit status before summarizing its output. Stop dependent checks when build fails and report the cause or fix it within the task scope.
 
 ### Phase 2: Type Check
-```bash
-# TypeScript projects
-npx tsc --noEmit 2>&1 | head -30
 
-# Python projects
-pyright . 2>&1 | head -30
-```
-
-Report all type errors. Fix critical ones before continuing.
+Run the repository's configured type-check command, such as `npm run typecheck` when defined. A known, already installed local type checker can be used for the affected modules. Report type errors without downloading a floating tool as a fallback.
 
 ### Phase 3: Lint Check
-```bash
-# JavaScript/TypeScript
-npm run lint 2>&1 | head -30
 
-# Python
-ruff check . 2>&1 | head -30
-```
+Run the configured lint target, such as `npm run lint` or a pinned, installed `ruff` for Python. Report the exit status, relevant diagnostics, and any warnings. Summarize or truncate logs only after saving the status of the original command.
 
 ### Phase 4: Test Suite
-```bash
-# Run tests with coverage
-npm run test -- --coverage 2>&1 | tail -50
 
-# Check coverage threshold
-# Target: 80% minimum
-```
+Run tests only against local or dedicated test resources. If the test
+configuration points at a shared or production database or API, stop and
+report instead of running it.
 
-Report:
-- Total tests: X
-- Passed: X
-- Failed: X
-- Coverage: X%
+Run the relevant local test suites and use the project's coverage command and threshold when applicable. Apply any coverage minimum required by project instructions, including ECC's 80% minimum where applicable; do not substitute a lower configured threshold or report missing coverage as passing. Record executed, passed, failed, and skipped tests and measured coverage. Identify checks that were blocked, cached, or found no tests.
 
 ### Phase 5: Security Scan
-```bash
-# Check for secrets
-grep -rn "sk-" --include="*.ts" --include="*.js" . 2>/dev/null | head -10
-grep -rn "api_key" --include="*.ts" --include="*.js" . 2>/dev/null | head -10
 
-# Check for console.log
-grep -rn "console.log" --include="*.ts" --include="*.tsx" src/ 2>/dev/null | head -10
+Review files in scope for exposed credentials, unsafe logging, and permission changes. Run the project's configured local scanner in redacted or summary mode and interpret its exit codes according to its documented contract and configuration. For example, Gitleaks defaults to exit status 1 for a leak or an error.
+
+When no project scanner is configured, the POSIX-shell example below is a limited local fallback. Review its patterns and file scope for the project. Use the native equivalent on other shells while preserving the redaction, working-tree and index coverage, pathspec safeguards, and error reporting. Ignored files explicitly in scope require the configured scanner or an explicitly reviewed separate scan.
+
+Print file names and line numbers only, never the matching text: a match may be
+a real secret, and printing it copies it into the session transcript and logs.
+With `--untracked --exclude-standard`, `git grep` searches tracked files and new
+files not yet staged, but skips ignored ones such as `node_modules/` and build
+output. The scan covers only the file types listed below and a few key shapes:
+zero matches do not prove there are no secrets. A dedicated scanner (gitleaks,
+trufflehog) is far more reliable.
+```bash
+(
+# git grep needs a git work tree: outside one, stop rather than report 0 matches
+[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] ||
+  { echo "secret scan NOT run: not a git work tree" >&2; exit 1; }
+cd "$(git rev-parse --show-toplevel)" || exit 1  # scan the whole repository
+# These settings change how git reads the '*.ts' pathspecs below (literally, or
+# top-level files only), which would leave files unscanned
+unset GIT_LITERAL_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_GLOB_PATHSPECS
+
+# Keep diagnostics private, and check them before declaring a scan successful.
+scan_tmp=$(mktemp -d "${TMPDIR:-/tmp}/verification-scan.XXXXXX") ||
+  { echo "secret scan NOT run: cannot create private diagnostic directory" >&2; exit 1; }
+trap 'rm -rf -- "$scan_tmp"' EXIT
+
+# Check for secrets (file:line only, first 20, then the total count)
+# Bytewise matching also covers text with invalid UTF-8 bytes.
+# git grep exits 1 when nothing matches, which is a success here, also under
+# set -e and pipefail; above 1 is an error and stays a failure
+scan() {
+  scan_rc=0
+  LC_ALL=C git grep --no-color --no-recurse-submodules -iE "$@" \
+    '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[A-Za-z0-9_.-]*[]"'\'']*[[:space:]]*[:=]|(^|:)_auth(token)?[[:space:]]*=|BEGIN [A-Z ]*PRIVATE KEY)' \
+    -- '*.ts' '*.tsx' '*.js' '*.jsx' '*.py' '*.json' '*.yml' '*.yaml' \
+       '*.pem' '*.key' '*.env*' '*.npmrc' 2>"$scan_tmp/stderr" || scan_rc=$?
+  if [ -s "$scan_tmp/stderr" ] || [ "$scan_rc" -gt 1 ]; then
+    echo "secret scan NOT run: git grep reported an error; inspect Git diagnostics locally with a redacted rerun" >&2
+    return 2
+  fi
+  # Normalize match/no-match only after checking both status and diagnostics.
+  return 0
+}
+scan_tracked() {
+  scan_rc=0
+  LC_ALL=C git ls-files -z | LC_ALL=C xargs -0 git grep --no-index --no-color -iE "$@" \
+    '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[A-Za-z0-9_.-]*[]"'\'']*[[:space:]]*[:=]|(^|:)_auth(token)?[[:space:]]*=|BEGIN [A-Z ]*PRIVATE KEY)' \
+    2>"$scan_tmp/tracked-stderr" || scan_rc=$?
+  if [ -s "$scan_tmp/tracked-stderr" ] || [ "$scan_rc" -gt 1 ]; then
+    echo "secret scan NOT run: explicit tracked-file scan reported an error; inspect Git diagnostics locally with a redacted rerun" >&2
+    return 2
+  fi
+  return 0
+}
+tracked_total() {
+  if c=$(scan_tracked "$@" -c); then echo "$(printf '%s\n' "$c" | count) match(es) in $where"
+  else echo "secret scan NOT run in $where: explicit tracked-file scan failed" >&2; fi
+}
+# No -I: a text file marked -diff or binary in gitattributes counts as binary,
+# and -I would skip it; a binary match is listed as "Binary file X matches".
+# -z ends the file name and the line number with NUL, so names with ":" stay whole
+# Match text stays unprinted. Filename control characters are escaped so one
+# file cannot forge extra output lines, including when a skill supplies arguments.
+# LC_ALL=C keeps decoding and matching bytewise and deterministic
+list() {
+  LC_ALL=C python3 -c 'import re, sys
+for match in re.finditer(rb"([^\0]*)\0([^\0]*)\0[^\n]*(?:\n|$)", sys.stdin.buffer.read()):
+    name = match[1].decode("utf-8", "backslashreplace").encode("unicode_escape").decode("ascii")
+    line = match[2].decode("ascii", "backslashreplace")
+    print(f"{name}:{line}")' | sed -n '1,20p'
+}
+# -c prints file:count; the count is the last field even if the name has ":"
+count() { awk -F: '{ n += $NF } END { print n + 0 }'; }
+# Report an error as NOT run, not as 0 matches
+total() {
+  if c=$(scan "$@" -c); then echo "$(printf '%s\n' "$c" | count) match(es) in $where"
+  else echo "secret scan NOT run in $where: git grep failed" >&2; fi
+}
+# Scan tracked files separately: ignore rules can hide their unstaged changes
+# from --untracked --exclude-standard. Explicit paths also cover skip-worktree
+# and assume-unchanged files. These working-tree sets overlap; do not sum them.
+scan_tracked -nz | list || :
+where="tracked working-tree files"; tracked_total
+# "|| :" lets a failed listing continue to total, which reports the error
+scan --untracked --exclude-standard -nz | list || :
+where="the working tree"; total --untracked --exclude-standard
+# The index is what the next commit contains, even if the file was changed since
+scan --cached -nz | list || :
+where="the index"; total --cached
+
+# Check for console.log (-F: a fixed string whatever grep.patternType says);
+# no match (exit 1) is a success, also under pipefail; above 1 is an error
+{ console_rc=0
+  LC_ALL=C git grep --no-color --no-recurse-submodules --untracked --exclude-standard -nzF 'console.log' \
+    -- '*.ts' '*.tsx' '*.js' '*.jsx' 2>"$scan_tmp/console-stderr" || console_rc=$?
+  if [ -s "$scan_tmp/console-stderr" ] || [ "$console_rc" -gt 1 ]; then
+    echo "console.log check NOT run: git grep reported an error; inspect Git diagnostics locally with a redacted rerun" >&2
+  fi
+} | list
+)
 ```
+
+The parent repository tracks submodules by commit ID. For each initialized submodule in scope, including nested submodules, repeat both checks from the submodule root with explicit paths relative to it. If an in-scope submodule is unavailable, report its scan as blocked.
+
+Checking recorded submodule commits without fetching requires Git 2.45 or newer. Check support with `git --no-lazy-fetch --version` before the recorded-commit checks. If Git rejects the option, report the recorded-commit scan as blocked. The working-tree and index checks can still run.
+
+Before each recorded-commit check, unset `GIT_LITERAL_PATHSPECS`, `GIT_NOGLOB_PATHSPECS`, and `GIT_GLOB_PATHSPECS` in the same shell that runs the check.
+
+For each in-scope submodule recorded in the parent index, read its stage-0 gitlink (mode `160000`) with `git ls-files --stage -- <submodule-path>`. Scan that recorded commit from the submodule root with `LC_ALL=C git --no-lazy-fetch grep --no-color --no-recurse-submodules -iE --files-with-matches -e <pattern> <recorded-commit> -- <in-scope-paths>`, even when it matches the submodule's checked-out commit. Use the same reviewed patterns and paths relative to the submodule.
+
+Also scan each in-scope submodule's checked-out commit (`HEAD`) with that same recorded-commit command, even if its index or working tree has removed a match. The parent can record that checked-out commit before those removals are committed. Check both the parent-recorded and checked-out trees for nested gitlinks.
+
+For an in-scope nested submodule in the recorded tree, read its gitlink from the containing recorded commit using `git --no-lazy-fetch ls-tree <containing-commit> -- <submodule-path>` and scan its recorded commit in the nested repository. Report the affected scan as blocked if the gitlink is ambiguous or a required local repository or object is unavailable.
+
+For each `git grep` check, save its exit status and inspect stderr locally before classifying the result. If stderr reports a read error or another scan failure, report the affected scan as blocked or failed regardless of the exit status. Otherwise, exit status 0 indicates matches, 1 indicates no matches, and a status greater than 1 indicates a check error.
+
+Filename-only submodule checks report affected-file counts, not individual match counts. Report findings by rule, count, and applicable file location. Keep raw matches and private logs out of the report, tool output, PRs, and external services. Use synthetic examples to explain findings.
 
 ### Phase 6: Diff Review
-```bash
-# Show what changed
-git diff --stat
-git diff HEAD~1 --name-only
-```
 
-Review each changed file for:
-- Unintended changes
-- Missing error handling
-- Potential edge cases
+Check the diff against the intended base, including staged or unstaged changes in scope. Review unintended changes, missing error handling, and edge cases.
 
 ## Target Acceptance
 
@@ -100,17 +179,17 @@ next step: an authorized maintainer runs the staging smoke test.
 
 ## Output Format
 
-After running all phases, produce a verification report:
+After running all phases, produce a verification report. A blocked or failed required check means NOT READY. Never report an unexecuted required check as PASS:
 
 ```
 VERIFICATION REPORT
 ==================
 
-Build:     [PASS/FAIL]
-Types:     [PASS/FAIL] (X errors)
-Lint:      [PASS/FAIL] (X warnings)
-Tests:     [PASS/FAIL] (X/Y passed, Z% coverage)
-Security:  [PASS/FAIL] (X issues)
+Build:     [PASS/FAIL/BLOCKED/NOT APPLICABLE]
+Types:     [PASS/FAIL/BLOCKED/NOT APPLICABLE] (X errors)
+Lint:      [PASS/FAIL/BLOCKED/NOT APPLICABLE] (X warnings)
+Tests:     [PASS/FAIL/BLOCKED/NOT APPLICABLE] (X/Y passed, Z% coverage)
+Security:  [PASS/FAIL/BLOCKED/NOT APPLICABLE] (X issues)
 Diff:      [X files changed]
 
 Overall:   [READY/NOT READY] for PR
@@ -132,7 +211,7 @@ Set a mental checkpoint:
 - After finishing a component
 - Before moving to next task
 
-Run: /verify
+Use the verification-loop skill, or /verify where the host provides that command.
 ```
 
 ## Integration with Hooks
