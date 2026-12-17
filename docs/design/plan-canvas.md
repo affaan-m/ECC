@@ -90,7 +90,10 @@ the poll is interrupted.
 - `POST /api/session/<key>/feedback` `{items[], endSession?}` — browser queues
   chat / annotation / verdict items
 - `GET /api/await?file=<path>[&timeoutMs=n]` — agent long-poll (whitespace heartbeat);
-  returns `{status: feedback|ended|waiting|missing, items[], sessionEnded?, endedBy?}`
+  returns `{status: feedback|ended|waiting|missing, items[], sessionEnded?, endedBy?}`.
+  With `peek=1` it answers at once and leaves the items queued
+- `POST /api/session/<key>/delivered` `{ids[]}` — removes peeked items once the Stop hook
+  has them, so an answer that reaches the hook too late loses nothing
 - `POST /api/session/<key>/reply` `{text}` — agent message → canvas chat
 - `POST /api/session/<key>/end` (user) / `POST /api/end` `{file}` (agent) — ender recorded;
   user ends are sticky: plain `open` refuses to reopen without `--reopen`
