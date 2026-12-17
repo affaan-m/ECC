@@ -72,14 +72,17 @@ async function startSlowCanvas(count) {
   });
   const canvas = createPlanCanvasServer({ store, idleTimeoutMs: 0 });
   const { port: canvasPort } = await canvas.listen(0);
-  const slow = { GET: 0, POST: 0 };
+  const slow = { GET: 0, POST: 0, cut: '' };
   const proxy = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', chunk => chunks.push(chunk));
     req.on('end', () => slow[req.method] === null ? req.destroy() : setTimeout(() => {
       const forward = http.request({ host: '127.0.0.1', port: canvasPort, method: req.method, path: req.url, agent: false }, answer => {
         res.writeHead(answer.statusCode, answer.headers);
-        answer.pipe(res);
+        if (slow.cut === req.method) {
+          answer.resume();
+          res.write('{', () => res.destroy());
+        } else answer.pipe(res);
       });
       forward.end(Buffer.concat(chunks));
     }, slow[req.method]));
@@ -390,6 +393,27 @@ async function runTests() {
 
       canvas.slow.POST = 0;
       assert.ok((await hook.run(raw)).stdout.includes(`note ${canvas.keys[0]}`));
+      assert.deepStrictEqual(canvas.queued(), []);
+    } finally {
+      await canvas.close();
+    }
+  })) passed++; else failed++;
+
+  if (await test('a reply cut off midway neither hangs the hook nor loses feedback', async () => {
+    const canvas = await startSlowCanvas(2);
+    const raw = JSON.stringify({ cwd: canvas.root });
+    const stop = () => Promise.race([
+      loadHook(canvas.stateDir).run(raw),
+      new Promise((_, reject) => { setTimeout(() => reject(new Error('the hook never returned')), 4000).unref(); })
+    ]);
+    try {
+      canvas.slow.cut = 'GET';
+      assert.strictEqual((await stop()).stdout, raw);
+      assert.deepStrictEqual(canvas.queued(), canvas.keys);
+
+      canvas.slow.cut = 'POST';
+      const { stdout } = await stop();
+      for (const key of canvas.keys) assert.ok(stdout.includes(`note ${key}`));
       assert.deepStrictEqual(canvas.queued(), []);
     } finally {
       await canvas.close();

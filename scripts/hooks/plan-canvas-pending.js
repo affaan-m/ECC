@@ -136,6 +136,7 @@ function requestServer(port, key, method, requestPath, body) {
           resolve(null);
           return;
         }
+        res.on('close', () => resolve(null));
         let data = '';
         res.on('data', chunk => {
           data += chunk;
