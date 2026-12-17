@@ -56,6 +56,7 @@ output. The scan covers only the file types listed below and a few key shapes:
 zero matches do not prove there are no secrets. A dedicated scanner (gitleaks,
 trufflehog) is far more reliable.
 ```bash
+(
 # git grep needs a git work tree: outside one, stop rather than report 0 matches
 [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] ||
   { echo "secret scan NOT run: not a git work tree" >&2; exit 1; }
@@ -86,13 +87,34 @@ scan() {
   # Normalize match/no-match only after checking both status and diagnostics.
   return 0
 }
+scan_tracked() {
+  scan_rc=0
+  LC_ALL=C git ls-files -z | LC_ALL=C xargs -0 git grep --no-index --no-color -iE "$@" \
+    '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[A-Za-z0-9_.-]*[]"'\'']*[[:space:]]*[:=]|(^|:)_auth(token)?[[:space:]]*=|BEGIN [A-Z ]*PRIVATE KEY)' \
+    2>"$scan_tmp/tracked-stderr" || scan_rc=$?
+  if [ -s "$scan_tmp/tracked-stderr" ] || [ "$scan_rc" -gt 1 ]; then
+    echo "secret scan NOT run: explicit tracked-file scan reported an error; inspect Git diagnostics locally with a redacted rerun" >&2
+    return 2
+  fi
+  return 0
+}
+tracked_total() {
+  if c=$(scan_tracked "$@" -c); then echo "$(printf '%s\n' "$c" | count) match(es) in $where"
+  else echo "secret scan NOT run in $where: explicit tracked-file scan failed" >&2; fi
+}
 # No -I: a text file marked -diff or binary in gitattributes counts as binary,
 # and -I would skip it; a binary match is listed as "Binary file X matches".
 # -z ends the file name and the line number with NUL, so names with ":" stay whole
-# (no positional awk fields here: a skill invoked with arguments may replace them)
-# LC_ALL=C: in a UTF-8 locale gawk's "." stops at a non-UTF-8 byte, which would
-# leave the rest of the matched line (part of the secret) in the output
-list() { LC_ALL=C tr '\000' '\001' | LC_ALL=C awk '{ sub(/\001/, ":"); sub(/\001.*/, ""); print }' | sed -n '1,20p'; }
+# Match text stays unprinted. Filename control characters are escaped so one
+# file cannot forge extra output lines, including when a skill supplies arguments.
+# LC_ALL=C keeps decoding and matching bytewise and deterministic
+list() {
+  LC_ALL=C python3 -c 'import re, sys
+for match in re.finditer(rb"([^\0]*)\0([^\0]*)\0[^\n]*(?:\n|$)", sys.stdin.buffer.read()):
+    name = match[1].decode("utf-8", "backslashreplace").encode("unicode_escape").decode("ascii")
+    line = match[2].decode("ascii", "backslashreplace")
+    print(f"{name}:{line}")' | sed -n '1,20p'
+}
 # -c prints file:count; the count is the last field even if the name has ":"
 count() { awk -F: '{ n += $NF } END { print n + 0 }'; }
 # Report an error as NOT run, not as 0 matches
@@ -101,9 +123,10 @@ total() {
   else echo "secret scan NOT run in $where: git grep failed" >&2; fi
 }
 # Scan tracked files separately: ignore rules can hide their unstaged changes
-# from --untracked --exclude-standard. These working-tree sets overlap; do not sum them.
-scan -nz | list || :
-where="tracked working-tree files"; total
+# from --untracked --exclude-standard. Explicit paths also cover skip-worktree
+# and assume-unchanged files. These working-tree sets overlap; do not sum them.
+scan_tracked -nz | list || :
+where="tracked working-tree files"; tracked_total
 # "|| :" lets a failed listing continue to total, which reports the error
 scan --untracked --exclude-standard -nz | list || :
 where="the working tree"; total --untracked --exclude-standard
@@ -120,6 +143,7 @@ where="the index"; total --cached
     echo "console.log check NOT run: git grep reported an error; inspect Git diagnostics locally with a redacted rerun" >&2
   fi
 } | list
+)
 ```
 
 The parent repository tracks submodules by commit ID. For each initialized submodule in scope, including nested submodules, repeat both checks from the submodule root with explicit paths relative to it. If an in-scope submodule is unavailable, report its scan as blocked.
