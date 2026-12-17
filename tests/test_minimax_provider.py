@@ -656,3 +656,125 @@ def test_minimax_adaptive_effort_reaches_the_real_sdk_request(
         )
     else:
         assert bodies[0].get("reasoning_effort") == effort
+
+
+def _sdk_http(protocol: str) -> Any:
+    """The HTTP library the installed SDK builds on (anthropic 1.0+: httpx2)."""
+    if protocol == "anthropic" and int(anthropic.__version__.split(".")[0]) >= 1:
+        return httpx2
+    return httpx
+
+
+def _sdk_response(protocol: str, model: str) -> dict[str, Any]:
+    if protocol == "anthropic":
+        return {
+            "id": "msg_test",
+            "type": "message",
+            "role": "assistant",
+            "model": model,
+            "content": [{"type": "text", "text": "ok"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+    return {
+        "id": "chat_test",
+        "object": "chat.completion",
+        "created": 0,
+        "model": model,
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "ok"},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }
+
+
+def _generate_through_sdk(
+    monkeypatch: pytest.MonkeyPatch, protocol: str, llm_input: LLMInput
+) -> tuple[Any, list[dict[str, Any]]]:
+    """Run generate() through the real SDK; return (output or error, bodies)."""
+    http = _sdk_http(protocol)
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: Any) -> Any:
+        bodies.append(json.loads(request.content))
+        return http.Response(200, json=_sdk_response(protocol, bodies[-1]["model"]))
+
+    base_url = (
+        MINIMAX_ANTHROPIC_BASE_URL if protocol == "anthropic" else MINIMAX_BASE_URL
+    )
+    sdk_name = "Anthropic" if protocol == "anthropic" else "OpenAI"
+    sdk = AnthropicSDK if protocol == "anthropic" else OpenAISDK
+    with http.Client(transport=http.MockTransport(handler)) as http_client:
+        client = sdk(api_key="test", base_url=base_url, http_client=http_client)
+        monkeypatch.setattr(minimax_module, sdk_name, lambda **kwargs: client)
+        provider = MiniMaxProvider(api_key="test", base_url=base_url)
+        try:
+            return provider.generate(llm_input), bodies
+        except ValueError as error:
+            return error, bodies
+
+
+@pytest.mark.parametrize("protocol", ["openai", "anthropic"])
+@pytest.mark.parametrize(
+    "model",
+    [
+        MINIMAX_M3_MODEL,
+        MINIMAX_M3_1_FLASH_MODEL,
+        "MiniMax-M4",
+        "MiniMax-M4-Highspeed",
+        "minimax-m4",
+    ],
+)
+def test_minimax_fixed_temperature_models_reject_other_values(
+    monkeypatch: pytest.MonkeyPatch, protocol: str, model: str
+) -> None:
+    llm_input = LLMInput(
+        model=model,
+        messages=[Message(role=Role.USER, content="hi")],
+        temperature=0.2,
+    )
+
+    result, bodies = _generate_through_sdk(monkeypatch, protocol, llm_input)
+
+    assert isinstance(result, ValueError)
+    assert "fixes temperature at 1" in str(result)
+    assert bodies == []
+
+
+@pytest.mark.parametrize("protocol", ["openai", "anthropic"])
+def test_minimax_fixed_temperature_models_accept_the_default(
+    monkeypatch: pytest.MonkeyPatch, protocol: str
+) -> None:
+    llm_input = LLMInput(
+        model="MiniMax-M4", messages=[Message(role=Role.USER, content="hi")]
+    )
+
+    result, bodies = _generate_through_sdk(monkeypatch, protocol, llm_input)
+
+    assert result.content == "ok"
+    assert len(bodies) == 1
+    assert "temperature" not in bodies[0]
+
+
+@pytest.mark.parametrize("protocol", ["openai", "anthropic"])
+@pytest.mark.parametrize("temperature", [0.0, 0.2, 1.7])
+def test_minimax_configurable_models_send_temperature_in_the_body(
+    monkeypatch: pytest.MonkeyPatch, protocol: str, temperature: float
+) -> None:
+    # DeepSeek-Flash accepts [0, 2] with thinking off, per the model matrix.
+    llm_input = LLMInput(
+        model="DeepSeek-Flash",
+        messages=[Message(role=Role.USER, content="hi")],
+        temperature=temperature,
+        metadata={"thinking": {"type": "disabled"}},
+    )
+
+    result, bodies = _generate_through_sdk(monkeypatch, protocol, llm_input)
+
+    assert result.content == "ok"
+    assert len(bodies) == 1
+    assert bodies[0]["temperature"] == temperature

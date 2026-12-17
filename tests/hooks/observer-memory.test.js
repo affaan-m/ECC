@@ -458,6 +458,18 @@ test('claude invocation allows Write only inside INSTINCTS_DIR', () => {
   assert.ok(content.includes('OBSERVER_EDIT_RULE="Edit(//${dir#/}/**)"'), 'the rule should use the absolute //path form');
 });
 
+test('observer prompt updates existing instincts with Write, not Edit', () => {
+  const content = fs.readFileSync(observerLoopPath, 'utf8');
+  assert.ok(
+    content.includes('rewrite the complete updated file with the Write tool'),
+    'observer prompt should tell the model to rewrite existing instincts with Write'
+  );
+  assert.ok(
+    content.includes('The Edit tool is not available in this run'),
+    'observer prompt should say Edit is unavailable, matching --tools "Read,Write"'
+  );
+});
+
 test('claude invocation drops MCP, settings files and the default permission mode', () => {
   const content = fs.readFileSync(observerLoopPath, 'utf8');
   for (const flag of [
