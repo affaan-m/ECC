@@ -93,20 +93,21 @@ scan_tracked() {
   SCAN_TMP=$scan_tmp
   SCAN_OUTPUT_MODE=${1-}
   export SCAN_TMP SCAN_OUTPUT_MODE
-  tab=$(printf '\t')
   LC_ALL=C git ls-files --stage -z 2>"$scan_tmp/ls-files-stderr" |
-    while IFS= read -r -d '' entry; do
-      case ${entry%% *} in
-        100???)
-          tracked_path=${entry#*"$tab"}
-          [ ! -f "$tracked_path" ] || printf '%s\0' "$tracked_path"
-          ;;
-      esac
-    done |
+    LC_ALL=C python3 -c 'import os, sys
+for record in sys.stdin.buffer.read().split(b"\0"):
+    if not record:
+        continue
+    try:
+        mode, path = record.split(b"\t", 1)
+    except ValueError:
+        raise SystemExit(2)
+    if mode.startswith(b"100") and os.path.isfile(path):
+        sys.stdout.buffer.write(path + b"\0")' 2>>"$scan_tmp/ls-files-stderr" |
     LC_ALL=C xargs -0 -n 50 sh -c '
       [ "$#" -gt 0 ] || exit 0
       child_rc=0
-      LC_ALL=C git grep --no-index --no-color -iE "$SCAN_OUTPUT_MODE" \
+      LC_ALL=C GIT_LITERAL_PATHSPECS=1 git grep --no-index --no-color -iE "$SCAN_OUTPUT_MODE" \
         "(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[A-Za-z0-9_.-]*[]\"'\'']*[[:space:]]*[:=]|(^|:)_auth(token)?[[:space:]]*=|BEGIN [A-Z ]*PRIVATE KEY)" \
         -- "$@" 2>>"$SCAN_TMP/tracked-stderr" || child_rc=$?
       [ "$child_rc" -le 1 ] || exit "$child_rc"
@@ -133,7 +134,7 @@ list() {
 data = sys.stdin.buffer.read()
 records = []
 position = 0
-for match in re.finditer(rb"(?:(Binary file [^\n]*)|([^\0]*)\0([^\0]*)\0[^\n]*)(?:\n|$)", data):
+for match in re.finditer(rb"(?:(Binary file [^\0\n]*)|([^\0]*)\0([^\0]*)\0[^\n]*)(?:\n|$)", data):
     if match.start() != position:
         raise SystemExit(2)
     location = match[1] if match[1] is not None else match[3]

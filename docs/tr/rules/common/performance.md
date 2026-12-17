@@ -43,7 +43,7 @@ Extended thinking kontrolü:
 Desteklenen kontroller için [Claude Code model yapılandırması](https://code.claude.com/docs/en/model-config#adjust-effort-level) ve [ortam değişkenleri](https://code.claude.com/docs/en/env-vars) bölümlerine bak.
 
 Derin akıl yürütme gerektiren karmaşık görevler için:
-1. Mevcut seviyeyi kontrol et ve `/effort` ile desteklenen daha yüksek bir seviye seç; Opus 4.7 için etkin kalıcı seviye `xhigh` ise `high` seviyeyi düşürür
+1. Mevcut seviyeyi kontrol et ve `/effort` ile desteklenen daha yüksek bir seviye seç; Opus 4.7 varsayılan olarak `xhigh` kullanır, bu yüzden `high` `xhigh` seviyesini düşürür, daha düşük kayıtlı veya oturumda seçilmiş bir seviyeden ise yükseltir
 2. Yapılandırılmış yaklaşım için **Plan Mode**'u etkinleştir
 3. Kapsamlı analiz için birden fazla kritik tur kullan
 4. Çeşitli perspektifler için split role sub-agent'lar kullan

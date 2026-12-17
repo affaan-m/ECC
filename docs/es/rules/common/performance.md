@@ -43,7 +43,7 @@ Controla el extended thinking mediante:
 Consulta la [configuración de modelos de Claude Code](https://code.claude.com/docs/en/model-config#adjust-effort-level) y las [variables de entorno](https://code.claude.com/docs/en/env-vars) para los controles admitidos.
 
 Para tareas complejas que requieren razonamiento profundo:
-1. Comprueba el nivel actual y elige uno más alto con `/effort`; en Opus 4.7, `high` reduce el nivel solo cuando el nivel efectivo persistido es `xhigh`
+1. Comprueba el nivel actual y elige uno más alto con `/effort`; Opus 4.7 usa `xhigh` de forma predeterminada, por lo que `high` baja desde `xhigh`, pero sube desde un nivel inferior guardado o seleccionado en la sesión
 2. Habilita el **Modo Plan** para un enfoque estructurado
 3. Usa múltiples rondas de crítica para un análisis exhaustivo
 4. Usa sub-agentes con roles divididos para perspectivas diversas

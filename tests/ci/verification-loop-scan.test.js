@@ -59,6 +59,8 @@ test('tracked scan excludes gitlinks and deleted files and preserves binary loca
     }
     fs.writeFileSync(path.join(repo, 'deleted.js'), 'module.exports = true;\n');
     fs.writeFileSync(path.join(repo, 'normal.js'), 'api_key = "synthetic"\n');
+    fs.writeFileSync(path.join(repo, 'star*literal.js'), 'api_key = "synthetic"\n');
+    fs.writeFileSync(path.join(repo, 'bracket[1].js'), 'api_key = "synthetic"\n');
     fs.writeFileSync(path.join(repo, 'line\nbreak.js'), 'api_key = "synthetic"\n');
     fs.writeFileSync(path.join(repo, 'fixture.js'), Buffer.concat([
       Buffer.from('api_key = "synthetic"\n', 'utf8'), Buffer.from([0, 1, 2])
@@ -77,12 +79,27 @@ test('tracked scan excludes gitlinks and deleted files and preserves binary loca
     assert.match(result.stdout, /(?:^|\n)normal\.js:1\n/);
     assert.match(result.stdout, /line\\nbreak\.js:1\n/);
     assert.doesNotMatch(result.stdout, /matches\\nnormal\.js/);
+    assert.match(result.stdout, /star\*literal\.js:1/);
+    assert.match(result.stdout, /bracket\[1\]\.js:1/);
+    assert.match(result.stdout, /\d+ match\(es\) in tracked working-tree files/);
     const trackedList = result.stdout.split(' match(es) in tracked working-tree files')[0];
     assert.doesNotMatch(trackedList, /deleted\.js|vendor\/ignored\.js/);
     assert.doesNotMatch(result.stdout, /deleted\.js|synthetic|gitlink-must-not-be-read/);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('binary records with embedded NUL are rejected without forwarding matched text', () => {
+  const prefix = "  LC_ALL=C python3 -c 'import re, sys";
+  const start = skill.indexOf(prefix) + prefix.length;
+  const formatter = skill.slice(start, skill.indexOf('\n}\n# -c prints', start)).replace(/'$/, '');
+  const result = run('python3', ['-c', formatter], {
+    input: 'Binary file fixture.js matches\0',
+    encoding: 'utf8'
+  });
+  assert.notStrictEqual(result.status, 0);
+  assert.ok(!result.stdout.toString('utf8').includes('synthetic'));
 });
 
 test('formatter failure is reported as a blocked listing', () => {
@@ -104,6 +121,7 @@ test('formatter failure is reported as a blocked listing', () => {
     assert.strictEqual(result.status, 0, result.stderr);
     assert.match(result.stderr, /formatter failed/);
     assert.doesNotMatch(result.stdout, /safe\.js:1/);
+    assert.ok(!result.stdout.includes('\0'));
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

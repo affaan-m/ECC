@@ -1265,6 +1265,28 @@ async function main(suite = createTestRunner()) {
       assert.deepStrictEqual(jsonBody(await request(port, 'GET', `/api/await?key=${key}&timeoutMs=0&peek=1`)), { status: 'waiting' });
     });
 
+    await integrationTest('parked readers recover feedback when another claim expires', async ({ request, ownServer }) => {
+      const artifact = path.join(tmp, 'expiry-sweep.plan.md');
+      fs.writeFileSync(artifact, '# Plan: Expiry sweep\n');
+      const store = createSessionStore({ stateDir: path.join(tmp, 'expiry-sweep-state') });
+      const { key } = store.open(artifact).session;
+      store.queueFeedback(key, [{ kind: 'chat', text: 'recover expired claim' }]);
+      store.takeFeedback(key, 'a'.repeat(32));
+      const expiryCanvas = createPlanCanvasServer({ store, idleTimeoutMs: 0, feedbackSweepMs: 25 });
+      const closeExpiryCanvas = ownServer(expiryCanvas);
+      const bound = await expiryCanvas.listen(0);
+      try {
+        const waiting = request(bound.port, 'GET', `/api/await?key=${key}`);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        store.get(key).deliveryClaims[0].createdAt = '2000-01-01T00:00:00.000Z';
+        const delivered = jsonBody(await waiting);
+        assert.strictEqual(delivered.status, 'feedback');
+        assert.deepStrictEqual(delivered.items.map(item => item.text), ['recover expired claim']);
+      } finally {
+        await closeExpiryCanvas();
+      }
+    });
+
     await integrationTest('aborting a failed read wakes a parked consumer to retry delivery', async ({ request }) => {
       const artifact = path.join(tmp, 'abort-wake.plan.md');
       fs.writeFileSync(artifact, '# Plan: Abort wake\n');

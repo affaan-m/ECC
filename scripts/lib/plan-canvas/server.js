@@ -240,6 +240,7 @@ function createPlanCanvasServer({
   version = '0.0.0',
   idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
   heartbeatMs = 15000,
+  feedbackSweepMs = 5000,
   thinkingStaleMs = DEFAULT_THINKING_STALE_MS,
   typingExpiryMs = DEFAULT_TYPING_EXPIRY_MS,
   presenceSweepMs = DEFAULT_PRESENCE_SWEEP_MS,
@@ -516,6 +517,7 @@ function createPlanCanvasServer({
 
       let settled = false;
       let heartbeat = null;
+      let expirySweep = null;
       let waitTimer = null;
       const finish = payload => {
         if (settled) return;
@@ -544,6 +546,7 @@ function createPlanCanvasServer({
         wake.removeListener(`wake:${key}`, onWake);
         wake.removeListener('server-close', onServerClose);
         clearInterval(heartbeat);
+        clearInterval(expirySweep);
         clearTimeout(waitTimer);
         awaitCounts.set(key, Math.max(0, (awaitCounts.get(key) || 1) - 1));
       };
@@ -560,6 +563,10 @@ function createPlanCanvasServer({
       }
       wake.on(`wake:${key}`, onWake);
       wake.once('server-close', onServerClose);
+      if (feedbackSweepMs > 0) {
+        expirySweep = setInterval(onWake, feedbackSweepMs);
+        if (typeof expirySweep.unref === 'function') expirySweep.unref();
+      }
       req.on('close', () => finish(null));
       return undefined;
     }

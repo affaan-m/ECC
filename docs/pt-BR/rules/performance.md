@@ -43,7 +43,7 @@ Controle o pensamento via:
 Consulte a [configuração de modelos do Claude Code](https://code.claude.com/docs/en/model-config#adjust-effort-level) e as [variáveis de ambiente](https://code.claude.com/docs/en/env-vars) para os controles suportados.
 
 Para tarefas complexas que exigem raciocínio profundo:
-1. Verifique o nível atual e escolha um nível mais alto suportado com `/effort`; no Opus 4.7, `high` reduz o nível somente quando o nível efetivo persistido é `xhigh`
+1. Verifique o nível atual e escolha um nível mais alto suportado com `/effort`; o Opus 4.7 usa `xhigh` por padrão, então `high` reduz de `xhigh`, mas aumenta a partir de um nível inferior salvo ou selecionado na sessão
 2. Habilite o **Modo de Plano** para uma abordagem estruturada
 3. Use várias rodadas de crítica para uma análise minuciosa
 4. Use subagentes com papéis divididos para perspectivas diversas

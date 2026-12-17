@@ -207,6 +207,7 @@ function runTests() {
       '| Agents | 10000 agents |',
     ].join('\n');
     assert.deepStrictEqual(findClaims(content).map(claim => claim.value), [10000, 4, 2, 10000, 10000]);
+    assert.deepStrictEqual(findClaims('Now x10000 agents, 4 skills and 2 commands.'), []);
     const root = fixture({ 'README.yy.md': content });
     try {
       assert.strictEqual(main(['--write'], { root, log: () => {}, error: () => {} }), 0);
@@ -225,7 +226,8 @@ function runTests() {
 
   if (test('rejects locale symlinks whose targets escape the root', () => {
     const root = fixture({});
-    const outside = path.join(path.dirname(root), 'outside-locale.md');
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-locale-outside-'));
+    const outside = path.join(outsideDir, 'README.md');
     fs.writeFileSync(outside, 'Now you have 10000 agents, 4 skills and 2 commands.\n');
     fs.symlinkSync(outside, path.join(root, 'README.yy.md'));
     try {
@@ -235,7 +237,7 @@ function runTests() {
       assert.match(fs.readFileSync(outside, 'utf8'), /10000 agents/);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
-      fs.rmSync(outside, { force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
     }
   })) passed++; else failed++;
 

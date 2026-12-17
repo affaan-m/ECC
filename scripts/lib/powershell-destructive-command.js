@@ -2259,7 +2259,7 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   });
   registerDeferredBindings(state, deferredFunctions.map(definition => ({
     ...definition, depth, blockDepth: blockDepth + 1
-  })), outer);
+  })), unquoted);
   recordInvokedBlockVariables(unquoted, state);
   for (const entry of bodies) {
     if (entry.isScriptBlock) {

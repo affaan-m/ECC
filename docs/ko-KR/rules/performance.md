@@ -43,7 +43,7 @@ Claude Code에서는 적응형 추론을 통해 모델이 작업마다 얼마나
 지원되는 제어 방법은 [Claude Code 모델 설정](https://code.claude.com/docs/en/model-config#adjust-effort-level)과 [환경 변수](https://code.claude.com/docs/en/env-vars)를 참고하세요.
 
 깊은 추론이 필요한 복잡한 작업:
-1. 현재 레벨을 확인하고 `/effort`로 지원되는 더 높은 레벨을 선택하세요. Opus 4.7에서는 저장된 실효 레벨이 `xhigh`인 경우에만 `high`가 레벨을 낮춥니다
+1. 현재 레벨을 확인하고 `/effort`로 지원되는 더 높은 레벨을 선택하세요. Opus 4.7은 기본적으로 `xhigh`를 사용하므로 `high`는 `xhigh`에서는 낮추지만, 저장되었거나 세션에서 선택한 더 낮은 레벨에서는 높입니다
 2. 구조적 접근을 위해 **계획 모드** 활성화
 3. 철저한 분석을 위해 여러 라운드의 비판 수행
 4. 다양한 관점을 위해 역할 분리 서브에이전트 사용

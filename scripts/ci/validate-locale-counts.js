@@ -52,11 +52,11 @@ function categoryOfWord(word) {
   return null;
 }
 
-const NUMBER = '(\\d+)(\\+?)';
-const TREE_RE = /^(?:\|--|├──|└──)\s*(agents|skills|commands)\/\s+#[^\d\n]*?(\d+)(\+?)(?!\d)/;
+const NUMBER = '(?<![A-Za-z0-9])(\\d+)(\\+?)(?![A-Za-z0-9])';
+const TREE_RE = /^(?:\|--|├──|└──)\s*(agents|skills|commands)\/\s+#[^\d\n]*?(\d+)(\+?)(?![A-Za-z0-9])/;
 // Parse the selected value cell separately so closing bold markers cannot
 // become a category word. Other harness columns retain their own inventories.
-const TABLE_NUMBER_RE = /^(\d+)(\+?)(?!\d)/;
+const TABLE_NUMBER_RE = /^(\d+)(\+?)(?![A-Za-z0-9])/;
 const TABLE_WORD_RE = /^([^\s|\d*][^\s|*]*)/;
 const HARNESS_HEADER_RE = /\b(?:claude\s+code|cursor(?:\s+ide)?|codex(?:\s+cli)?|opencode|gemini|copilot|antigravity|qwen|zed|kimi)\b/i;
 const SEPARATOR_RE = /^\|\s*:?-{3,}/;

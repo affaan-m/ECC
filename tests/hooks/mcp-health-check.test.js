@@ -947,6 +947,26 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('long and mixed diagnostics retain independent reconnect signals', () => {
+    const tempDir = createTempDir();
+    const statePath = path.join(tempDir, 'mcp-health.json');
+    try {
+      for (const error of [
+        `${'diagnostic context '.repeat(40)} 503 Service Unavailable`,
+        '503 Service Unavailable; EACCES writing diagnostic log'
+      ]) {
+        const result = runHook(
+          { tool_name: 'mcp__flaky__messages', tool_input: {}, error },
+          { CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure', ECC_MCP_HEALTH_STATE_PATH: statePath }
+        );
+        assert.strictEqual(result.code, 0, result.stderr);
+        assert.strictEqual(readState(statePath).servers.flaky.lastFailureCode, 503);
+      }
+    } finally {
+      cleanupTempDir(tempDir);
+    }
+  })) passed++; else failed++;
+
   if (test('post-failure marks servers unhealthy and skips reconnect when no command is configured', () => {
     const tempDir = createTempDir();
     const statePath = path.join(tempDir, 'mcp-health.json');

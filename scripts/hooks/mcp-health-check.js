@@ -321,7 +321,6 @@ function failureSummary(input) {
 
 function detectFailureCode(text) {
   const summary = String(text || '');
-  if (/\bEACCES\b|\bEPERM\b|permission denied|operation not permitted/i.test(summary)) return null;
   for (const entry of FAILURE_PATTERNS) {
     if (entry.pattern.test(summary)) {
       return entry.code;
@@ -852,8 +851,9 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
 
 async function handlePostToolUseFailure(rawInput, input, target, statePathValue, now) {
   const logs = [];
-  const summary = redactFailureSummary(failureSummary(input));
-  const failureCode = detectFailureCode(summary);
+  const rawSummary = failureSummary(input);
+  const failureCode = detectFailureCode(rawSummary);
+  const summary = redactFailureSummary(rawSummary);
 
   if (!failureCode) {
     return { rawInput, exitCode: 0, logs };
