@@ -137,6 +137,21 @@ function runTests() {
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   })) passed++; else failed++;
 
+  if (test('checks and rewrites the final Claude Code cell with or without a trailing pipe', () => {
+    for (const trailingPipe of [false, true]) {
+      for (const label of ['Feature', 'Feature\\|metric']) {
+        const suffix = trailingPipe ? ' |' : '';
+        const content = `| ${label} | Claude Code |${suffix}\n|---|---|${suffix}\n| Agents | 9 agents${suffix}`;
+        const root = fixture({ 'README.yy.md': content });
+        try {
+          assert.deepStrictEqual(checkLocaleCounts({ root }).drift.map(item => [item.category, item.value]), [['agents', 9]]);
+          assert.strictEqual(main(['--write'], { root, log: () => {}, error: () => {} }), 0);
+          assert.strictEqual(fs.readFileSync(path.join(root, 'README.yy.md'), 'utf8'), content.replace('9 agents', '3 agents'));
+        } finally { fs.rmSync(root, { recursive: true, force: true }); }
+      }
+    }
+  })) passed++; else failed++;
+
   if (test('escaped pipes keep earlier harness counts and source offsets intact', () => {
     for (const label of ['Feature', 'Feature\\|metric']) {
       const content = `| ${label} | Cursor IDE | Claude Code |\n|---|---|---|\n| Agents | Cursor\\|9 agents | **3 agents** |\n| Skills | 9 skills | **9** |`;

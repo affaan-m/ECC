@@ -72,6 +72,7 @@ function tableCellsWithOffsets(line) {
     }
     backslashes = line[index] === '\\' ? backslashes + 1 : 0;
   }
+  if (start > 0 && start < line.length) cells.push({ text: line.slice(start), start });
   return cells;
 }
 const tableCells = line => tableCellsWithOffsets(line).map(cell => cell.text.trim());
