@@ -215,7 +215,16 @@ CREATE POLICY "Users view own data"
 CREATE POLICY "Users update own data"
   ON users FOR UPDATE
   USING (auth.uid() = id);
+
+-- RLS limits rows, not columns. Grant updates only on safe profile columns
+-- so users cannot change role/is_admin on their own row.
+REVOKE UPDATE ON TABLE users FROM authenticated;
+GRANT UPDATE (display_name, avatar_url) ON TABLE users TO authenticated;
 ```
+
+Prefer keeping roles in a separate table with RLS enabled and no policy for
+`anon` or `authenticated`; see Supabase's
+[RBAC guide](https://supabase.com/docs/guides/database/postgres/custom-claims-and-role-based-access-control-rbac).
 
 #### Verification Steps
 - [ ] Tokens stored in httpOnly cookies (not localStorage)
