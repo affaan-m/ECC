@@ -76,6 +76,7 @@
     "CONTRIBUTING.md",
     "VERSION",
     "agent.yaml",
+    "integrations/omp/",
     "assets/ecc-icon.svg",
     "assets/hero.png",
     "assets/images/community/",

@@ -49,6 +49,7 @@ Targets:
   hermes       - Install shared rules/skills/commands into ~/.hermes/
   kimi         - Install Kimi Code project instructions, skills, and MCP config into ./.kimi-code/ (ECC hooks not configured)
   kimi-home    - Install ECC into ~/.kimi-code/ for the current user (no global MCP or ECC hooks)
+  omp          - Install commands, agents, and skills into ~/.omp/agent; hooks run through the omp hook adapter (requires --trust and --enable-hooks)
   grok         - Install through the canonical plan/apply/receipt lifecycle into ~/.grok/plugins/ecc/
   openclaw     - Install shared rules/skills/commands into ~/.openclaw/
   adal         - Install shared rules/skills/commands into ./.adal/
@@ -68,7 +69,7 @@ Options:
   --enable-hooks      Confirm installing the automatic hook runtime (required
                       when the selected profile/modules materialize hooks)
   --no-hooks          Install everything except the automatic hook runtime
-  --trust             Trust executable Grok capabilities (still requires each consent flag)
+  --trust             Trust executable harness capabilities (still requires each consent flag)
   --consent-hooks     Allow Grok hooks for this install
   --consent-mcp <ids> Allow named Grok MCP servers, comma-separated
   --source-sha <sha>   Install or roll back Grok to an exact 40-character Git commit

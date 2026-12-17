@@ -118,6 +118,7 @@ function buildExpectedPublishPaths(repoRoot) {
     "scripts/welcome.js",
     "scripts/gemini-adapt-agents.js",
     "scripts/qwen-adapt-agents.js",
+    "integrations/omp",
     "scripts/gateguard-report.js",
     "scripts/sync-ecc-to-codex.sh",
     "scripts/codex/legacy-sync-state.js",

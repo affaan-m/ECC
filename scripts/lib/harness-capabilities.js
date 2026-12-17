@@ -318,6 +318,23 @@ const HARNESS_CAPABILITIES = deepFreeze([
     ),
     aliases: ['grok-build'],
   },
+  {
+    id: 'omp',
+    label: 'OMP (oh-my-pi)',
+    targetIds: ['omp'],
+    channel: 'managed-home',
+    installMode: 'managed-home',
+    guidedReady: false,
+    availability: 'advanced',
+    destination: '~/.omp/agent',
+    scopes: [scope('home', 'omp', '~/.omp/agent')],
+    hooks: hooks(
+      'adapter-consent',
+      true,
+      'ECC hooks run through the omp hook adapter (integrations/omp/ecc-hooks.ts), which emulates the Claude hook contract against the ECC checkout; installation requires trust plus explicit hook consent.'
+    ),
+    aliases: ['oh-my-pi'],
+  },
 ]);
 
 const GUIDED_HARNESS_IDS = deepFreeze(

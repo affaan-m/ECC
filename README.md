@@ -1340,6 +1340,7 @@ Treat `stable`, `beta`, `experimental`, and `instruction-only` below as capabili
 | OpenCode | Beta built plugin | Build plugin, then selective installer | ECC ships a subset of the catalog; connect a provider and select a model in OpenCode ([#2617](https://github.com/affaan-m/ECC/issues/2617)). |
 | GitHub Copilot Chat | Instruction-only | Checked-in instructions and prompt files | ECC hooks are not adapted. |
 | GitHub Copilot CLI | Beta project adapter | `--target copilot` places skills, adapted agents, and converted rules in `.github/` | ECC hooks and command shims are not installed by this target. |
+| OMP (oh-my-pi) | Experimental home adapter | `./install.sh --target omp --profile minimal --trust --enable-hooks` into `~/.omp/agent` | Commands, agents, and skills install with omp tool-name projection; hooks run through an emulated adapter that reads the ECC checkout (`ECC_ROOT` or the install receipt) and require `--trust` plus `--enable-hooks`. Rules, MCP, and locale docs are not installed. |
 | Gemini, Zed, Qwen, Hermes, OpenClaw, Kimi, Mistral Vibe, CodeBuddy, JoyCode | Experimental/minimal adapters | Harness-specific selective target | File placement and instruction portability are tested; full Claude feature parity is not claimed. |
 
 The additional Antigravity CLI bridge and plugin metadata are experimental. Its manifest-command and

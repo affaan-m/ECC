@@ -16,6 +16,7 @@ const kimiProject = require('./kimi-project');
 const kimiHome = require('./kimi-home');
 const mistralVibeProject = require('./mistral-vibe-project');
 const openclawHome = require('./openclaw-home');
+const ompHome = require('./omp-home');
 const opencodeHome = require('./opencode-home');
 const qwenHome = require('./qwen-home');
 const zedProject = require('./zed-project');
@@ -41,6 +42,7 @@ const ADAPTERS = Object.freeze([
   mistralVibeProject,
   continueProject,
   qwenHome,
+  ompHome,
   zedProject,
   adalProject,
 ]);
