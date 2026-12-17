@@ -1,7 +1,7 @@
 'use strict';
 
 const { loadPolicy } = require('./policy');
-const { mergeIssueBody, normalizeBodyForComparison } = require('./parsing');
+const { extractCoordinationState, mergeIssueBody, normalizeBodyForComparison } = require('./parsing');
 const { getIssue, listIssues, editIssue, commentIssue, normalizeLabels } = require('./gh-api');
 const {
   assertIssueClaimable,
@@ -80,6 +80,17 @@ function applyClaim(repo, issueNumber, options = {}, context = {}) {
   return summarizeStateForOutput(repo, trackedIssue, nextState, 'claim', policy);
 }
 
+function hasCoordinationBlock(issue, policy) {
+  try {
+    const state = extractCoordinationState(issue.body, policy);
+    return state !== null && !Array.isArray(state);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    process.stderr.write(`[github-coordination] Warning: malformed coordination JSON in issue #${issue.number}\n`);
+    return false;
+  }
+}
+
 function applySync(repo, options = {}, context = {}) {
   assertValidRepo(repo);
   const policy = context.policy || loadPolicy(context.rootDir || process.cwd(), options.configPath);
@@ -91,12 +102,14 @@ function applySync(repo, options = {}, context = {}) {
     label: policy.labels && policy.labels.epic,
   });
   const marker = policy.sectionMarker || 'ecc-coordination';
+  // Search also finds plain mentions of the marker. Recover a missing epic label only
+  // from an existing state block, before getCoordinationState can invent a default.
   const coordinatedIssues = listIssues(repo, {
     ...options,
     state: options.state || 'all',
     limit: options.limit || 100,
     search: `in:body "${marker}:start"`,
-  });
+  }).filter(issue => hasCoordinationBlock(issue, policy));
   const issues = Array.from(
     new Map(
       [...labelIssues, ...coordinatedIssues].map(issue => [String(issue.number), issue])
