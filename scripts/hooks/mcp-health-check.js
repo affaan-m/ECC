@@ -43,6 +43,38 @@ const FAILURE_PATTERNS = [
   { code: 503, pattern: /\b503\b|service unavailable|overloaded|temporarily unavailable/i },
   { code: 'transport', pattern: /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|timed? out|socket hang up|connection (?:failed|lost|reset|closed)/i }
 ];
+const FAILURE_CREDENTIAL_WORD = /secret|token(?!s|iz)|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential|auth\b|auth[_-]?config/i;
+const FAILURE_ASSIGNMENT = /(?<![\w.-])([\w.-]+)(["']?)\s*([:=])\s*/g;
+const FAILURE_JSON_VALUE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|[^\s,;}\]"']+/y;
+const FAILURE_TEXT_VALUE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|\S+/y;
+
+function redactFailureSummary(value) {
+  const text = String(value || '');
+  let redacted = '';
+  let copied = 0;
+  FAILURE_ASSIGNMENT.lastIndex = 0;
+  for (let match = FAILURE_ASSIGNMENT.exec(text); match; match = FAILURE_ASSIGNMENT.exec(text)) {
+    if (!FAILURE_CREDENTIAL_WORD.test(match[1])) continue;
+    const valueStart = match.index + match[0].length;
+    const valuePattern = match[2] && match[3] === ':' ? FAILURE_JSON_VALUE : FAILURE_TEXT_VALUE;
+    valuePattern.lastIndex = valueStart;
+    const field = valuePattern.exec(text);
+    if (!field) continue;
+    redacted += `${text.slice(copied, valueStart)}<REDACTED>`;
+    copied = valueStart + field[0].length;
+    FAILURE_ASSIGNMENT.lastIndex = copied;
+  }
+  return (redacted + text.slice(copied))
+    .replace(/Authorization:[: ]*[^ ]*[: ]*[^ ]*/gi, 'Authorization:<REDACTED>')
+    .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
+    .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '<REDACTED>')
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*/g, '<REDACTED>')
+    .replace(/\bgh[pousr]_[A-Za-z0-9_]+\b/g, '<REDACTED>')
+    .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, '<REDACTED>')
+    .slice(0, 500);
+}
 
 function envNumber(name, fallback) {
   const value = Number(process.env[name]);
@@ -265,7 +297,7 @@ function markUnhealthy(state, serverName, now, failureCode, errorMessage, cacheI
     checkedAt: now,
     expiresAt: now,
     failureCount,
-    lastError: errorMessage || null,
+    lastError: errorMessage ? redactFailureSummary(errorMessage) : null,
     lastFailureCode: failureCode || null,
     nextRetryAt: now + nextRetryDelay,
     lastRestoredAt: previous.lastRestoredAt || null
@@ -820,7 +852,7 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
 
 async function handlePostToolUseFailure(rawInput, input, target, statePathValue, now) {
   const logs = [];
-  const summary = failureSummary(input);
+  const summary = redactFailureSummary(failureSummary(input));
   const failureCode = detectFailureCode(summary);
 
   if (!failureCode) {

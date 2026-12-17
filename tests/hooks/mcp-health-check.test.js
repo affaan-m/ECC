@@ -979,6 +979,29 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('post-failure redacts credential material from persisted diagnostics', () => {
+    const tempDir = createTempDir();
+    const statePath = path.join(tempDir, 'mcp-health.json');
+    try {
+      const result = runHook(
+        {
+          tool_name: 'mcp__private__messages',
+          tool_input: {},
+          error: '403 Forbidden API_KEY=sk-fixture-123456 Authorization: Bearer fixture-secret'
+        },
+        { CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure', ECC_MCP_HEALTH_STATE_PATH: statePath }
+      );
+      assert.strictEqual(result.code, 0, result.stderr);
+      const entry = readState(statePath).servers.private;
+      assert.strictEqual(entry.status, 'unhealthy');
+      assert.match(entry.lastError, /403 Forbidden/);
+      assert.match(entry.lastError, /<REDACTED>/);
+      assert.doesNotMatch(entry.lastError, /sk-fixture-123456|fixture-secret/);
+    } finally {
+      cleanupTempDir(tempDir);
+    }
+  })) passed++; else failed++;
+
   if (test('post-failure reports failed reconnect commands', () => {
     const tempDir = createTempDir();
     const statePath = path.join(tempDir, 'mcp-health.json');

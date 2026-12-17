@@ -133,15 +133,15 @@ list() {
 data = sys.stdin.buffer.read()
 records = []
 position = 0
-for match in re.finditer(rb"(?:([^\0]*)\0([^\0]*)\0[^\n]*|(Binary file [^\n]*))(?:\n|$)", data):
+for match in re.finditer(rb"(?:(Binary file [^\n]*)|([^\0]*)\0([^\0]*)\0[^\n]*)(?:\n|$)", data):
     if match.start() != position:
         raise SystemExit(2)
-    location = match[2] if match[2] is not None else match[3]
+    location = match[1] if match[1] is not None else match[3]
     decoded = location.decode("utf-8", "backslashreplace")
-    if match[1] is None:
+    if match[1] is not None:
         records.append(decoded)
     else:
-        name = match[1].decode("utf-8", "backslashreplace").encode("unicode_escape").decode("ascii")
+        name = match[2].decode("utf-8", "backslashreplace").encode("unicode_escape").decode("ascii")
         records.append(f"{name}:{decoded}")
     position = match.end()
 if position != len(data):

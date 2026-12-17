@@ -58,6 +58,8 @@ test('tracked scan excludes gitlinks and deleted files and preserves binary loca
       fs.writeFileSync(path.join(repo, `safe-${index}.js`), `module.exports = ${index};\n`);
     }
     fs.writeFileSync(path.join(repo, 'deleted.js'), 'module.exports = true;\n');
+    fs.writeFileSync(path.join(repo, 'normal.js'), 'api_key = "synthetic"\n');
+    fs.writeFileSync(path.join(repo, 'line\nbreak.js'), 'api_key = "synthetic"\n');
     fs.writeFileSync(path.join(repo, 'fixture.js'), Buffer.concat([
       Buffer.from('api_key = "synthetic"\n', 'utf8'), Buffer.from([0, 1, 2])
     ]));
@@ -71,8 +73,11 @@ test('tracked scan excludes gitlinks and deleted files and preserves binary loca
     const result = run('bash', ['-o', 'pipefail', '-c', script], { cwd: repo, timeout: 20000 });
     assert.strictEqual(result.status, 0, result.stderr);
     assert.doesNotMatch(result.stderr, /NOT run|formatter failed/);
-    assert.match(result.stdout, /(?:^|\n)Binary file fixture\.js matches(?:\n|$)/);
-    const trackedList = result.stdout.split('1 match(es) in tracked working-tree files')[0];
+    assert.match(result.stdout, /(?:^|\n)Binary file fixture\.js matches\n/);
+    assert.match(result.stdout, /(?:^|\n)normal\.js:1\n/);
+    assert.match(result.stdout, /line\\nbreak\.js:1\n/);
+    assert.doesNotMatch(result.stdout, /matches\\nnormal\.js/);
+    const trackedList = result.stdout.split(' match(es) in tracked working-tree files')[0];
     assert.doesNotMatch(trackedList, /deleted\.js|vendor\/ignored\.js/);
     assert.doesNotMatch(result.stdout, /deleted\.js|synthetic|gitlink-must-not-be-read/);
   } finally {
