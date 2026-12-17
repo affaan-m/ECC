@@ -109,6 +109,7 @@ function buildCopyFileOperation({
   // Their directories may also contain binary assets and executable helpers,
   // which must keep their bytes intact.
   const applicableTransform = (contentTransform === 'copilot-workflow-paths'
+    || contentTransform === 'antigravity-workflow-paths'
     || contentTransform === 'copilot-agent-frontmatter'
     || contentTransform === 'antigravity-agent-frontmatter'
     || contentTransform === 'qwen-agent-frontmatter')
