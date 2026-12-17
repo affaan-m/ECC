@@ -1250,6 +1250,8 @@ function decodeUtf16LeBase64(value) {
 function createScanState() {
   return {
     deferredFunctions: new Map(),
+    definitionHistory: new Map(),
+    invocationSites: new Map(),
     invokedCommands: new Set(),
     invokedVariables: new Set(),
     pendingInvocations: [],
@@ -1304,16 +1306,29 @@ function collectStaticScalarAssignments(input, state) {
   return recorded;
 }
 
-function recordInvocation(state, commandName) {
-  if (!commandName || state.invokedCommands.has(commandName)) return;
+function recordInvocation(state, commandName, index) {
+  if (!commandName) return;
   state.invokedCommands.add(commandName);
-  if (state.resolvingFunctions) state.pendingInvocations.push(commandName);
+  const sites = state.invocationSites.get(commandName) || [];
+  if (index === undefined) {
+    if (sites.length === 0) sites.push(null);
+  } else if (!sites.includes(index)) {
+    sites.push(index);
+  }
+  state.invocationSites.set(commandName, sites);
+  if (state.resolvingFunctions) state.pendingInvocations.push({ commandName, index });
 }
 
 function registerDeferredFunction(state, definition) {
+  const history = state.definitionHistory.get(definition.functionName) || [];
+  for (const previous of history) {
+    if (previous.index <= definition.index && previous.supersededAt === undefined) previous.supersededAt = definition.index;
+  }
+  history.push(definition);
+  state.definitionHistory.set(definition.functionName, history);
   state.deferredFunctions.set(definition.functionName, [definition]);
   if (state.resolvingFunctions && state.invokedCommands.has(definition.functionName)) {
-    state.pendingInvocations.push(definition.functionName);
+    state.pendingInvocations.push({ commandName: definition.functionName, index: definition.index });
   }
 }
 
@@ -1332,6 +1347,9 @@ function registerDeferredBindings(state, definitions, outer) {
     }
     for (const binding of state.deferredFunctions.keys()) {
       if (binding === event.name || binding.startsWith(`${event.name}.`) || binding.startsWith(`${event.name}[`)) {
+        for (const definition of state.definitionHistory.get(binding) || []) {
+          if (definition.index <= event.index && definition.supersededAt === undefined) definition.supersededAt = event.index;
+        }
         state.deferredFunctions.delete(binding);
       }
     }
@@ -2025,7 +2043,11 @@ function recordInvokedBlockVariables(unquoted, state) {
   const invokedBlockVariable = /(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.(?!getnewclosure\b)[A-Za-z_][\w-]*)*)(?:\.getnewclosure\s*\(\s*\))+\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/gi;
   let invokedBlockMatch;
   while ((invokedBlockMatch = invokedBlockVariable.exec(unquoted)) !== null) {
-    recordInvocation(state, invokedBlockMatch[1].toLowerCase());
+    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), invokedBlockMatch.index);
+  }
+  const invokedMember = /(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.[A-Za-z_][\w-]*)+)\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/gi;
+  while ((invokedBlockMatch = invokedMember.exec(unquoted)) !== null) {
+    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), invokedBlockMatch.index);
   }
 }
 
@@ -2254,25 +2276,37 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   state.blockDepth = enclosingBlockDepth;
 }
 
+function invocationIndexes(state, commandName) {
+  const explicit = (state.invocationSites.get(commandName) || []).filter(index => Number.isInteger(index));
+  return explicit.length > 0 ? explicit : [Number.POSITIVE_INFINITY];
+}
+
+function activeDefinitions(state, commandName, index) {
+  const active = (state.definitionHistory.get(commandName) || []).filter(definition => (
+    definition.index <= index && (definition.supersededAt === undefined || index < definition.supersededAt)
+  ));
+  return active.length > 0 ? [active[active.length - 1]] : [];
+}
+
 function resolveDeferredFunctions(findings, analysis, state) {
-  state.pendingInvocations.push(...state.invokedCommands);
+  state.pendingInvocations.push(...[...state.invokedCommands].map(commandName => ({ commandName })));
   state.resolvingFunctions = true;
   for (let cursor = 0; cursor < state.pendingInvocations.length; cursor += 1) {
-    const commandName = state.pendingInvocations[cursor];
-    const definitions = state.deferredFunctions.get(commandName) || [];
-    for (const definition of definitions) {
-      if (state.scannedFunctions.has(definition)) continue;
-      state.scannedFunctions.add(definition);
-      const options = definition.functionName.startsWith('__class__:')
-        ? { executeBareScriptBlocks: true }
-        : {};
-      // A deferred body is still a script block at the place it was defined.
-      if (definition.blockDepth > MAX_BLOCK_DEPTH) {
-        findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
-        continue;
+    const { commandName, index } = state.pendingInvocations[cursor];
+    for (const invocationIndex of index === undefined ? invocationIndexes(state, commandName) : [index]) {
+      for (const definition of activeDefinitions(state, commandName, invocationIndex)) {
+        if (state.scannedFunctions.has(definition)) continue;
+        state.scannedFunctions.add(definition);
+        const options = definition.functionName.startsWith('__class__:')
+          ? { executeBareScriptBlocks: true }
+          : {};
+        if (definition.blockDepth > MAX_BLOCK_DEPTH) {
+          findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+          continue;
+        }
+        options.blockDepth = definition.blockDepth;
+        addNestedScan(definition.body, definition.depth, findings, analysis, options, state);
       }
-      options.blockDepth = definition.blockDepth;
-      addNestedScan(definition.body, definition.depth, findings, analysis, options, state);
     }
   }
   state.resolvingFunctions = false;
@@ -2280,7 +2314,9 @@ function resolveDeferredFunctions(findings, analysis, state) {
 
 function flagUnresolvedVariableInvocations(findings, state) {
   for (const commandName of state.invokedVariables) {
-    if (!state.deferredFunctions.has(commandName)) findings.add(RULE_IDS.DYNAMIC_EXECUTION);
+    if (invocationIndexes(state, commandName).some(index => activeDefinitions(state, commandName, index).length === 0)) {
+      findings.add(RULE_IDS.DYNAMIC_EXECUTION);
+    }
   }
 }
 

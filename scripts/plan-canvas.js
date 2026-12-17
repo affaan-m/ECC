@@ -299,6 +299,25 @@ function awaitRequest(port, key, timeoutMs, agent = null) {
   });
 }
 
+async function confirmDelivery(port, key, result, requestImpl = request) {
+  if (result.status !== 'feedback' || !result.claimId) return result;
+  try {
+    const confirmed = await requestImpl(port, 'POST', `/api/session/${key}/delivered`, {
+      ids: result.items.map(item => item?.id), claimId: result.claimId
+    });
+    if (confirmed.statusCode !== 200 || confirmed.body.delivered !== result.items.length) {
+      return {
+        ...result,
+        delivery_confirmation: 'uncertain',
+        delivery_confirmation_error: confirmed.body.error || `confirmation returned HTTP ${confirmed.statusCode}`
+      };
+    }
+  } catch (error) {
+    return { ...result, delivery_confirmation: 'uncertain', delivery_confirmation_error: error.message };
+  }
+  return { ...result, delivery_confirmation: 'confirmed' };
+}
+
 async function cmdAwait(file, args, { stateDir, port }, profile = PLAN_PROFILE) {
   const requestedKey = valueAfter(args, '--session-key');
   if (args.includes('--session-key') && !(typeof requestedKey === 'string'
@@ -322,15 +341,8 @@ async function cmdAwait(file, args, { stateDir, port }, profile = PLAN_PROFILE) 
   const timeoutRaw = valueAfter(args, '--timeout-ms');
   const timeoutMs = timeoutRaw === null ? null : Number.parseInt(timeoutRaw, 10) || 0;
   process.stderr.write(`[${profile.tag}] waiting for human feedback... leave this running (re-run if interrupted; queued feedback is never lost)\n`);
-  const result = await awaitRequest(port, key, timeoutMs, agentDescriptor());
-  if (result.status === 'feedback' && result.claimId) {
-    const confirmed = await request(port, 'POST', `/api/session/${key}/delivered`, {
-      ids: result.items.map(item => item?.id), claimId: result.claimId
-    });
-    if (confirmed.statusCode !== 200 || confirmed.body.delivered !== result.items.length) {
-      throw new Error('feedback was received but delivery confirmation failed; re-run await to confirm it');
-    }
-  }
+  const received = await awaitRequest(port, key, timeoutMs, agentDescriptor());
+  const result = await confirmDelivery(port, key, received);
   if (result.status === 'feedback') {
     result.next_step = profile.nextSteps.feedback(result, file);
   } else if (result.status === 'ended') {
@@ -465,4 +477,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { PLAN_PROFILE, binForMode, main, ensureServer, healthCheck, valueAfter };
+module.exports = { PLAN_PROFILE, binForMode, main, ensureServer, healthCheck, valueAfter, confirmDelivery };
