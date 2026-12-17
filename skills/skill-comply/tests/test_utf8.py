@@ -5,13 +5,13 @@ import locale
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from textwrap import dedent
-from typing import Any, Callable
+from typing import Any
 
 import pytest
 import yaml
-
 from scripts import classifier, parser, run, runner, scenario_generator, spec_generator
 from scripts.grader import ComplianceResult
 from scripts.parser import ComplianceSpec, Detector, ObservationEvent, Step
@@ -21,7 +21,7 @@ from scripts.scenario_generator import Scenario
 TEXT = "caf\u00e9 \u65e5\u672c"
 PROMPT_TEXT = "consign\u00e9e"
 SPEC = {"id": "unicode", "name": TEXT, "source_rule": TEXT, "version": "1",
-        "steps": [], "scoring": {"threshold_promote_to_hook": 0.6}}
+        "steps": [{"id": "read", "description": TEXT, "required": True, "detector": {"description": TEXT}}], "scoring": {"threshold_promote_to_hook": 0.6}}
 
 
 def mock_cli(payload: str) -> Callable[..., subprocess.CompletedProcess[str]]:

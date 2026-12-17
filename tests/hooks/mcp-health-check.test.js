@@ -929,6 +929,44 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('tool permission errors do not create server health backoff', () => {
+    const tempDir = createTempDir();
+    const statePath = path.join(tempDir, 'mcp-health.json');
+    try {
+      for (const error of ['EACCES: permission denied, open /private/report', 'spawn node EACCES', 'operation not permitted']) {
+        const result = runHook(
+          { tool_name: 'mcp__filesystem__read', tool_input: {}, error },
+          { CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure', ECC_MCP_HEALTH_STATE_PATH: statePath }
+        );
+        assert.strictEqual(result.code, 0, result.stderr);
+        assert.strictEqual(result.stderr, '');
+        assert.strictEqual(fs.existsSync(statePath), false);
+      }
+    } finally {
+      cleanupTempDir(tempDir);
+    }
+  })) passed++; else failed++;
+
+  if (test('long and mixed diagnostics retain independent reconnect signals', () => {
+    const tempDir = createTempDir();
+    const statePath = path.join(tempDir, 'mcp-health.json');
+    try {
+      for (const error of [
+        `${'diagnostic context '.repeat(40)} 503 Service Unavailable`,
+        '503 Service Unavailable; EACCES writing diagnostic log'
+      ]) {
+        const result = runHook(
+          { tool_name: 'mcp__flaky__messages', tool_input: {}, error },
+          { CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure', ECC_MCP_HEALTH_STATE_PATH: statePath }
+        );
+        assert.strictEqual(result.code, 0, result.stderr);
+        assert.strictEqual(readState(statePath).servers.flaky.lastFailureCode, 503);
+      }
+    } finally {
+      cleanupTempDir(tempDir);
+    }
+  })) passed++; else failed++;
+
   if (test('post-failure marks servers unhealthy and skips reconnect when no command is configured', () => {
     const tempDir = createTempDir();
     const statePath = path.join(tempDir, 'mcp-health.json');
@@ -956,6 +994,29 @@ async function runTests() {
       const state = readState(statePath);
       assert.strictEqual(state.servers.noplan.status, 'unhealthy', 'Expected post-failure to mark server unhealthy');
       assert.strictEqual(state.servers.noplan.lastFailureCode, 403, 'Expected detected status code in state');
+    } finally {
+      cleanupTempDir(tempDir);
+    }
+  })) passed++; else failed++;
+
+  if (test('post-failure redacts credential material from persisted diagnostics', () => {
+    const tempDir = createTempDir();
+    const statePath = path.join(tempDir, 'mcp-health.json');
+    try {
+      const result = runHook(
+        {
+          tool_name: 'mcp__private__messages',
+          tool_input: {},
+          error: '403 Forbidden API_KEY=sk-fixture-123456 Authorization: Bearer fixture-secret'
+        },
+        { CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure', ECC_MCP_HEALTH_STATE_PATH: statePath }
+      );
+      assert.strictEqual(result.code, 0, result.stderr);
+      const entry = readState(statePath).servers.private;
+      assert.strictEqual(entry.status, 'unhealthy');
+      assert.match(entry.lastError, /403 Forbidden/);
+      assert.match(entry.lastError, /<REDACTED>/);
+      assert.doesNotMatch(entry.lastError, /sk-fixture-123456|fixture-secret/);
     } finally {
       cleanupTempDir(tempDir);
     }

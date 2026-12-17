@@ -142,24 +142,24 @@
       {
         "id": "stop:evaluate-session",
         "description": "Evaluate session for extractable patterns",
-        "fingerprint": "1c3322c0f2a2"
+        "fingerprint": "4dd886f380f3"
       },
       {
         "id": "stop:cost-tracker",
         "description": "Track token and cost metrics per session",
-        "fingerprint": "c6b1c1c6e9e3"
+        "fingerprint": "24ec678c92c2"
       },
       {
         "id": "stop:desktop-notify",
         "description": "Send desktop notification (macOS/WSL) with task summary when Claude responds",
-        "fingerprint": "23030441f3f5"
+        "fingerprint": "8bb0eccae012"
       }
     ],
     "SessionEnd": [
       {
         "id": "session:end:marker",
         "description": "Session end lifecycle marker (non-blocking)",
-        "fingerprint": "a991d34f4d89"
+        "fingerprint": "0e698a159cac"
       },
       {
         "id": "session:end:capsule-recorder",
