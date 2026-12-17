@@ -254,7 +254,10 @@ function buildReason(delivered) {
 
 async function collectDeliveries(sessions, port) {
   const delivered = [];
+  const deadline = Number(process.env.ECC_HOOK_DEADLINE_MS);
   for (const session of sessions) {
+    const reserve = port ? SERVER_TIMEOUT_MS : 0;
+    if (Number.isSafeInteger(deadline) && deadline > 0 && deadline - Date.now() <= reserve) break;
     const result = port ? await drainViaServer(port, session.key) : drainViaFile(session.key);
     // A failed drain is deliberately not reported: blocking on feedback that
     // is still queued would re-fire on every subsequent Stop.

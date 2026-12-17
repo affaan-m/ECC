@@ -4,6 +4,7 @@
 const path = require('path');
 const { StringDecoder } = require('string_decoder');
 const fs = require('fs');
+const { spawnSync } = require('child_process');
 const { normalizePluginRootForPlatform } = require('../lib/resolve-ecc-root');
 const { readStdinRaw, resolveMaxStdin } = require('./hook-input');
 const { installHookWatchdog } = require('./hook-watchdog');
@@ -37,20 +38,60 @@ function exitAfterFlush(stdout, stderr, exitCode) {
   process.stderr.write(stderr || '', finish);
 }
 
+function runSupervised(args, { raw, env, remaining, timeout }) {
+  const child = spawnSync(process.execPath, args, {
+    input: raw,
+    encoding: 'utf8',
+    env,
+    timeout: remaining,
+    killSignal: 'SIGKILL',
+    maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true
+  });
+  if (!child.error && !child.signal && child.status !== null) {
+    return { stdout: child.stdout !== raw ? child.stdout : '', stderr: child.stderr, exitCode: child.status };
+  }
+  const reason = child.error?.code === 'ETIMEDOUT'
+    ? `timed out after ${timeout} ms`
+    : child.error?.message || (child.signal ? `signal ${child.signal}` : 'missing exit status');
+  return {
+    stdout: '',
+    stderr: `${child.stderr || ''}[Hook] lifecycle runner failed for ${args[1]}: ${reason}\n`,
+    exitCode: 1
+  };
+}
+
 async function main() {
   const [, , hookId, relScriptPath, profilesCsv, timeoutValue] = process.argv;
+  const timeout = resolveTimeout(timeoutValue);
+  const startedAt = Date.now();
+  const inherited = Number(process.env.ECC_HOOK_DEADLINE_MS);
+  const deadline = Number.isSafeInteger(inherited) && inherited > startedAt
+    ? Math.min(startedAt + timeout, inherited)
+    : startedAt + timeout;
+  const reportTimeout = () => exitAfterFlush(
+    '', `[Hook] lifecycle runner failed for ${hookId}: timed out after ${timeout} ms\n`, 1
+  );
   const maxStdin = resolveMaxStdin(process.env.ECC_HOOK_INPUT_MAX_BYTES, {
     writeDiagnostic: message => process.stderr.write(message)
   });
   const contextDecoder = new StringDecoder('utf8');
   const contextScanner = createHookContextScanner();
-  const { raw, truncated } = await readStdinRaw(process.stdin, {
-    maxStdin,
-    truncated: /^(1|true|yes)$/i.test(
-      String(process.env.ECC_HOOK_INPUT_TRUNCATED_UPSTREAM || '')
-    ),
-    onChunk: buffer => contextScanner.push(contextDecoder.write(buffer))
-  });
+  const inputTimeout = setTimeout(reportTimeout, Math.max(0, deadline - Date.now()));
+  inputTimeout.unref();
+  let input;
+  try {
+    input = await readStdinRaw(process.stdin, {
+      maxStdin,
+      truncated: /^(1|true|yes)$/i.test(
+        String(process.env.ECC_HOOK_INPUT_TRUNCATED_UPSTREAM || '')
+      ),
+      onChunk: buffer => contextScanner.push(contextDecoder.write(buffer))
+    });
+  } finally {
+    clearTimeout(inputTimeout);
+  }
+  const { raw, truncated } = input;
   contextScanner.push(contextDecoder.end());
   const hookContext = contextScanner.context;
 
@@ -80,47 +121,36 @@ async function main() {
     writeStderr(`[Hook] lifecycle stdin exceeded ${maxStdin} bytes; forwarded a bounded prefix`);
   }
 
-  const timeout = resolveTimeout(timeoutValue);
-
-  // Run run-with-flags.js in this process instead of spawning a second node for it, as
-  // plugin-hook-bootstrap.js does (#3853). It sees the environment the child used to get:
-  // run-with-flags reads ECC_HOOK_INPUT_MAX_BYTES and ECC_HOOK_INPUT_TRUNCATED_UPSTREAM when it
-  // is loaded, and llm-summary and legacy hook spawns read ECC_HOOK_DEADLINE_MS at call time.
-  const startedAt = Date.now();
-  const deadline = startedAt + timeout;
-  Object.assign(process.env, {
+  const env = {
+    ...process.env,
     CLAUDE_PLUGIN_ROOT: resolvedRoot,
     ECC_PLUGIN_ROOT: resolvedRoot,
     ECC_HOOK_INPUT_MAX_BYTES: String(maxStdin),
     ECC_HOOK_INPUT_TRUNCATED_UPSTREAM: truncated ? '1' : '0',
     ECC_HOOK_CONTEXT_JSON: JSON.stringify(hookContext),
     ECC_HOOK_DEADLINE_MS: String(deadline)
-  });
+  };
+  const profiles = profilesCsv || 'minimal,standard,strict';
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    reportTimeout();
+    return;
+  }
 
-  // The child's spawnSync timeout used to stop an overrunning hook. A watchdog at the lifecycle
-  // deadline now reports an overrun with the same message and exit code. Being a timer, it fires
-  // only while the event loop runs: a run() hook that blocks synchronously finishes first.
-  // Legacy hooks stay hard-bounded, because run-with-flags gives their spawnSync a timeout from
-  // ECC_HOOK_DEADLINE_MS, and the shipped run() hooks bound their own child-process calls.
-  // Parent loss is left to the cli() watchdog (getPpid 1 turns off this one's parent poll).
-  // The watchdog ignores a deadline that has already passed, as it must for a stale inherited
-  // one. Its clock is held just short of this deadline, so the timer gets what is left of the
-  // budget, and a budget already spent fires it at once instead of after the 330 s default.
-  const disarmDeadline = installHookWatchdog({
-    label: `lifecycle hook ${hookId}`,
-    env: { ECC_HOOK_DEADLINE_MS: String(deadline) },
-    now: () => Math.min(Date.now(), deadline - 1),
-    getPpid: () => 1,
-    writeStderr: () => {},
-    exit: () => exitAfterFlush('', `[Hook] lifecycle runner failed for ${hookId}: timed out after ${timeout} ms\n`, 1)
-  });
+  // Canvas empties its queue before it returns, so killing it mid-run would lose that feedback.
+  if (hookId !== 'stop:plan-canvas-pending' || relScriptPath !== 'scripts/hooks/plan-canvas-pending.js') {
+    const result = runSupervised([runner, hookId, relScriptPath, profiles], { raw, env, remaining, timeout });
+    exitAfterFlush(result.stdout, result.stderr, result.exitCode);
+    return;
+  }
 
+  Object.assign(process.env, env);
   let stdout = '';
   let exitCode = 0;
   let stderr = '';
   try {
     const { runHook } = require(runner);
-    const result = await runHook(hookId, relScriptPath, profilesCsv || 'minimal,standard,strict', {
+    const result = await runHook(hookId, relScriptPath, profiles, {
       raw,
       truncated,
       hookContext
@@ -132,13 +162,6 @@ async function main() {
     exitCode = 1;
   }
 
-  // The hook has finished: an overdue deadline timer must not add a "timed out" line.
-  disarmDeadline();
-
-  // A hook that blocked the event loop past the deadline gets here before the timer could fire.
-  // Its result is still delivered, because the hook may have consumed what it reports:
-  // plan-canvas-pending empties the feedback queue it turns into its Stop response. Only the
-  // overrun is noted.
   if (Date.now() >= deadline) {
     stderr += `[Hook] lifecycle hook ${hookId} finished after its ${timeout} ms deadline\n`;
   }
@@ -147,7 +170,11 @@ async function main() {
 }
 
 function cli() {
-  installHookWatchdog({ label: 'lifecycle hook bootstrap' });
+  // main() owns the deadline; a second timer here could discard drained Canvas feedback.
+  installHookWatchdog({
+    label: 'lifecycle hook bootstrap',
+    env: { ...process.env, ECC_HOOK_DEADLINE_MS: '' }
+  });
   main().catch(error => {
     writeStderr(`[Hook] lifecycle bootstrap failed: ${error.message}`);
     process.exitCode = 0;

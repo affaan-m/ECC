@@ -42,11 +42,17 @@ function readProjectRegistry() {
 }
 
 function runGit(args, cwd) {
+  const deadline = Number(process.env.ECC_HOOK_DEADLINE_MS);
+  const bounded = Number.isSafeInteger(deadline) && deadline > 0;
+  const remaining = deadline - Date.now();
+  if (bounded && remaining <= 0) throw new Error('Observer Git deadline expired');
   const result = spawnSync('git', args, {
     cwd,
     encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore']
+    stdio: ['ignore', 'pipe', 'ignore'],
+    ...(bounded ? { timeout: Math.min(remaining, 300000), killSignal: 'SIGKILL' } : {})
   });
+  if (bounded && result.error?.code === 'ETIMEDOUT') throw new Error('Observer Git deadline expired');
   if (result.status !== 0) return '';
   return (result.stdout || '').trim();
 }
