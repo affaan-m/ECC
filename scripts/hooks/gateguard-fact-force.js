@@ -1528,6 +1528,53 @@ function isDestructiveFindExecCommand(argv) {
   return Boolean(sub && sub.command === 'reset' && sub.rest.includes('--hard'));
 }
 
+// Search tools read their pattern as data: `grep -r truncate src/` runs no SQL.
+// Only a plain search segment is exempt; other segments of a compound command,
+// substitutions and `rg --pre`/`--hostname-bin` (which launch programs) stay gated.
+const SQL_PASSIVE_SEARCH_COMMANDS = new Set(['grep', 'egrep', 'fgrep', 'rg']);
+// Search output piped onward stays data only through display filters; `| psql` or `| sh` would run it.
+const SQL_PASSIVE_PIPE_TARGETS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'head', 'tail', 'wc', 'sort', 'uniq', 'cut', 'less', 'more']);
+function isPassiveSearchSegment(segment, rgMayLaunch) {
+  if (/[()`]/.test(segment)) return false;
+  // A path such as /tmp/x/grep may be any program; only bare names are trusted.
+  const base = tokenize(segment)[0];
+  if (!SQL_PASSIVE_SEARCH_COMMANDS.has(base)) return false;
+  return base !== 'rg' || !rgMayLaunch;
+}
+
+// rg options are read from the raw command: quoting (`"--pre"`, `--p\re`) is
+// gone after quote stripping, and `$` expansion may supply the option.
+function rgMayLaunchProgram(raw) {
+  return raw.includes('$') || /--(?:pre|hostname-bin)\b/.test(raw.replace(/["'\\\n]/g, ''));
+}
+
+// sort runs --compress-program on its temp data; GNU accepts any unique prefix down to `--co`.
+// Brace expansion (`{--compress-program=x,-u}`) yields separate words, so split on `{},` too.
+function sortMayLaunchProgram(raw) {
+  if (raw.includes('$')) return true;
+  return raw.replace(/["'\\\n]/g, '').split(/[\s{},]+/).some(token => {
+    const option = token.split('=')[0];
+    return option.length >= 4 && '--compress-program'.startsWith(option);
+  });
+}
+
+function matchesDestructiveSql(text, rgMayLaunch, sortMayLaunch) {
+  // A bare CR is not a shell separator (`DROP<CR>TABLE` is one SQL phrase); LF still splits CRLF lines.
+  const parts = text.split(/([;|&\n]+)/);
+  let outputIsData = true;
+  // Walk right to left so each segment knows whether its output reaches a program.
+  for (let i = parts.length - 1; i >= 0; i -= 2) {
+    const segment = parts[i].trim();
+    const sep = parts[i + 1] || '';
+    const piped = sep.includes('|') && !sep.includes('||');
+    const feedsData = !piped || outputIsData;
+    if (!(feedsData && isPassiveSearchSegment(segment, rgMayLaunch)) && DESTRUCTIVE_SQL.test(segment)) return true;
+    const base = tokenize(segment)[0];
+    outputIsData = feedsData && SQL_PASSIVE_PIPE_TARGETS.has(base) && !(base === 'sort' && sortMayLaunch);
+  }
+  return false;
+}
+
 function isDestructiveBash(command) {
   // SQL phrases live in command bodies, not as flag-bearing
   // arguments, so we still match them by regex - but on the input
@@ -1538,7 +1585,9 @@ function isDestructiveBash(command) {
   // command. dd is no longer part of this regex — see DESTRUCTIVE_SQL.
   const executable = stripHeredocBodies(raw);
   const flattened = explodeSubshells(stripQuotedStrings(executable));
-  if (DESTRUCTIVE_SQL.test(flattened)) return true;
+  const rgMayLaunch = rgMayLaunchProgram(raw);
+  const sortMayLaunch = sortMayLaunchProgram(raw);
+  if (matchesDestructiveSql(flattened, rgMayLaunch, sortMayLaunch)) return true;
 
   // Operator-supplied additional destructive patterns. Same scope as the
   // built-in SQL regex: matched against the quote-stripped, subshell-
@@ -1554,6 +1603,8 @@ function isDestructiveBash(command) {
   // that false-negative while also catching `&&`, `;`, `|`, and `||` compound forms.
   const bodies = collectExecutableBodies(executable);
   for (const body of bodies) {
+    // Whole body, not per segment, so a search piped into a SQL client keeps its pipe context.
+    if (matchesDestructiveSql(explodeSubshells(stripQuotedStrings(body)), rgMayLaunch, sortMayLaunch)) return true;
     for (const rawSeg of body
       .split(/[;|&]+/)
       .map(s => s.trim())
@@ -1565,7 +1616,6 @@ function isDestructiveBash(command) {
   const segments = bodies.flatMap(splitCommandSegments);
   for (const segment of segments) {
     const stripped = stripQuotedStrings(segment);
-    if (DESTRUCTIVE_SQL.test(stripped)) return true;
     if (extra && extra.test(stripped)) return true;
     if (isDestructiveRmOrGit(tokenize(segment))) return true;
   }
