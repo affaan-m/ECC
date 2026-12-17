@@ -577,7 +577,7 @@ test('append with maxBytes refuses under the lock once the journal reaches the c
   try {
     const c = seeded(dir);
     const journal = path.join(dir, 'journal.ndjson');
-    const size = fs.statSync(journal).size;
+    const size = fs.readFileSync(journal).length;
     const below = c.append('plan', 'note', { task_id: 'b' }, { maxBytes: size + 1 });
     assert.strictEqual(below.seq, 5, 'an append that starts below the cap is recorded');
     const before = fs.readFileSync(journal);
