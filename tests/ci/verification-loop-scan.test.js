@@ -59,7 +59,7 @@ test('tracked scan excludes gitlinks and deleted files and preserves binary loca
     }
     fs.writeFileSync(path.join(repo, 'deleted.js'), 'module.exports = true;\n');
     fs.writeFileSync(path.join(repo, 'normal.js'), 'api_key = "synthetic"\n');
-    const literalFile = process.platform === 'win32' ? 'star?literal.js' : 'star*literal.js';
+    const literalFile = process.platform === 'win32' ? 'star[literal].js' : 'star*literal.js';
     fs.writeFileSync(path.join(repo, literalFile), 'api_key = "synthetic"\n');
     fs.writeFileSync(path.join(repo, 'bracket[1].js'), 'api_key = "synthetic"\n');
     fs.writeFileSync(path.join(repo, 'line\nbreak.js'), 'api_key = "synthetic"\n');
