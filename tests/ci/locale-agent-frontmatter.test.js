@@ -23,10 +23,11 @@ const path = require('path');
 const REPO_ROOT = path.join(__dirname, '..', '..');
 const AGENTS_DIR = path.join(REPO_ROOT, 'agents');
 const DOCS_DIR = path.join(REPO_ROOT, 'docs');
+const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---(?=\r?\n|$)/;
 
 function frontmatter(filePath) {
   const text = fs.readFileSync(filePath, 'utf8');
-  const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+  const match = FRONTMATTER_RE.exec(text);
   if (!match) return null;
   const fields = {};
   for (const line of match[1].split(/\r?\n/)) {
@@ -120,12 +121,19 @@ function main() {
       assert.deepStrictEqual(bad, [], `missing frontmatter:\n  ${bad.join('\n  ')}`);
     }],
 
+    ['a suffixed closing fence cannot hide malformed YAML', () => {
+      assert.strictEqual(FRONTMATTER_RE.exec('---\nname: [broken\n---garbage\n'), null);
+      const match = FRONTMATTER_RE.exec('---\nname: [broken\n---\n');
+      assert.ok(match);
+      assert.throws(() => require('js-yaml').load(match[1]));
+    }],
+
     ['every locale agent doc frontmatter parses as valid YAML', () => {
       const yaml = require('js-yaml');
       const bad = [];
       for (const { filePath } of localeFiles) {
         const text = fs.readFileSync(filePath, 'utf8');
-        const match = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+        const match = FRONTMATTER_RE.exec(text);
         if (!match) continue;
         try {
           yaml.load(match[1]);
