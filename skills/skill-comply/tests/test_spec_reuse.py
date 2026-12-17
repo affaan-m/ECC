@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from scripts import parser as spec_parser
 from scripts import run
 from scripts.grader import ComplianceResult
@@ -123,3 +122,53 @@ def test_spec_flag_rejects_a_missing_or_unreadable_spec(
         _run_cli(monkeypatch, tmp_path, "--spec", str(bad), "--output", str(tmp_path / "r.md"))
     assert exit_info.value.code == 1
     assert "spec" in caplog.text.lower()
+
+
+def test_spec_rejects_duplicate_required_keys_with_line_diagnostic(tmp_path: Path) -> None:
+    path = tmp_path / "duplicate.spec.yaml"
+    path.write_text(
+        "id: duplicate\n"
+        "name: Duplicate\n"
+        "source_rule: rule.md\n"
+        "version: 1\n"
+        "steps:\n"
+        "  - id: only\n"
+        "    description: Only\n"
+        "    required: true\n"
+        "    required: false\n"
+        "    detector:\n"
+        "      description: Only event\n"
+        "scoring:\n"
+        "  threshold_promote_to_hook: 0.5\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="duplicate mapping key 'required' at line 9, column 5"):
+        spec_parser.parse_spec(path)
+
+
+def test_spec_rejects_contradictory_ordering_constraints(tmp_path: Path) -> None:
+    path = tmp_path / "contradictory.spec.yaml"
+    path.write_text(
+        "id: contradictory\n"
+        "name: Contradictory\n"
+        "source_rule: rule.md\n"
+        "version: 1\n"
+        "steps:\n"
+        "  - id: A\n"
+        "    description: Event A\n"
+        "    required: true\n"
+        "    detector:\n"
+        "      description: Event A\n"
+        "      after_step: B\n"
+        "      before_step: B\n"
+        "  - id: B\n"
+        "    description: Event B\n"
+        "    required: true\n"
+        "    detector:\n"
+        "      description: Event B\n"
+        "scoring:\n"
+        "  threshold_promote_to_hook: 0.5\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="after_step and before_step cannot name the same step"):
+        spec_parser.parse_spec(path)

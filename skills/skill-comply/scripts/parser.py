@@ -9,6 +9,27 @@ from pathlib import Path
 import yaml
 
 
+class UniqueKeyLoader(yaml.SafeLoader):
+    pass
+
+
+def _construct_unique_mapping(loader: UniqueKeyLoader, node: yaml.Node, deep: bool = False) -> dict:
+    mapping = {}
+    for key_node, value_node in node.value:
+        key = loader.construct_object(key_node, deep=True)
+        if key in mapping:
+            mark = key_node.start_mark
+            raise ValueError(f"duplicate mapping key {key!r} at line {mark.line + 1}, column {mark.column + 1}")
+        mapping[key] = loader.construct_object(value_node, deep=deep)
+    return mapping
+
+
+UniqueKeyLoader.add_constructor(
+    yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+    _construct_unique_mapping,
+)
+
+
 @dataclass(frozen=True)
 class ObservationEvent:
     timestamp: str
@@ -109,7 +130,7 @@ def parse_spec(path: Path) -> ComplianceSpec:
     """Parse a YAML compliance spec file."""
     if not path.is_file():
         raise FileNotFoundError(f"Spec file not found: {path}")
-    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    raw = yaml.load(path.read_text(encoding="utf-8"), Loader=UniqueKeyLoader)
 
     if not isinstance(raw, dict):
         raise ValueError("spec must be a mapping")
@@ -164,6 +185,10 @@ def _validate_spec(spec: ComplianceSpec) -> ComplianceSpec:
     if len(ids) != len(set(ids)):
         raise ValueError("step ids must be unique")
     for step in spec.steps:
+        after = step.detector.after_step
+        before = step.detector.before_step
+        if after is not None and after == before:
+            raise ValueError(f"step {step.id!r}: after_step and before_step cannot name the same step")
         for field in ("after_step", "before_step"):
             target = getattr(step.detector, field)
             if target is not None and (not isinstance(target, str) or target == step.id or target not in ids):
