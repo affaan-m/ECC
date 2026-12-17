@@ -32,6 +32,14 @@ const { isDevServerCommand } = require('../lib/dev-command');
 const MAX_STDIN = 1024 * 1024; // 1MB limit
 let data = '';
 
+/**
+ * True when run() would start a child process (`which tmux`) for this command.
+ * Exported so an in-process caller can route it to a supervised child.
+ */
+function mayRunChildProcess(command, platform = process.platform) {
+  return platform !== 'win32' && isDevServerCommand(command);
+}
+
 function run(rawInput) {
   try {
     const input = typeof rawInput === 'string' ? JSON.parse(rawInput) : rawInput;
@@ -117,4 +125,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { run };
+module.exports = { run, mayRunChildProcess };
