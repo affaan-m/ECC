@@ -2082,15 +2082,44 @@ const STALE_KEY_LOCK_MS = 30000;
 function stealStaleKeyLock(lockPath) {
   let before;
   try {
-    before = fs.statSync(lockPath);
+    before = fs.lstatSync(lockPath);
   } catch (_) {
     return true; // lock vanished; retry the acquisition
   }
+  if (!before.isFile()) {
+    // A live publisher's lock is always a regular file (created with
+    // 'wx'), so a pipe, symlink or other non-regular file at the lock
+    // path cannot be a holder. Reading it could block forever (a FIFO
+    // with no writer), stalling the hook past its deadline; remove it
+    // instead and let the acquisition retry. A directory cannot be
+    // unlinked and falls through as not stolen.
+    try {
+      fs.unlinkSync(lockPath);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
   let pid = NaN;
+  let lockFd;
   try {
-    pid = parseInt(fs.readFileSync(lockPath, 'utf8').trim(), 10);
+    // O_NONBLOCK + fstat, as in readKeyOnce: the file could have been
+    // swapped for a FIFO since the lstat above, and a blocking open or
+    // read would stall past the caller's deadline.
+    lockFd = fs.openSync(lockPath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+    if (fs.fstatSync(lockFd).isFile()) {
+      pid = parseInt(fs.readFileSync(lockFd, 'utf8').trim(), 10);
+    }
   } catch (_) {
     /* unreadable lockfile: fall through to the age check */
+  } finally {
+    if (lockFd !== undefined) {
+      try {
+        fs.closeSync(lockFd);
+      } catch (_) {
+        /* ignore */
+      }
+    }
   }
   if (Number.isInteger(pid) && pid > 0) {
     try {
@@ -2104,7 +2133,7 @@ function stealStaleKeyLock(lockPath) {
     return false; // no holder pid and too young to call stale
   }
   try {
-    const after = fs.statSync(lockPath);
+    const after = fs.lstatSync(lockPath);
     if (after.mtimeMs !== before.mtimeMs || (before.ino !== 0 && after.ino !== before.ino)) return false;
   } catch (_) {
     return true; // lock vanished; retry the acquisition

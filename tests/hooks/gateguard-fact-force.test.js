@@ -9190,6 +9190,38 @@ process.on('exit', () => write(process.env.GATEGUARD_TEST_COUNTER, String(count)
 
   clearState();
   if (
+    test('a named pipe at the key lock path cannot stall key repair (#4140)', () => {
+      if (process.platform === 'win32') return;
+      fs.mkdirSync(stateDir, { recursive: true });
+      const keyPath = path.join(stateDir, HMAC_KEY_FILE);
+      const lockPath = `${keyPath}.lock`;
+      // A malformed key sends the save path into recoverExistingKey,
+      // which acquires the publication lock; a FIFO sitting at the lock
+      // path must not block that acquisition (reading it for a holder
+      // pid would wait forever for a writer). The pipe is not a live
+      // publisher — real locks are regular files — so repair removes
+      // it, publishes a fresh key, and releases its own lock.
+      fs.writeFileSync(keyPath, 'not-a-key', 'utf8');
+      const made = spawnSync('mkfifo', [lockPath]);
+      assert.strictEqual(made.status, 0, 'mkfifo must succeed for the fixture');
+      const started = Date.now();
+      const result = runHook({
+        tool_name: 'Edit',
+        tool_input: { file_path: '/src/pipe-lock.js', old_string: 'a', new_string: 'b' }
+      });
+      const elapsed = Date.now() - started;
+      assert.ok(elapsed < 10000, `hook must return promptly with a pipe lock (took ${elapsed}ms)`);
+      assert.strictEqual(decisionOf(result), 'deny', 'first touch must be denied');
+      assert.ok(HMAC_HEX_RE.test(fs.readFileSync(keyPath, 'utf8').trim()), 'malformed key must be repaired');
+      assert.ok(!fs.existsSync(lockPath), 'publication lock must be released');
+      assert.ok(persistedStateVerifies(), 'state saved after repair must verify');
+    })
+  )
+    passed++;
+  else failed++;
+
+  clearState();
+  if (
     test('an abandoned empty key file is repaired instead of disabling denials (#4140)', () => {
       fs.mkdirSync(stateDir, { recursive: true });
       const keyPath = path.join(stateDir, HMAC_KEY_FILE);
