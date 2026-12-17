@@ -183,17 +183,17 @@ if [[ -n "$CWD_SKILLS_DIR" && -d "$CWD_SKILLS_DIR" ]]; then
   project_count=$(echo "$project_skills" | jq 'length')
 fi
 
-# Merge global + project skills into one array
-all_skills=$(jq -s 'add' <(echo "$global_skills") <(echo "$project_skills"))
-
-jq -n \
+# Merge global + project skills into one array and feed it to the final jq on
+# stdin. Passing it as an argument (--argjson) fails with "Argument list too
+# long" once the inventory exceeds the per-argument limit (128 KiB on Linux).
+jq -s 'add' <(echo "$global_skills") <(echo "$project_skills") |
+jq \
   --arg global_found "$global_found" \
   --argjson global_count "$global_count" \
   --arg project_found "$project_found" \
   --arg project_path "$project_path" \
   --argjson project_count "$project_count" \
-  --argjson skills "$all_skills" \
-  '{
+  '. as $skills | {
     scan_summary: {
       global: { found: ($global_found == "true"), count: $global_count },
       project: { found: ($project_found == "true"), path: $project_path, count: $project_count }
