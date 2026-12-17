@@ -68,6 +68,7 @@ function runObserve(homeDir, { event, args = [], extraEnv = {} }) {
     CLAUDE_CODE_ENTRYPOINT: 'cli',
     ECC_HOOK_PROFILE: 'standard',
     ECC_SKIP_OBSERVE: '0',
+    ECC_OBSERVE_SKIP_PATHS: 'observer-sessions,.claude-mem',
   };
   delete env.CLAUDE_HOOK_EVENT_NAME;
   delete env.ECC_DISABLED_HOOKS;

@@ -174,14 +174,44 @@ function getToolResultText(input) {
  * set it. A truncated payload that no longer parses (`input` is null) can
  * still name its event in its raw text. Returns '' when nothing names the event.
  */
+function truncatedRootHookEvent(raw) {
+  if (typeof raw !== 'string') return null;
+  let depth = 0;
+  let quoted = false;
+  let escaped = false;
+  for (let index = 0; index < raw.length; index += 1) {
+    const character = raw[index];
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === '"') quoted = false;
+      continue;
+    }
+    if (character === '{' || character === '[') {
+      depth += 1;
+      continue;
+    }
+    if (character === '}' || character === ']') {
+      depth -= 1;
+      continue;
+    }
+    if (character !== '"') continue;
+    if (depth === 1) {
+      const match = raw.slice(index).match(/^"hook_event_name"\s*:\s*"([A-Za-z]+)"/);
+      if (match) return match[1];
+    }
+    quoted = true;
+  }
+  return null;
+}
+
 function getHookEventName(input, raw = '', env = process.env) {
   const fallback = typeof env.CLAUDE_HOOK_EVENT_NAME === 'string' ? env.CLAUDE_HOOK_EVENT_NAME : '';
   if (input && typeof input === 'object' && !Array.isArray(input)) {
     return typeof input.hook_event_name === 'string' && input.hook_event_name ? input.hook_event_name : fallback;
   }
-  // Only an unparsed payload is scanned: in a parsed one, a nested key could match.
-  const prefix = typeof raw === 'string' ? raw.match(/"hook_event_name"\s*:\s*"([A-Za-z]+)"/) : null;
-  return prefix ? prefix[1] : fallback;
+  // Only an unparsed payload is scanned, and only at root depth.
+  return truncatedRootHookEvent(raw) || fallback;
 }
 
 module.exports = {

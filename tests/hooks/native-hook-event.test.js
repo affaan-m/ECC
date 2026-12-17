@@ -52,8 +52,18 @@ const SCRUBBED = [
 ];
 
 function hookEnv(home, extra = {}) {
-  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_PLUGIN_ROOT: REPO_ROOT };
+  const env = {
+    ...process.env,
+    HOME: home,
+    USERPROFILE: home,
+    CLAUDE_PLUGIN_ROOT: REPO_ROOT,
+    ECC_AGENT_DATA_HOME: path.join(home, 'agent-data'),
+    ECC_HOOK_PROFILE: 'standard',
+    ECC_HOOKS_ENABLED: '1',
+    ECC_DRY_RUN: '0',
+  };
   for (const key of SCRUBBED) delete env[key];
+  delete env.CLAUDE_PLUGIN_OPTION_HOOK_PROFILE;
   return { ...env, ...extra };
 }
 
@@ -211,6 +221,15 @@ tests.push(['governance-capture: truncated input takes the phase from the payloa
   const truncated = governanceEvents(writes.join('')).filter(event => event.eventType === 'hook_input_truncated');
   assert.strictEqual(truncated.length, 1);
   assert.strictEqual(truncated[0].payload.hookPhase, 'pre');
+}]);
+
+tests.push(['truncated input ignores nested event names and keeps the environment fallback', () => {
+  const { getHookEventName } = require('../../scripts/hooks/hook-input');
+  const env = { CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure' };
+  const root = '{"session_id":"s","tool_input":{"hook_event_name":"PostToolUse"},"hook_event_name":"PreToolUse","tool_name":"Bash"';
+  const nested = '{"session_id":"s","tool_input":{"hook_event_name":"PostToolUse"},"tool_name":"Bash"';
+  assert.strictEqual(getHookEventName(null, root, env), 'PreToolUse');
+  assert.strictEqual(getHookEventName(null, nested, env), 'PostToolUseFailure');
 }]);
 
 let passed = 0;
