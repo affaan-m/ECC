@@ -881,7 +881,7 @@ function queueContainerBody(scan, container, group, info) {
     });
   } else {
     const functionName = deferredScriptBlockName(prefix);
-    if (functionName) scan.deferredFunctions.push({ body: group.body, functionName });
+    if (functionName) scan.deferredFunctions.push({ body: group.body, functionName, index: container.openingIndex });
   }
   queueCreatedScriptBlock(scan, group, clause, invokedAfter);
 }
@@ -1311,11 +1311,30 @@ function recordInvocation(state, commandName) {
 }
 
 function registerDeferredFunction(state, definition) {
-  const definitions = state.deferredFunctions.get(definition.functionName) || [];
-  definitions.push(definition);
-  state.deferredFunctions.set(definition.functionName, definitions);
+  state.deferredFunctions.set(definition.functionName, [definition]);
   if (state.resolvingFunctions && state.invokedCommands.has(definition.functionName)) {
     state.pendingInvocations.push(definition.functionName);
+  }
+}
+
+function registerDeferredBindings(state, definitions, outer) {
+  const events = definitions.map(definition => ({ type: 'definition', index: definition.index, definition }));
+  const rootAssignment = /(?:^|[;\r\n])\s*(\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*)\s*=/g;
+  let match;
+  while ((match = rootAssignment.exec(outer)) !== null) {
+    events.push({ type: 'assignment', index: match.index, name: match[1].toLowerCase() });
+  }
+  events.sort((left, right) => left.index - right.index);
+  for (const event of events) {
+    if (event.type === 'definition') {
+      registerDeferredFunction(state, event.definition);
+      continue;
+    }
+    for (const binding of state.deferredFunctions.keys()) {
+      if (binding === event.name || binding.startsWith(`${event.name}.`) || binding.startsWith(`${event.name}[`)) {
+        state.deferredFunctions.delete(binding);
+      }
+    }
   }
 }
 
@@ -2216,9 +2235,9 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
     ...options,
     staticScalars: state.staticScalars,
   });
-  for (const definition of deferredFunctions) {
-    registerDeferredFunction(state, { ...definition, depth, blockDepth: blockDepth + 1 });
-  }
+  registerDeferredBindings(state, deferredFunctions.map(definition => ({
+    ...definition, depth, blockDepth: blockDepth + 1
+  })), outer);
   recordInvokedBlockVariables(unquoted, state);
   for (const entry of bodies) {
     if (entry.isScriptBlock) {

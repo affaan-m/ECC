@@ -85,13 +85,33 @@ scan() {
   # Normalize match/no-match only after checking both status and diagnostics.
   return 0
 }
-# xargs reports a no-match child as 1 on macOS and 123 on GNU; both are success.
+# Select regular tracked files that still exist. Exclude gitlinks and deleted
+# paths, then normalize each child's no-match status before xargs aggregates it.
 scan_tracked() {
   scan_rc=0
-  LC_ALL=C git ls-files -z 2>"$scan_tmp/ls-files-stderr" | LC_ALL=C xargs -0 git grep --no-index --no-color -iE "$@" \
-    '(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[A-Za-z0-9_.-]*[]"'\'']*[[:space:]]*[:=]|(^|:)_auth(token)?[[:space:]]*=|BEGIN [A-Z ]*PRIVATE KEY)' \
-    2>"$scan_tmp/tracked-stderr" || scan_rc=$?
-  if [ -s "$scan_tmp/ls-files-stderr" ] || [ -s "$scan_tmp/tracked-stderr" ] || { [ "$scan_rc" -gt 1 ] && [ "$scan_rc" -ne 123 ]; }; then
+  SCAN_TMP=$scan_tmp
+  SCAN_OUTPUT_MODE=${1-}
+  export SCAN_TMP SCAN_OUTPUT_MODE
+  tab=$(printf '\t')
+  LC_ALL=C git ls-files --stage -z 2>"$scan_tmp/ls-files-stderr" |
+    while IFS= read -r -d '' entry; do
+      case ${entry%% *} in
+        100???)
+          tracked_path=${entry#*"$tab"}
+          [ ! -f "$tracked_path" ] || printf '%s\0' "$tracked_path"
+          ;;
+      esac
+    done |
+    LC_ALL=C xargs -0 -n 50 sh -c '
+      [ "$#" -gt 0 ] || exit 0
+      child_rc=0
+      LC_ALL=C git grep --no-index --no-color -iE "$SCAN_OUTPUT_MODE" \
+        "(sk-[A-Za-z0-9_-]{20,}|api[_-]?key[A-Za-z0-9_.-]*[]\"'\'']*[[:space:]]*[:=]|(^|:)_auth(token)?[[:space:]]*=|BEGIN [A-Z ]*PRIVATE KEY)" \
+        -- "$@" 2>>"$SCAN_TMP/tracked-stderr" || child_rc=$?
+      [ "$child_rc" -le 1 ] || exit "$child_rc"
+      exit 0
+    ' sh || scan_rc=$?
+  if [ -s "$scan_tmp/ls-files-stderr" ] || [ -s "$scan_tmp/tracked-stderr" ] || [ "$scan_rc" -ne 0 ]; then
     echo "secret scan NOT run: explicit tracked-file scan reported an error; inspect Git diagnostics locally with a redacted rerun" >&2
     return 2
   fi
@@ -103,16 +123,29 @@ tracked_total() {
 }
 # No -I: a text file marked -diff or binary in gitattributes counts as binary,
 # and -I would skip it; a binary match is listed as "Binary file X matches".
-# -z ends the file name and the line number with NUL, so names with ":" stay whole
+# Text records use NUL after the file name and line number; binary records stay whole
 # Match text stays unprinted. Filename control characters are escaped so one
 # file cannot forge extra output lines, including when a skill supplies arguments.
 # LC_ALL=C keeps decoding and matching bytewise and deterministic
 list() {
   LC_ALL=C python3 -c 'import re, sys
-for match in re.finditer(rb"([^\0]*)\0([^\0]*)\0[^\n]*(?:\n|$)", sys.stdin.buffer.read()):
-    name = match[1].decode("utf-8", "backslashreplace").encode("unicode_escape").decode("ascii")
-    line = match[2].decode("ascii", "backslashreplace")
-    print(f"{name}:{line}")' | sed -n '1,20p'
+data = sys.stdin.buffer.read()
+records = []
+position = 0
+for match in re.finditer(rb"(?:([^\0]*)\0([^\0]*)\0[^\n]*|(Binary file [^\n]*))(?:\n|$)", data):
+    if match.start() != position:
+        raise SystemExit(2)
+    location = match[2] if match[2] is not None else match[3]
+    decoded = location.decode("utf-8", "backslashreplace")
+    if match[1] is None:
+        records.append(decoded)
+    else:
+        name = match[1].decode("utf-8", "backslashreplace").encode("unicode_escape").decode("ascii")
+        records.append(f"{name}:{decoded}")
+    position = match.end()
+if position != len(data):
+    raise SystemExit(2)
+print("\n".join(records[:20]))'
 }
 # -c prints file:count; the count is the last field even if the name has ":"
 count() { awk -F: '{ n += $NF } END { print n + 0 }'; }
@@ -124,24 +157,40 @@ total() {
 # Scan tracked files separately: ignore rules can hide their unstaged changes
 # from --untracked --exclude-standard. Explicit paths also cover skip-worktree
 # and assume-unchanged files. These working-tree sets overlap; do not sum them.
-scan_tracked -nz | list || :
+list_result() {
+  result_rc=$1
+  result_file=$2
+  result_where=$3
+  if [ "$result_rc" -gt 1 ]; then
+    echo "secret scan listing NOT run in $result_where: scan failed" >&2
+  elif ! list <"$result_file"; then
+    echo "secret scan listing NOT run in $result_where: formatter failed" >&2
+  fi
+}
+list_rc=0
+scan_tracked -nz >"$scan_tmp/tracked-list" || list_rc=$?
+list_result "$list_rc" "$scan_tmp/tracked-list" "tracked working-tree files"
 where="tracked working-tree files"; tracked_total
-# "|| :" lets a failed listing continue to total, which reports the error
-scan --untracked --exclude-standard -nz | list || :
+list_rc=0
+scan --untracked --exclude-standard -nz >"$scan_tmp/worktree-list" || list_rc=$?
+list_result "$list_rc" "$scan_tmp/worktree-list" "the working tree"
 where="the working tree"; total --untracked --exclude-standard
 # The index is what the next commit contains, even if the file was changed since
-scan --cached -nz | list || :
+list_rc=0
+scan --cached -nz >"$scan_tmp/index-list" || list_rc=$?
+list_result "$list_rc" "$scan_tmp/index-list" "the index"
 where="the index"; total --cached
 
 # Check for console.log (-F: a fixed string whatever grep.patternType says);
 # no match (exit 1) is a success, also under pipefail; above 1 is an error
-{ console_rc=0
-  LC_ALL=C git grep --no-color --no-recurse-submodules --untracked --exclude-standard -nzF 'console.log' \
-    -- '*.ts' '*.tsx' '*.js' '*.jsx' 2>"$scan_tmp/console-stderr" || console_rc=$?
-  if [ -s "$scan_tmp/console-stderr" ] || [ "$console_rc" -gt 1 ]; then
-    echo "console.log check NOT run: git grep reported an error; inspect Git diagnostics locally with a redacted rerun" >&2
-  fi
-} | list
+console_rc=0
+LC_ALL=C git grep --no-color --no-recurse-submodules --untracked --exclude-standard -nzF 'console.log' \
+  -- '*.ts' '*.tsx' '*.js' '*.jsx' >"$scan_tmp/console-list" 2>"$scan_tmp/console-stderr" || console_rc=$?
+if [ -s "$scan_tmp/console-stderr" ] || [ "$console_rc" -gt 1 ]; then
+  echo "console.log check NOT run: git grep reported an error; inspect Git diagnostics locally with a redacted rerun" >&2
+else
+  list_result "$console_rc" "$scan_tmp/console-list" "console.log check"
+fi
 )
 ```
 

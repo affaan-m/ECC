@@ -215,6 +215,65 @@ function runTests() {
     assert.strictEqual(fx.store.queueFeedback(session.key, [{ kind: 'chat', text: 'late' }]), null);
   })) passed++; else failed++;
 
+  if (test('reopening preserves unconfirmed feedback and clears only its claims', () => {
+    const fx = makeFixture();
+    fixtures.push(fx);
+    const { key } = fx.store.open(fx.artifact).session;
+    fx.store.queueFeedback(key, [{ kind: 'chat', text: 'resume me' }]);
+    fx.store.takeFeedback(key);
+    const reopened = fx.store.open(fx.artifact).session;
+    assert.deepStrictEqual(reopened.pendingFeedback.map(item => item.text), ['resume me']);
+    assert.deepStrictEqual(reopened.inFlightFeedback, []);
+    const reloaded = createSessionStore({ stateDir: fx.store.stateDir });
+    assert.deepStrictEqual(reloaded.takeFeedback(key).items.map(item => item.text), ['resume me']);
+  })) passed++; else failed++;
+
+  if (test('new feedback gets a separate claim without repeating the active batch', () => {
+    const fx = makeFixture();
+    fixtures.push(fx);
+    const { key } = fx.store.open(fx.artifact).session;
+    fx.store.queueFeedback(key, [{ kind: 'chat', text: 'first' }]);
+    const first = fx.store.takeFeedback(key);
+    fx.store.queueFeedback(key, [{ kind: 'chat', text: 'second' }]);
+    const second = fx.store.takeFeedback(key);
+    assert.deepStrictEqual(second.items.map(item => item.text), ['second']);
+    assert.notStrictEqual(second.claimId, first.claimId);
+    assert.strictEqual(fx.store.abortFeedbackDelivery(key, first.claimId), 1);
+    assert.strictEqual(fx.store.confirmFeedback(key, second.items.map(item => item.id), second.claimId), 1);
+    assert.deepStrictEqual(fx.store.takeFeedback(key).items.map(item => item.text), ['first']);
+  })) passed++; else failed++;
+
+  if (test('a stale abort cannot release a newer claim', () => {
+    const fx = makeFixture();
+    fixtures.push(fx);
+    const { key } = fx.store.open(fx.artifact).session;
+    fx.store.queueFeedback(key, [{ kind: 'chat', text: 'first' }, { kind: 'chat', text: 'second' }]);
+    const first = fx.store.takeFeedback(key);
+    assert.strictEqual(fx.store.abortFeedbackDelivery(key, first.claimId), 2);
+    assert.strictEqual(fx.store.takeFeedback(key, first.claimId).status, 'waiting');
+    const second = fx.store.takeFeedback(key);
+    assert.strictEqual(fx.store.abortFeedbackDelivery(key, first.claimId), 0);
+    assert.strictEqual(fx.store.confirmFeedback(key, second.items.map(item => item.id), second.claimId), 2);
+    assert.strictEqual(fx.store.takeFeedback(key).status, 'waiting');
+  })) passed++; else failed++;
+
+  if (test('an expired claim can be recovered without accepting its stale confirmation', () => {
+    const fx = makeFixture();
+    fixtures.push(fx);
+    const { key } = fx.store.open(fx.artifact).session;
+    fx.store.queueFeedback(key, [{ kind: 'chat', text: 'recover me' }]);
+    const first = fx.store.takeFeedback(key);
+    const state = JSON.parse(fs.readFileSync(fx.store.stateFile, 'utf8'));
+    state.sessions[key].deliveryClaims[0].createdAt = '2000-01-01T00:00:00.000Z';
+    state.sessions[key].inFlightSince = '2000-01-01T00:00:00.000Z';
+    fs.writeFileSync(fx.store.stateFile, JSON.stringify(state));
+    const reloaded = createSessionStore({ stateDir: fx.store.stateDir });
+    const recovered = reloaded.takeFeedback(key);
+    assert.deepStrictEqual(recovered.items.map(item => item.text), ['recover me']);
+    assert.notStrictEqual(recovered.claimId, first.claimId);
+    assert.strictEqual(reloaded.confirmFeedback(key, first.items.map(item => item.id), first.claimId), 0);
+  })) passed++; else failed++;
+
   console.log('\nPersistence:');
 
   if (test('queued feedback survives a store reload (server restart)', () => {
@@ -226,6 +285,21 @@ function runTests() {
     const result = reloaded.takeFeedback(session.key);
     assert.strictEqual(result.status, 'feedback');
     assert.strictEqual(result.items[0].text, 'persist me');
+  })) passed++; else failed++;
+
+  if (test('failed reopen persistence leaves the retained session snapshot unchanged', () => {
+    const fx = makeFixture();
+    fixtures.push(fx);
+    const { key } = fx.store.open(fx.artifact).session;
+    fx.store.queueFeedback(key, [{ kind: 'chat', text: 'keep claimed' }]);
+    fx.store.takeFeedback(key);
+    const before = fx.store.get(key);
+    const snapshot = JSON.stringify(before);
+    const obstacle = path.join(fx.store.stateDir, 'sessions.json.tmp');
+    fs.mkdirSync(obstacle);
+    assert.throws(() => fx.store.open(fx.artifact));
+    assert.strictEqual(fx.store.get(key), before);
+    assert.strictEqual(JSON.stringify(before), snapshot);
   })) passed++; else failed++;
 
   if (test('corrupt state file starts fresh instead of crashing', () => {

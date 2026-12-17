@@ -52,11 +52,12 @@ function categoryOfWord(word) {
   return null;
 }
 
-const NUMBER = '(\\d{1,4})(\\+?)';
-const TREE_RE = /^(?:\|--|├──|└──)\s*(agents|skills|commands)\/\s+#[^\d\n]*?(\d{1,4})(\+?)/;
+const NUMBER = '(\\d+)(\\+?)';
+const TREE_RE = /^(?:\|--|├──|└──)\s*(agents|skills|commands)\/\s+#[^\d\n]*?(\d+)(\+?)(?!\d)/;
 // Parse the selected value cell separately so closing bold markers cannot
 // become a category word. Other harness columns retain their own inventories.
-const TABLE_CELL_RE = new RegExp(`^\\s*(?:\\*\\*)?(?:PASS:|\\u2705)?\\s*${NUMBER}(?:\\*\\*)?(?:\\s*([^\\s|\\d*][^\\s|*]*)(?:\\*\\*)?[^|]*)?\\s*$`);
+const TABLE_NUMBER_RE = /^(\d+)(\+?)(?!\d)/;
+const TABLE_WORD_RE = /^([^\s|\d*][^\s|*]*)/;
 const HARNESS_HEADER_RE = /\b(?:claude\s+code|cursor(?:\s+ide)?|codex(?:\s+cli)?|opencode|gemini|copilot|antigravity|qwen|zed|kimi)\b/i;
 const SEPARATOR_RE = /^\|\s*:?-{3,}/;
 // Markdown escapes keep a pipe inside its cell. Keep source positions so a
@@ -80,6 +81,38 @@ const SENTENCE_RE = new RegExp(
   `${NUMBER}[^\\d\\n]{0,12}?${stemGroup('agents')}[^\\d\\n]{0,30}?${NUMBER}[^\\d\\n]{0,12}?${stemGroup('skills')}`
   + `[^\\d\\n]{0,30}?${NUMBER}[^\\d\\n]{0,45}?${stemGroup('commands')}`, 'iu');
 
+function parseTableCell(text) {
+  let cursor = 0;
+  const skipSpace = () => { while (/\s/.test(text[cursor] || '')) cursor += 1; };
+  const skipToken = token => {
+    if (!text.startsWith(token, cursor)) return false;
+    cursor += token.length;
+    skipSpace();
+    return true;
+  };
+  skipSpace();
+  skipToken('**');
+  if (text.startsWith('PASS:', cursor)) {
+    cursor += 5;
+    skipSpace();
+  } else {
+    skipToken('\u2705');
+  }
+  const count = text.slice(cursor).match(TABLE_NUMBER_RE);
+  if (!count) return null;
+  cursor += count[0].length;
+  skipSpace();
+  skipToken('**');
+  skipSpace();
+  let word = null;
+  if (cursor < text.length) {
+    const label = text.slice(cursor).match(TABLE_WORD_RE);
+    if (!label) return null;
+    word = label[1];
+  }
+  return { value: count[1], plus: count[2], word };
+}
+
 function isSkippedLine(line) {
   const trimmed = line.trimStart();
   return /^[-*+]\s/.test(trimmed) || /^\d+\.\s/.test(trimmed) || /opencode/i.test(line);
@@ -99,13 +132,13 @@ function tableClaim(line, lineNumber, header) {
   if (!cells[column]) return null;
   const label = cells[0].text.trim().replace(/^\*\*|\*\*$/g, '');
   const cell = cells[column];
-  const count = cell.text.match(TABLE_CELL_RE);
+  const count = parseTableCell(cell.text);
   if (!count) return null;
-  const category = count[3] ? categoryOfWord(count[3]) : categoryOfWord(label);
-  if (!labelled(label, category) || (!count[3] && claudeColumn < 1)) return null;
-  const literal = count[1] + count[2];
+  const category = count.word ? categoryOfWord(count.word) : categoryOfWord(label);
+  if (!labelled(label, category) || (!count.word && claudeColumn < 1)) return null;
+  const literal = count.value + count.plus;
   const start = cell.start + cell.text.indexOf(literal);
-  return { line: lineNumber, kind: 'table', category, value: Number(count[1]), plus: count[2] === '+',
+  return { line: lineNumber, kind: 'table', category, value: Number(count.value), plus: count.plus === '+',
     spans: [{ start, end: start + literal.length }] };
 }
 
@@ -168,12 +201,21 @@ function listLocaleReadmes(root = ROOT) {
   return files.sort();
 }
 
+function containedRealPath(root, file) {
+  const rootPath = fs.realpathSync(root);
+  const filePath = fs.realpathSync(path.resolve(root, file));
+  if (filePath !== rootPath && !filePath.startsWith(rootPath + path.sep)) {
+    throw new Error(`Locale README resolves outside root: ${file}`);
+  }
+  return filePath;
+}
+
 function checkLocaleCounts({ root = ROOT, files } = {}) {
   const catalog = buildCatalog(root);
   const expected = Object.fromEntries(CATEGORIES.map(category => [category, catalog[category].count]));
   const results = [];
   for (const file of files || listLocaleReadmes(root)) {
-    const content = fs.readFileSync(path.join(root, file), 'utf8');
+    const content = fs.readFileSync(containedRealPath(root, file), 'utf8');
     for (const claim of findClaims(content)) {
       const ok = claim.value === expected[claim.category] && !claim.plus;
       results.push({ file, ...claim, expected: expected[claim.category], ok });
@@ -184,7 +226,7 @@ function checkLocaleCounts({ root = ROOT, files } = {}) {
 }
 
 function rewriteFile(root, file, expected) {
-  const filePath = path.join(root, file);
+  const filePath = containedRealPath(root, file);
   const lines = fs.readFileSync(filePath, 'utf8').split('\n');
   let changed = 0;
   const claims = findClaims(lines.join('\n'));
@@ -213,25 +255,30 @@ function main(args = process.argv.slice(2), { root = ROOT, log = console.log, er
   const json = args.includes('--json');
   const unknown = args.filter(arg => !['--write', '--json'].includes(arg));
   if (unknown.length) { error(`Unknown argument: ${unknown[0]}`); return 2; }
-  let report = checkLocaleCounts({ root });
-  if (write && !report.ok) {
-    let total = 0;
-    for (const file of [...new Set(report.drift.map(item => item.file))]) total += rewriteFile(root, file, report.expected);
-    // Progress goes to stderr in --json mode so stdout stays parseable.
-    (json ? error : log)(`Rewrote ${total} drifted locale count(s).`);
-    report = checkLocaleCounts({ root });
-  }
-  if (json) log(JSON.stringify(report, null, 2));
-  else if (report.ok) log(`Locale counts match the catalog across ${report.files.length} README variant(s) (${report.claims} claims).`);
-  else {
-    error(`Locale count drift: ${report.drift.length} claim(s) disagree with the catalog `
-      + `(agents ${report.expected.agents}, skills ${report.expected.skills}, commands ${report.expected.commands}).`);
-    for (const item of report.drift) {
-      error(`  ${item.file}:${item.line} [${item.kind}] ${item.category} = ${item.value}${item.plus ? '+' : ''}, expected ${item.expected}`);
+  try {
+    let report = checkLocaleCounts({ root });
+    if (write && !report.ok) {
+      let total = 0;
+      for (const file of [...new Set(report.drift.map(item => item.file))]) total += rewriteFile(root, file, report.expected);
+      // Progress goes to stderr in --json mode so stdout stays parseable.
+      (json ? error : log)(`Rewrote ${total} drifted locale count(s).`);
+      report = checkLocaleCounts({ root });
     }
-    error('Run: node scripts/ci/validate-locale-counts.js --write');
+    if (json) log(JSON.stringify(report, null, 2));
+    else if (report.ok) log(`Locale counts match the catalog across ${report.files.length} README variant(s) (${report.claims} claims).`);
+    else {
+      error(`Locale count drift: ${report.drift.length} claim(s) disagree with the catalog `
+        + `(agents ${report.expected.agents}, skills ${report.expected.skills}, commands ${report.expected.commands}).`);
+      for (const item of report.drift) {
+        error(`  ${item.file}:${item.line} [${item.kind}] ${item.category} = ${item.value}${item.plus ? '+' : ''}, expected ${item.expected}`);
+      }
+      error('Run: node scripts/ci/validate-locale-counts.js --write');
+    }
+    return report.ok ? 0 : 1;
+  } catch (cause) {
+    error(`Locale count validation failed: ${cause.message}`);
+    return 1;
   }
-  return report.ok ? 0 : 1;
 }
 
 if (require.main === module) process.exitCode = main();

@@ -929,6 +929,24 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('tool permission errors do not create server health backoff', () => {
+    const tempDir = createTempDir();
+    const statePath = path.join(tempDir, 'mcp-health.json');
+    try {
+      for (const error of ['EACCES: permission denied, open /private/report', 'spawn node EACCES', 'operation not permitted']) {
+        const result = runHook(
+          { tool_name: 'mcp__filesystem__read', tool_input: {}, error },
+          { CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure', ECC_MCP_HEALTH_STATE_PATH: statePath }
+        );
+        assert.strictEqual(result.code, 0, result.stderr);
+        assert.strictEqual(result.stderr, '');
+        assert.strictEqual(fs.existsSync(statePath), false);
+      }
+    } finally {
+      cleanupTempDir(tempDir);
+    }
+  })) passed++; else failed++;
+
   if (test('post-failure marks servers unhealthy and skips reconnect when no command is configured', () => {
     const tempDir = createTempDir();
     const statePath = path.join(tempDir, 'mcp-health.json');

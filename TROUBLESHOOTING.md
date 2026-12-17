@@ -206,6 +206,9 @@ bash ~/.claude/plugins/cache/*/hooks/pre-bash.sh <<< '{"command":"echo test"}'
 # Windows: Download from nodejs.org
 
 # Verify installations
+# openSUSE Leap 15.6: select the Python 3.11 executable installed above
+python3.11 --version
+# Other platforms: verify the interpreter used to launch ECC
 python3 --version
 node --version
 npm --version

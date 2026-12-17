@@ -487,20 +487,23 @@ function createPlanCanvasServer({
       if (!session) return sendJson(res, 200, { status: 'missing' });
       const key = session.key;
       if (url.searchParams.get('peek') === '1') return sendJson(res, 200, store.peekFeedback(key));
+      const claimId = url.searchParams.get('claimId');
+      if (claimId !== null && !/^[a-f0-9]{32}$/.test(claimId)) return sendJson(res, 400, { error: 'invalid delivery claim ID' });
       const descriptor = agentFromParam(url.searchParams.get('agent'));
       if (descriptor) store.setAgent(key, descriptor);
       const timeoutRaw = url.searchParams.get('timeoutMs');
       const timeoutMs = timeoutRaw === null ? null : Math.max(0, Number.parseInt(timeoutRaw, 10) || 0);
 
       let first;
-      try { first = store.takeFeedback(key); }
+      try { first = store.takeFeedback(key, claimId || undefined); }
       catch { return sendJson(res, 500, { error: 'could not persist feedback delivery; re-run await' }); }
       if (first.status !== 'waiting') {
         if (first.status === 'feedback') markThinking(key);
         broadcastPresence(key);
         sendJson(res, 200, first);
-        if (!url.searchParams.get('hook') && first.status === 'feedback') {
-          store.confirmFeedback(key, first.items.map(item => item?.id));
+        if (!url.searchParams.get('hook') && url.searchParams.get('client') !== 'cli' && first.status === 'feedback') {
+          try { store.confirmFeedback(key, first.items.map(item => item?.id), first.claimId); }
+          catch (error) { log(`[plan-canvas] could not persist feedback delivery for ${key}: ${error.message}`); }
         }
         return;
       }
@@ -521,15 +524,16 @@ function createPlanCanvasServer({
         if (payload) {
           if (payload.status === 'feedback') markThinking(key);
           res.end(JSON.stringify(payload));
-          if (!url.searchParams.get('hook') && payload.status === 'feedback') {
-            store.confirmFeedback(key, payload.items.map(item => item?.id));
+          if (!url.searchParams.get('hook') && url.searchParams.get('client') !== 'cli' && payload.status === 'feedback') {
+            try { store.confirmFeedback(key, payload.items.map(item => item?.id), payload.claimId); }
+            catch (error) { log(`[plan-canvas] could not persist feedback delivery for ${key}: ${error.message}`); }
           }
         }
         broadcastPresence(key);
         noteConnectionClosed();
       };
       const onWake = () => {
-        try { const result = store.takeFeedback(key); if (result.status !== 'waiting') finish(result); }
+        try { const result = store.takeFeedback(key, claimId || undefined); if (result.status !== 'waiting') finish(result); }
         catch { finish({ status: 'waiting', note: 'feedback remains queued; re-run await after storage recovers' }); }
       };
       // Settle held polls on shutdown so server.close() can complete; the
@@ -630,18 +634,28 @@ function createPlanCanvasServer({
       }
 
       if (action === 'aborted') {
-        const requeued = store.abortFeedbackDelivery(key);
+        const { claimId } = await readJsonBody(req);
+        if (typeof claimId !== 'string' || !/^[a-f0-9]{32}$/.test(claimId)) {
+          return sendJson(res, 400, { error: 'claimId must identify the failed read' });
+        }
+        let requeued;
+        try { requeued = store.abortFeedbackDelivery(key, claimId); }
+        catch { return sendJson(res, 500, { error: 'could not persist aborted feedback delivery' }); }
+        if (requeued > 0) wake.emit(`wake:${key}`);
         broadcastPresence(key);
         return sendJson(res, 200, { status: 'ok', requeued, pending: store.get(key).pendingFeedback.length });
       }
 
       if (action === 'delivered') {
-        const { ids } = await readJsonBody(req);
+        const { ids, claimId } = await readJsonBody(req);
         if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== 'string' || !/^fb-[1-9][0-9]{0,15}$/.test(id))) {
           return sendJson(res, 400, { error: 'ids must be a nonempty list of feedback IDs' });
         }
+        if (claimId !== undefined && (typeof claimId !== 'string' || !/^[a-f0-9]{32}$/.test(claimId))) {
+          return sendJson(res, 400, { error: 'invalid delivery claim ID' });
+        }
         let delivered;
-        try { delivered = store.confirmFeedback(key, ids); }
+        try { delivered = store.confirmFeedback(key, ids, claimId); }
         catch (error) {
           log(`[plan-canvas] could not persist feedback delivery for ${key}: ${error.message}`);
           return sendJson(res, 500, { error: 'could not persist feedback delivery' });

@@ -106,7 +106,7 @@ function withEnv(overrides, fn) {
   }
 }
 
-function loadEndMarkerWithStubbedStop(stops, resolveError = null) {
+function loadEndMarkerWithStubbedStop(stops, resolveError = null, fallbackError = null) {
   const filename = path.join(hooksDir, 'session-end-marker.js');
   const localRequire = createRequire(filename);
   const module = { exports: {} };
@@ -118,6 +118,10 @@ function loadEndMarkerWithStubbedStop(stops, resolveError = null) {
           return localRequire(id).resolveProjectContext();
         },
         stopObserverForContext: context => { stops.push(context.projectId); return true; },
+        removeSessionLeaseEverywhere: sessionId => {
+          if (fallbackError) throw new Error(fallbackError);
+          return localRequire(id).removeSessionLeaseEverywhere(sessionId);
+        },
       }
     : localRequire(id);
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
@@ -280,6 +284,14 @@ test('observer lease filenames sanitize path characters and Windows reserved IDs
       assert.deepStrictEqual(fs.readdirSync(leaseDir), []);
     }
   });
+});
+
+test('SessionEnd preserves input when project resolution and fallback cleanup both fail', () => {
+  withFixture(fixture => withEnv(fixture.overrides, () => {
+    const input = '{"session_id":"cleanup-failure"}\n';
+    const { run } = loadEndMarkerWithStubbedStop([], 'missing project', 'fallback unavailable');
+    assert.strictEqual(run(input), input);
+  }));
 });
 
 test('null JSON is harmless without session IDs and SessionEnd preserves the raw payload', () => {

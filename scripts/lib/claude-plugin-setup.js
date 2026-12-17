@@ -427,10 +427,15 @@ function assertNoConflictingEccPlugins(plugins) {
   ));
   if (conflictingEcc) {
     const synced = isAccountSyncedEcc(conflictingEcc);
-    const recovery = synced
-      ? 'claude plugin disable ecc@synced'
-      : `claude plugin uninstall ${conflictingEcc.id} --scope ${conflictingEcc.scope} --keep-data`;
-    const instruction = synced ? `Run \`${recovery}\`` : 'Uninstall it';
+    const organizationRequired = synced && conflictingEcc.requiredByOrganization === true;
+    const recovery = organizationRequired
+      ? 'Ask your organization administrator to disable ecc@synced or remove its organization requirement'
+      : synced
+        ? 'claude plugin disable ecc@synced'
+        : `claude plugin uninstall ${conflictingEcc.id} --scope ${conflictingEcc.scope} --keep-data`;
+    const instruction = organizationRequired
+      ? 'Your organization requires this synced plugin. Ask your organization administrator to disable it or remove that requirement'
+      : synced ? `Run \`${recovery}\`` : 'Uninstall it';
     fail(
       'DUPLICATE_ECC_PLUGIN',
       `${conflictingEcc.id} is already installed and would duplicate ECC surfaces. ${instruction} before setting up ${CURRENT_PLUGIN_ID}.`,

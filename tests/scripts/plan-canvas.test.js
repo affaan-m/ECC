@@ -1255,14 +1255,31 @@ async function main(suite = createTestRunner()) {
       const { key } = jsonBody(await request(port, 'POST', '/api/sessions', { body: { file: artifact } }));
       await request(port, 'POST', `/api/session/${key}/feedback`, { body: { items: [{ kind: 'chat', text: 'only once' }] } });
       const [first, second] = await Promise.all([
-        jsonBody(await request(port, 'GET', `/api/await?key=${key}&timeoutMs=0`)),
-        jsonBody(await request(port, 'GET', `/api/await?key=${key}&timeoutMs=0`)),
+        request(port, 'GET', `/api/await?key=${key}&timeoutMs=0`).then(jsonBody),
+        request(port, 'GET', `/api/await?key=${key}&timeoutMs=0`).then(jsonBody),
       ]);
       assert.deepStrictEqual([first.status, second.status].sort(), ['feedback', 'waiting']);
       const delivered = first.status === 'feedback' ? first : second;
       assert.strictEqual(delivered.items[0].text, 'only once');
       await request(port, 'POST', `/api/session/${key}/delivered`, { body: { ids: delivered.items.map(item => item.id) } });
       assert.deepStrictEqual(jsonBody(await request(port, 'GET', `/api/await?key=${key}&timeoutMs=0&peek=1`)), { status: 'waiting' });
+    });
+
+    await integrationTest('aborting a failed read wakes a parked consumer to retry delivery', async ({ request }) => {
+      const artifact = path.join(tmp, 'abort-wake.plan.md');
+      fs.writeFileSync(artifact, '# Plan: Abort wake\n');
+      const { key } = jsonBody(await request(port, 'POST', '/api/sessions', { body: { file: artifact } }));
+      await request(port, 'POST', `/api/session/${key}/feedback`, { body: { items: [{ kind: 'chat', text: 'retry me' }] } });
+      const claimId = 'a'.repeat(32);
+      const claimed = jsonBody(await request(port, 'GET', `/api/await?key=${key}&timeoutMs=0&hook=plan-canvas-pending&claimId=${claimId}`));
+      assert.strictEqual(claimed.status, 'feedback');
+      const waiting = request(port, 'GET', `/api/await?key=${key}`);
+      await waitFor(() => canvas.presenceFor(key) === 'listening');
+      const aborted = await request(port, 'POST', `/api/session/${key}/aborted`, { body: { claimId } });
+      assert.strictEqual(jsonBody(aborted).requeued, 1);
+      const delivered = jsonBody(await waiting);
+      assert.strictEqual(delivered.status, 'feedback');
+      assert.deepStrictEqual(delivered.items.map(item => item.text), ['retry me']);
     });
 
     await integrationTest('a delivery that cannot be saved is logged and answered without details', async ({ request, ownServer }) => {

@@ -38,7 +38,7 @@ const HEALTHY_HTTP_CODES = new Set([200, 201, 202, 204, 301, 302, 303, 304, 307,
 const RECONNECT_STATUS_CODES = new Set([401, 403, 429, 503]);
 const FAILURE_PATTERNS = [
   { code: 401, pattern: /\b401\b|unauthori[sz]ed|auth(?:entication)?\s+(?:failed|expired|invalid)/i },
-  { code: 403, pattern: /\b403\b|forbidden|permission denied/i },
+  { code: 403, pattern: /\b403\b|forbidden/i },
   { code: 429, pattern: /\b429\b|rate limit|too many requests/i },
   { code: 503, pattern: /\b503\b|service unavailable|overloaded|temporarily unavailable/i },
   { code: 'transport', pattern: /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|timed? out|socket hang up|connection (?:failed|lost|reset|closed)/i }
@@ -289,6 +289,7 @@ function failureSummary(input) {
 
 function detectFailureCode(text) {
   const summary = String(text || '');
+  if (/\bEACCES\b|\bEPERM\b|permission denied|operation not permitted/i.test(summary)) return null;
   for (const entry of FAILURE_PATTERNS) {
     if (entry.pattern.test(summary)) {
       return entry.code;

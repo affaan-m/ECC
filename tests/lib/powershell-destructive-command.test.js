@@ -451,6 +451,12 @@ test('fails closed on an unresolved hashtable member invocation', () => {
   expectSafe(nestInIfBlocks('Get-Content C:/tmp/demo', 5));
 });
 
+test('uses only the current script-block member binding after reassignment', () => {
+  expectSafe('$h.a = { Remove-Item -Force C:/tmp/demo }; $h.a = { Get-Content C:/tmp/demo }; $h.a.Invoke()');
+  expectRules('$h.a = { Get-Content C:/tmp/demo }; $h.a = { Remove-Item -Force C:/tmp/demo }; $h.a.Invoke()', [RULES.REMOVE_FORCE]);
+  expectRules('$h.a = { Get-Content C:/tmp/demo }; $h = @{}; $h.a.Invoke()', [RULES.DYNAMIC_EXECUTION]);
+});
+
 test('fails closed when deeply nested blocks change tracked state', () => {
   expectRules(
     `Set-Alias wipe Write-Output\n${nestInIfBlocks('Set-Alias wipe Remove-Item', 5)}\nwipe -Recurse C:/tmp/demo`,

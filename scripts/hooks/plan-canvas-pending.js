@@ -24,6 +24,7 @@
 
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
@@ -171,18 +172,20 @@ function requestServer(port, key, method, requestPath, body) {
 // The running server owns sessions.json and completes each delivery atomically; timeoutMs=0 avoids long polling.
 async function readViaServer(port, key) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const parsed = await requestServer(port, key, 'GET', `/api/await?key=${key}&timeoutMs=0&hook=plan-canvas-pending`);
-    if (parsed && parsed.status === 'feedback' && Array.isArray(parsed.items)) return parsed;
-    if (parsed !== null && parsed.status !== 'waiting') return null;
-    const aborted = await requestServer(port, key, 'POST', `/api/session/${key}/aborted`);
-    if (!aborted || aborted.status !== 'ok' || !aborted.requeued) return null;
+    const claimId = crypto.randomBytes(16).toString('hex');
+    const parsed = await requestServer(port, key, 'GET', `/api/await?key=${key}&timeoutMs=0&hook=plan-canvas-pending&claimId=${claimId}`);
+    if (parsed && parsed.status === 'feedback' && Array.isArray(parsed.items)
+        && (parsed.claimId === claimId || parsed.claimId === undefined)) return parsed;
+    if (parsed !== null) return null;
+    const aborted = await requestServer(port, key, 'POST', `/api/session/${key}/aborted`, JSON.stringify({ claimId }));
+    if (!aborted || aborted.status !== 'ok' || !Number.isInteger(aborted.requeued)) return null;
   }
   return null;
 }
 
-function confirmViaServer(port, key, items) {
-  const ids = items.map(item => item && item.id).filter(id => typeof id === 'string');
-  return requestServer(port, key, 'POST', `/api/session/${key}/delivered`, JSON.stringify({ ids }));
+function confirmViaServer(port, key, result) {
+  const ids = result.items.map(item => item && item.id).filter(id => typeof id === 'string');
+  return requestServer(port, key, 'POST', `/api/session/${key}/delivered`, JSON.stringify({ ids, claimId: result.claimId }));
 }
 
 /**
@@ -284,12 +287,12 @@ async function collectDeliveries(sessions, port) {
     // A failed drain is deliberately not reported: blocking on feedback that
     // is still queued would re-fire on every subsequent Stop.
     if (!result) continue;
-    if (port) confirmations.push([session.key, result.items]);
+    if (port) confirmations.push([session.key, result]);
     const messages = result.items.map(describeItem).filter(Boolean);
     if (messages.length === 0) continue;
     delivered.push({ key: session.key, file: session.file, mode: session.mode === 'ui' ? 'ui' : 'plan', messages, sessionEnded: Boolean(result.sessionEnded) });
   }
-  await Promise.all(confirmations.map(([key, items]) => confirmViaServer(port, key, items)));
+  await Promise.all(confirmations.map(([key, result]) => confirmViaServer(port, key, result)));
   return delivered;
 }
 

@@ -12,10 +12,11 @@ try:
 except ImportError:
     sys.stderr.write(
         "ECC Dashboard requires Tkinter, which is missing from this Python install.\n"
-        "Install it, then re-run `npm run dashboard`:\n"
+        "Install it, then re-run the dashboard with the matching interpreter:\n"
         "  Debian/Ubuntu: sudo apt-get install python3-tk\n"
         "  Fedora:        sudo dnf install python3-tkinter\n"
-        "  openSUSE Leap 15.6: sudo zypper install python311-tk (Leap 16.1: python3-tk)\n"
+        "  openSUSE Leap 15.6: sudo zypper install python311-tk; python3.11 ecc_dashboard.py\n"
+        "  openSUSE Leap 16.1: sudo zypper install python3-tk; python3 ecc_dashboard.py\n"
         "  macOS (brew):  brew install python-tk\n"
         "  Windows:       re-run the python.org installer and enable 'tcl/tk and IDLE'\n"
         "Alternatively, use the browser dashboard (no Tkinter needed): npm run dashboard:web\n"

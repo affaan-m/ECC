@@ -491,6 +491,22 @@ test('enabled account-synced ECC offers the supported disable command before any
   });
 });
 
+test('organization-required synced ECC directs recovery to an administrator', () => {
+  withFixture({ plugins: [{ id: 'ecc@synced', scope: 'synced', enabled: true, requiredByOrganization: true }] }, fixture => {
+    assert.throws(
+      () => setupClaudePlugin(setupOptions(fixture, { scope: 'user' })),
+      error => {
+        assert.strictEqual(error.code, 'DUPLICATE_ECC_PLUGIN');
+        assert.match(error.message, /organization administrator/i);
+        assert.doesNotMatch(error.message, /Run `claude plugin disable/);
+        assert.ok(error.recovery.every(instruction => /administrator/i.test(instruction)));
+        return true;
+      }
+    );
+    assert.deepStrictEqual(mutationCalls(readCalls(fixture)), []);
+  });
+});
+
 test('disabled account-synced ECC allows a verified local install and stays disabled', () => {
   const synced = { id: 'ecc@synced', scope: 'synced', enabled: false };
   withFixture({ plugins: [synced] }, fixture => {

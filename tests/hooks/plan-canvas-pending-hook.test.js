@@ -291,10 +291,15 @@ async function runTests() {
       assert.deepStrictEqual(store.get(own.key).pendingFeedback, []);
       assert.strictEqual(store.get(foreign.key).pendingFeedback.length, 1);
       const host = `127.0.0.1:${bound.port}`;
-      assert.deepStrictEqual(requests, [
-        { path: `/api/await?key=${own.key}&timeoutMs=0&hook=plan-canvas-pending`, host },
-        { path: `/api/session/${own.key}/delivered`, host }
-      ]);
+      assert.strictEqual(requests.length, 2);
+      const awaitUrl = new URL(requests[0].path, 'http://loopback.invalid');
+      assert.strictEqual(awaitUrl.pathname, '/api/await');
+      assert.strictEqual(awaitUrl.searchParams.get('key'), own.key);
+      assert.strictEqual(awaitUrl.searchParams.get('timeoutMs'), '0');
+      assert.strictEqual(awaitUrl.searchParams.get('hook'), 'plan-canvas-pending');
+      assert.match(awaitUrl.searchParams.get('claimId'), /^[a-f0-9]{32}$/);
+      assert.deepStrictEqual(requests[0].host, host);
+      assert.deepStrictEqual(requests[1], { path: `/api/session/${own.key}/delivered`, host });
       assert.match(own.key, /^[a-f0-9]{12}$/);
       assert.strictEqual((await hook.run(raw)).stdout, raw, 'empty queue passes through');
       await canvas.close(); closed = true;

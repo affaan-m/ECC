@@ -17,6 +17,7 @@
  * so stdout stays parseable.
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
@@ -46,7 +47,7 @@ const SAFE_REQUEST_PATHS = new Set([
   '/api/sessions',
   '/api/end'
 ]);
-const SESSION_REPLY_PATH = /^\/api\/session\/[a-f0-9]{12}\/(reply|typing)$/;
+const SESSION_REPLY_PATH = /^\/api\/session\/[a-f0-9]{12}\/(reply|typing|delivered)$/;
 
 function usage() {
   return [
@@ -270,7 +271,8 @@ async function cmdOpen(file, args, { stateDir, port }, profile = PLAN_PROFILE) {
 
 function awaitRequest(port, key, timeoutMs, agent = null) {
   if (!/^[a-f0-9]{12}$/.test(key)) throw new Error('invalid plan-canvas session key');
-  const params = new URLSearchParams({ key });
+  const claimId = crypto.randomBytes(16).toString('hex');
+  const params = new URLSearchParams({ key, claimId, client: 'cli' });
   if (timeoutMs !== null) params.set('timeoutMs', String(timeoutMs));
   // Tell the browser who is listening so its presence pill can name the agent.
   if (agent) params.set('agent', JSON.stringify(agent));
@@ -321,6 +323,14 @@ async function cmdAwait(file, args, { stateDir, port }, profile = PLAN_PROFILE) 
   const timeoutMs = timeoutRaw === null ? null : Number.parseInt(timeoutRaw, 10) || 0;
   process.stderr.write(`[${profile.tag}] waiting for human feedback... leave this running (re-run if interrupted; queued feedback is never lost)\n`);
   const result = await awaitRequest(port, key, timeoutMs, agentDescriptor());
+  if (result.status === 'feedback' && result.claimId) {
+    const confirmed = await request(port, 'POST', `/api/session/${key}/delivered`, {
+      ids: result.items.map(item => item?.id), claimId: result.claimId
+    });
+    if (confirmed.statusCode !== 200 || confirmed.body.delivered !== result.items.length) {
+      throw new Error('feedback was received but delivery confirmation failed; re-run await to confirm it');
+    }
+  }
   if (result.status === 'feedback') {
     result.next_step = profile.nextSteps.feedback(result, file);
   } else if (result.status === 'ended') {

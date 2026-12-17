@@ -9,7 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
-const { categoryOfWord, checkLocaleCounts, findClaims, main } = require('../../scripts/ci/validate-locale-counts');
+const { categoryOfWord, checkLocaleCounts, findClaims, main, rewriteFile } = require('../../scripts/ci/validate-locale-counts');
 
 function test(name, fn) {
   try {
@@ -195,6 +195,47 @@ function runTests() {
       assert.strictEqual(checkLocaleCounts({ root }).ok, true);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
+  if (test('matches complete long count tokens in sentences, trees and table cells', () => {
+    const content = [
+      'Now you have 10000 agents, 4 skills and 2 commands.',
+      '|-- agents/ # 10000 specialized agents',
+      '| Feature | Claude Code |',
+      '|---|---|',
+      '| Agents | 10000 agents |',
+    ].join('\n');
+    assert.deepStrictEqual(findClaims(content).map(claim => claim.value), [10000, 4, 2, 10000, 10000]);
+    const root = fixture({ 'README.yy.md': content });
+    try {
+      assert.strictEqual(main(['--write'], { root, log: () => {}, error: () => {} }), 0);
+      assert.strictEqual(checkLocaleCounts({ root }).ok, true);
+      assert.ok(!fs.readFileSync(path.join(root, 'README.yy.md'), 'utf8').includes('1000 agents'));
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  })) passed++; else failed++;
+
+  if (test('parses large table cells with escaped pipes in linear time', () => {
+    const content = `| Feature\\|metric | Claude Code |\n|---|---|\n| Agents | ${' '.repeat(20000)}10000 agents${' '.repeat(20000)} |`;
+    const started = Date.now();
+    const claims = findClaims(content);
+    assert.strictEqual(claims[0].value, 10000);
+    assert.ok(Date.now() - started < 2000, 'table parsing took too long');
+  })) passed++; else failed++;
+
+  if (test('rejects locale symlinks whose targets escape the root', () => {
+    const root = fixture({});
+    const outside = path.join(path.dirname(root), 'outside-locale.md');
+    fs.writeFileSync(outside, 'Now you have 10000 agents, 4 skills and 2 commands.\n');
+    fs.symlinkSync(outside, path.join(root, 'README.yy.md'));
+    try {
+      assert.throws(() => checkLocaleCounts({ root }), /outside.*root/i);
+      assert.throws(() => rewriteFile(root, 'README.yy.md', { agents: 3 }), /outside.*root/i);
+      assert.strictEqual(main(['--write'], { root, log: () => {}, error: () => {} }), 1);
+      assert.match(fs.readFileSync(outside, 'utf8'), /10000 agents/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+      fs.rmSync(outside, { force: true });
     }
   })) passed++; else failed++;
 
