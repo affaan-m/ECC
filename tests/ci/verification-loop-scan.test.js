@@ -62,7 +62,7 @@ test('tracked scan excludes gitlinks and deleted files and preserves binary loca
     const literalFile = process.platform === 'win32' ? 'star[literal].js' : 'star*literal.js';
     fs.writeFileSync(path.join(repo, literalFile), 'api_key = "synthetic"\n');
     fs.writeFileSync(path.join(repo, 'bracket[1].js'), 'api_key = "synthetic"\n');
-    fs.writeFileSync(path.join(repo, 'line\nbreak.js'), 'api_key = "synthetic"\n');
+    if (process.platform !== 'win32') fs.writeFileSync(path.join(repo, 'line\nbreak.js'), 'api_key = "synthetic"\n');
     fs.writeFileSync(path.join(repo, 'fixture.js'), Buffer.concat([
       Buffer.from('api_key = "synthetic"\n', 'utf8'), Buffer.from([0, 1, 2])
     ]));
@@ -78,7 +78,7 @@ test('tracked scan excludes gitlinks and deleted files and preserves binary loca
     assert.doesNotMatch(result.stderr, /NOT run|formatter failed/);
     assert.match(result.stdout, /(?:^|\n)Binary file fixture\.js matches\n/);
     assert.match(result.stdout, /(?:^|\n)normal\.js:1\n/);
-    assert.match(result.stdout, /line\\nbreak\.js:1\n/);
+    if (process.platform !== 'win32') assert.match(result.stdout, /line\\nbreak\.js:1\n/);
     assert.doesNotMatch(result.stdout, /matches\\nnormal\.js/);
     assert.ok(result.stdout.includes(`${literalFile}:1`));
     assert.match(result.stdout, /bracket\[1\]\.js:1/);
