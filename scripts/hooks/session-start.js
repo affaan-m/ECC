@@ -518,13 +518,13 @@ function summarizeActiveInstincts(observerContext) {
 
   // Different IDs can render the same instruction. Keep the highest-ranked
   // copy in each scope before applying the cap.
-  const ranked = [];
-  const seenActions = new Set();
+  let ranked = [];
   for (const instinct of candidates) {
-    const key = `${instinct._scopeLabel}:${instinct.action}`;
-    if (seenActions.has(key)) continue;
-    seenActions.add(key);
-    ranked.push(instinct);
+    const duplicate = ranked.some(selected =>
+      selected._scopeLabel === instinct._scopeLabel && selected.action === instinct.action
+    );
+    if (duplicate) continue;
+    ranked = [...ranked, instinct];
     if (ranked.length === maxInjected) break;
   }
 
