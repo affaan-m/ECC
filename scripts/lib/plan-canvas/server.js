@@ -498,7 +498,11 @@ function createPlanCanvasServer({
       if (first.status !== 'waiting') {
         if (first.status === 'feedback') markThinking(key);
         broadcastPresence(key);
-        return sendJson(res, 200, first);
+        sendJson(res, 200, first);
+        if (!url.searchParams.get('hook') && first.status === 'feedback') {
+          store.confirmFeedback(key, first.items.map(item => item?.id));
+        }
+        return;
       }
 
       // Long poll: hold the request open until feedback or session end.
@@ -517,6 +521,9 @@ function createPlanCanvasServer({
         if (payload) {
           if (payload.status === 'feedback') markThinking(key);
           res.end(JSON.stringify(payload));
+          if (!url.searchParams.get('hook') && payload.status === 'feedback') {
+            store.confirmFeedback(key, payload.items.map(item => item?.id));
+          }
         }
         broadcastPresence(key);
         noteConnectionClosed();

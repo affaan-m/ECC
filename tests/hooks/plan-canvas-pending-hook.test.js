@@ -292,7 +292,7 @@ async function runTests() {
       assert.strictEqual(store.get(foreign.key).pendingFeedback.length, 1);
       const host = `127.0.0.1:${bound.port}`;
       assert.deepStrictEqual(requests, [
-        { path: `/api/await?key=${own.key}&timeoutMs=0`, host },
+        { path: `/api/await?key=${own.key}&timeoutMs=0&hook=plan-canvas-pending`, host },
         { path: `/api/session/${own.key}/delivered`, host }
       ]);
       assert.match(own.key, /^[a-f0-9]{12}$/);

@@ -171,9 +171,9 @@ function requestServer(port, key, method, requestPath, body) {
 // The running server owns sessions.json and completes each delivery atomically; timeoutMs=0 avoids long polling.
 async function readViaServer(port, key) {
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const parsed = await requestServer(port, key, 'GET', `/api/await?key=${key}&timeoutMs=0`);
+    const parsed = await requestServer(port, key, 'GET', `/api/await?key=${key}&timeoutMs=0&hook=plan-canvas-pending`);
     if (parsed && parsed.status === 'feedback' && Array.isArray(parsed.items)) return parsed;
-    if (parsed !== null) return null;
+    if (parsed !== null && parsed.status !== 'waiting') return null;
     const aborted = await requestServer(port, key, 'POST', `/api/session/${key}/aborted`);
     if (!aborted || aborted.status !== 'ok' || !aborted.requeued) return null;
   }

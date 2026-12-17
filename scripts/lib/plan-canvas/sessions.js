@@ -264,6 +264,7 @@ function createSessionStore({ stateDir = resolveStateDir() } = {}) {
         ...session,
         inFlightFeedback: result.items,
         inFlightSince: nowIso(),
+        status: session.status === 'ended' ? 'ended' : 'open',
         updatedAt: nowIso()
       });
     }
