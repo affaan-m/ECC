@@ -130,10 +130,17 @@ function validEntry(entry) {
     && (entry.triggers === undefined || (Array.isArray(entry.triggers) && entry.triggers.every(trigger => typeof trigger === 'string')));
 }
 
+function builtUnderOtherPolicy(index, options = {}) {
+  const current = options.policyVersion ?? require('./context-selection').ROUTING_POLICY_VERSION;
+  return index.routingPolicyVersion !== current;
+}
+
 /** Return the index for the current generation, or null when none was built
  * for this state. A pointer left by an earlier state of the same generation
- * (after a rollback or mode change) is retired, not corrupt. */
-function readRoutingIndex(stateRoot, binding = readBinding(stateRoot)) {
+ * (after a rollback or mode change) is retired, not corrupt; so is an intact
+ * index built under an older routing policy, which the session-start hook then
+ * rebuilds. `policyVersion` defaults to the running policy. */
+function readRoutingIndex(stateRoot, binding = readBinding(stateRoot), options) {
   if (binding.root !== checkedRoot(stateRoot)) throw new Error('Routing binding belongs to a different store');
   const file = pointerPath(binding.root, binding.generationDigest);
   if (!io.inspect(path.dirname(file), true).stat || !io.inspect(file, true).stat) return null;
@@ -154,6 +161,7 @@ function readRoutingIndex(stateRoot, binding = readBinding(stateRoot)) {
   if (index.schemaVersion !== SCHEMA || index.generationDigest !== binding.generationDigest
     || index.receiptDigest !== binding.receiptDigest || !Array.isArray(index.entries) || index.entries.length > MAX_ENTRIES
     || !index.entries.every(validEntry)) throw invalid();
+  if (builtUnderOtherPolicy(index, options)) return null;
   const entries = index.entries.map(entry => ({ ...entry, dense: decodeDense(entry.dense) }));
   if (entries.some(entry => !entry.dense)) throw invalid();
   return { ...index, entries };

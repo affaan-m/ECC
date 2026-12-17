@@ -349,7 +349,7 @@ ECC удаляет только файлы, записанные в его insta
 /plugin list ecc@ecc
 ```
 
-**Готово.** Теперь у вас есть доступ к 50 агентам, 185 навыкам и 68 устаревшим совместимым заглушкам команд.
+**Готово.** Теперь у вас есть доступ к 72 агентам, 328 навыкам и 99 устаревшим совместимым заглушкам команд.
 
 ### Dashboard GUI
 
@@ -447,7 +447,7 @@ ECC/
 |   |-- plugin.json         # Метаданные плагина и пути компонентов
 |   |-- marketplace.json    # Каталог marketplace для /plugin marketplace add
 |
-|-- agents/           # 50 специализированных субагентов для делегирования
+|-- agents/           # 72 специализированных субагентов для делегирования
 |   |-- planner.md           # Планирование реализации функций
 |   |-- architect.md         # Решения по системному дизайну
 |   |-- tdd-guide.md         # Разработка через тестирование
@@ -1337,9 +1337,9 @@ opencode
 
 | Возможность | Claude Code | OpenCode | Статус |
 |-------------|-------------|----------|--------|
-| Agents | PASS: 50 agents | PASS: 12 agents | **Claude Code впереди** |
-| Commands | PASS: 68 commands | PASS: 31 commands | **Claude Code впереди** |
-| Skills | PASS: 185 skills | PASS: 37 skills | **Claude Code впереди** |
+| Agents | PASS: 72 agents | PASS: 12 agents | **Claude Code впереди** |
+| Commands | PASS: 99 commands | PASS: 31 commands | **Claude Code впереди** |
+| Skills | PASS: 328 skills | PASS: 37 skills | **Claude Code впереди** |
 | Hooks | PASS: 8 event types | PASS: 11 events | **В OpenCode больше** |
 | Rules | PASS: 29 rules | PASS: 13 instructions | **Claude Code впереди** |
 | MCP Servers | PASS: 14 servers | PASS: Full | **Полный паритет** |
@@ -1442,9 +1442,9 @@ ECC — **первый плагин, который помогает макси�
 
 | Возможность | Claude Code | Cursor IDE | Codex CLI | OpenCode |
 |-------------|-------------|------------|-----------|----------|
-| **Agents** | 50 | Shared (AGENTS.md) | Shared (AGENTS.md) | 12 |
-| **Commands** | 68 | Shared | Instruction-based | 31 |
-| **Skills** | 185 | Shared | 10 (native format) | 37 |
+| **Agents** | 72 | Shared (AGENTS.md) | Shared (AGENTS.md) | 12 |
+| **Commands** | 99 | Shared | Instruction-based | 31 |
+| **Skills** | 328 | Shared | 10 (native format) | 37 |
 | **Hook Events** | 8 типов | 15 типов | Пока нет | 11 типов |
 | **Hook Scripts** | 20+ scripts | 16 scripts (DRY adapter) | N/A | Plugin hooks |
 | **Rules** | 34 (common + lang) | 34 (YAML frontmatter) | Instruction-based | 13 instructions |

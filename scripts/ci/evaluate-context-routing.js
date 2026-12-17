@@ -14,10 +14,14 @@ const { resolveTaskContext } = require('../lib/context-selection');
 const { DEFAULT_REPO_ROOT } = require('../lib/context-profile-support');
 
 const CORPUS = path.join(DEFAULT_REPO_ROOT, 'tests/fixtures/context-selection/routing-prompts.json');
+// Held-out paraphrases never used to tune routing vocabulary. Reported with
+// --holdout so generalization is measured apart from the tuning corpus.
+const HOLDOUT_CORPUS = path.join(DEFAULT_REPO_ROOT, 'tests/fixtures/context-selection/routing-prompts-holdout.json');
 const SCHEMA = 'ecc.routing-quality.v1';
 const SETS = Object.freeze(['direct', 'paraphrased']);
 const THRESHOLDS = Object.freeze({ 'direct.top3Rate': 0.88, 'direct.top1Rate': 0.80 });
 const METRICS = Object.freeze(['top1Rate', 'top3Rate', 'admissionPrecision']);
+const SKILL_ID = new RegExp(require('../../schemas/context-profile.schema.json').definitions.skillIds.items.pattern);
 
 const rate = (count, total) => (total ? Number((count / total).toFixed(3)) : null);
 
@@ -59,13 +63,18 @@ function score(rows) {
     thresholds: { ...THRESHOLDS, wrongLoads: 0 }, sets, breaches, wrongLoads };
 }
 
+function validPrompt(prompt) {
+  return prompt && typeof prompt.query === 'string'
+    && Array.isArray(prompt.expected) && prompt.expected.length > 0
+    && prompt.expected.every(id => typeof id === 'string' && SKILL_ID.test(id));
+}
+
 /** Reads the corpus and rejects a missing or empty set, or a malformed prompt, before any resolve. */
 function readCorpus(corpusPath) {
   const corpus = JSON.parse(fs.readFileSync(corpusPath, 'utf8'));
   for (const set of SETS) {
     const prompts = corpus && corpus[set];
-    const valid = Array.isArray(prompts) && prompts.length > 0 && prompts.every(prompt => prompt
-      && typeof prompt.query === 'string' && Array.isArray(prompt.expected) && prompt.expected.length > 0);
+    const valid = Array.isArray(prompts) && prompts.length > 0 && prompts.every(validPrompt);
     if (!valid) throw new Error(`routing corpus ${corpusPath}: "${set}" must be a non-empty array of { query, expected } prompts`);
   }
   return corpus;
@@ -73,6 +82,24 @@ function readCorpus(corpusPath) {
 
 /** One resolver pass over the corpus; every prompt is a fresh task in auto mode.
  * The registry digest comes from the resolver's own receipt, so the gate adds no registry load. */
+/** Score the held-out set the same way the paraphrased set is scored: reported,
+ * never gated, but a wrong load there still fails the run like anywhere else. */
+function evaluateHoldout({ repoRoot = DEFAULT_REPO_ROOT, corpusPath = HOLDOUT_CORPUS, resolve = resolveTaskContext } = {}) {
+  const corpus = JSON.parse(fs.readFileSync(corpusPath, 'utf8'));
+  const prompts = corpus && corpus.paraphrased;
+  if (!Array.isArray(prompts) || !prompts.length || !prompts.every(validPrompt)) {
+    throw new Error(`holdout corpus ${corpusPath}: "paraphrased" must be a non-empty array of { query, expected } prompts`);
+  }
+  const rows = prompts.map(({ query, expected }, index) => {
+    const result = resolve({ repoRoot, selectionMode: 'auto', load: false,
+      task: { sessionId: 'routing-eval', taskId: `holdout-${index}`, revision: 1, phase: 'evaluate', query } });
+    return { set: 'paraphrased', query, expected, candidateIds: result.candidates.map(candidate => candidate.id), selectedIds: result.selectedIds };
+  });
+  const scored = score(rows);
+  const holdout = scored.sets.paraphrased;
+  return { ...holdout, wrongLoadDetails: scored.wrongLoads.map(wrong => ({ ...wrong, set: 'holdout' })) };
+}
+
 function evaluate({ repoRoot = DEFAULT_REPO_ROOT, corpusPath = CORPUS } = {}) {
   const corpus = readCorpus(corpusPath);
   const rows = [];
@@ -90,7 +117,7 @@ function evaluate({ repoRoot = DEFAULT_REPO_ROOT, corpusPath = CORPUS } = {}) {
 
 function baselineDelta(current, previous) {
   const lines = [];
-  for (const set of SETS) {
+  for (const set of [...SETS, ...(current.sets.holdout ? ['holdout'] : [])]) {
     for (const key of METRICS) {
       const now = current.sets[set][key];
       const before = previous.sets?.[set]?.[key];
@@ -107,9 +134,12 @@ function baselineDelta(current, previous) {
 
 function summary(result) {
   const { direct, paraphrased } = result.sets;
+  const holdout = result.sets.holdout
+    ? `holdout top-1 ${result.sets.holdout.top1}/${result.sets.holdout.prompts}, top-3 ${result.sets.holdout.top3}/${result.sets.holdout.prompts} (reported, not gated); `
+    : '';
   return `Routing quality ${result.status}: direct top-1 ${direct.top1}/${direct.prompts}, top-3 ${direct.top3}/${direct.prompts}, `
     + `${direct.admitted} implicit loads; paraphrased top-3 ${paraphrased.top3}/${paraphrased.prompts} (reported, not gated); `
-    + `${result.wrongLoads.length} wrong loads.`;
+    + `${holdout}${result.wrongLoads.length} wrong loads.`;
 }
 
 /** Reads a previous receipt before the corpus run, so a bad path or file fails fast. */
@@ -123,18 +153,33 @@ function readBaseline(io, file) {
   return previous;
 }
 
+function parseArgs(args) {
+  const options = { json: false, baseline: null, withHoldout: false };
+  for (let index = 0; index < args.length; index++) {
+    if (args[index] === '--json') options.json = true;
+    else if (args[index] === '--holdout') options.withHoldout = true;
+    else if (args[index] === '--baseline' && args[index + 1] && !args[index + 1].startsWith('--')) options.baseline = args[++index];
+    else throw new Error(args[index] === '--baseline' ? '--baseline requires a receipt path' : `Unknown argument: ${args[index]}`);
+  }
+  return options;
+}
+
+/** Merge the held-out set into a receipt: reported, not gated on ranking, but
+ * a wrong load there breaches the run like a wrong load anywhere else. */
+function withHoldoutSet(result, holdoutResult) {
+  const { wrongLoadDetails, ...holdout } = holdoutResult;
+  const wrongLoads = [...result.wrongLoads, ...wrongLoadDetails];
+  const breaches = holdout.wrongLoads ? [...result.breaches, { metric: 'holdout.wrongLoads', actual: holdout.wrongLoads, required: 0 }] : result.breaches;
+  return { ...result, sets: { ...result.sets, holdout }, wrongLoads, breaches, status: breaches.length ? 'fail' : 'pass' };
+}
+
 function main(args = process.argv.slice(2), dependencies = {}) {
   const io = { evaluate, log: console.log, error: console.error, readFile: file => fs.readFileSync(file, 'utf8'), ...dependencies };
   try {
-    let json = false;
-    let baseline = null;
-    for (let index = 0; index < args.length; index++) {
-      if (args[index] === '--json') json = true;
-      else if (args[index] === '--baseline' && args[index + 1] && !args[index + 1].startsWith('--')) baseline = args[++index];
-      else throw new Error(args[index] === '--baseline' ? '--baseline requires a receipt path' : `Unknown argument: ${args[index]}`);
-    }
+    const { json, baseline, withHoldout } = parseArgs(args);
     const previous = readBaseline(io, baseline);
-    const result = io.evaluate();
+    const base = io.evaluate();
+    const result = withHoldout ? withHoldoutSet(base, (io.evaluateHoldout || evaluateHoldout)()) : base;
     if (json) io.log(JSON.stringify(result, null, 2));
     else {
       io.log(summary(result));
@@ -151,4 +196,4 @@ function main(args = process.argv.slice(2), dependencies = {}) {
 }
 
 if (require.main === module) process.exitCode = main();
-module.exports = { THRESHOLDS, baselineDelta, evaluate, main, score };
+module.exports = { HOLDOUT_CORPUS, THRESHOLDS, baselineDelta, evaluate, evaluateHoldout, main, score };
