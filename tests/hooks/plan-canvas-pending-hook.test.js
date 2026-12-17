@@ -12,10 +12,12 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
+const { spawn } = require('child_process');
 const { createSessionStore } = require('../../scripts/lib/plan-canvas/sessions');
 const { createPlanCanvasServer } = require('../../scripts/lib/plan-canvas/server');
 
 const HOOK = path.join(__dirname, '..', '..', 'scripts', 'hooks', 'plan-canvas-pending.js');
+const LIFECYCLE_BOOTSTRAP = path.join(__dirname, '..', '..', 'scripts', 'hooks', 'lifecycle-hook-bootstrap.js');
 
 async function test(name, fn) {
   try {
@@ -253,6 +255,58 @@ async function runTests() {
     } finally {
       if (!closed) await canvas.close();
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
+  if (await test('a slow server cannot make the lifecycle budget discard drained feedback', async () => {
+    const stateDir = freshStateDir();
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-canvas-project-'));
+    const keys = Array.from({ length: 6 }, (_, index) => `aaaaaaaaaaa${index}`);
+    const queue = Object.fromEntries(keys.map(key => [key, [{ id: key, kind: 'chat', text: `note ${key}` }]]));
+    writeState(stateDir, Object.fromEntries(keys.map(key => [
+      key, sessionRecord(key, path.join(projectDir, `${key}.plan.md`), queue[key])
+    ])));
+    const server = http.createServer((req, res) => {
+      const key = new URL(req.url, 'http://127.0.0.1').searchParams.get('key');
+      setTimeout(() => {
+        const items = queue[key];
+        queue[key] = [];
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ status: 'feedback', items }));
+      }, 800);
+    });
+    try {
+      await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+      fs.writeFileSync(path.join(stateDir, 'server.json'), JSON.stringify({ port: server.address().port }));
+      const child = spawn(process.execPath, [
+        LIFECYCLE_BOOTSTRAP, 'stop:plan-canvas-pending', 'scripts/hooks/plan-canvas-pending.js',
+        'minimal,standard,strict', '4000'
+      ], {
+        env: {
+          ...process.env,
+          CLAUDE_PLUGIN_ROOT: path.join(__dirname, '..', '..'),
+          ECC_PLAN_CANVAS_STATE_DIR: stateDir,
+          ECC_HOOK_PROFILE: 'standard',
+          ECC_DISABLED_HOOKS: '',
+          ECC_HOOK_DEADLINE_MS: ''
+        },
+        stdio: ['pipe', 'pipe', 'inherit']
+      });
+      let stdout = '';
+      child.stdout.on('data', chunk => { stdout += chunk; });
+      child.stdin.end(JSON.stringify({ hook_event_name: 'Stop', cwd: projectDir }));
+      await new Promise((resolve, reject) => child.on('error', reject).on('close', resolve));
+
+      const delivered = keys.filter(key => stdout.includes(`note ${key}`));
+      const queued = keys.filter(key => queue[key].length > 0);
+      assert.deepStrictEqual([...delivered, ...queued].sort(), keys, 'feedback was lost or delivered twice');
+      assert.ok(delivered.length > 0, 'nothing was delivered');
+      assert.ok(queued.length > 0, 'the fixture never ran out of budget');
+    } finally {
+      server.closeAllConnections?.();
+      await new Promise(resolve => server.close(resolve));
+      fs.rmSync(stateDir, { recursive: true, force: true });
+      fs.rmSync(projectDir, { recursive: true, force: true });
     }
   })) passed++; else failed++;
 

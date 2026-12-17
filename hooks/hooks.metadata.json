@@ -132,7 +132,7 @@
       {
         "id": "stop:session-end",
         "description": "Persist session state after each response (Stop carries transcript_path)",
-        "fingerprint": "e35a27196584"
+        "fingerprint": "bb1cddf9932b"
       },
       {
         "id": "stop:evaluate-session",

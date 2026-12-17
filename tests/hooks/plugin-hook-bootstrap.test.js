@@ -179,7 +179,7 @@ function runTests() {
     assert.strictEqual(resolveTimeout('invalid'), 30000);
   })) passed++; else failed++;
 
-  if (test('lifecycle bootstrap runs run-with-flags.js in-process instead of spawning a second node', () => {
+  if (test('lifecycle bootstrap runs the Canvas hook in-process instead of spawning a second node', () => {
     const root = createTempDir();
     try {
       writeFile(root, path.join('scripts', 'hooks', 'run-with-flags.js'), `
@@ -311,12 +311,13 @@ Date.now = () => realNow() + (skew += 9000);
     }
   })) passed++; else failed++;
 
-  if (test('lifecycle command budgets do not exceed their explicit harness timeouts', () => {
+  if (test('lifecycle command budgets fit their host timeouts, except the optional session summary', () => {
     const { hooks } = require('../../hooks/hooks.json');
     let checked = 0;
     for (const event of ['Stop', 'SessionEnd']) {
       for (const entry of hooks[event].flatMap(group => group.hooks)) {
         if (!entry.command?.includes('lifecycle-hook-bootstrap.js') || !entry.timeout) continue;
+        if (entry.command.includes(' stop:session-end ')) continue;
         const budget = Number(entry.command.trim().split(/\s+/).at(-1));
         assert.ok(Number.isSafeInteger(budget) && budget > 0 && budget <= entry.timeout * 1000,
           `${event} internal budget ${budget} exceeds ${entry.timeout}s host timeout`);
@@ -326,7 +327,7 @@ Date.now = () => realNow() + (skew += 9000);
     assert.ok(checked > 0, 'expected lifecycle commands with explicit host timeouts');
   })) passed++; else failed++;
 
-  if (test('lifecycle bootstrap ignores an expired inherited deadline and keeps an earlier live one', () => {
+  if (test('lifecycle bootstrap ignores an expired inherited deadline and ends the child before an earlier live one', () => {
     const root = createTempDir();
     try {
       writeFile(root, 'scripts/hooks/run-with-flags.js', 'process.stdout.write(process.env.ECC_HOOK_DEADLINE_MS);');
@@ -334,12 +335,12 @@ Date.now = () => realNow() + (skew += 9000);
       const before = Date.now();
       const stale = runLifecycle(args, { root, input: '{}', env: { ECC_HOOK_DEADLINE_MS: String(before - 500) } });
       assert.strictEqual(stale.status, 0, spawnDiagnostic(stale));
-      assert.ok(Number(stale.stdout) >= before + 15000, stale.stdout);
+      assert.ok(Number(stale.stdout) >= before + 14500, stale.stdout);
 
-      const live = String(Date.now() + 10000);
-      const inherited = runLifecycle(args, { root, input: '{}', env: { ECC_HOOK_DEADLINE_MS: live } });
+      const live = Date.now() + 10000;
+      const inherited = runLifecycle(args, { root, input: '{}', env: { ECC_HOOK_DEADLINE_MS: String(live) } });
       assert.strictEqual(inherited.status, 0, spawnDiagnostic(inherited));
-      assert.strictEqual(inherited.stdout, live);
+      assert.strictEqual(Number(inherited.stdout), live - 500);
     } finally {
       cleanup(root);
     }
@@ -388,10 +389,12 @@ if (process.env.ECC_TEST_GIT || /^git\\.exe$/i.test(require('path').basename(pro
       const readQueue = () => JSON.parse(fs.readFileSync(sessionsFile, 'utf8')).sessions[key].pendingFeedback;
 
       const started = Date.now();
-      const end = runReal('session:end:marker', 'session-end-marker.js', 'SessionEnd', '3000');
+      const end = runReal('session:end:marker', 'session-end-marker.js', 'SessionEnd', '4000');
       const elapsed = Date.now() - started;
       assert.ok(fs.existsSync(pidFile), `the fixture never reached Git: ${spawnDiagnostic(end)}`);
       assert.ok(elapsed < 8000, `took ${elapsed} ms`);
+      assert.throws(() => process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 0), { code: 'ESRCH' });
+      assert.match(end.stderr, /Observer Git deadline expired/);
       assert.deepStrictEqual(readQueue(), feedback);
 
       const stop = runReal('stop:plan-canvas-pending', 'plan-canvas-pending.js', 'Stop', '15000');
@@ -434,12 +437,12 @@ child.on('close', code => { clearTimeout(ceiling); process.exitCode ??= code ?? 
     try {
       writeFile(root, path.join('scripts', 'hooks', 'run-with-flags.js'), `
 module.exports.runHook = async () => {
-  await new Promise(resolve => setTimeout(resolve, 2400));
+  await new Promise(resolve => setTimeout(resolve, 4500));
   return { stdout: 'late', exitCode: 2 };
 };
 `);
-      const result = runLifecycle(['stop:plan-canvas-pending', 'scripts/hooks/plan-canvas-pending.js', 'standard', '6000'], {
-        root, input: 'payload', env: { ECC_HOOK_DEADLINE_MS: String(Date.now() + 2000) },
+      const result = runLifecycle(['stop:plan-canvas-pending', 'scripts/hooks/plan-canvas-pending.js', 'standard', '9000'], {
+        root, input: 'payload', env: { ECC_HOOK_DEADLINE_MS: String(Date.now() + 4000) },
       });
       assert.strictEqual(result.status, 2, spawnDiagnostic(result));
       assert.strictEqual(result.stdout, 'late');

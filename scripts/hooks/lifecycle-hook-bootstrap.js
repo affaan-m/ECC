@@ -12,6 +12,7 @@ const { createHookContextScanner } = require('./hook-input-limits');
 
 const DEFAULT_TIMEOUT_MS = 30000;
 const MAX_TIMEOUT_MS = 300000;
+const CHILD_RESERVE_MS = 500;
 
 function writeStderr(text) {
   if (typeof text !== 'string' || text.length === 0) return;
@@ -69,9 +70,11 @@ async function main() {
   const deadline = Number.isSafeInteger(inherited) && inherited > startedAt
     ? Math.min(startedAt + timeout, inherited)
     : startedAt + timeout;
-  const reportTimeout = () => exitAfterFlush(
-    '', `[Hook] lifecycle runner failed for ${hookId}: timed out after ${timeout} ms\n`, 1
-  );
+  let timedOut = false;
+  const reportTimeout = () => {
+    timedOut = true;
+    exitAfterFlush('', `[Hook] lifecycle runner failed for ${hookId}: timed out after ${timeout} ms\n`, 1);
+  };
   const maxStdin = resolveMaxStdin(process.env.ECC_HOOK_INPUT_MAX_BYTES, {
     writeDiagnostic: message => process.stderr.write(message)
   });
@@ -91,6 +94,7 @@ async function main() {
   } finally {
     clearTimeout(inputTimeout);
   }
+  if (timedOut) return;
   const { raw, truncated } = input;
   contextScanner.push(contextDecoder.end());
   const hookContext = contextScanner.context;
@@ -139,6 +143,7 @@ async function main() {
 
   // Canvas empties its queue before it returns, so killing it mid-run would lose that feedback.
   if (hookId !== 'stop:plan-canvas-pending' || relScriptPath !== 'scripts/hooks/plan-canvas-pending.js') {
+    env.ECC_HOOK_DEADLINE_MS = String(deadline - Math.min(CHILD_RESERVE_MS, Math.floor(remaining / 2)));
     const result = runSupervised([runner, hookId, relScriptPath, profiles], { raw, env, remaining, timeout });
     exitAfterFlush(result.stdout, result.stderr, result.exitCode);
     return;
