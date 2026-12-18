@@ -35,16 +35,46 @@ This agent owns **React build / bundler / runtime hydration** failures. For pure
 
 ## Build System Detection
 
-Run in order, stop at first match:
+Inspect the configured build script first. Report every matching configuration/dependency signal; these signals alone do not prove which builder runs. Follow delegated scripts before choosing a builder.
 
 ```bash
-test -f next.config.js -o -f next.config.ts -o -f next.config.mjs   # Next.js
-test -f vite.config.js -o -f vite.config.ts -o -f vite.config.mjs   # Vite
-test -f rsbuild.config.js -o -f rsbuild.config.ts                   # Rsbuild
-grep -l "react-scripts" package.json                                # CRA
-test -f webpack.config.js -o -f webpack.config.ts                   # webpack
-{ test -f .parcelrc || grep -q '"parcel"' package.json; }          # Parcel
-{ test -f bunfig.toml && grep -q '"bun"' package.json; }           # Bun
+node <<'NODE'
+const fs = require('node:fs');
+let pkg = {};
+try {
+  if (fs.existsSync('package.json')) {
+    const parsed = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Expected an object');
+    pkg = parsed;
+  }
+} catch (error) {
+  console.error('Cannot read package.json:', error.message);
+  process.exitCode = 1;
+}
+const build = pkg.scripts?.build || '';
+const dependencies = { ...pkg.dependencies, ...pkg.devDependencies };
+const builders = [
+  ['Next.js', /\bnext\s+build\b/, 'next', ['next.config.js', 'next.config.ts', 'next.config.mjs']],
+  ['Vite', /\bvite\s+build\b/, 'vite', ['vite.config.js', 'vite.config.ts', 'vite.config.mjs']],
+  ['Rsbuild', /\brsbuild\s+build\b/, '@rsbuild/core', ['rsbuild.config.js', 'rsbuild.config.ts']],
+  ['CRA', /\breact-scripts\s+build\b/, 'react-scripts', []],
+  ['webpack', /\bwebpack\b/, 'webpack', ['webpack.config.js', 'webpack.config.ts']],
+  ['Parcel', /\bparcel\s+build\b/, 'parcel', ['.parcelrc']],
+  ['Bun', /\bbun\s+build\b/, null, ['bunfig.toml']],
+  ['esbuild', /\besbuild\b/, 'esbuild', []],
+];
+const configured = builders.filter(([, pattern]) => pattern.test(build)).map(([name]) => name);
+const signals = builders.filter(([, pattern, dependency, files]) =>
+  pattern.test(build) || (dependency && dependencies[dependency]) || files.some(file => fs.existsSync(file))
+).map(([name]) => name);
+console.log('Build script:', build || '(none)');
+console.log('Configured builders:', configured.join(', ') || '(inspect referenced scripts)');
+console.log('Config/dependency signals:', signals.join(', ') || '(none)');
+if (!configured.length && !signals.length) {
+  console.error('Unknown build system; inspect package.json scripts.');
+  process.exitCode = 1;
+}
+NODE
 ```
 
 ## Diagnostic Commands
@@ -145,7 +175,7 @@ Cause: Server-rendered HTML != client-rendered HTML on first render.
 Common triggers:
 
 1. **Non-deterministic values during render**: `Date.now()`, `Math.random()`, `new Date().toLocaleString()`. Move to `useEffect` and render placeholder initially.
-2. **Browser-only API access**: `window`, `document`, `localStorage`, `navigator`. Gate with `typeof window !== 'undefined'` for trivial cases, or `useEffect` for component state.
+2. **Browser-only API access**: `window`, `document`, `localStorage`, `navigator`. Render the same initial placeholder on server and client, then read browser-only values in `useEffect`. A render-time `typeof window` branch alone does not prevent hydration mismatches.
 3. **Stylesheet flicker**: CSS-in-JS libs without SSR setup (`styled-components` requires `ServerStyleSheet`, `emotion` requires `extractCritical`).
 4. **Invalid HTML nesting**: `<p>` containing `<div>`, `<a>` inside `<a>`. Browsers auto-correct, React does not.
 5. **Different content based on user agent**: Move to `useEffect` for client-only branches.
