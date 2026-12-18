@@ -27,7 +27,7 @@ const MAX_STDIN = 1024 * 1024;
 function formatDuration(isoTimestamp) {
   if (!isoTimestamp) return '?';
   const elapsed = Math.floor((Date.now() - new Date(isoTimestamp).getTime()) / 1000);
-  if (elapsed < 0) return '?';
+  if (!Number.isFinite(elapsed) || elapsed < 0) return '?';
   if (elapsed < 60) return `${elapsed}s`;
   const mins = Math.floor(elapsed / 60);
   if (mins < 60) return `${mins}m`;
@@ -175,6 +175,25 @@ function writeStatusline(output) {
   process.stdout.write(plain ? stripVTControlCharacters(output) : output);
 }
 
+function bridgeMetrics(bridge) {
+  if (!bridge) return '';
+  const parts = [];
+  if (Number.isFinite(bridge.total_cost_usd) && bridge.total_cost_usd > 0) {
+    parts.push(`$${bridge.total_cost_usd.toFixed(2)}`);
+  }
+  if (Number.isSafeInteger(bridge.tool_count) && bridge.tool_count > 0) {
+    parts.push(`${bridge.tool_count}t`);
+  }
+  if (Number.isSafeInteger(bridge.files_modified_count) && bridge.files_modified_count > 0) {
+    parts.push(`${bridge.files_modified_count}f`);
+  }
+  const dur = formatDuration(bridge.first_timestamp);
+  if (dur !== '?') {
+    parts.push(dur);
+  }
+  return parts.length ? `\x1b[38;5;117m${parts.join(' ')}\x1b[0m` : '';
+}
+
 function runStatusline() {
   let input = '';
   const stdinTimeout = setTimeout(() => process.exit(0), 3000);
@@ -213,27 +232,7 @@ function runStatusline() {
         return;
       }
 
-      // Metrics from bridge
-      let metricsStr = '';
-      if (bridge) {
-        const parts = [];
-        if (bridge.total_cost_usd > 0) {
-          parts.push(`$${bridge.total_cost_usd.toFixed(2)}`);
-        }
-        if (bridge.tool_count > 0) {
-          parts.push(`${bridge.tool_count}t`);
-        }
-        if (bridge.files_modified_count > 0) {
-          parts.push(`${bridge.files_modified_count}f`);
-        }
-        const dur = formatDuration(bridge.first_timestamp);
-        if (dur !== '?') {
-          parts.push(dur);
-        }
-        if (parts.length > 0) {
-          metricsStr = `\x1b[38;5;117m${parts.join(' ')}\x1b[0m`;
-        }
-      }
+      const metricsStr = bridgeMetrics(bridge);
 
       // Context bar
       const ctx = buildContextBar(remaining);

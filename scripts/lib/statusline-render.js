@@ -116,9 +116,10 @@ function formatMs(ms) {
  */
 function computeCacheStats(currentUsage) {
   if (!currentUsage || typeof currentUsage !== 'object') return null;
-  const read = currentUsage.cache_read_input_tokens || 0;
-  const write = currentUsage.cache_creation_input_tokens || 0;
-  const fresh = currentUsage.input_tokens || 0;
+  const read = currentUsage.cache_read_input_tokens ?? 0;
+  const write = currentUsage.cache_creation_input_tokens ?? 0;
+  const fresh = currentUsage.input_tokens ?? 0;
+  if (![read, write, fresh].every(value => Number.isSafeInteger(value) && value >= 0)) return null;
   const total = read + write + fresh;
   if (total <= 0) return null;
   return { hitPct: Math.round((read / total) * 100) };
@@ -175,10 +176,11 @@ function buildSessionLine(info) {
   }
 
   const metrics = [];
-  if (info.costUsd > 0) metrics.push(`$${info.costUsd.toFixed(2)}`);
-  if (info.linesAdded > 0 || info.linesRemoved > 0) {
-    metrics.push(`+${info.linesAdded || 0}/-${info.linesRemoved || 0}`);
-  }
+  if (Number.isFinite(info.costUsd) && info.costUsd > 0) metrics.push(`$${info.costUsd.toFixed(2)}`);
+  const lineCount = value => Number.isSafeInteger(value) && value > 0 ? value : 0;
+  const added = lineCount(info.linesAdded);
+  const removed = lineCount(info.linesRemoved);
+  if (added || removed) metrics.push(`+${added}/-${removed}`);
   const dur = formatMs(info.durationMs);
   if (dur) metrics.push(dur);
   if (metrics.length > 0) parts.push(`\x1b[38;5;117m${metrics.join(' ')}${C.reset}`);

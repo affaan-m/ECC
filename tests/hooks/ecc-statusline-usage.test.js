@@ -121,3 +121,21 @@ test('NO_COLOR and dumb terminals remove styling without losing layout', t => {
     assert.equal(render({ TERM: 'dumb' }), plain);
   }
 });
+
+test('malformed cost or cache data cannot hide valid session metrics', t => {
+  const { home } = taskFixture(t);
+  const payload = {
+    cost: { total_cost_usd: '1.20', total_lines_added: 4, total_lines_removed: -1 },
+    rate_limits: { five_hour: { used_percentage: 12 } },
+    context_window: { current_usage: { cache_read_input_tokens: 10, input_tokens: -1 } },
+  };
+  const output = display(home, payload, { ECC_STATUSLINE_USAGE: '1' });
+  assert.match(output, /12%/);
+  assert.match(output, /\+4\/-0/);
+  assert.doesNotMatch(output, /cache|\$/);
+  fs.writeFileSync(path.join(home, 'ecc-metrics-fixture.json'),
+    JSON.stringify({ total_cost_usd: '1.2', first_timestamp: 'invalid', tool_count: 8 }));
+  const regular = display(home, { session_id: 'fixture' }, { TMPDIR: home, TMP: home, TEMP: home });
+  assert.match(regular, /8t/);
+  assert.doesNotMatch(regular, /NaN|\$/);
+});
