@@ -12,6 +12,8 @@ const COST_SNAPSHOT_DIRECTORY = 'cost-snapshots';
 const COST_LOG_FILENAME = 'costs.jsonl';
 const READ_CHUNK_BYTES = 64 * 1024;
 const MAX_JSONL_LINE_BYTES = 1024 * 1024;
+// Allow space for the cursor and session metadata around a full-size row.
+const MAX_SNAPSHOT_BYTES = MAX_JSONL_LINE_BYTES + 4096;
 const MAX_SCAN_BYTES = 16 * 1024 * 1024;
 const FINGERPRINT_WINDOW_BYTES = 256;
 const PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -48,10 +50,16 @@ function isValidCostRow(row, sessionId) {
 }
 
 function readJsonFile(filePath) {
+  let descriptor;
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    descriptor = fs.openSync(filePath, 'r');
+    const stat = fs.fstatSync(descriptor);
+    if (!stat.isFile() || stat.size > MAX_SNAPSHOT_BYTES) return null;
+    return JSON.parse(readExact(descriptor, null, stat.size).toString('utf8'));
   } catch {
     return null;
+  } finally {
+    if (descriptor !== undefined) fs.closeSync(descriptor);
   }
 }
 
@@ -81,7 +89,8 @@ function readExact(descriptor, position, length) {
   const buffer = Buffer.allocUnsafe(length);
   let offset = 0;
   while (offset < length) {
-    const count = fs.readSync(descriptor, buffer, offset, length - offset, position + offset);
+    const from = position === null ? null : position + offset;
+    const count = fs.readSync(descriptor, buffer, offset, length - offset, from);
     if (count === 0) throw new Error('Cost data was truncated during read');
     offset += count;
   }

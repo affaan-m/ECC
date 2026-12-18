@@ -58,6 +58,20 @@ try {
     }
   })) passed++; else failed++;
 
+  if (test('rebuilds oversized cache files from bounded log reads', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'large-cache-'));
+    const current = row('large-cache');
+    appendSessionCostRow(dir, 'large-cache', current);
+    const cachePath = getCostSnapshotPath(dir, 'large-cache');
+    const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    const bloated = { ...cached, row: row('large-cache', 99), padding: 'x'.repeat(2 ** 21) };
+    fs.writeFileSync(cachePath, JSON.stringify(bloated));
+    const rebuilt = readSessionCostSnapshot(dir, 'large-cache');
+    assert.strictEqual(rebuilt.row.estimated_cost_usd, current.estimated_cost_usd);
+    assert.ok(rebuilt.scannedBytes > 0);
+    assert.ok(fs.statSync(cachePath).size < 1024);
+  })) passed++; else failed++;
+
   if (test('appends and atomically publishes a private cumulative snapshot', () => {
     const current = row('session-1', 1.25);
     assert.strictEqual(appendSessionCostRow(root, 'session-1', current), true);
