@@ -9,11 +9,23 @@ const { createRequire } = require('module');
 const { test } = require('node:test');
 const { clearCaches } = require('../../scripts/lib/resolve-formatter');
 
+// On Windows a .cmd formatter shim runs through cmd.exe, and each argument
+// travels as an ECC_LINTER_TOKEN_<n> environment value (getLinterInvocation in
+// pre-bash-commit-quality.js). Read the shim and its arguments back from those
+// values, so the same assertions hold on every platform.
+function recordedCall(bin, args, options) {
+  if (!options.windowsVerbatimArguments) return { bin, args: Array.from(args), cwd: options.cwd };
+  const env = options.env || {};
+  const argv = [];
+  for (let index = 0; `ECC_LINTER_TOKEN_${index}` in env; index++) argv.push(env[`ECC_LINTER_TOKEN_${index}`]);
+  return { bin: argv[0], args: argv.slice(1), cwd: options.cwd };
+}
+
 function loadHook(name, calls) {
   const filename = path.resolve(__dirname, '../../scripts/hooks', name);
   const nativeRequire = createRequire(filename);
   const record = (bin, args, options) => {
-    calls.push({ bin, args: Array.from(args), cwd: options.cwd });
+    calls.push(recordedCall(bin, args, options));
     return { status: 0, stdout: '', stderr: '' };
   };
   const mod = { exports: {} };
