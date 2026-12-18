@@ -235,7 +235,8 @@ function consumeJsonlChunk(scan, chunk, sessionId, absoluteStart, processedOffse
   return { scan: nextScan, processedOffset: nextOffset };
 }
 
-function scanJsonlRange(descriptor, start, end, sessionId, initialRow, initialDiscard = false) {
+function scanJsonlRange(descriptor, start, size, sessionId, initialRow, initialDiscard = false) {
+  const end = Math.min(size, start + MAX_SCAN_BYTES);
   const buffer = Buffer.allocUnsafe(READ_CHUNK_BYTES);
   let lineScan = {
     state: createScanState(initialRow),
@@ -262,7 +263,8 @@ function scanJsonlRange(descriptor, start, end, sessionId, initialRow, initialDi
     processedOffset = consumed.processedOffset;
     position += bytesRead;
   }
-  if (lineScan.pendingBytes > 0) {
+  // Only a physical EOF can represent a valid row missing its final newline.
+  if (position === size && lineScan.pendingBytes > 0) {
     const line = Buffer.concat(lineScan.pendingChunks, lineScan.pendingBytes).toString('utf8');
     lineScan = {
       ...lineScan,
@@ -364,11 +366,10 @@ function refreshSessionCostSnapshot(metricsDir, sessionId) {
     const snapshot = readJsonFile(getCostSnapshotPath(metricsDir, sessionId));
     const base = validSnapshotBase(snapshot, descriptor, stat, sessionId);
     if (base?.offset === stat.size) return emptySnapshotResult(base.row);
-    const scanEnd = Math.min(stat.size, (base?.offset || 0) + MAX_SCAN_BYTES);
     const scan = scanJsonlRange(
       descriptor,
       base?.offset || 0,
-      scanEnd,
+      stat.size,
       sessionId,
       base?.row || null,
       base?.discardingLine || false

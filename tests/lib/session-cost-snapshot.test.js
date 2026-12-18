@@ -85,6 +85,21 @@ try {
     assert.strictEqual(fs.statSync(filePath).size, before);
   })) passed++; else failed++;
 
+  if (test('does not report a valid JSON prefix at the scan budget as an EOF row', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'budget-'));
+    const costsPath = path.join(dir, 'costs.jsonl');
+    const serialized = JSON.stringify(row('budget'));
+    fs.writeFileSync(costsPath, Buffer.alloc(MAX_SCAN_BYTES - Buffer.byteLength(serialized) - 1, 0x78));
+    fs.appendFileSync(costsPath, '\n' + serialized + 'garbage\n');
+    const first = refreshSessionCostSnapshot(dir, 'budget');
+    assert.strictEqual(first.row, null);
+    assert.strictEqual(first.malformed, 1);
+    const second = refreshSessionCostSnapshot(dir, 'budget');
+    assert.strictEqual(second.row, null);
+    assert.strictEqual(second.malformed, 1);
+    assert.strictEqual(refreshSessionCostSnapshot(dir, 'budget').scannedBytes, 0);
+  })) passed++; else failed++;
+
   if (test('appends and atomically publishes a private cumulative snapshot', () => {
     const current = row('session-1', 1.25);
     assert.strictEqual(appendSessionCostRow(root, 'session-1', current), true);
