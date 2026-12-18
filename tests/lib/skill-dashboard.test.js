@@ -340,6 +340,24 @@ function runTests() {
       assert.strictEqual(equal.data.skills[0].trend, '\u2192');
     })) passed++; else failed++;
 
+    if (test('default-like thresholds agree between panels and the shared summary', () => {
+      const rows = Array.from({ length: 11 }, (_, i) => ({
+        skill_id: 'alpha', outcome: i === 0 ? 'failure' : 'success',
+        recorded_at: i === 10 ? '2026-03-01T00:00:00Z' : now,
+      }));
+      for (const warnThreshold of [null, '', undefined, '0.1']) {
+        const options = { skillsRoot, learnedRoot, importedRoot, now, warnThreshold,
+          stateStore: { listSkillExecutionRecords: () => rows } };
+        const report = health.collectSkillHealth(options);
+        const panel = dashboard.renderDashboard(options).data.panels['success-rate'];
+        assert.strictEqual(report.skills[0].failure_trend, 'stable');
+        assert.strictEqual(panel.skills[0].trend, '\u2192');
+        assert.strictEqual(dashboard.renderSuccessRatePanel(rows, [], options).data.skills[0].trend, '\u2192');
+      }
+      const zero = dashboard.renderSuccessRatePanel(rows, [], { now, warnThreshold: 0 });
+      assert.strictEqual(zero.data.skills[0].trend, '\u2198');
+    })) passed++; else failed++;
+
     if (test('dashboard reads the run log and skill inventory only once per render', () => {
       const read = fs.readFileSync;
       const list = fs.readdirSync;

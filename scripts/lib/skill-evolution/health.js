@@ -174,6 +174,14 @@ function getSkillMetadata(skillDir) {
   };
 }
 
+function normalizeWarnThreshold(value) {
+  const threshold = typeof value === 'number' ? value : Number(value || 0.1);
+  if (!Number.isFinite(threshold) || threshold < 0) {
+    throw new Error(`Invalid warn threshold: ${value}`);
+  }
+  return threshold;
+}
+
 function collectSkillHealthSnapshot(options = {}, { includeMetadata = true } = {}) {
   const now = options.now || new Date().toISOString();
   const nowMs = Date.parse(now);
@@ -181,12 +189,7 @@ function collectSkillHealthSnapshot(options = {}, { includeMetadata = true } = {
     throw new Error(`Invalid now timestamp: ${now}`);
   }
 
-  const warnThreshold = typeof options.warnThreshold === 'number'
-    ? options.warnThreshold
-    : Number(options.warnThreshold || 0.1);
-  if (!Number.isFinite(warnThreshold) || warnThreshold < 0) {
-    throw new Error(`Invalid warn threshold: ${options.warnThreshold}`);
-  }
+  const warnThreshold = normalizeWarnThreshold(options.warnThreshold);
 
   const retained = tracker.readSkillExecutionRecords(options);
   const records = retained.filter(record => Date.parse(record.recorded_at) <= nowMs);
@@ -297,6 +300,7 @@ module.exports = {
   filterRecordsWithinDays,
   formatHealthReport,
   getFailureTrend,
+  normalizeWarnThreshold,
   successRateFromCounts,
   summarizeHealthReport,
 };

@@ -88,7 +88,7 @@ function bucketByDay(records, nowMs, requestedDays) {
 }
 
 function getTrendArrow(successRate7d, successRate30d, warnThreshold = 0.1) {
-  const trend = health.getFailureTrend(successRate7d, successRate30d, warnThreshold);
+  const trend = health.getFailureTrend(successRate7d, successRate30d, health.normalizeWarnThreshold(warnThreshold));
   if (trend === 'improving') {
     return '\u2197';
   }
@@ -349,7 +349,7 @@ function renderDashboard(options = {}) {
   const summary = health.summarizeHealthReport(report);
 
   const panelRenderers = {
-    'success-rate': () => renderSuccessRatePanel(records, report.skills, dashboardOptions),
+    'success-rate': () => renderSuccessRatePanel(records, report.skills, { ...dashboardOptions, warnThreshold: report.warn_threshold }),
     'failures': () => renderFailureClusterPanel(records, dashboardOptions),
     'amendments': () => renderAmendmentPanel(skillsById, dashboardOptions),
     'versions': () => renderVersionTimelinePanel(skillsById, dashboardOptions),
