@@ -76,7 +76,7 @@ def check(bridge, tolerance_override=None):
         raise ValueError("tolerance must be nonnegative")
 
     running = opening_value
-    print("{:<8} {:>14}  {}".format("OPENING", "{:.2f}".format(opening_value), opening.get("system", "")))
+    print("{:<8} {:>14}  {}".format("OPENING", str(opening_value), opening.get("system", "")))
     for index, item in enumerate(items, start=1):
         if not isinstance(item, dict):
             raise ValueError(f"item {index} must be an object")
@@ -88,13 +88,13 @@ def check(bridge, tolerance_override=None):
         amount = finite_number(item["amount"], f"item {index} amount")
         running = exact_sum(running, amount)
         label = str(item.get("item", ""))
-        print("{:<3} {:<38} {:>12}  {}".format(index, label[:38], "{:.2f}".format(amount), evidence))
-    print("{:<8} {:>14}  {}".format("CLOSING", "{:.2f}".format(closing_value), closing.get("system", "")))
+        print("{:<3} {:<38} {:>12}  {}".format(index, label[:38], str(amount), evidence))
+    print("{:<8} {:>14}  {}".format("CLOSING", str(closing_value), closing.get("system", "")))
 
     residual = exact_sum(running, closing_value.copy_negate())
     balanced = residual.copy_abs() <= tolerance
     status = "BALANCED" if balanced else "UNEXPLAINED - residual open"
-    print("residual {:.2f} (tolerance {:.2f}): {}".format(residual, tolerance, status))
+    print("residual {} (tolerance {}): {}".format(residual, tolerance, status))
 
     return balanced
 

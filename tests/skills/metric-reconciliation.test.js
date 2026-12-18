@@ -125,5 +125,19 @@ test('rejects a boolean adjustment amount', () => {
   assert.strictEqual(result.status, 1);
 });
 
+test('prints a sub-cent residual and tolerance without rounding them to zero', () => {
+  const result = run({ opening: { value: 1.004 }, closing: { value: 1 }, items: [], tolerance: 0.001 });
+  assert.strictEqual(result.status, 1);
+  assert.match(result.stdout, /OPENING\s+1\.004/);
+  assert.match(result.stdout, /residual 0\.004 \(tolerance 0\.001\): UNEXPLAINED/);
+});
+
+test('prints precise adjustments and closing totals', () => {
+  const result = run({ opening: { value: 1 }, closing: { value: 1.0005 }, items: [{ item: 'fine adjustment', amount: 0.0005, evidence: 'fixture' }], tolerance: 0 });
+  assert.strictEqual(result.status, 0, result.stderr);
+  assert.match(result.stdout, /fine adjustment\s+0\.0005/);
+  assert.match(result.stdout, /CLOSING\s+1\.0005/);
+});
+
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
 process.exit(failed > 0 ? 1 : 0);
