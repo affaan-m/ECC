@@ -58,3 +58,31 @@ for (const hasSelectedPlugins of [true, false]) {
     }
   });
 }
+
+function taskFixture(t) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-statusline-tasks-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const todos = path.join(home, 'todos');
+  fs.mkdirSync(todos);
+  return { home, todos };
+}
+
+function display(home, payload, options = {}) {
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home,
+    ECC_STATUSLINE_USAGE: '0', ECC_STATUSLINE_COMPACT: '0', TERM: 'xterm', ...options };
+  if (!Object.hasOwn(options, 'NO_COLOR')) delete env.NO_COLOR;
+  const child = spawnSync(process.execPath, [path.resolve(__dirname, '../../scripts/hooks/ecc-statusline.js')], {
+    input: JSON.stringify(payload), encoding: 'utf8', timeout: 5000, env, cwd: home,
+  });
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stdout, /Claude/);
+  return child.stdout;
+}
+
+test('task selection never borrows a longer session with the same prefix', t => {
+  const { home, todos } = taskFixture(t);
+  fs.writeFileSync(path.join(todos, 'fixture-other-agent-main.json'),
+    JSON.stringify([{ status: 'in_progress', activeForm: 'Other task' }]));
+  assert.doesNotMatch(display(home, { session_id: 'fixture' }), /Other task/);
+  assert.match(display(home, { session_id: 'fixture-other' }), /Other task/);
+});
