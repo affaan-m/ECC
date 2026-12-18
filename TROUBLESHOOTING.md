@@ -196,14 +196,19 @@ bash ~/.claude/plugins/cache/*/hooks/pre-bash.sh <<< '{"command":"echo test"}'
 # Install Python 3 (if missing)
 # macOS: brew install python3
 # Ubuntu: sudo apt install python3
+# openSUSE Leap 15.6: sudo zypper install python311 (Leap 16.1: python3)
 # Windows: Download from python.org
 
 # Install Node.js (if missing)
 # macOS: brew install node
 # Ubuntu: sudo apt install nodejs npm
+# openSUSE: sudo zypper install nodejs npm
 # Windows: Download from nodejs.org
 
 # Verify installations
+# openSUSE Leap 15.6: select the Python 3.11 executable installed above
+python3.11 --version
+# Other platforms: verify the interpreter used to launch ECC
 python3 --version
 node --version
 npm --version
@@ -530,6 +535,7 @@ find ~/.claude/plugins -name "*.sh" -exec dos2unix {} \;
 # Or install dos2unix
 # macOS: brew install dos2unix
 # Ubuntu: sudo apt install dos2unix
+# openSUSE: sudo zypper install dos2unix
 ```
 
 ---

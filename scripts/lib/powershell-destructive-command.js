@@ -74,6 +74,10 @@ const ALIAS_PARAMETER_ABBREVIATIONS = Object.freeze({
   wi: 'whatif', cf: 'confirm', vb: 'verbose', db: 'debug',
 });
 const MAX_SCAN_DEPTH = 4;
+// Script blocks ({...}) are substrings of source that is already being scanned, so
+// they do not spend the budget above. Parenthesized values still do, because they
+// can produce the text of a command that the scan has to recover.
+const MAX_BLOCK_DEPTH = 32;
 const MAX_CONTEXT_LENGTH = 4096;
 const DYNAMIC_EXECUTION_MARKER = '__ecc_dynamic_execution__';
 
@@ -868,6 +872,7 @@ function queueContainerBody(scan, container, group, info) {
     const executesNestedScriptBlocks = isScriptBlock && /^switch\b/i.test(clause);
     scan.bodies.push({
       body: group.body,
+      isScriptBlock,
       options: {
         executeBareScriptBlocks: Boolean(options.executeBareScriptBlocks) ||
           invokedAfter || executesNestedScriptBlocks ||
@@ -876,7 +881,7 @@ function queueContainerBody(scan, container, group, info) {
     });
   } else {
     const functionName = deferredScriptBlockName(prefix);
-    if (functionName) scan.deferredFunctions.push({ body: group.body, functionName });
+    if (functionName) scan.deferredFunctions.push({ body: group.body, functionName, index: container.openingIndex });
   }
   queueCreatedScriptBlock(scan, group, clause, invokedAfter);
 }
@@ -1245,12 +1250,16 @@ function decodeUtf16LeBase64(value) {
 function createScanState() {
   return {
     deferredFunctions: new Map(),
+    definitionHistory: new Map(),
+    invocationSites: new Map(),
     invokedCommands: new Set(),
+    invokedVariables: new Set(),
     pendingInvocations: [],
     resolvingFunctions: false,
     scannedFunctions: new Set(),
     staticScalars: new Map(),
     aliases: new Map(),
+    blockDepth: 0,
   };
 }
 
@@ -1274,6 +1283,7 @@ function collectStaticScalarAssignments(input, state) {
     String.raw`(?:^|[;\r\n])\s*${variable}\s*=\s*(?:'((?:''|[^'])*)'|"((?:\x60[\s\S]|[^\x60"])*)")\s*(?=;|\r?\n|$)`,
     'g'
   );
+  let recorded = false;
   let match;
   while ((match = pattern.exec(input)) !== null) {
     const name = match[1].toLowerCase();
@@ -1288,24 +1298,61 @@ function collectStaticScalarAssignments(input, state) {
       ? match[2].replace(/''/g, "'")
       : decodeDoubleQuotedString(match[3]);
     state.staticScalars.set(name, value);
+    recorded = true;
   }
   for (const [name, count] of assignmentCounts) {
     if (count !== 1) state.staticScalars.delete(name);
   }
+  return recorded;
 }
 
-function recordInvocation(state, commandName) {
-  if (!commandName || state.invokedCommands.has(commandName)) return;
+function recordInvocation(state, commandName, index) {
+  if (!commandName) return;
   state.invokedCommands.add(commandName);
-  if (state.resolvingFunctions) state.pendingInvocations.push(commandName);
+  const sites = state.invocationSites.get(commandName) || [];
+  if (index === undefined) {
+    if (sites.length === 0) sites.push(null);
+  } else if (!sites.includes(index)) {
+    sites.push(index);
+  }
+  state.invocationSites.set(commandName, sites);
+  if (state.resolvingFunctions) state.pendingInvocations.push({ commandName, index });
 }
 
 function registerDeferredFunction(state, definition) {
-  const definitions = state.deferredFunctions.get(definition.functionName) || [];
-  definitions.push(definition);
-  state.deferredFunctions.set(definition.functionName, definitions);
+  const history = state.definitionHistory.get(definition.functionName) || [];
+  for (const previous of history) {
+    if (previous.index <= definition.index && previous.supersededAt === undefined) previous.supersededAt = definition.index;
+  }
+  history.push(definition);
+  state.definitionHistory.set(definition.functionName, history);
+  state.deferredFunctions.set(definition.functionName, [definition]);
   if (state.resolvingFunctions && state.invokedCommands.has(definition.functionName)) {
-    state.pendingInvocations.push(definition.functionName);
+    state.pendingInvocations.push({ commandName: definition.functionName, index: definition.index });
+  }
+}
+
+function registerDeferredBindings(state, definitions, outer) {
+  const events = definitions.map(definition => ({ type: 'definition', index: definition.index, definition }));
+  const rootAssignment = /(?:^|[;\r\n])\s*(\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*)\s*=/g;
+  let match;
+  while ((match = rootAssignment.exec(outer)) !== null) {
+    events.push({ type: 'assignment', index: match.index, name: match[1].toLowerCase() });
+  }
+  events.sort((left, right) => left.index - right.index);
+  for (const event of events) {
+    if (event.type === 'definition') {
+      registerDeferredFunction(state, event.definition);
+      continue;
+    }
+    for (const binding of state.deferredFunctions.keys()) {
+      if (binding === event.name || binding.startsWith(`${event.name}.`) || binding.startsWith(`${event.name}[`)) {
+        for (const definition of state.definitionHistory.get(binding) || []) {
+          if (definition.index <= event.index && definition.supersededAt === undefined) definition.supersededAt = event.index;
+        }
+        state.deferredFunctions.delete(binding);
+      }
+    }
   }
 }
 
@@ -1315,6 +1362,14 @@ function addNestedScan(payload, depth, findings, analysis, options = {}, scanSta
     return;
   }
   scanPowerShell(payload, depth + 1, findings, analysis, options, scanState);
+}
+
+function addBlockScan(payload, depth, findings, analysis, options, state) {
+  if (options.blockDepth > MAX_BLOCK_DEPTH) {
+    findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+    return;
+  }
+  scanPowerShell(payload, depth, findings, analysis, options, state);
 }
 
 function staticTokenValue(tokens, index, state, findings, inline = false) {
@@ -1988,7 +2043,11 @@ function recordInvokedBlockVariables(unquoted, state) {
   const invokedBlockVariable = /(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.(?!getnewclosure\b)[A-Za-z_][\w-]*)*)(?:\.getnewclosure\s*\(\s*\))+\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/gi;
   let invokedBlockMatch;
   while ((invokedBlockMatch = invokedBlockVariable.exec(unquoted)) !== null) {
-    recordInvocation(state, invokedBlockMatch[1].toLowerCase());
+    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), invokedBlockMatch.index);
+  }
+  const invokedMember = /(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.[A-Za-z_][\w-]*)+)\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/gi;
+  while ((invokedBlockMatch = invokedMember.exec(unquoted)) !== null) {
+    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), invokedBlockMatch.index);
   }
 }
 
@@ -2008,6 +2067,7 @@ function scanAliasInvocation(commandName, tokens, executable, scan) {
   if (['set-alias', 'new-alias', 'sal', 'nal'].includes(commandName)) {
     for (const definition of staticAliasDefinitions(tokens, executable.quotedTokens, state)) {
       state.aliases.set(definition.name, definition.value);
+      if (scan.pastSharedBudget) scan.findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
     }
   }
 }
@@ -2038,7 +2098,10 @@ function recordClassInvocations(commandName, tokens, executable, scan) {
   const invokedVariable = commandName.match(
     /^((?:\$\{[^}]+\}|\$(?:[a-z_][\w-]*:)?[a-z_][\w-]*(?:\[[^\]]+\]|\.[a-z_][\w-]*)*))(?:\.getnewclosure\(\))*\.(?:invoke|invokereturnasis|invokewithcontext)(?:\(|$)/i
   );
-  if (invokedVariable) recordInvocation(state, invokedVariable[1].toLowerCase());
+  if (invokedVariable) {
+    state.invokedVariables.add(invokedVariable[1].toLowerCase());
+    recordInvocation(state, invokedVariable[1].toLowerCase());
+  }
   if (commandName === '.' && tokens[1]) {
     recordInvocation(state, commandBasename(tokens[1]));
   }
@@ -2168,12 +2231,21 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   if (!raw.trim()) return;
 
   const state = scanState || createScanState();
-  const scan = { depth, findings, analysis, state };
+  // Blocks are scanned before the statements around them, so past the original
+  // budget a recorded scalar or alias is reported: its order is not known.
+  // Re-parsed text (iex, aliases) shares this state and stays inside its blocks.
+  const enclosingBlockDepth = state.blockDepth;
+  const blockDepth = options.blockDepth ?? enclosingBlockDepth;
+  state.blockDepth = blockDepth;
+  const pastSharedBudget = depth + blockDepth > MAX_SCAN_DEPTH;
+  const scan = { depth, findings, analysis, state, pastSharedBudget };
 
   const hereStringExpressions = [];
   const normalizedHereStrings = normalizeHereStrings(raw, hereStringExpressions);
   const withoutComments = stripPowerShellComments(normalizedHereStrings);
-  collectStaticScalarAssignments(withoutComments, state);
+  if (collectStaticScalarAssignments(withoutComments, state) && pastSharedBudget) {
+    findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+  }
   const unquoted = maskQuotedStrings(withoutComments);
   scanInvokeScriptCalls(withoutComments, unquoted, depth, findings, analysis, state);
   scanStaticDotNetCalls(unquoted, findings, state);
@@ -2185,35 +2257,67 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
     ...options,
     staticScalars: state.staticScalars,
   });
-  for (const definition of deferredFunctions) {
-    registerDeferredFunction(state, { ...definition, depth });
-  }
+  registerDeferredBindings(state, deferredFunctions.map(definition => ({
+    ...definition, depth, blockDepth: blockDepth + 1
+  })), unquoted);
   recordInvokedBlockVariables(unquoted, state);
   for (const entry of bodies) {
-    addNestedScan(entry.body, depth, findings, analysis, entry.options, state);
+    if (entry.isScriptBlock) {
+      const blockOptions = { ...entry.options, blockDepth: blockDepth + 1 };
+      addBlockScan(entry.body, depth, findings, analysis, blockOptions, state);
+    } else {
+      addNestedScan(entry.body, depth, findings, analysis, { ...entry.options, blockDepth }, state);
+    }
   }
 
   for (const statement of parseStatements(outer)) {
     scanStatement(statement, scan);
   }
+  state.blockDepth = enclosingBlockDepth;
+}
+
+function invocationIndexes(state, commandName) {
+  const explicit = (state.invocationSites.get(commandName) || []).filter(index => Number.isInteger(index));
+  return explicit.length > 0 ? explicit : [Number.POSITIVE_INFINITY];
+}
+
+function activeDefinitions(state, commandName, index) {
+  const active = (state.definitionHistory.get(commandName) || []).filter(definition => (
+    definition.index <= index && (definition.supersededAt === undefined || index < definition.supersededAt)
+  ));
+  return active.length > 0 ? [active[active.length - 1]] : [];
 }
 
 function resolveDeferredFunctions(findings, analysis, state) {
-  state.pendingInvocations.push(...state.invokedCommands);
+  state.pendingInvocations.push(...[...state.invokedCommands].map(commandName => ({ commandName })));
   state.resolvingFunctions = true;
   for (let cursor = 0; cursor < state.pendingInvocations.length; cursor += 1) {
-    const commandName = state.pendingInvocations[cursor];
-    const definitions = state.deferredFunctions.get(commandName) || [];
-    for (const definition of definitions) {
-      if (state.scannedFunctions.has(definition)) continue;
-      state.scannedFunctions.add(definition);
-      const options = definition.functionName.startsWith('__class__:')
-        ? { executeBareScriptBlocks: true }
-        : {};
-      addNestedScan(definition.body, definition.depth, findings, analysis, options, state);
+    const { commandName, index } = state.pendingInvocations[cursor];
+    for (const invocationIndex of index === undefined ? invocationIndexes(state, commandName) : [index]) {
+      for (const definition of activeDefinitions(state, commandName, invocationIndex)) {
+        if (state.scannedFunctions.has(definition)) continue;
+        state.scannedFunctions.add(definition);
+        const options = definition.functionName.startsWith('__class__:')
+          ? { executeBareScriptBlocks: true }
+          : {};
+        if (definition.blockDepth > MAX_BLOCK_DEPTH) {
+          findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+          continue;
+        }
+        options.blockDepth = definition.blockDepth;
+        addNestedScan(definition.body, definition.depth, findings, analysis, options, state);
+      }
     }
   }
   state.resolvingFunctions = false;
+}
+
+function flagUnresolvedVariableInvocations(findings, state) {
+  for (const commandName of state.invokedVariables) {
+    if (invocationIndexes(state, commandName).some(index => activeDefinitions(state, commandName, index).length === 0)) {
+      findings.add(RULE_IDS.DYNAMIC_EXECUTION);
+    }
+  }
 }
 
 function classifyPowerShellDestructiveCommand(command) {
@@ -2223,6 +2327,7 @@ function classifyPowerShellDestructiveCommand(command) {
   const state = createScanState();
   scanPowerShell(command, 0, findings, null, {}, state);
   resolveDeferredFunctions(findings, null, state);
+  flagUnresolvedVariableInvocations(findings, state);
   return [...findings];
 }
 
@@ -2234,6 +2339,7 @@ function isElevatedPowerShellCommand(command) {
   const findings = new Set();
   scanPowerShell(command, 0, findings, analysis, {}, state);
   resolveDeferredFunctions(findings, analysis, state);
+  flagUnresolvedVariableInvocations(findings, state);
   return analysis.elevated;
 }
 
