@@ -90,6 +90,15 @@ assert rows == {"demo": "Build a user's plan", "other": "Other title"}, rows
 `);
   })) passed++; else failed++;
 
+  if (test('nested metadata and malformed body bytes do not corrupt agent listings', () => {
+    checkCatalog(String.raw`
+write("agents/demo.md", "---\nname: main\ndescription: Correct\nmetadata:\n  name: alias\n  description: Nested\n---\n")
+(root / "agents/bad.md").write_bytes(b"---\nname: other\ndescription: Valid\n---\n\\xff".replace(b"\\xff",bytes([255])))
+rows = {row["name"]: row["purpose"] for row in dashboard.load_agents(root)}
+assert rows == {"main": "Correct", "other": "Valid"}, rows
+`);
+  })) passed++; else failed++;
+
   if (test('build_terminal_launch keeps Linux path separate from shell command text', () => {
     const output = runPython(`
 import importlib.util, json

@@ -58,22 +58,9 @@ def load_agents(project_path: str) -> List[Dict]:
             if not item.endswith('.md'):
                 continue
             agent_path = os.path.join(agents_dir, item)
-            name = os.path.splitext(item)[0]
-            description = ''
-            try:
-                with open(agent_path, 'r', encoding='utf-8') as f:
-                    content = f.read()
-            except OSError:
-                content = ''
-            if content.startswith('---'):
-                end = content.find('\n---', 3)
-                if end != -1:
-                    for fm_line in content[3:end].splitlines():
-                        stripped = fm_line.strip()
-                        if stripped.startswith('name:'):
-                            name = stripped.split(':', 1)[1].strip().strip('"\'')
-                        elif stripped.startswith('description:'):
-                            description = stripped.split(':', 1)[1].strip().strip('"\'')
+            fields = catalog_metadata(agent_path)
+            name = fields.get("name") or os.path.splitext(item)[0]
+            description = fields.get("description", "")
             agents.append({
                 'name': name,
                 'purpose': description,
