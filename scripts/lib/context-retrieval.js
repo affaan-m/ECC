@@ -137,9 +137,16 @@ function buildRetrievalIndex(entries) {
       dense: entry.dense ? expandDense(entry.dense) : denseVector([fields.name, fields.description]),
       aliases: [...new Set([entry.id.slice('skill:'.length), entry.name].filter(Boolean).map(normalizedName))] };
   });
+  const aliasStarts = new Map();
   const postings = new Map();
   const documentFrequency = new Map();
   for (const document of documents) {
+    for (const alias of document.aliases) {
+      if (!alias) continue;
+      const first = alias.split(' ', 1)[0];
+      if (!aliasStarts.has(first)) aliasStarts.set(first, []);
+      aliasStarts.get(first).push(document);
+    }
     for (const term of document.weighted.keys()) {
       if (!postings.has(term)) postings.set(term, []);
       const hits = postings.get(term);
@@ -149,7 +156,7 @@ function buildRetrievalIndex(entries) {
   }
   const averageLength = documents.reduce((total, document) => total + document.docLength, 0) / (documents.length || 1);
   const idf = term => Math.log(1 + (documents.length - documentFrequency.get(term) + 0.5) / (documentFrequency.get(term) + 0.5));
-  return { documents, postings, documentFrequency, averageLength: averageLength || 1, idf, entryCount: documents.length };
+  return { documents, aliasStarts, postings, documentFrequency, averageLength: averageLength || 1, idf, entryCount: documents.length };
 }
 
 function scoreIndexed(index, uniqueTerms) {
@@ -168,6 +175,25 @@ function scoreIndexed(index, uniqueTerms) {
     }
   }
   return { bm25, matchedTerms };
+}
+
+function exactAnchors(index, normalizedQuery) {
+  // Unlike retrieval tokens, names can start with stop words or single letters.
+  const candidates = new Set();
+  for (const word of normalizedQuery.split(' ')) {
+    const documents = index.aliasStarts.get(word);
+    if (documents) for (const document of documents) candidates.add(document);
+  }
+  const anchored = new Map();
+  for (const document of candidates) {
+    let best = '';
+    for (const alias of document.aliases) {
+      if (alias.length > best.length && normalizedQuery.includes(` ${alias} `)) best = alias;
+    }
+    if (!best) continue;
+    anchored.set(document, best);
+  }
+  return anchored;
 }
 
 /** Rank entries for a free-text query. Returns candidates sorted by fused score. */
@@ -205,13 +231,11 @@ function searchRetrieval(index, query, { limit = 5 } = {}) {
   addRank(denseRanked, 0.8);
   // A complete canonical/native name in the query anchors that skill first,
   // matching the previous contract and how agents cite skills.
-  const exactAnchors = index.documents.map(document => ({ document,
-    alias: document.aliases.filter(alias => alias && normalizedQuery.includes(` ${alias} `))
-      .sort((a, b) => b.length - a.length)[0] || null }))
-    .filter(anchor => anchor.alias);
-  for (const { document } of exactAnchors) fused.set(document, (fused.get(document) || 0) + 1);
+  const anchored = exactAnchors(index, normalizedQuery);
+  for (const document of anchored.keys()) {
+    fused.set(document, (fused.get(document) || 0) + 1);
+  }
   if (!fused.size) return [];
-  const anchored = new Map(exactAnchors.map(anchor => [anchor.document, anchor.alias]));
   return [...fused.entries()]
     .sort((a, b) => b[1] - a[1] || (a[0].entry.id < b[0].entry.id ? -1 : 1))
     .slice(0, limit)

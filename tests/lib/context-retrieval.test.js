@@ -165,3 +165,16 @@ test('BM25 visits only indexed hits and scores each distinct term using one IDF 
   assert.deepEqual(results.map(result => result.id), ['skill:one', 'skill:two']);
   for (const result of results) assert.deepEqual(result.matchedTerms, ['navigation', 'keyboard']);
 });
+
+test('exact matching checks candidate names including stop words and keeps the longest alias', () => {
+  const index = buildRetrievalIndex([
+    entry('skill:go', 'The Go Guide', 'Install tooling'),
+    entry('skill:other', 'Other', 'Setup'),
+  ]);
+  Object.defineProperty(index.documents[1], 'aliases', { get() { throw new Error('read unrelated alias'); } });
+  const [long] = searchRetrieval(index, 'use theGoGuide to go');
+  assert.equal(long.exactAlias, 'the go guide');
+  const [short] = searchRetrieval(index, 'go guide');
+  assert.equal(short.exactAlias, 'go');
+  assert.equal(searchRetrieval(index, 'gopher').some(result => result.exact), false);
+});
