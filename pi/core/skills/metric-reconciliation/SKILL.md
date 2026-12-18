@@ -95,7 +95,9 @@ List which dashboards or reports inherit a different definition and need the cha
 
 ### 6. Add a guard so it does not drift again
 
-Keep the bridge file beside the definition and re-run it on a schedule. A drift guard fails when the residual exceeds tolerance, which means a filter, boundary, or rate changed. A one-shot reconciliation without a guard becomes a story about last month.
+Keep the bridge file beside the definition. Before each scheduled run, fetch both current reports through approved read access, record the period and extraction time, and rebuild the opening total, closing total, and evidence-backed adjustments from those inputs. Then run the checker on the refreshed bridge. A drift guard fails when the new residual exceeds tolerance, which can reveal a changed filter, boundary, or rate.
+
+Rechecking an unchanged bridge verifies only saved arithmetic. It cannot detect later changes in either report and must not be described as a current drift check.
 
 ## Code Examples
 

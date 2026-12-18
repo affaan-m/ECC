@@ -5,6 +5,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { resolvePython } = require('../lib/helpers/windows-test-env');
+
+const python = resolvePython();
+assert.ok(python, 'Python 3 is required to test the metric bridge checker');
 
 const script = path.resolve(__dirname, '../../skills/metric-reconciliation/scripts/bridge_check.py');
 const valid = {
@@ -34,7 +38,7 @@ function run(bridge, args = []) {
   try {
     const file = path.join(dir, 'bridge.json');
     fs.writeFileSync(file, JSON.stringify(bridge));
-    return spawnSync('python3', [script, file, ...args], { encoding: 'utf8' });
+    return spawnSync(python.command, [...python.prefix, script, file, ...args], { encoding: 'utf8' });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -74,6 +78,51 @@ test('rejects a negative tolerance', () => {
   const result = run({ ...valid, tolerance: -0.01 });
   assert.strictEqual(result.status, 1);
   assert.match(result.stderr, /must be nonnegative/);
+});
+
+for (const evidence of [null, false, 7, {}, []]) {
+  test(`rejects non-string evidence: ${JSON.stringify(evidence)}`, () => {
+    const result = run({ ...valid, items: [{ amount: -5, evidence }] });
+    assert.strictEqual(result.status, 1);
+    assert.match(result.stderr, /lacks evidence/);
+  });
+}
+
+test('requires an explicit adjustment amount', () => {
+  const result = run({ ...valid, closing: { value: 100 }, items: [{ evidence: 'fixture' }] });
+  assert.strictEqual(result.status, 1);
+  assert.match(result.stderr, /amount is required/);
+});
+
+test('accepts an explicit zero adjustment', () => {
+  const result = run({ ...valid, closing: { value: 100 }, items: [{ amount: 0, evidence: 'no adjustment' }] });
+  assert.strictEqual(result.status, 0, result.stderr);
+});
+
+test('accepts a decimal residual exactly at tolerance', () => {
+  const result = run({ opening: { value: 100 }, closing: { value: 99.99 }, items: [], tolerance: 0.01 });
+  assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+});
+
+test('balances decimal sums at zero tolerance', () => {
+  const result = run({ opening: { value: 0.1 }, closing: { value: 0.3 }, items: [{ amount: 0.2, evidence: 'fixture' }], tolerance: 0 });
+  assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+});
+
+test('preserves significant digits when adding a zero adjustment', () => {
+  const value = '10000000000000000000000000000.01';
+  const result = run({ opening: { value }, closing: { value }, items: [{ amount: 0, evidence: 'unchanged' }], tolerance: 0 });
+  assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+});
+
+test('preserves a decimal tolerance override', () => {
+  const result = run({ opening: { value: 100 }, closing: { value: 99.99 }, items: [], tolerance: 0 }, ['--tolerance', '0.01']);
+  assert.strictEqual(result.status, 0, result.stderr + result.stdout);
+});
+
+test('rejects a boolean adjustment amount', () => {
+  const result = run({ ...valid, closing: { value: 101 }, items: [{ amount: true, evidence: 'fixture' }] });
+  assert.strictEqual(result.status, 1);
 });
 
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
