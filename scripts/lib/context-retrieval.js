@@ -114,7 +114,7 @@ function expandDense(pairs) {
  * carry a `triggers` array (from the checked-in skill-triggers manifest) that
  * is weighted between name and description, and a `dense` array from
  * sparseDense to skip recomputing the n-gram leg. */
-function weightedDocument(entry) {
+function weightedDocument(entry, wantedTerms) {
   const fields = {};
   let docLength = 0;
   const weighted = new Map();
@@ -123,8 +123,8 @@ function weightedDocument(entry) {
     fields[field] = tokens;
     for (const token of tokens) {
       const contribution = FIELD_WEIGHTS[field];
-      weighted.set(token, (weighted.get(token) || 0) + contribution);
       docLength += contribution;
+      if (!wantedTerms || wantedTerms.has(token)) weighted.set(token, (weighted.get(token) || 0) + contribution);
     }
   }
   return { fields, weighted, docLength };
@@ -262,17 +262,21 @@ function scoreExternal(index, query, entries) {
   const uniqueTerms = new Set(tokenize(query || ''));
   if (!uniqueTerms.size) return [];
   const minimumCoverage = Math.min(2, uniqueTerms.size);
+  const idfs = new Map();
+  for (const term of uniqueTerms) {
+    const frequency = index.documentFrequency.get(term) || 0;
+    idfs.set(term, Math.log(1 + (index.entryCount - frequency + 0.5) / (frequency + 0.5)));
+  }
   const scored = [];
   for (const entry of entries) {
-    const { weighted, docLength } = weightedDocument(entry);
-    const matched = [...uniqueTerms].filter(term => weighted.has(term));
+    const { weighted, docLength } = weightedDocument(entry, uniqueTerms);
+    const matched = [];
+    for (const term of uniqueTerms) if (weighted.has(term)) matched.push(term);
     if (!(matched.length >= minimumCoverage || (matched.length >= 1 && uniqueTerms.size >= 4))) continue;
     let score = 0;
-    for (const term of uniqueTerms) {
+    for (const term of matched) {
       const tf = weighted.get(term);
-      if (!tf) continue;
-      const frequency = index.documentFrequency.get(term) || 0;
-      const idf = Math.log(1 + (index.entryCount - frequency + 0.5) / (frequency + 0.5));
+      const idf = idfs.get(term);
       const denominator = tf + K1 * (1 - B + B * docLength / index.averageLength);
       score += idf * (tf * (K1 + 1)) / denominator;
     }

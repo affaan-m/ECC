@@ -178,3 +178,18 @@ test('exact matching checks candidate names including stop words and keeps the l
   assert.equal(short.exactAlias, 'go');
   assert.equal(searchRetrieval(index, 'gopher').some(result => result.exact), false);
 });
+
+test('external scoring shares query statistics and still penalizes nonmatching document length', () => {
+  const { scoreExternal } = require('../../scripts/lib/context-retrieval');
+  const index = buildRetrievalIndex([entry('skill:one', 'one', 'navigation')]);
+  const lookups = [];
+  const frequencies = index.documentFrequency;
+  index.documentFrequency = { get(term) { lookups.push(term); return frequencies.get(term); } };
+  const external = [entry('skill:long', 'long', 'keyboard navigation extra words'),
+    entry('skill:brief', 'brief', 'keyboard navigation')];
+  const results = scoreExternal(index, 'keyboard navigation keyboard', external);
+  assert.deepEqual(lookups, ['keyboard', 'navigation']);
+  assert.deepEqual(results.map(result => result.id), ['skill:brief', 'skill:long']);
+  assert.ok(results[0].bm25 > results[1].bm25);
+  assert.deepEqual(results[0].matchedTerms, ['keyboard', 'navigation']);
+});
