@@ -70,6 +70,15 @@ except ReadTimeout:
 Use placeholder addresses from documentation ranges in examples. Keep real
 inventory in an ignored local file or a secrets-managed system.
 
+## Huawei Sessions Without Implicit CLI Changes
+
+For Huawei `display` collection, review the driver setup path as well as the
+commands you plan to send. Session preparation can change pagination, and login
+handlers may answer interactive notices. Read [Huawei read-only collection](references/huawei-readonly.md)
+for a scoped adapter with strict host-key checking, no automatic CLI changes,
+and prompt tests that exercise Netmiko's real reader. It is an optional Huawei
+example, not a replacement for the multi-vendor workflows below.
+
 ## Batch Collection
 
 ```python
