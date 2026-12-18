@@ -139,5 +139,59 @@ test('prints precise adjustments and closing totals', () => {
   assert.match(result.stdout, /CLOSING\s+1\.0005/);
 });
 
+for (const value of ['1e-1000100', '1e1000000', '1'.repeat(1025)]) {
+  test(`rejects unsupported decimal complexity: ${value.slice(0, 20)}`, () => {
+    const result = run({ opening: { value }, closing: { value }, items: [], tolerance: 0 });
+    assert.strictEqual(result.status, 1);
+    assert.match(result.stderr, /invalid bridge: .*supported decimal limits/);
+    assert.strictEqual(result.stdout, '');
+    assert.doesNotMatch(result.stderr, /Traceback/);
+  });
+}
+
+for (const value of ['1e-1024', '1e1024', '1'.repeat(1024)]) {
+  test(`keeps supported decimal boundaries exact: ${value.slice(0, 20)}`, () => {
+    const result = run({ opening: { value }, closing: { value }, items: [{ amount: 0, evidence: 'unchanged' }], tolerance: 0 });
+    assert.strictEqual(result.status, 0, result.stderr);
+  });
+}
+
+test('validates every adjustment before printing the report', () => {
+  const result = run({ ...valid, items: [{ amount: '1e-2048', evidence: 'fixture' }] });
+  assert.strictEqual(result.status, 1);
+  assert.match(result.stderr, /supported decimal limits/);
+  assert.strictEqual(result.stdout, '');
+});
+
+test('keeps accepted large and tiny values exact in one bridge', () => {
+  const result = run({ opening: { value: '1e1024' }, closing: { value: '1e1024' }, items: [{ amount: '1e-1024', evidence: 'fixture' }], tolerance: 0 });
+  assert.strictEqual(result.status, 1);
+  assert.match(result.stdout, /residual 1E-1024/);
+  assert.match(result.stdout, /UNEXPLAINED/);
+});
+
+test('rejects a billion-scale exponent before starting arithmetic', () => {
+  const source = String.raw`
+import importlib.util
+import sys
+spec = importlib.util.spec_from_file_location('checker', sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+def forbid_arithmetic(*args):
+    raise AssertionError('arithmetic reached unsupported input')
+module.exact_sum = forbid_arithmetic
+try:
+    module.check({'opening': {'value': 1}, 'closing': {'value': 1},
+                  'items': [{'amount': '1e-1000000000', 'evidence': 'fixture'}]})
+except ValueError as error:
+    assert 'supported decimal limits' in str(error)
+else:
+    raise AssertionError('unsupported exponent accepted')
+`;
+  const result = spawnSync(python.command, [...python.prefix, '-c', source, script], { encoding: 'utf8', timeout: 5000 });
+  assert.strictEqual(result.status, 0, result.stderr);
+  assert.strictEqual(result.stdout, '');
+});
+
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
 process.exit(failed > 0 ? 1 : 0);

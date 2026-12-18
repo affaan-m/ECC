@@ -132,7 +132,9 @@ python3 scripts/bridge_check.py bridge.json
 # residual 0.00 (tolerance 0.01): BALANCED
 ```
 
-Exit code 0 means the bridge balances; exit code 1 means the residual is open and the label `unexplained` must be reported, not hidden.
+Exit code 0 means the bridge balances. Exit code 1 means either an open residual, reported as `UNEXPLAINED` on stdout, or invalid bridge input, identified by `invalid bridge:` on stderr. Fix invalid input before interpreting a residual; report an open residual rather than hiding it. Command-line usage errors exit 2.
+
+Numeric inputs support at most 1,024 coefficient digits and a base-10 exponent between -1,024 and 1,024. Arithmetic is capped at 4,096 digits. Values beyond those limits are invalid input, preventing a short exponent from requesting unbounded work while preserving exact arithmetic for accepted values.
 
 ### Minimal query for one side
 

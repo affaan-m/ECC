@@ -16,13 +16,22 @@ Reads a bridge JSON file:
     }
 
 The bridge balances when opening + sum(items) == closing within tolerance.
-Exit 0: balanced. Exit 1: residual is open and must be reported.
+Exit 0: balanced. Exit 1: an open residual or invalid bridge input.
+An invalid bridge is identified by "invalid bridge:" on stderr; an open
+residual is reported as UNEXPLAINED on stdout. Usage errors exit 2.
+
+Inputs support at most 1024 coefficient digits and a decimal exponent
+between -1024 and 1024. Arithmetic is capped at 4096 digits.
 """
 
 import argparse
 import json
 import sys
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import Decimal, DecimalException, Inexact, InvalidOperation, Rounded, localcontext
+
+MAX_INPUT_DIGITS = 1024
+MAX_INPUT_EXPONENT = 1024
+MAX_ARITHMETIC_PRECISION = 4096
 
 
 def load_bridge(path):
@@ -39,6 +48,9 @@ def finite_number(value, field):
         raise ValueError(f"{field} must be a number") from error
     if not number.is_finite():
         raise ValueError(f"{field} must be finite")
+    parts = number.as_tuple()
+    if len(parts.digits) > MAX_INPUT_DIGITS or abs(parts.exponent) > MAX_INPUT_EXPONENT:
+        raise ValueError(f"{field} exceeds supported decimal limits")
     return number
 
 
@@ -48,9 +60,27 @@ def exact_sum(left, right):
     precision = max(left.adjusted(), right.adjusted()) - min(
         left.as_tuple().exponent, right.as_tuple().exponent
     ) + 2
+    if precision > MAX_ARITHMETIC_PRECISION:
+        raise ValueError("bridge arithmetic exceeds supported decimal limits")
     with localcontext() as context:
         context.prec = max(28, precision)
+        context.Emin = -MAX_ARITHMETIC_PRECISION
+        context.Emax = MAX_ARITHMETIC_PRECISION
+        context.traps[Inexact] = True
+        context.traps[Rounded] = True
         return left + right
+
+
+def parse_item(index, item):
+    if not isinstance(item, dict):
+        raise ValueError(f"item {index} must be an object")
+    evidence = item.get("evidence")
+    if not isinstance(evidence, str) or not evidence.strip():
+        raise ValueError(f"item {index} lacks evidence")
+    if "amount" not in item:
+        raise ValueError(f"item {index} amount is required")
+    amount = finite_number(item["amount"], f"item {index} amount")
+    return index, str(item.get("item", ""))[:38], amount, evidence
 
 
 def check(bridge, tolerance_override=None):
@@ -75,25 +105,18 @@ def check(bridge, tolerance_override=None):
     if tolerance < 0:
         raise ValueError("tolerance must be nonnegative")
 
+    entries = tuple(parse_item(index, item) for index, item in enumerate(items, start=1))
     running = opening_value
-    print("{:<8} {:>14}  {}".format("OPENING", str(opening_value), opening.get("system", "")))
-    for index, item in enumerate(items, start=1):
-        if not isinstance(item, dict):
-            raise ValueError(f"item {index} must be an object")
-        evidence = item.get("evidence")
-        if not isinstance(evidence, str) or not evidence.strip():
-            raise ValueError(f"item {index} lacks evidence")
-        if "amount" not in item:
-            raise ValueError(f"item {index} amount is required")
-        amount = finite_number(item["amount"], f"item {index} amount")
+    for _, _, amount, _ in entries:
         running = exact_sum(running, amount)
-        label = str(item.get("item", ""))
-        print("{:<3} {:<38} {:>12}  {}".format(index, label[:38], str(amount), evidence))
-    print("{:<8} {:>14}  {}".format("CLOSING", str(closing_value), closing.get("system", "")))
-
     residual = exact_sum(running, closing_value.copy_negate())
     balanced = residual.copy_abs() <= tolerance
     status = "BALANCED" if balanced else "UNEXPLAINED - residual open"
+
+    print("{:<8} {:>14}  {}".format("OPENING", str(opening_value), opening.get("system", "")))
+    for index, label, amount, evidence in entries:
+        print("{:<3} {:<38} {:>12}  {}".format(index, label, str(amount), evidence))
+    print("{:<8} {:>14}  {}".format("CLOSING", str(closing_value), closing.get("system", "")))
     print("residual {} (tolerance {}): {}".format(residual, tolerance, status))
 
     return balanced
@@ -109,7 +132,7 @@ def main(argv=None):
     try:
         bridge = load_bridge(args.bridge)
         return 0 if check(bridge, args.tolerance) else 1
-    except (OSError, TypeError, ValueError) as error:
+    except (OSError, TypeError, ValueError, DecimalException) as error:
         print(f"invalid bridge: {error}", file=sys.stderr)
         return 1
 
