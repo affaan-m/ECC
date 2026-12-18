@@ -86,3 +86,14 @@ test('task selection never borrows a longer session with the same prefix', t => 
   assert.doesNotMatch(display(home, { session_id: 'fixture' }), /Other task/);
   assert.match(display(home, { session_id: 'fixture-other' }), /Other task/);
 });
+
+test('newer directories cannot mask tasks and completed sessions stay clear', t => {
+  const { home, todos } = taskFixture(t);
+  const first = path.join(todos, 'fixture-agent-main.json');
+  fs.writeFileSync(first, JSON.stringify([{ status: 'in_progress', activeForm: 'Current task' }]));
+  fs.utimesSync(first, 100, 100);
+  fs.mkdirSync(path.join(todos, 'fixture-agent-directory.json'));
+  assert.match(display(home, { session_id: 'fixture' }), /Current task/);
+  fs.writeFileSync(path.join(todos, 'fixture-agent-new.json'), '[]');
+  assert.doesNotMatch(display(home, { session_id: 'fixture' }), /Current task/);
+});

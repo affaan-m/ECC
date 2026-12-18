@@ -70,15 +70,20 @@ function readCurrentTask(sessionId) {
     const todosDir = path.join(claudeDir, 'todos');
     if (!fs.existsSync(todosDir)) return '';
 
-    const files = fs
-      .readdirSync(todosDir)
-      .filter(f => f.startsWith(`${safeSessionId}-agent-`) && f.endsWith('.json'))
-      .map(f => ({ name: f, mtime: fs.statSync(path.join(todosDir, f)).mtime }))
-      .sort((a, b) => b.mtime - a.mtime);
+    let latest;
+    for (const file of fs.readdirSync(todosDir, { withFileTypes: true })) {
+      if (!file.isFile() || !file.name.startsWith(`${safeSessionId}-agent-`) || !file.name.endsWith('.json')) continue;
+      const filename = path.join(todosDir, file.name);
+      try {
+        const { mtimeMs } = fs.statSync(filename);
+        if (!latest || mtimeMs > latest.mtimeMs) latest = { filename, mtimeMs };
+      } catch {
+        // An agent may have removed its file since readdir.
+      }
+    }
+    if (!latest) return '';
 
-    if (files.length === 0) return '';
-
-    const todos = JSON.parse(fs.readFileSync(path.join(todosDir, files[0].name), 'utf8'));
+    const todos = JSON.parse(fs.readFileSync(latest.filename, 'utf8'));
     const inProgress = todos.find(t => t.status === 'in_progress');
     return inProgress?.activeForm || '';
   } catch {
