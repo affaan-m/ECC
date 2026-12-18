@@ -33,7 +33,6 @@ const {
   output
 } = require('../lib/utils');
 const {
-  STANDARD_CONTEXT_WINDOW_TOKENS,
   readLatestContextTokens,
   readFileTail,
   resolveContextWindow,
@@ -166,18 +165,40 @@ function incrementToolCallCount(counterFile) {
 }
 
 /**
- * Read the last context bucket this session already fired for (-1 when the
- * suggestion has not fired yet or the state file is unreadable/corrupted).
+ * Read the last context bucket and whether a missing prior usage left an
+ * uncertain drop. The marker remains one integer in the existing state file.
  */
-function readLastContextBucket(bucketFile) {
+function readContextBucketState(bucketFile) {
+  const fallback = { bucket: -1, uncertainDrop: false, lastTokens: null };
+  let lastTokens = null;
+  try {
+    const tail = readFileTail(`${bucketFile}.last-tokens`, 64);
+    if (tail && !tail.truncated) {
+      const parsed = parseInt(tail.text.trim(), 10);
+      if (Number.isInteger(parsed) && parsed >= 0) lastTokens = parsed;
+    }
+  } catch {
+    // The observation file is optional and never blocks the reminder.
+  }
   try {
     const tail = readFileTail(bucketFile, 64);
-    if (!tail || tail.truncated) return -1;
+    if (!tail || tail.truncated) return { ...fallback, lastTokens };
     const parsed = parseInt(tail.text.trim(), 10);
-    return Number.isInteger(parsed) && parsed >= 0 && parsed <= 1000000 ? parsed : -1;
+    if (!Number.isInteger(parsed)) return { ...fallback, lastTokens };
+    if (parsed >= 0 && parsed <= 1000000) return { bucket: parsed, uncertainDrop: false, lastTokens };
+    const encoded = -parsed - 2;
+    const bucket = Math.floor(encoded / 1000000000);
+    const lowTokens = encoded % 1000000000;
+    return Number.isInteger(bucket) && bucket >= 0 && bucket <= 1000000
+      ? { bucket, uncertainDrop: true, lowTokens, lastTokens }
+      : { ...fallback, lastTokens };
   } catch {
-    return -1;
+    return { ...fallback, lastTokens };
   }
+}
+
+function uncertainDropState(bucket, lowTokens) {
+  return String(-(bucket * 1000000000 + lowTokens + 2));
 }
 
 /**
@@ -208,22 +229,37 @@ function buildContextSuggestion(transcriptPath, bucketFile, env) {
 
     const interval = resolveContextInterval(env);
     const bucket = computeContextBucket(usage.tokens, threshold, interval);
-    const lastBucket = readLastContextBucket(bucketFile);
+    const state = readContextBucketState(bucketFile);
+    const lastBucket = state.bucket;
+    const missingPriorDrop = !Number.isFinite(usage.previousTokens)
+      && (state.lastTokens === null || usage.tokens < state.lastTokens);
     if (bucket < 0) {
       // Back below the threshold, for example after /compact (which keeps the
-      // session id). Forget the fired bucket so the next growth reminds again.
-      // Inference can raise the threshold during ordinary growth above 200k.
-      // Use the standard floor unless the transcript proves a downward crossing.
-      const rearmThreshold = inferred
-        ? resolveContextThreshold(env, STANDARD_CONTEXT_WINDOW_TOKENS) : threshold;
-      const observedDrop = Number.isFinite(usage.previousTokens) && usage.previousTokens >= threshold;
-      if (lastBucket >= 0 && (usage.tokens < rearmThreshold || observedDrop)) writeRegularState(bucketFile, '-1');
+      // session id). Forget the fired bucket only when the transcript proves
+      // the downward crossing. Tail eviction and window inference can produce
+      // the same low reading without a compaction, and must not erase the
+      // existing integer bucket state.
+      const observedDrop = Number.isFinite(usage.previousTokens)
+        && usage.previousTokens >= threshold && usage.previousTokens > usage.tokens;
+      if (lastBucket >= 0 && observedDrop) writeRegularState(bucketFile, '-1');
+      else if (lastBucket >= 0 && missingPriorDrop) {
+        writeRegularState(bucketFile, uncertainDropState(lastBucket, usage.tokens));
+      }
       return null;
     }
 
-    if (bucket <= lastBucket) return null;
+    if (lastBucket >= 0 && missingPriorDrop && bucket <= lastBucket) {
+      writeRegularState(bucketFile, uncertainDropState(lastBucket, usage.tokens));
+    }
+    // A fresh upward crossing is independent evidence after an uncertain drop.
+    // It preserves the integer bucket while allowing regrowth into the same
+    // bucket after tail eviction or inferred window changes.
+    const crossedThreshold = state.uncertainDrop && usage.tokens > state.lowTokens
+      && usage.tokens >= threshold;
+    if (bucket <= lastBucket && !crossedThreshold) return null;
 
     writeRegularState(bucketFile, String(bucket));
+    writeRegularState(`${bucketFile}.last-tokens`, String(usage.tokens));
 
     const approxTokens = `${Math.round(usage.tokens / 1000)}k`;
     // Only quote a percentage when the window size was actually detected.

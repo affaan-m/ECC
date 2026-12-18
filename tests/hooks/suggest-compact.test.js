@@ -1472,6 +1472,33 @@ function runTests() {
   })) passed++;
   else failed++;
 
+  if (test('tail eviction does not suppress regrowth after missing prior usage', () => {
+    for (const [sessionId, lowTokens] of [['test-evicted-usage', 220000], ['test-evicted-window', 170000]]) {
+      const ctx = createCounterContext(sessionId);
+      const transcript = writeTranscriptFixture(320000, 'unmarked-example-model');
+      try {
+        const initial = runShippedHook({ session_id: ctx.sessionId, transcript_path: transcript }, {
+          COMPACT_CONTEXT_THRESHOLD: '', COMPACT_THRESHOLD: '10000', ECC_CONTEXT_GATE_PCT: '0',
+        });
+        assert.ok(initial.stdout.includes('Context ~320k tokens'), 'initial threshold crossing must fire');
+        fs.appendFileSync(transcript, 'x'.repeat(300 * 1024) + '\n');
+        const fired = [lowTokens, 260000].map(value => {
+          fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant',
+            message: { model: 'unmarked-example-model', usage: { input_tokens: value } } }) + '\n');
+          const result = runShippedHook({ session_id: ctx.sessionId, transcript_path: transcript }, {
+            ECC_CONTEXT_WINDOW_TOKENS: '', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '',
+            COMPACT_CONTEXT_THRESHOLD: '', COMPACT_CONTEXT_INTERVAL: '60000',
+            COMPACT_THRESHOLD: '10000', ECC_CONTEXT_GATE_PCT: '0',
+          });
+          assert.strictEqual(result.code, 0, result.stderr);
+          return result.stdout.includes('Context ~');
+        });
+        assert.deepStrictEqual(fired, [false, true], `regrowth after ${lowTokens} must remind`);
+      } finally { fs.rmSync(transcript, { force: true }); ctx.cleanup(); }
+    }
+  })) passed++;
+  else failed++;
+
   // Summary
   console.log(`
 Results: Passed: ${passed}, Failed: ${failed}`);
