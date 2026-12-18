@@ -72,7 +72,7 @@ function readCurrentTask(sessionId) {
 
     const files = fs
       .readdirSync(todosDir)
-      .filter(f => f.startsWith(safeSessionId) && f.includes('-agent-') && f.endsWith('.json'))
+      .filter(f => f.startsWith(`${safeSessionId}-agent-`) && f.endsWith('.json'))
       .map(f => ({ name: f, mtime: fs.statSync(path.join(todosDir, f)).mtime }))
       .sort((a, b) => b.mtime - a.mtime);
 
