@@ -225,6 +225,28 @@ function readTomlQuotedValue(content, start) {
   return null;
 }
 
+function stripTomlMultilineStrings(content) {
+  const tokens = /#[^\r\n]*|["']/g;
+  const parts = [];
+  let start = 0;
+  for (let token = tokens.exec(content); token; token = tokens.exec(content)) {
+    if (token[0].startsWith('#')) continue;
+    const quoted = readTomlQuotedValue(content, token.index);
+    if (!quoted) {
+      if (content.startsWith(token[0].repeat(3), token.index)) {
+        return parts.concat(content.slice(start, token.index)).join('');
+      }
+      continue;
+    }
+    tokens.lastIndex = quoted.end;
+    if (content.slice(token.index, quoted.end).includes('\n')) {
+      parts.push(content.slice(start, token.index), '""');
+      start = quoted.end;
+    }
+  }
+  return parts.concat(content.slice(start)).join('');
+}
+
 /**
  * Find a dependency array while keeping quoted values and comments intact.
  * This lightweight scan accepts inline tables too. Its cursor never rewinds,
@@ -413,17 +435,18 @@ function getRustDeps(projectDir) {
     if (!fs.existsSync(cargoPath)) return [];
     const content = fs.readFileSync(cargoPath, 'utf8');
     const deps = [];
-    // Match [dependencies] and [dev-dependencies] sections
-    const sections = content.match(/\[(dev-)?dependencies\]([\s\S]*?)(?=\n\[|$)/g);
-    if (sections) {
-      sections.forEach(section => {
-        section.split('\n').forEach(line => {
-          const match = line.match(/^([a-zA-Z0-9_-]+)\s*=/);
-          if (match && !line.startsWith('[')) {
-            deps.push(match[1]);
-          }
-        });
-      });
+    let inDependencySection = false;
+    for (const rawLine of stripTomlMultilineStrings(content).split(/\r?\n/)) {
+      const line = rawLine.trimStart();
+      if (line.startsWith('[')) {
+        const table = line.match(/^\[[ \t]*(?<sectionQuote>["']?)(?:dev-)?dependencies\k<sectionQuote>(?:[ \t]*\.[ \t]*(?<crateQuote>["']?)(?<crate>[a-zA-Z0-9_-]+)\k<crateQuote>)?[ \t]*\][ \t]*(?:#.*)?$/);
+        const crate = table?.groups.crate;
+        inDependencySection = Boolean(table && !crate);
+        if (crate) deps.push(crate);
+      } else if (inDependencySection) {
+        const assignment = line.match(/^([a-zA-Z0-9_-]+)\s*=/);
+        if (assignment) deps.push(assignment[1]);
+      }
     }
     return deps;
   } catch {
