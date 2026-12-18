@@ -38,6 +38,8 @@ Row schema:
 | `input_tokens` / `output_tokens` | Token counts |
 | `cache_write_tokens` / `cache_read_tokens` | Prompt-cache token counts |
 | `estimated_cost_usd` | Precomputed cumulative cost in USD for the session |
+| `cost_incomplete` | Present and `true` only when some tokens came from a model with no known rate; `estimated_cost_usd` then excludes them |
+| `unpriced_models` / `unpriced_tokens` | Which models had no rate, and how many tokens they used (present with `cost_incomplete`) |
 
 Prefer `estimated_cost_usd` over hand-calculating pricing — model and cache
 prices change, and the tracker is the source of truth.
@@ -89,6 +91,9 @@ rows for CSV) and print the fields you need.
 When presenting cost data, include today's spend vs yesterday, total across all
 sessions, a by-model breakdown, and session count. Format sub-dollar amounts
 with four decimals, larger amounts with two.
+
+If any latest row has `cost_incomplete: true`, say that the total is a lower
+bound and name the `unpriced_models`. Do not fill the gap with a guessed rate.
 
 ## Anti-Patterns
 

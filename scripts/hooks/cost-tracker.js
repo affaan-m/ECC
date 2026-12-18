@@ -114,7 +114,10 @@ function getRates(model, usage = {}) {
   if (LEGACY_OPUS_RE.test(m)) return RATE_TABLE.opusLegacy;
   if (/(?:^|[^a-z0-9])opus-5-5(?:[^a-z0-9]|$)/.test(m)) return RATE_TABLE.opus55;
   if (m.includes('opus'))  return RATE_TABLE.opus;
-  return RATE_TABLE.sonnet;
+  if (m.includes('sonnet')) return RATE_TABLE.sonnet;
+  // No known family: there is no honest rate to apply. The caller leaves
+  // these tokens out of the cost and marks the estimate incomplete (#2574).
+  return null;
 }
 
 function isSonnet5(model) {
@@ -188,14 +191,20 @@ function sumUsageFromTranscript(transcriptPath) {
   let cacheWriteTokens = 0;
   let cacheReadTokens = 0;
   let costUsd = 0;
+  const unpriced = { tokens: 0, models: new Set() };
 
   for (const entry of usageById.values()) {
     const u = entry.usage;
-    const rates = getRates(entry.model && entry.model !== 'unknown' ? entry.model : model, u);
+    const requestModel = entry.model && entry.model !== 'unknown' ? entry.model : model;
+    const rates = getRates(requestModel, u);
     inputTokens      += toNumber(u.input_tokens);
     outputTokens     += toNumber(u.output_tokens);
     cacheWriteTokens += toNumber(u.cache_creation_input_tokens);
     cacheReadTokens  += toNumber(u.cache_read_input_tokens);
+    if (!rates) {
+      recordUnpriced(unpriced, requestModel, u);
+      continue;
+    }
     // Long-prompt pricing applies per API request, not to session totals.
     costUsd += (toNumber(u.input_tokens) * rates.in + toNumber(u.output_tokens) * rates.out +
       toNumber(u.cache_creation_input_tokens) * rates.cacheWrite +
@@ -204,7 +213,31 @@ function sumUsageFromTranscript(transcriptPath) {
 
   return {
     ...normalizeUsageTotals({ inputTokens, outputTokens, cacheWriteTokens, cacheReadTokens, model }),
-    costUsd: toNumber(costUsd)
+    costUsd: toNumber(costUsd),
+    unpricedTokens: unpriced.tokens,
+    unpricedModels: [...unpriced.models].sort()
+  };
+}
+
+// Zero-usage entries (e.g. `<synthetic>` turns) cost nothing at any rate,
+// so they do not make the estimate incomplete.
+function recordUnpriced(unpriced, model, usage) {
+  const tokens = toNumber(usage.input_tokens) + toNumber(usage.output_tokens) +
+    toNumber(usage.cache_creation_input_tokens) + toNumber(usage.cache_read_input_tokens);
+  if (tokens <= 0) return;
+  unpriced.tokens += tokens;
+  unpriced.models.add(String(model || 'unknown'));
+}
+
+// Without the harness's authoritative total, tokens from unrecognized models
+// are not in estimated_cost_usd. Say so instead of guessing a rate, so
+// reports can show the figure as a lower bound (#2574).
+function incompleteCostFields(usageTotals, harnessCost) {
+  if (harnessCost !== null || !usageTotals || !(usageTotals.unpricedTokens > 0)) return {};
+  return {
+    cost_incomplete: true,
+    unpriced_models: usageTotals.unpricedModels,
+    unpriced_tokens: usageTotals.unpricedTokens
   };
 }
 
@@ -277,7 +310,8 @@ process.stdin.on('end', () => {
       output_tokens:      outputTokens,
       cache_write_tokens: cacheWriteTokens,
       cache_read_tokens:  cacheReadTokens,
-      estimated_cost_usd: estimatedCostUsd
+      estimated_cost_usd: estimatedCostUsd,
+      ...incompleteCostFields(usageTotals, harnessCost)
     };
 
     try {
