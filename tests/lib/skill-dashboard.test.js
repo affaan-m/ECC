@@ -403,6 +403,21 @@ function runTests() {
       assert.doesNotMatch(beforeFirstRun.text, /ever been recorded|aged out/);
     })) passed++; else failed++;
 
+    if (test('failure clusters fold multiline reasons and preserve malformed historical failures', () => {
+      const rows = [' Build\n  Timeout ', 'build\ttimeout', 42, '   ', null].map((reason, i) => ({
+        skill_id: i % 2 ? 'alpha' : 'beta',
+        outcome: 'failure',
+        failure_reason: reason,
+      }));
+      const result = dashboard.renderFailureClusterPanel(rows);
+      assert.strictEqual(result.data.total_failures, 5);
+      assert.deepStrictEqual(result.data.clusters, [
+        { pattern: 'unknown', count: 3, skill_ids: ['alpha', 'beta'], percentage: 60 },
+        { pattern: 'build timeout', count: 2, skill_ids: ['alpha', 'beta'], percentage: 40 },
+      ]);
+      assert.strictEqual(result.text.split('\n').length, 4);
+    })) passed++; else failed++;
+
     if (test('renderDashboard produces all four panels', () => {
       const result = dashboard.renderDashboard({
         skillsRoot,

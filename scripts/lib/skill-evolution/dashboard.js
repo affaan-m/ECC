@@ -168,7 +168,8 @@ function renderFailureClusterPanel(records, options = {}) {
 
   const clusterMap = new Map();
   for (const record of failures) {
-    const reason = (record.failure_reason || 'unknown').toLowerCase().trim();
+    const rawReason = typeof record.failure_reason === 'string' ? record.failure_reason : '';
+    const reason = rawReason.trim().replace(/\s+/g, ' ').toLowerCase() || 'unknown';
     if (!clusterMap.has(reason)) {
       clusterMap.set(reason, { count: 0, skill_ids: new Set() });
     }
