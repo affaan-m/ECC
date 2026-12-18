@@ -637,6 +637,80 @@ function runTests() {
     }
   }) ? passed++ : failed++);
 
+  // 10c-2. Models outside every known family must not be priced at the
+  // Sonnet rate (#2574). Their tokens stay in the totals, but the cost covers
+  // only priced requests and the row says the estimate is incomplete.
+  const runUnpricedCase = (label, entries, harnessCost = null) => {
+    const tmpHome = makeTempDir();
+    const sessionId = `unpriced-${label}-${process.pid}-${Date.now()}`;
+    const transcriptPath = path.join(tmpHome, 'session.jsonl');
+    writeTranscript(transcriptPath, entries.map(([id, model, usage]) => ({
+      type: 'assistant',
+      message: { id, model, usage },
+    })));
+
+    try {
+      removeHarnessCostCache(sessionId);
+      if (harnessCost !== null) {
+        fs.writeFileSync(
+          path.join(cacheRoot, `harness-cost-${sessionId}.json`),
+          JSON.stringify({ ts: Math.floor(Date.now() / 1000), cost_usd: harnessCost })
+        );
+      }
+      const result = runScript(
+        { session_id: sessionId, transcript_path: transcriptPath },
+        withTempHome(tmpHome)
+      );
+      assert.strictEqual(result.code, 0, `Expected exit code 0, got ${result.code}`);
+      const metricsFile = path.join(tmpHome, '.claude', 'metrics', 'costs.jsonl');
+      return JSON.parse(fs.readFileSync(metricsFile, 'utf8').trim());
+    } finally {
+      removeHarnessCostCache(sessionId);
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+  };
+
+  (test('leaves unrecognized models unpriced and marks the estimate incomplete', () => {
+    const row = runUnpricedCase('mixed', [
+      ['msg_known', 'claude-sonnet-4-6', { input_tokens: 1_000_000, output_tokens: 1_000_000 }],
+      ['msg_unknown_a', 'gpt-5', { input_tokens: 1_000_000, output_tokens: 500_000 }],
+      ['msg_unknown_b', 'deepseek-chat', { input_tokens: 200_000, cache_read_input_tokens: 300_000 }],
+    ]);
+    assert.strictEqual(row.estimated_cost_usd, 18, 'Only the Sonnet 4.6 request should be priced');
+    assert.strictEqual(row.cost_incomplete, true);
+    assert.deepStrictEqual(row.unpriced_models, ['deepseek-chat', 'gpt-5']);
+    assert.strictEqual(row.unpriced_tokens, 2_000_000);
+    assert.strictEqual(row.input_tokens, 2_200_000, 'Unpriced tokens still count toward token totals');
+  }) ? passed++ : failed++);
+
+  (test('marks a fully unrecognized session incomplete with zero priced cost', () => {
+    const row = runUnpricedCase('all-unknown', [
+      ['msg_only', 'claude-nova-1', { input_tokens: 1_000_000, output_tokens: 1_000_000 }],
+    ]);
+    assert.strictEqual(row.estimated_cost_usd, 0, 'Expected no Sonnet-rate guess ($18) for an unknown model');
+    assert.strictEqual(row.cost_incomplete, true);
+    assert.deepStrictEqual(row.unpriced_models, ['claude-nova-1']);
+  }) ? passed++ : failed++);
+
+  (test('does not mark zero-usage synthetic turns as unpriced', () => {
+    const row = runUnpricedCase('synthetic', [
+      ['msg_real', 'claude-sonnet-4-6', { input_tokens: 1_000_000, output_tokens: 1_000_000 }],
+      ['msg_synthetic', '<synthetic>', { input_tokens: 0, output_tokens: 0 }],
+    ]);
+    assert.strictEqual(row.estimated_cost_usd, 18);
+    assert.strictEqual(row.cost_incomplete, undefined);
+    assert.strictEqual(row.unpriced_models, undefined);
+    assert.strictEqual(row.unpriced_tokens, undefined);
+  }) ? passed++ : failed++);
+
+  (test('treats a fresh harness cost as complete even with unrecognized models', () => {
+    const row = runUnpricedCase('harness', [
+      ['msg_unknown', 'gpt-5', { input_tokens: 1_000_000, output_tokens: 1_000_000 }],
+    ], 4.56);
+    assert.strictEqual(row.estimated_cost_usd, 4.56, 'Harness total is authoritative');
+    assert.strictEqual(row.cost_incomplete, undefined);
+  }) ? passed++ : failed++);
+
   // 10d. Opus 4.0's dated ID has no explicit minor segment. It must retain
   // the legacy $15/$75 rate while Opus 4.5 uses the current $5/$25 rate.
   (test('distinguishes the dated Opus 4.0 snapshot from current Opus 4.x', () => {

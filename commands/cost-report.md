@@ -18,6 +18,10 @@ across sessions (summing every row would multiply-count).
 Row schema:
 `{ timestamp, session_id, transcript_path, model, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens, estimated_cost_usd }`
 
+Rows also carry `cost_incomplete: true`, `unpriced_models` and `unpriced_tokens`
+when the session used a model the tracker has no rate for. Those tokens are not
+in `estimated_cost_usd`, so the figure is a lower bound for that session.
+
 ## What this command does
 
 1. Check that `~/.claude/metrics/costs.jsonl` exists. If it does not, tell the
@@ -50,6 +54,8 @@ console.log("=== Cost summary ===");
 console.log("today:     "+f4(sum(latest.filter(r=>day(r)===today))));
 console.log("yesterday: "+f4(sum(latest.filter(r=>day(r)===d))));
 console.log("total:     "+f4(sum(latest))+"  ("+latest.length+" sessions)");
+const inc=latest.filter(r=>r.cost_incomplete===true);
+if(inc.length)console.log("note: "+inc.length+" session(s) used models with no known rate ("+[...new Set(inc.flatMap(r=>r.unpriced_models||[]))].join(", ")+"), so these totals are lower bounds.");
 const by=(key)=>{const m=new Map();for(const r of latest){const k=key(r)||"(unknown)";m.set(k,(m.get(k)||0)+cost(r));}return [...m.entries()].sort((a,b)=>b[1]-a[1]);};
 console.log("\n=== By model ===");for(const [k,v] of by(r=>r.model))console.log(f4(v).padStart(12)+"  "+k);
 console.log("\n=== Last 7 days ===");
@@ -73,7 +79,8 @@ for(const r of rows)console.log([r.timestamp,r.session_id,r.model,r.input_tokens
 
 ## Report format
 
-1. Summary: today, yesterday, total, session count.
+1. Summary: today, yesterday, total, session count, and a lower-bound note when
+   any session has `cost_incomplete`.
 2. By model: models ranked by total cost.
 3. Last seven days: date and cost.
 
