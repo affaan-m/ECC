@@ -97,3 +97,14 @@ test('newer directories cannot mask tasks and completed sessions stay clear', t 
   fs.writeFileSync(path.join(todos, 'fixture-agent-new.json'), '[]');
   assert.doesNotMatch(display(home, { session_id: 'fixture' }), /Current task/);
 });
+
+test('all layouts accept used-only context and prefer explicit zero remaining', t => {
+  const { home } = taskFixture(t);
+  for (const options of [{}, { ECC_STATUSLINE_USAGE: '1' },
+    { ECC_STATUSLINE_USAGE: '1', ECC_STATUSLINE_COMPACT: '1' }]) {
+    const render = context => display(home, { context_window: context }, options);
+    assert.match(render({ used_percentage: 20 }), /24%/);
+    assert.match(render({ remaining_percentage: 0, used_percentage: 20 }), /100%/);
+    assert.doesNotMatch(render({ remaining_percentage: 'bad', used_percentage: 120 }), /%/);
+  }
+});
