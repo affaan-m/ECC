@@ -340,6 +340,30 @@ function runTests() {
       assert.strictEqual(equal.data.skills[0].trend, '\u2192');
     })) passed++; else failed++;
 
+    if (test('dashboard reads the run log and skill inventory only once per render', () => {
+      const read = fs.readFileSync;
+      const list = fs.readdirSync;
+      let reads = 0;
+      let scans = 0;
+      try {
+        fs.readFileSync = (file, ...args) => {
+          if (file === runsFile) reads++;
+          return read(file, ...args);
+        };
+        fs.readdirSync = (dir, ...args) => {
+          if (dir === skillsRoot) scans++;
+          return list(dir, ...args);
+        };
+        dashboard.renderDashboard({ skillsRoot, learnedRoot, importedRoot, runsFilePath: runsFile, now });
+      } finally {
+        fs.readFileSync = read;
+        fs.readdirSync = list;
+      }
+
+      assert.strictEqual(reads, 1);
+      assert.strictEqual(scans, 1);
+    })) passed++; else failed++;
+
     if (test('renderDashboard produces all four panels', () => {
       const result = dashboard.renderDashboard({
         skillsRoot,

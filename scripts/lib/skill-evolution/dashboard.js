@@ -1,7 +1,6 @@
 'use strict';
 
 const health = require('./health');
-const tracker = require('./tracker');
 const versioning = require('./versioning');
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
@@ -340,9 +339,7 @@ function renderDashboard(options = {}) {
   }
 
   const dashboardOptions = { ...options, now };
-  const records = tracker.readSkillExecutionRecords(dashboardOptions);
-  const skillsById = health.discoverSkills(dashboardOptions);
-  const report = health.collectSkillHealth(dashboardOptions);
+  const { records, skillsById, report } = health.collectSkillHealthSnapshot(dashboardOptions);
   const summary = health.summarizeHealthReport(report);
 
   const panelRenderers = {

@@ -166,7 +166,7 @@ function getLastRun(records) {
     .at(-1)?.timestamp || null;
 }
 
-function collectSkillHealth(options = {}) {
+function collectSkillHealthSnapshot(options = {}) {
   const now = options.now || new Date().toISOString();
   const nowMs = Date.parse(now);
   if (Number.isNaN(nowMs)) {
@@ -228,10 +228,14 @@ function collectSkillHealth(options = {}) {
     });
 
   return {
-    generated_at: now,
-    warn_threshold: warnThreshold,
-    skills,
+    records,
+    skillsById,
+    report: { generated_at: now, warn_threshold: warnThreshold, skills },
   };
+}
+
+function collectSkillHealth(options = {}) {
+  return collectSkillHealthSnapshot(options).report;
 }
 
 function formatHealthReport(report, options = {}) {
@@ -280,6 +284,7 @@ module.exports = {
   PENDING_AMENDMENT_STATUSES,
   calculateSuccessRate,
   collectSkillHealth,
+  collectSkillHealthSnapshot,
   discoverSkills,
   filterRecordsWithinDays,
   formatHealthReport,
