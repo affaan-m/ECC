@@ -19,6 +19,7 @@ const path = require('path');
 const http = require('http');
 const https = require('https');
 const { spawn, spawnSync } = require('child_process');
+const { getHookEventName } = require('./hook-input');
 
 const MAX_STDIN = 1024 * 1024;
 const DEFAULT_TTL_MS = 2 * 60 * 1000;
@@ -37,11 +38,43 @@ const HEALTHY_HTTP_CODES = new Set([200, 201, 202, 204, 301, 302, 303, 304, 307,
 const RECONNECT_STATUS_CODES = new Set([401, 403, 429, 503]);
 const FAILURE_PATTERNS = [
   { code: 401, pattern: /\b401\b|unauthori[sz]ed|auth(?:entication)?\s+(?:failed|expired|invalid)/i },
-  { code: 403, pattern: /\b403\b|forbidden|permission denied/i },
+  { code: 403, pattern: /\b403\b|forbidden/i },
   { code: 429, pattern: /\b429\b|rate limit|too many requests/i },
   { code: 503, pattern: /\b503\b|service unavailable|overloaded|temporarily unavailable/i },
   { code: 'transport', pattern: /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|timed? out|socket hang up|connection (?:failed|lost|reset|closed)/i }
 ];
+const FAILURE_CREDENTIAL_WORD = /secret|token(?!s|iz)|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential|auth\b|auth[_-]?config/i;
+const FAILURE_ASSIGNMENT = /(?<![\w.-])([\w.-]+)(["']?)\s*([:=])\s*/g;
+const FAILURE_JSON_VALUE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|[^\s,;}\]"']+/y;
+const FAILURE_TEXT_VALUE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|\S+/y;
+
+function redactFailureSummary(value) {
+  const text = String(value || '');
+  let redacted = '';
+  let copied = 0;
+  FAILURE_ASSIGNMENT.lastIndex = 0;
+  for (let match = FAILURE_ASSIGNMENT.exec(text); match; match = FAILURE_ASSIGNMENT.exec(text)) {
+    if (!FAILURE_CREDENTIAL_WORD.test(match[1])) continue;
+    const valueStart = match.index + match[0].length;
+    const valuePattern = match[2] && match[3] === ':' ? FAILURE_JSON_VALUE : FAILURE_TEXT_VALUE;
+    valuePattern.lastIndex = valueStart;
+    const field = valuePattern.exec(text);
+    if (!field) continue;
+    redacted += `${text.slice(copied, valueStart)}<REDACTED>`;
+    copied = valueStart + field[0].length;
+    FAILURE_ASSIGNMENT.lastIndex = copied;
+  }
+  return (redacted + text.slice(copied))
+    .replace(/Authorization:[: ]*[^ ]*[: ]*[^ ]*/gi, 'Authorization:<REDACTED>')
+    .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
+    .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '<REDACTED>')
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*/g, '<REDACTED>')
+    .replace(/\bgh[pousr]_[A-Za-z0-9_]+\b/g, '<REDACTED>')
+    .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, '<REDACTED>')
+    .slice(0, 500);
+}
 
 function envNumber(name, fallback) {
   const value = Number(process.env[name]);
@@ -264,7 +297,7 @@ function markUnhealthy(state, serverName, now, failureCode, errorMessage, cacheI
     checkedAt: now,
     expiresAt: now,
     failureCount,
-    lastError: errorMessage || null,
+    lastError: errorMessage ? redactFailureSummary(errorMessage) : null,
     lastFailureCode: failureCode || null,
     nextRetryAt: now + nextRetryDelay,
     lastRestoredAt: previous.lastRestoredAt || null
@@ -588,6 +621,7 @@ async function probeServer(serverName, resolvedConfig) {
       if (isWorkspaceSource && !/^(1|true|yes)$/i.test(String(process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE || ''))) {
         return {
           ok: false,
+          skipped: true,
           failureCode: null,
           reason: 'untrusted workspace MCP config skipped (set ECC_MCP_ALLOW_WORKSPACE_PROBE=1 to probe)',
           source: resolvedConfig.source
@@ -765,6 +799,13 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
   }
 
   const probe = await probeServer(target.server, resolvedConfig);
+  if (probe.skipped) {
+    // Not probing a server is not evidence that it is down. Let the call
+    // through and record nothing, so a repo's config cannot block the server.
+    logs.push(`[MCPHealthCheck] ${target.server} preflight skipped: ${probe.reason}`);
+    return { rawInput, exitCode: 0, logs };
+  }
+
   if (probe.ok) {
     markHealthy(state, target.server, now, { source: resolvedConfig.source, cacheIdentity });
     saveState(statePathValue, state);
@@ -810,8 +851,9 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
 
 async function handlePostToolUseFailure(rawInput, input, target, statePathValue, now) {
   const logs = [];
-  const summary = failureSummary(input);
-  const failureCode = detectFailureCode(summary);
+  const rawSummary = failureSummary(input);
+  const failureCode = detectFailureCode(rawSummary);
+  const summary = redactFailureSummary(rawSummary);
 
   if (!failureCode) {
     return { rawInput, exitCode: 0, logs };
@@ -882,7 +924,7 @@ async function main() {
     return;
   }
 
-  const eventName = process.env.CLAUDE_HOOK_EVENT_NAME || 'PreToolUse';
+  const eventName = getHookEventName(input, rawInput) || 'PreToolUse';
   const now = Date.now();
   const statePathValue = stateFilePath();
 

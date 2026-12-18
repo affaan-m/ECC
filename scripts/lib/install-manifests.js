@@ -5,7 +5,19 @@ const { getInstallTargetAdapter, planInstallTargetScaffold } = require('./instal
 const { resolveInvocationEnvironment } = require('./invocation-environment');
 
 const DEFAULT_REPO_ROOT = path.join(__dirname, '../..');
-const SUPPORTED_INSTALL_TARGETS = ['claude', 'claude-project', 'cursor', 'antigravity', 'antigravity-home', 'codex', 'copilot', 'gemini', 'opencode', 'codebuddy', 'joycode', 'qwen', 'zed', 'hermes', 'openclaw', 'kimi', 'adal', 'grok', 'mistral-vibe'];
+const SUPPORTED_INSTALL_TARGETS = ['claude', 'claude-project', 'cursor', 'antigravity', 'antigravity-home', 'codex', 'copilot', 'gemini', 'opencode', 'codebuddy', 'joycode', 'qwen', 'zed', 'hermes', 'openclaw', 'kimi', 'kimi-home', 'adal', 'grok', 'mistral-vibe', 'continue', 'atomcode'];
+// Targets that accept explicit Agent Skill selections only (no profiles, rules,
+// agents, commands, hooks, or config). Values are user-facing harness labels.
+const EXPLICIT_SKILL_ONLY_TARGET_LABELS = Object.freeze({
+  'mistral-vibe': 'Mistral Vibe',
+  continue: 'Continue CLI',
+  atomcode: 'AtomCode',
+});
+
+function isExplicitSkillOnlyTarget(target) {
+  return typeof target === 'string' && Object.hasOwn(EXPLICIT_SKILL_ONLY_TARGET_LABELS, target);
+}
+
 const COMPONENT_FAMILY_PREFIXES = {
   baseline: 'baseline:',
   language: 'lang:',
@@ -113,6 +125,13 @@ const LEGACY_COMPAT_BASE_MODULE_IDS_BY_TARGET = Object.freeze({
     'platform-configs',
     'workflow-quality',
   ],
+  'kimi-home': [
+    'rules-core',
+    'agents-core',
+    'commands-core',
+    'platform-configs',
+    'workflow-quality',
+  ],
   adal: [
     'rules-core',
     'agents-core',
@@ -203,6 +222,17 @@ function listSkillDirectoryIds(repoRoot) {
     .sort();
 }
 
+function getSyntheticSkillTargets(skillId, target, repoRoot) {
+  const targets = isExplicitSkillOnlyTarget(target) ? [target] : SUPPORTED_INSTALL_TARGETS.slice();
+  // AtomCode excludes skills that depend on unavailable platform assets. Keep
+  // both unfiltered and target-specific discovery aligned with that boundary.
+  return targets.filter(targetId => targetId !== 'atomcode' || (
+    getInstallTargetAdapter(targetId).supportsModule({
+      id: `skill-${skillId}`, kind: 'skills', paths: [`skills/${skillId}`],
+    }, { repoRoot })
+  ));
+}
+
 function addSyntheticSkillComponents({ repoRoot, modules, components, target = null }) {
   const originalModuleIds = new Set(modules.map(module => module.id));
   const componentIds = new Set(components.map(component => component.id));
@@ -211,7 +241,7 @@ function addSyntheticSkillComponents({ repoRoot, modules, components, target = n
 
   for (const skillId of listSkillDirectoryIds(repoRoot)) {
     const componentId = `skill:${skillId}`;
-    const needsTargetSpecificModule = target === 'mistral-vibe';
+    const needsTargetSpecificModule = isExplicitSkillOnlyTarget(target);
     if (componentIds.has(componentId) && !needsTargetSpecificModule) {
       continue;
     }
@@ -221,9 +251,7 @@ function addSyntheticSkillComponents({ repoRoot, modules, components, target = n
       kind: 'skills',
       description: `Single-skill install surface for ${skillId}.`,
       paths: [`skills/${skillId}`],
-      targets: needsTargetSpecificModule
-        ? ['mistral-vibe']
-        : SUPPORTED_INSTALL_TARGETS.slice(),
+      targets: getSyntheticSkillTargets(skillId, target, repoRoot),
       dependencies: [],
       defaultInstall: false,
       cost: 'light',
@@ -328,7 +356,7 @@ function getComponentModuleIds(component, manifests, target = null) {
     : null;
   const exactSkillModuleId = skillId ? `skill-${skillId}` : null;
   if (
-    target === 'mistral-vibe'
+    isExplicitSkillOnlyTarget(target)
     && exactSkillModuleId
     && manifests.modulesById.has(exactSkillModuleId)
   ) {
@@ -613,9 +641,9 @@ function resolveInstallPlan(options = {}) {
   const excludedComponentIds = dedupeStrings(options.excludeComponentIds);
   const requestedModuleIds = [];
 
-  if (target === 'mistral-vibe' && requestedProfileId) {
+  if (isExplicitSkillOnlyTarget(target) && requestedProfileId) {
     throw new Error(
-      'Mistral Vibe currently supports explicit Agent Skill installs only; use --skills <id,...> instead of a profile.'
+      `${EXPLICIT_SKILL_ONLY_TARGET_LABELS[target]} currently supports explicit Agent Skill installs only; use --skills <id,...> instead of a profile.`
     );
   }
 
@@ -694,9 +722,9 @@ function resolveInstallPlan(options = {}) {
   );
 
   if (requestedModuleIds.length === 0) {
-    if (target === 'mistral-vibe') {
+    if (isExplicitSkillOnlyTarget(target)) {
       throw new Error(
-        'Mistral Vibe currently supports explicit Agent Skill installs only; use --skills <id,...>.'
+        `${EXPLICIT_SKILL_ONLY_TARGET_LABELS[target]} currently supports explicit Agent Skill installs only; use --skills <id,...>.`
       );
     }
     throw new Error('No install profile, module IDs, or included component IDs were provided');
@@ -796,9 +824,9 @@ function resolveInstallPlan(options = {}) {
   const selectedModules = manifests.modules.filter(module => selectedIds.has(module.id));
   const skippedModules = manifests.modules.filter(module => skippedTargetIds.has(module.id));
   const excludedModules = manifests.modules.filter(module => excludedIds.has(module.id));
-  if (target === 'mistral-vibe' && selectedModules.length === 0) {
+  if (isExplicitSkillOnlyTarget(target) && selectedModules.length === 0) {
     throw new Error(
-      'Mistral Vibe currently supports explicit Agent Skill installs only; use --skills <id,...>.'
+      `${EXPLICIT_SKILL_ONLY_TARGET_LABELS[target]} does not support the selected modules: ${effectiveRequestedIds.join(', ')}. Choose supported skills with --skills <id,...>.`
     );
   }
   const scaffoldPlan = target
@@ -848,6 +876,8 @@ function resolveInstallPlan(options = {}) {
 module.exports = {
   DEFAULT_REPO_ROOT,
   SUPPORTED_INSTALL_TARGETS,
+  EXPLICIT_SKILL_ONLY_TARGET_LABELS,
+  isExplicitSkillOnlyTarget,
   SUPPORTED_LOCALES,
   LOCALE_ALIAS_TO_COMPONENT_ID,
   getManifestPaths,

@@ -34,9 +34,12 @@
         "hermes",
         "openclaw",
         "kimi",
+        "kimi-home",
         "grok",
         "adal",
-        "mistral-vibe"
+        "mistral-vibe",
+        "continue",
+        "atomcode"
       ]
     },
     "profile": {

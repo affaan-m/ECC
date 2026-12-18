@@ -2425,6 +2425,10 @@ file.ts
     assert.strictEqual(validMeta.context, 'file1.js\nfile2.ts',
       'Should extract content between ``` markers and trim');
 
+    const crlfMeta = sessionManager.parseSessionMetadata(validContent.replace(/\n/g, '\r\n'));
+    assert.deepStrictEqual(crlfMeta.context.split(/\r?\n/), ['file1.js', 'file2.ts'],
+      'Should also extract the context paths from a CRLF session');
+
     // Missing closing backticks — regex doesn't match, context stays empty
     const noClose = [
       '# Session\n\n',

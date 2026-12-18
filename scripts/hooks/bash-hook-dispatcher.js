@@ -9,10 +9,16 @@ const {
 } = require('./pretooluse-visible-output');
 
 const { run: runBlockNoVerify } = require('./block-no-verify');
-const { run: runAutoTmuxDev } = require('./auto-tmux-dev');
+const {
+  run: runAutoTmuxDev,
+  mayRunChildProcess: autoTmuxDevMayRunChildProcess,
+} = require('./auto-tmux-dev');
 const { run: runTmuxReminder } = require('./pre-bash-tmux-reminder');
 const { run: runGitPushReminder } = require('./pre-bash-git-push-reminder');
-const { run: runCommitQuality } = require('./pre-bash-commit-quality');
+const {
+  run: runCommitQuality,
+  mayRunChildProcess: commitQualityMayRunChildProcess,
+} = require('./pre-bash-commit-quality');
 const { run: runGateGuard } = require('./gateguard-fact-force');
 const { run: runCommandLog } = require('./post-bash-command-log');
 const { run: runPrCreated } = require('./post-bash-pr-created');
@@ -20,35 +26,50 @@ const { run: runBuildComplete } = require('./post-bash-build-complete');
 
 const MAX_STDIN = 1024 * 1024;
 
+const NEVER = () => false;
+
+// mayRunChildProcess(command) says whether a hook can start a child process
+// (git, a linter, `which`) for that command. A caller that runs this pipeline
+// in-process cannot interrupt such synchronous work, so preBashMayBlock()
+// routes those commands to a supervised child. A hook that does not declare
+// mayRunChildProcess is treated as possibly blocking.
 const PRE_BASH_HOOKS = [
   {
     id: 'pre:bash:block-no-verify',
     profiles: 'minimal,standard,strict',
     run: rawInput => runBlockNoVerify(rawInput),
-  },
-  {
-    id: 'pre:bash:auto-tmux-dev',
-    run: rawInput => runAutoTmuxDev(rawInput),
+    mayRunChildProcess: NEVER,
   },
   {
     id: 'pre:bash:tmux-reminder',
     profiles: 'strict',
     run: rawInput => runTmuxReminder(rawInput),
+    mayRunChildProcess: NEVER,
   },
   {
     id: 'pre:bash:git-push-reminder',
     profiles: 'strict',
     run: rawInput => runGitPushReminder(rawInput),
+    mayRunChildProcess: NEVER,
   },
   {
     id: 'pre:bash:commit-quality',
     profiles: 'strict',
     run: rawInput => runCommitQuality(rawInput),
+    mayRunChildProcess: command => commitQualityMayRunChildProcess(command),
   },
   {
     id: 'pre:bash:gateguard-fact-force',
     profiles: 'standard,strict',
     run: rawInput => runGateGuard(rawInput),
+    mayRunChildProcess: NEVER,
+  },
+  // Safety checks must inspect the original command before a shell wrapper
+  // changes the text that their classifiers see.
+  {
+    id: 'pre:bash:auto-tmux-dev',
+    run: rawInput => runAutoTmuxDev(rawInput),
+    mayRunChildProcess: command => autoTmuxDevMayRunChildProcess(command),
   },
 ];
 
@@ -184,14 +205,69 @@ function runHooks(rawInput, hooks) {
       : rawModified
         ? currentRaw
         : '',
+    raw: currentRaw,
     stderr,
     additionalContext,
     exitCode: 0,
   };
 }
 
+function parseToolInput(raw) {
+  try {
+    const event = JSON.parse(raw);
+    return event && typeof event.tool_input === 'object' ? event.tool_input : null;
+  } catch {
+    return null;
+  }
+}
+
+// Claude Code reads a PreToolUse command rewrite only from
+// hookSpecificOutput.updatedInput; echoing the modified input event is
+// rejected by the hook-output schema. Compare tool_input rather than raw text,
+// because re-serializing the event (e.g. dropping a trailing newline) is not a
+// rewrite.
+function toPreToolUseOutput(rawInput, result) {
+  if (result.exitCode !== 0) return { ...result, output: '' };
+  if (!result.output || isPermissionDeny(result.output)) return result;
+  const original = parseToolInput(rawInput);
+  const rewritten = parseToolInput(result.raw);
+  if (!rewritten) return result;
+  if (JSON.stringify(original) === JSON.stringify(rewritten)) {
+    return result.additionalContext ? result : { ...result, output: '' };
+  }
+  const hookSpecificOutput = {
+    hookEventName: 'PreToolUse',
+    updatedInput: rewritten,
+    ...(result.additionalContext ? { additionalContext: result.additionalContext } : {}),
+  };
+  return { ...result, output: JSON.stringify({ hookSpecificOutput }) };
+}
+
+/**
+ * True when an enabled pre-Bash hook may start a child process for this
+ * payload. Conservative: an unparseable payload, a non-string command or a
+ * hook without mayRunChildProcess counts as possibly blocking. Every hook
+ * that runs before auto-tmux-dev sees the original command, and auto-tmux-dev
+ * itself checks the original, so the predicates see what the hooks will see.
+ */
+function preBashMayBlock(rawInput) {
+  let command;
+  try {
+    const input = JSON.parse(rawInput);
+    command = (input && input.tool_input && input.tool_input.command) || '';
+  } catch {
+    return true;
+  }
+  if (typeof command !== 'string') {
+    return true;
+  }
+  return PRE_BASH_HOOKS.some(hook =>
+    isHookEnabled(hook.id, { profiles: hook.profiles })
+    && (typeof hook.mayRunChildProcess !== 'function' || hook.mayRunChildProcess(command)));
+}
+
 function runPreBash(rawInput) {
-  return runHooks(rawInput, PRE_BASH_HOOKS);
+  return toPreToolUseOutput(rawInput, runHooks(rawInput, PRE_BASH_HOOKS));
 }
 
 function runPostBash(rawInput) {
@@ -235,6 +311,7 @@ if (require.main === module) {
 module.exports = {
   PRE_BASH_HOOKS,
   POST_BASH_HOOKS,
+  preBashMayBlock,
   runPreBash,
   runPostBash,
 };
