@@ -71,19 +71,34 @@ def launch_terminal(path: str) -> None:
     subprocess.Popen(argv, **kwargs)  # noqa: S603 - list argv, no shell=True, path validated above
 
 
-def catalog_metadata(path: str) -> Dict[str, str]:
+def catalog_metadata(path: str, *, allow_prose: bool = False) -> Dict[str, str]:
     """Read top-level display fields, falling back to the first Markdown heading."""
     fields: Dict[str, str] = {}
     try:
         with open(path, encoding="utf-8-sig", errors="replace") as stream:
             first = stream.readline()
             if first.rstrip() == "---":
+                block = []
+                style = None
                 for line in stream:
+                    if style:
+                        if line.startswith(" ") or not line.strip():
+                            block.append(line.strip())
+                            continue
+                        separator = " " if style == ">" else "\n"
+                        description = separator.join(block).strip()
+                        if description:
+                            fields["description"] = description
+                        style = None
                     if line.rstrip() in ("---", "..."):
                         break
                     key, sep, value = line.partition(":")
                     if sep and key in ("name", "description"):
                         value = value.strip()
+                        if key == "description" and value in (">", ">-", ">+", "|", "|-", "|+"):
+                            style = value[0]
+                            block = []
+                            continue
                         if len(value) >= 2 and value[0] == value[-1] == "'":
                             value = value[1:-1].replace("''", "'")
                         elif value.startswith('"') and value.endswith('"'):
@@ -99,9 +114,14 @@ def catalog_metadata(path: str) -> Dict[str, str]:
                     return fields
             elif first.startswith("# "):
                 return {"description": first[2:].strip()}
+            elif allow_prose and first.strip():
+                return {"description": first.strip()}
             for line in stream:
                 if line.startswith("# "):
                     fields["description"] = line[2:].strip()
+                    break
+                if allow_prose and line.strip():
+                    fields["description"] = line.strip()
                     break
     except OSError:
         return {}

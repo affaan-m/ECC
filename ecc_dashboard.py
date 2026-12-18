@@ -106,7 +106,7 @@ def load_skills(project_path: str) -> List[Dict]:
                 skill_file = os.path.join(skill_path, "SKILL.md")
                 description = item.replace('-', ' ').title()
                 
-                description = catalog_metadata(skill_file).get("description") or description
+                description = catalog_metadata(skill_file, allow_prose=True).get("description") or description
 
                 # Determine category
                 category = "General"

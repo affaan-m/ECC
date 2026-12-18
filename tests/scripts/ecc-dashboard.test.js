@@ -93,9 +93,20 @@ assert rows == {"demo": "Build a user's plan", "other": "Other title"}, rows
   if (test('nested metadata and malformed body bytes do not corrupt agent listings', () => {
     checkCatalog(String.raw`
 write("agents/demo.md", "---\nname: main\ndescription: Correct\nmetadata:\n  name: alias\n  description: Nested\n---\n")
-(root / "agents/bad.md").write_bytes(b"---\nname: other\ndescription: Valid\n---\n\\xff".replace(b"\\xff",bytes([255])))
+(root / "agents/bad.md").write_bytes(b"---\nname: other\ndescription: Valid\n---\n\xff")
 rows = {row["name"]: row["purpose"] for row in dashboard.load_agents(root)}
 assert rows == {"main": "Correct", "other": "Valid"}, rows
+`);
+  })) passed++; else failed++;
+
+  if (test('multiline manifests and prose-only skills have searchable summaries', () => {
+    checkCatalog(String.raw`
+write("skills/plain/SKILL.md", "\nPlain intro\n# Heading")
+write("skills/block/SKILL.md", "---\ndescription: >-\n  First\n  second\nname: block\n---\n# Body")
+write("commands/demo.md", "---\ndescription: |\n  one\n  two\n---")
+rows = {row["name"]: row["description"] for row in dashboard.load_skills(root)}
+assert rows == {"block": "First second", "plain": "Plain intro"}, rows
+assert dashboard.load_commands(root)[0]["description"] == "one\ntwo"
 `);
   })) passed++; else failed++;
 
