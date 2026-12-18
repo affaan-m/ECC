@@ -100,6 +100,25 @@ try {
     assert.strictEqual(refreshSessionCostSnapshot(dir, 'budget').scannedBytes, 0);
   })) passed++; else failed++;
 
+  if (test('decodes complete in-chunk cost rows without joining per-row buffers', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'in-chunk-'));
+    const current = row('in-chunk');
+    const records = (JSON.stringify(current) + '\n').repeat(200);
+    fs.writeFileSync(path.join(dir, 'costs.jsonl'), records);
+    const concat = Buffer.concat;
+    let singleCopies = 0;
+    try {
+      Buffer.concat = (chunks, ...args) => {
+        if (chunks.length === 1) singleCopies++;
+        return concat(chunks, ...args);
+      };
+      assert.deepStrictEqual(refreshSessionCostSnapshot(dir, 'in-chunk').row, current);
+    } finally {
+      Buffer.concat = concat;
+    }
+    assert.strictEqual(singleCopies, 0);
+  })) passed++; else failed++;
+
   if (test('appends and atomically publishes a private cumulative snapshot', () => {
     const current = row('session-1', 1.25);
     assert.strictEqual(appendSessionCostRow(root, 'session-1', current), true);

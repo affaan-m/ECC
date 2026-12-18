@@ -201,6 +201,9 @@ function consumeLineSegment(scan, segment, terminated, sessionId) {
       discardingLine: !terminated
     };
   }
+  if (terminated && scan.pendingBytes === 0) {
+    return { ...scan, state: processCostLine(scan.state, segment.toString('utf8'), sessionId) };
+  }
   const pendingChunks = segment.length > 0
     ? [...scan.pendingChunks, Buffer.from(segment)]
     : scan.pendingChunks;
