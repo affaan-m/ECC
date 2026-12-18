@@ -322,6 +322,24 @@ function runTests() {
 
     console.log('\nFull dashboard:');
 
+    if (test('trend arrows use the configured threshold and rounded report delta', () => {
+      const options = { skillsRoot, learnedRoot, importedRoot, runsFilePath: runsFile, now };
+      const { data } = dashboard.renderDashboard({ ...options, warnThreshold: 0.2 });
+      const alpha = data.panels['success-rate'].skills.find(skill => skill.skill_id === 'alpha');
+      assert.strictEqual(alpha.trend, '\u2192');
+
+      // 3/5 recent successes vs 7/10 overall: the raw delta is just above -0.1.
+      const runs = Array.from({ length: 10 }, (_, i) => ({
+        skill_id: 'alpha',
+        outcome: [0, 1, 5].includes(i) ? 'failure' : 'success',
+        recorded_at: i < 5 ? now : '2026-03-01T00:00:00Z',
+      }));
+      const panel = dashboard.renderSuccessRatePanel(runs, [], { now });
+      assert.strictEqual(panel.data.skills[0].trend, '\u2198');
+      const equal = dashboard.renderSuccessRatePanel(runs.slice(0, 5), [], { now, warnThreshold: 0 });
+      assert.strictEqual(equal.data.skills[0].trend, '\u2192');
+    })) passed++; else failed++;
+
     if (test('renderDashboard produces all four panels', () => {
       const result = dashboard.renderDashboard({
         skillsRoot,
