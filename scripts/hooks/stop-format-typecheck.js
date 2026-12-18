@@ -24,6 +24,7 @@ const path = require('path');
 
 const { findProjectRoot, detectFormatter, resolveFormatterBin } = require('../lib/resolve-formatter');
 const { resolveHookSessionId } = require('../lib/hook-session');
+const { getLinterInvocation } = require('./pre-bash-commit-quality');
 
 const MAX_STDIN = 1024 * 1024;
 const MAX_DIAGNOSTICS = 10;
@@ -46,10 +47,6 @@ function getPerBatchBudgetMs(totalBudgetMs, totalBatches) {
     ? Math.max(1, Math.floor(totalBudgetMs / totalBatches))
     : 60_000;
 }
-
-// Characters cmd.exe treats as separators/operators when shell: true is used.
-// Includes spaces and parentheses to guard paths like "C:\Users\John Doe\...".
-const UNSAFE_PATH_CHARS = /[&|<>^%!\s()]/;
 
 /** Parse the accumulator text into a deduplicated array of file paths. */
 function parseAccumulator(raw) {
@@ -104,11 +101,14 @@ function formatBatch(projectRoot, files, timeoutMs) {
 
   try {
     if (process.platform === 'win32' && resolved.bin.endsWith('.cmd')) {
-      if (existingFiles.some(f => UNSAFE_PATH_CHARS.test(f))) {
-        process.stderr.write('[Hook] stop-format-typecheck: skipping batch — unsafe path chars\n');
-        return;
-      }
-      const result = spawnSync(resolved.bin, fileArgs, { cwd: projectRoot, shell: true, stdio: 'pipe', timeout: timeoutMs });
+      // cmd.exe runs the .cmd shim but never parses the paths: they travel as
+      // environment values (the quality-gate.js runner), so a batch with a space
+      // or a route group such as app\(marketing)\page.tsx is still formatted.
+      // The platform is passed so this module's process decides (tests swap it).
+      const invocation = getLinterInvocation(resolved.bin, fileArgs, process.platform);
+      const result = spawnSync(invocation.command, invocation.args, {
+        ...invocation.options, cwd: projectRoot, timeout: timeoutMs, shell: false
+      });
       if (result.error) throw result.error;
     } else {
       execFileSync(resolved.bin, fileArgs, { cwd: projectRoot, stdio: ['pipe', 'pipe', 'pipe'], timeout: timeoutMs });

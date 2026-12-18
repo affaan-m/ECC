@@ -20,10 +20,8 @@
 const { execFileSync, spawnSync } = require('child_process');
 const path = require('path');
 
-// Shell metacharacters that cmd.exe interprets as command separators/operators
-const UNSAFE_PATH_CHARS = /[&|<>^%!;`()$]/;
-
 const { findProjectRoot, detectFormatter, resolveFormatterBin } = require('../lib/resolve-formatter');
+const { getLinterInvocation } = require('./pre-bash-commit-quality');
 
 const MAX_DIRECT_STDIN_BYTES = 16 * 1024 * 1024;
 
@@ -54,16 +52,17 @@ function run(rawInput) {
         const args = formatter === 'biome' ? [...resolved.prefix, 'check', '--write', resolvedFilePath] : [...resolved.prefix, '--write', resolvedFilePath];
 
         if (process.platform === 'win32' && resolved.bin.endsWith('.cmd')) {
-          // Windows: .cmd files require shell to execute. Guard against
-          // command injection by rejecting paths with shell metacharacters.
-          if (UNSAFE_PATH_CHARS.test(resolvedFilePath)) {
-            throw new Error('File path contains unsafe shell characters');
-          }
-          const result = spawnSync(resolved.bin, args, {
+          // A .cmd shim only runs through cmd.exe. Use the runner quality-gate.js
+          // uses: each argument reaches the shim as an environment value that
+          // cmd.exe never parses, so a project under "C:\Users\Jane Doe" or a
+          // route file such as app\(marketing)\page.tsx is formatted, not skipped.
+          // The platform is passed so this module's process decides (tests swap it).
+          const invocation = getLinterInvocation(resolved.bin, args, process.platform);
+          const result = spawnSync(invocation.command, invocation.args, {
+            ...invocation.options,
             cwd: projectRoot,
-            shell: true,
-            stdio: 'pipe',
-            timeout: 15000
+            timeout: 15000,
+            shell: false
           });
           if (result.error) throw result.error;
           if (typeof result.status === 'number' && result.status !== 0) {
