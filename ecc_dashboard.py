@@ -58,6 +58,8 @@ def load_agents(project_path: str) -> List[Dict]:
             if not item.endswith('.md'):
                 continue
             agent_path = os.path.join(agents_dir, item)
+            if not os.path.isfile(agent_path):
+                continue
             fields = catalog_metadata(agent_path)
             name = fields.get("name") or os.path.splitext(item)[0]
             description = fields.get("description", "")
@@ -69,7 +71,7 @@ def load_agents(project_path: str) -> List[Dict]:
             })
 
     # Fallback default agents if directory not found
-    if not agents:
+    if not os.path.isdir(agents_dir):
         agents = [
             {'name': 'planner', 'purpose': 'Implementation planning', 'when_to_use': 'Complex features, refactoring'},
             {'name': 'architect', 'purpose': 'System design and scalability', 'when_to_use': 'Architectural decisions'},
@@ -99,11 +101,13 @@ def load_skills(project_path: str) -> List[Dict]:
     skills_dir = os.path.join(project_path, "skills")
     skills = []
     
-    if os.path.exists(skills_dir):
+    if os.path.isdir(skills_dir):
         for item in os.listdir(skills_dir):
             skill_path = os.path.join(skills_dir, item)
             if os.path.isdir(skill_path):
                 skill_file = os.path.join(skill_path, "SKILL.md")
+                if not os.path.isfile(skill_file):
+                    continue
                 description = item.replace('-', ' ').title()
                 
                 description = catalog_metadata(skill_file, allow_prose=True).get("description") or description
@@ -140,7 +144,7 @@ def load_skills(project_path: str) -> List[Dict]:
                 })
     
     # Fallback if directory doesn't exist
-    if not skills:
+    if not os.path.isdir(skills_dir):
         skills = [
             {'name': 'tdd-workflow', 'description': 'Test-driven development workflow', 'category': 'Testing'},
             {'name': 'coding-standards', 'description': 'Baseline coding conventions', 'category': 'General'},
@@ -165,9 +169,9 @@ def load_commands(project_path: str) -> List[Dict]:
     commands_dir = os.path.join(project_path, "commands")
     commands = []
     
-    if os.path.exists(commands_dir):
+    if os.path.isdir(commands_dir):
         for item in os.listdir(commands_dir):
-            if item.endswith('.md'):
+            if item.endswith('.md') and os.path.isfile(os.path.join(commands_dir, item)):
                 cmd_name = item[:-3]
                 description = catalog_metadata(os.path.join(commands_dir, item)).get("description")
 
@@ -177,7 +181,7 @@ def load_commands(project_path: str) -> List[Dict]:
                 })
     
     # Fallback commands
-    if not commands:
+    if not os.path.isdir(commands_dir):
         commands = [
             {'name': 'plan', 'description': 'Create implementation plan'},
             {'name': 'tdd', 'description': 'Test-driven development workflow'},
@@ -203,31 +207,21 @@ def load_rules(project_path: str) -> List[Dict]:
     rules_dir = os.path.join(project_path, "rules")
     rules = []
     
-    if os.path.exists(rules_dir):
+    if os.path.isdir(rules_dir):
         for item in os.listdir(rules_dir):
             item_path = os.path.join(rules_dir, item)
             if os.path.isdir(item_path):
-                # Common rules
-                if item == "common":
-                    for file in os.listdir(item_path):
-                        if file.endswith('.md'):
-                            rules.append({
-                                'name': file[:-3],
-                                'language': 'Common',
-                                'path': os.path.join(item_path, file)
-                            })
-                else:
-                    # Language-specific rules
-                    for file in os.listdir(item_path):
-                        if file.endswith('.md'):
-                            rules.append({
-                                'name': file[:-3],
-                                'language': item.title(),
-                                'path': os.path.join(item_path, file)
-                            })
-    
+                for file in os.listdir(item_path):
+                    path = os.path.join(item_path, file)
+                    if file.endswith('.md') and os.path.isfile(path):
+                        rules.append({
+                            'name': file[:-3],
+                            'language': item.title(),
+                            'path': path
+                        })
+
     # Fallback rules
-    if not rules:
+    if not os.path.isdir(rules_dir):
         rules = [
             {'name': 'coding-style', 'language': 'Common', 'path': ''},
             {'name': 'git-workflow', 'language': 'Common', 'path': ''},
@@ -574,7 +568,7 @@ Category: {skill['category']}
 
 Description: {skill['description']}
 
-Path: {skill['path']}
+Path: {skill.get('path', '')}
 
 ---
 Usage: This skill is automatically activated when working with related technologies."""

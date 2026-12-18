@@ -110,6 +110,17 @@ assert dashboard.load_commands(root)[0]["description"] == "one\ntwo"
 `);
   })) passed++; else failed++;
 
+  if (test('empty catalogs and non-file entries do not invent installed components', () => {
+    checkCatalog(String.raw`
+write("skills/cache/notes.md", "notes")
+for folder in ("commands", "agents", "rules/common"):
+    (root / folder / "ghost.md").mkdir(parents=True)
+for load in (dashboard.load_skills, dashboard.load_agents, dashboard.load_commands, dashboard.load_rules):
+    assert load(root) == [], load(root)
+    assert load(root / "missing")
+`);
+  })) passed++; else failed++;
+
   if (test('build_terminal_launch keeps Linux path separate from shell command text', () => {
     const output = runPython(`
 import importlib.util, json
