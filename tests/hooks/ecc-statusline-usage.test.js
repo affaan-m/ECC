@@ -139,3 +139,26 @@ test('malformed cost or cache data cannot hide valid session metrics', t => {
   assert.match(regular, /8t/);
   assert.doesNotMatch(regular, /NaN|\$/);
 });
+
+test('model, task, path and plugin labels cannot add lines or terminal styling', t => {
+  const { home, todos } = taskFixture(t);
+  fs.writeFileSync(path.join(todos, 'fixture-agent-main.json'),
+    JSON.stringify([{ status: 'in_progress', activeForm: 'Review\r\n测试' }]));
+  fs.mkdirSync(path.join(home, 'plugins'));
+  fs.writeFileSync(path.join(home, 'plugins', 'installed_plugins.json'),
+    JSON.stringify({ plugins: { 'Extra\nPlugin@fixture': [{ version: '1\x1b[2J.2' }] } }));
+  const payload = { session_id: 'fixture', model: { display_name: 'Claude\x1b[2J\nModel' },
+    workspace: { current_dir: path.join(home, 'my\u2028project') } };
+  for (const options of [{}, { ECC_STATUSLINE_USAGE: '1' },
+    { ECC_STATUSLINE_USAGE: '1', ECC_STATUSLINE_COMPACT: '1' }]) {
+    const output = display(home, payload, options);
+    assert.ok(output.includes('\x1b[2m'));
+    assert.ok(!output.includes('\x1b[2J'));
+    assert.match(output, /Claude Model/);
+    assert.match(output, /Review 测试/);
+    assert.match(output, /my project/);
+    const full = options.ECC_STATUSLINE_USAGE && !options.ECC_STATUSLINE_COMPACT;
+    assert.equal(output.split('\n').length, full ? 2 : 1);
+    if (full) assert.match(output, /Extra Plugin.*1\.2/);
+  }
+});
