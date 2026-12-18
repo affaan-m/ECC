@@ -91,7 +91,11 @@ function readExact(descriptor, position, length) {
   while (offset < length) {
     const from = position === null ? null : position + offset;
     const count = fs.readSync(descriptor, buffer, offset, length - offset, from);
-    if (count === 0) throw new Error('Cost data was truncated during read');
+    if (count === 0) {
+      const error = new Error('Cost data was truncated during read');
+      error.code = 'ERR_COST_DATA_TRUNCATED';
+      throw error;
+    }
     offset += count;
   }
   return buffer;
@@ -365,9 +369,17 @@ function refreshSessionCostSnapshot(metricsDir, sessionId) {
   const costsPath = path.join(metricsDir, COST_LOG_FILENAME);
   const descriptor = fs.openSync(costsPath, 'r');
   try {
-    const stat = fs.fstatSync(descriptor);
+    let stat = fs.fstatSync(descriptor);
     const snapshot = readJsonFile(getCostSnapshotPath(metricsDir, sessionId));
-    const base = validSnapshotBase(snapshot, descriptor, stat, sessionId);
+    let base;
+    try {
+      base = validSnapshotBase(snapshot, descriptor, stat, sessionId);
+    } catch (error) {
+      if (error.code !== 'ERR_COST_DATA_TRUNCATED') throw error;
+      // A stale fingerprint cannot invalidate the surviving log records.
+      stat = fs.fstatSync(descriptor);
+      base = null;
+    }
     if (base?.offset === stat.size) return emptySnapshotResult(base.row);
     const scan = scanJsonlRange(
       descriptor,

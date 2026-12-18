@@ -58,6 +58,35 @@ try {
     }
   })) passed++; else failed++;
 
+  if (test('recovers surviving rows when the log shrinks during cursor validation', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'shrinking-'));
+    const current = row('shrinking');
+    appendSessionCostRow(dir, 'shrinking', current);
+    const filePath = path.join(dir, 'costs.jsonl');
+    const survivingBytes = fs.statSync(filePath).size;
+    fs.appendFileSync(filePath, ' '.repeat(2048) + '\n');
+    refreshSessionCostSnapshot(dir, 'shrinking');
+    const sourceInode = fs.statSync(filePath).ino;
+    const read = fs.readSync;
+    let truncated = false;
+    try {
+      fs.readSync = (fd, buffer, offset, length, position) => {
+        if (!truncated && position !== null && length > 0 && fs.fstatSync(fd).ino === sourceInode) {
+          truncated = true;
+          fs.truncateSync(filePath, survivingBytes);
+        }
+        return read(fd, buffer, offset, length, position);
+      };
+      const recovered = refreshSessionCostSnapshot(dir, 'shrinking');
+      assert.deepStrictEqual(recovered.row, current);
+      assert.strictEqual(recovered.snapshotError, null);
+      assert.ok(truncated);
+    } finally {
+      fs.readSync = read;
+    }
+    assert.strictEqual(readSessionCostSnapshot(dir, 'shrinking').scannedBytes, 0);
+  })) passed++; else failed++;
+
   if (test('rebuilds oversized cache files from bounded log reads', () => {
     const dir = fs.mkdtempSync(path.join(root, 'large-cache-'));
     const current = row('large-cache');
