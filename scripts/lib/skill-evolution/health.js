@@ -188,7 +188,8 @@ function collectSkillHealthSnapshot(options = {}, { includeMetadata = true } = {
     throw new Error(`Invalid warn threshold: ${options.warnThreshold}`);
   }
 
-  const records = tracker.readSkillExecutionRecords(options);
+  const retained = tracker.readSkillExecutionRecords(options);
+  const records = retained.filter(record => Date.parse(record.recorded_at) <= nowMs);
   const skillsById = discoverSkills(options);
   const recordsBySkill = records.reduce((groupedRecords, record) => {
     if (!groupedRecords.has(record.skill_id)) {
@@ -235,6 +236,7 @@ function collectSkillHealthSnapshot(options = {}, { includeMetadata = true } = {
 
   return {
     records,
+    retainedCount: retained.length,
     skillsById,
     report: { generated_at: now, warn_threshold: warnThreshold, skills },
   };

@@ -339,7 +339,7 @@ function renderDashboard(options = {}) {
   }
 
   const dashboardOptions = { ...options, now };
-  const { records, skillsById, report } = health.collectSkillHealthSnapshot(dashboardOptions, {
+  const { records, retainedCount, skillsById, report } = health.collectSkillHealthSnapshot(dashboardOptions, {
     includeMetadata: false,
   });
   const summary = health.summarizeHealthReport(report);
@@ -370,11 +370,13 @@ function renderDashboard(options = {}) {
 
   if (summary.unmeasured_skills > 0) {
     // The window can empty out while runs are still retained, so "unmeasured"
-    // must not be reported as "never recorded" (#2463). Three distinct states,
-    // because "no recent runs" alone does not say which one applies.
+    // must not be reported as "never recorded" (#2463).
     const recentRuns = health.filterRecordsWithinDays(records, nowMs, 30).length;
-    const coverageNote = records.length === 0
+    const emptyNote = retainedCount === 0
       ? 'Nothing has ever been recorded, so the panels below are not a signal about skill health.'
+      : 'No runs recorded by the evaluation time. Later runs are excluded.';
+    const coverageNote = records.length === 0
+      ? emptyNote
       : recentRuns === 0
         ? `All ${records.length} retained run${records.length === 1 ? '' : 's'} are older than the 30-day window: coverage aged out rather than never existing. The panels below still show that history.`
         : `Coverage is partial: ${recentRuns} recent run${recentRuns === 1 ? '' : 's'} inside the window, ${records.length - recentRuns} older one${records.length - recentRuns === 1 ? '' : 's'} retained outside it. Only the measured skills can be judged.`;

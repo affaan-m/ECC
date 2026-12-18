@@ -384,6 +384,25 @@ function runTests() {
       }
     })) passed++; else failed++;
 
+    if (test('historical reports exclude later runs from last run, inventory and failure counts', () => {
+      const older = { skill_id: 'alpha', outcome: 'success', recorded_at: '2026-01-01T00:00:00Z' };
+      const future = { skill_id: 'alpha', outcome: 'failure', recorded_at: '2026-03-15T12:00:00.001Z' };
+      const options = {
+        skillsRoot, learnedRoot, importedRoot, now,
+        stateStore: { listSkillExecutionRecords: () => [future, { ...future, skill_id: 'new' }, older] },
+      };
+      const report = health.collectSkillHealth(options);
+      assert.strictEqual(report.skills[0].last_run, older.recorded_at);
+      assert.deepStrictEqual(report.skills.map(skill => skill.skill_id), ['alpha', 'beta']);
+      const result = dashboard.renderDashboard(options);
+      assert.strictEqual(result.data.panels.failures.total_failures, 0);
+      assert.match(result.text, /All 1 retained run /);
+
+      const beforeFirstRun = dashboard.renderDashboard({ ...options, now: '2025-12-31T00:00:00Z' });
+      assert.match(beforeFirstRun.text, /No runs recorded by/);
+      assert.doesNotMatch(beforeFirstRun.text, /ever been recorded|aged out/);
+    })) passed++; else failed++;
+
     if (test('renderDashboard produces all four panels', () => {
       const result = dashboard.renderDashboard({
         skillsRoot,
