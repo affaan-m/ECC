@@ -313,7 +313,7 @@ test('actual registry: a near-tied wrong top candidate exposes no fallback', () 
 });
 
 test('actual registry: function-word overlap alone never auto-selects a skill', () => {
-  const result = resolveTaskContext({ task: task({ query: 'two services both think they own the same record' }), load: true });
+  const result = resolveTaskContext({ task: task({ query: 'two services both report a paper jam' }), load: true });
   assert.deepEqual(result.selectedIds, []);
   assert.deepEqual(result.loadedIds, []);
   assert.equal(result.reason, 'agent-selection-required');
