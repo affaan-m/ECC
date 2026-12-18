@@ -418,6 +418,24 @@ function runTests() {
       assert.strictEqual(result.text.split('\n').length, 4);
     })) passed++; else failed++;
 
+    if (test('daily counts consume streamed rows immediately and round rates like the health report', () => {
+      function* streamRows() {
+        const row = { recorded_at: now, outcome: 'success' };
+        yield row;
+        row.outcome = 'failure';
+        yield row;
+        yield row;
+        yield { recorded_at: 'invalid', outcome: 'success' };
+      }
+
+      const buckets = dashboard.bucketByDay(streamRows(), Date.parse(now), 2);
+      assert.deepStrictEqual(buckets, [
+        { date: '2026-03-14', runs: 0, rate: null },
+        { date: '2026-03-15', runs: 3, rate: 0.3333 },
+      ]);
+      assert.deepStrictEqual(dashboard.bucketByDay(streamRows(), Date.parse(now), 0), []);
+    })) passed++; else failed++;
+
     if (test('renderDashboard produces all four panels', () => {
       const result = dashboard.renderDashboard({
         skillsRoot,

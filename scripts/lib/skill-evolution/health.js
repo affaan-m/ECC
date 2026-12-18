@@ -98,13 +98,13 @@ function discoverSkills(options = {}) {
   }, new Map());
 }
 
-function calculateSuccessRate(records) {
-  if (records.length === 0) {
-    return null;
-  }
+function successRateFromCounts(successes, total) {
+  return total ? roundRate(successes / total) : null;
+}
 
+function calculateSuccessRate(records) {
   const successfulRecords = records.filter(record => record.outcome === 'success').length;
-  return roundRate(successfulRecords / records.length);
+  return successRateFromCounts(successfulRecords, records.length);
 }
 
 function filterRecordsWithinDays(records, nowMs, days) {
@@ -297,5 +297,6 @@ module.exports = {
   filterRecordsWithinDays,
   formatHealthReport,
   getFailureTrend,
+  successRateFromCounts,
   summarizeHealthReport,
 };

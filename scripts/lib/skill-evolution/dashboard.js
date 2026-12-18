@@ -52,35 +52,38 @@ function panelBox(title, lines, width) {
   return output.join('\n');
 }
 
-function bucketByDay(records, nowMs, days) {
-  const buckets = [];
-  for (let i = days - 1; i >= 0; i -= 1) {
-    const dayEnd = nowMs - (i * DAY_IN_MS);
-    const dayStart = dayEnd - DAY_IN_MS;
-    const dateStr = new Date(dayEnd).toISOString().slice(0, 10);
-    buckets.push({ date: dateStr, start: dayStart, end: dayEnd, records: [] });
+function bucketByDay(records, nowMs, requestedDays) {
+  const days = Math.trunc(requestedDays);
+  if (!Number.isFinite(days) || days < 1) {
+    return [];
   }
 
+  const buckets = Array.from({ length: days }, (_, index) => ({
+    date: new Date(nowMs - (days - 1 - index) * DAY_IN_MS).toISOString().slice(0, 10),
+    successes: 0,
+    runs: 0,
+  }));
+
   for (const record of records) {
-    const recordMs = Date.parse(record.recorded_at);
-    if (Number.isNaN(recordMs)) {
+    const age = nowMs - Date.parse(record.recorded_at);
+    if (!Number.isFinite(age) || age < 0 || age > days * DAY_IN_MS) {
       continue;
     }
 
-    for (const bucket of buckets) {
-      if (recordMs >= bucket.start && recordMs <= bucket.end) {
-        bucket.records.push(record);
-        break;
-      }
+    // Exact internal boundaries belong to the older day. The oldest day
+    // also includes the start of the entire window.
+    const index = Math.max(0, days - 1 - Math.floor(age / DAY_IN_MS));
+    const bucket = buckets[index];
+    bucket.runs += 1;
+    if (record.outcome === 'success') {
+      bucket.successes += 1;
     }
   }
 
-  return buckets.map(bucket => ({
-    date: bucket.date,
-    rate: bucket.records.length > 0
-      ? health.calculateSuccessRate(bucket.records)
-      : null,
-    runs: bucket.records.length,
+  return buckets.map(({ date, successes, runs }) => ({
+    date,
+    rate: health.successRateFromCounts(successes, runs),
+    runs,
   }));
 }
 
