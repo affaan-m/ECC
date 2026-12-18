@@ -110,7 +110,8 @@ function buildHookEnv(env = {}) {
   };
   for (const key of Object.keys(merged)) {
     const upper = key.toUpperCase();
-    if (upper.startsWith('ECC_MCP_') || upper === 'ECC_HOOK_DEADLINE_MS' || upper === 'ECC_HOOK_INPUT_MAX_BYTES') delete merged[key];
+    if (upper.startsWith('ECC_MCP_') || upper === 'ECC_HOOK_DEADLINE_MS'
+      || upper === 'ECC_HOOK_INPUT_MAX_BYTES' || upper === 'ECC_HOOK_INPUT_TRUNCATED') delete merged[key];
   }
 
   for (const [key, value] of Object.entries(env)) {
@@ -1086,8 +1087,8 @@ async function runTests() {
           calls.push({ command, options, remaining: Number(process.env.ECC_HOOK_DEADLINE_MS) - Date.now() });
           return nativeSpawnSync(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options);
         };
-        const logicalNow = Date.now();
-        Date.now = () => logicalNow;
+        let logicalNow = Date.now();
+        Date.now = () => { logicalNow += 50; return logicalNow; };
         process.env.ECC_HOOK_DEADLINE_MS = String(logicalNow + 1300);
         const keepAlive = setInterval(() => {}, 1000);
         require(${JSON.stringify(script)}).checkHealth(JSON.stringify({ tool_name: 'mcp__cleanup__ping' }))
@@ -3474,6 +3475,48 @@ require(script).checkHealth(JSON.stringify({tool_name:'mcp__graceClear__ping'}))
     skipped++;
     console.log('  - skipped: windows: .cmd probe preserves space-containing args as single tokens (non-Windows)');
   }
+
+  if (test('restores the previous cache after a failed write without replacing hardlinks', () => {
+    const dir = createTempDir();
+    const statePath = path.join(dir, 'state.json');
+    const aliasPath = path.join(dir, 'state-alias.json');
+    const preload = path.join(dir, 'fail-second-write.js');
+    try {
+      fs.writeFileSync(preload, `
+        const fs = require('fs');
+        const original = fs.writeFileSync;
+        let writes = 0;
+        fs.writeFileSync = (file, ...args) => {
+          if (file === ${JSON.stringify(statePath)}) {
+            writes += 1;
+            if (writes === 2) {
+              original(file, 'partial');
+              const error = new Error('injected EIO');
+              error.code = 'EIO';
+              throw error;
+            }
+          }
+          return original(file, ...args);
+        };
+      `);
+      const input = { tool_name: 'mcp__cache__ping', tool_response: '503' };
+      const env = { CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure', ECC_MCP_HEALTH_STATE_PATH: statePath };
+      const first = runHook(input, env);
+      assert.strictEqual(first.code, 0, first.stderr);
+      fs.linkSync(statePath, aliasPath);
+      fs.chmodSync(statePath, 0o640);
+      const before = fs.statSync(statePath);
+
+      const second = runHook(input, env, { NODE_OPTIONS: `--require=${JSON.stringify(preload)}` });
+      assert.strictEqual(second.code, 0, second.stderr);
+      const after = fs.statSync(statePath);
+      assert.strictEqual(after.ino, before.ino, 'the state inode must survive rollback');
+      assert.strictEqual(after.mode & 0o777, 0o640, 'the existing mode must survive rollback');
+      assert.deepStrictEqual(readState(statePath), readState(aliasPath), 'hardlinked readers must see the same valid snapshot');
+      assert.strictEqual(readState(statePath).servers.cache.status, 'unhealthy');
+      assert.strictEqual(readState(`${statePath}.backup`).servers.cache.status, 'unhealthy');
+    } finally { cleanupTempDir(dir); }
+  })) passed++; else failed++;
 
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}, Skipped: ${skipped}`);
   process.exit(failed > 0 ? 1 : 0);

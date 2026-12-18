@@ -374,8 +374,70 @@ function readJsonFile(filePath) {
   }
 }
 
+function readRegularSnapshot(filePath) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+    const stats = fs.fstatSync(fd);
+    if (!stats.isFile() || stats.size > MAX_STDIN) return undefined;
+    return fs.readFileSync(fd);
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+function writeRegularSnapshot(filePath, contents) {
+  let fd;
+  try {
+    fd = fs.openSync(filePath, fs.constants.O_WRONLY | fs.constants.O_CREAT | (fs.constants.O_NONBLOCK || 0), 0o600);
+    if (!fs.fstatSync(fd).isFile()) return false;
+    fs.writeFileSync(fd, contents);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+function withStateLock(filePath, operation) {
+  const lockPath = `${filePath}.lock`;
+  try {
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+  } catch {
+    return { acquired: false };
+  }
+  const deadline = Date.now() + 2000;
+  let fd;
+  while (fd === undefined) {
+    try {
+      fd = fs.openSync(lockPath, 'wx', 0o600);
+    } catch (error) {
+      if (error.code !== 'EEXIST' || Date.now() >= deadline) return { acquired: false };
+      try {
+        if (Date.now() - fs.statSync(lockPath).mtimeMs > 30000) {
+          fs.rmSync(lockPath, { force: true });
+          continue;
+        }
+      } catch {
+        // Retry while the owner may still be publishing.
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+  try {
+    return { acquired: true, value: operation() };
+  } finally {
+    fs.closeSync(fd);
+    try { fs.rmSync(lockPath, { force: true }); } catch { /* best effort */ }
+  }
+}
+
 function loadState(filePath) {
-  const state = readJsonFile(filePath);
+  const locked = withStateLock(filePath, () => readJsonFile(filePath));
+  const state = locked.acquired ? locked.value : readJsonFile(`${filePath}.backup`);
   if (!state || typeof state !== 'object' || Array.isArray(state)) {
     return { version: 1, servers: {} };
   }
@@ -388,9 +450,13 @@ function loadState(filePath) {
 }
 
 function saveState(filePath, state, serverName) {
-  let fd;
-  try {
-    let serialized = JSON.stringify(state, null, 2);
+  const priorState = loadState(filePath);
+  withStateLock(filePath, () => {
+    let previous;
+    let fd;
+    try {
+      previous = readRegularSnapshot(filePath);
+      let serialized = JSON.stringify(state, null, 2);
     if (Buffer.byteLength(serialized, 'utf8') > MAX_STDIN) {
       serialized = JSON.stringify(state);
       if (Buffer.byteLength(serialized, 'utf8') > MAX_STDIN) {
@@ -401,7 +467,7 @@ function saveState(filePath, state, serverName) {
         const candidates = [];
         if (target?.status === 'unhealthy') {
           candidates.push({ ...target, lastError: null });
-          const prior = loadState(filePath).servers[serverName];
+          const prior = priorState.servers[serverName];
           if (prior?.status === 'unhealthy' && prior.cacheIdentity === target.cacheIdentity
               && Number.isFinite(Number(prior.nextRetryAt)) && Number(prior.nextRetryAt) > Date.now()) {
             candidates.push({ ...prior, lastError: null });
@@ -422,11 +488,16 @@ function saveState(filePath, state, serverName) {
     if (!fs.fstatSync(fd).isFile()) return;
     fs.ftruncateSync(fd, 0);
     fs.writeFileSync(fd, serialized);
+    writeRegularSnapshot(`${filePath}.backup`, serialized);
   } catch {
+    if (previous !== undefined) {
+      try { writeRegularSnapshot(filePath, previous); } catch { /* best effort rollback */ }
+    }
     // Never block the hook on state persistence errors.
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
+  });
 }
 
 function readRawStdin() {
@@ -899,7 +970,7 @@ async function probeBeforeDeadline(serverName, config, isHttp, deadline) {
   const limitMs = isHttp && configuredMs === 0 ? Infinity : configuredMs;
   const remainingMs = deadline - Date.now();
   // Leave room for forced termination and reaping before the wrapper stops us.
-  const cleanupMs = isHttp ? 0 : (process.platform === 'win32' ? 1100 : 300);
+  const cleanupMs = isHttp ? 120 : (process.platform === 'win32' ? 1100 : 300);
   const probeBudgetMs = remainingMs - cleanupMs;
   if (probeBudgetMs <= 0) return null;
 
@@ -1034,7 +1105,7 @@ function attemptReconnect(serverName, deadline) {
   // A timeout of 0 has meant no reconnect timeout of its own. SIGKILL, because
   // spawnSync does not return until the child exits, and a command that
   // ignores SIGTERM would hold the hook past its deadline.
-  const remainingMs = deadline - Date.now();
+  const remainingMs = deadline - Date.now() - 120;
   if (remainingMs <= 0) {
     return { attempted: false, success: false, reason: BUDGET_EXHAUSTED_REASON };
   }
@@ -1123,6 +1194,25 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
         markUnhealthy(state, target.server, now, probe.failureCode, probe.reason, completedFailureIdentity);
         saveState(statePathValue, state, target.server);
         logs.push(`[MCPHealthCheck] ${target.server} reconnect reprobe skipped: ${resolvedConfig ? WORKSPACE_SKIPPED_REASON : 'no MCP config available'}`);
+        return { rawInput, exitCode: 0, logs };
+      }
+      const replacement = resolvedConfig.config || {};
+      const replacementIsHttp = Boolean(replacement.type === 'http' || replacement.url);
+      let replacementError = '';
+      if (replacementIsHttp) {
+        try {
+          const parsed = new URL(replacement.url);
+          if (!['http:', 'https:'].includes(parsed.protocol)) replacementError = 'unsupported URL protocol';
+        } catch {
+          replacementError = 'invalid HTTP URL';
+        }
+      } else if (typeof replacement.command !== 'string' || !replacement.command.trim()) {
+        replacementError = 'missing command';
+      }
+      if (replacementError) {
+        markUnhealthy(state, target.server, now, probe.failureCode, probe.reason, completedFailureIdentity);
+        saveState(statePathValue, state, target.server);
+        logs.push(`[MCPHealthCheck] ${target.server} reconnect replacement is invalid (${replacementError}); retaining the completed failure`);
         return { rawInput, exitCode: 0, logs };
       }
       cacheIdentity = serverCacheIdentity(resolvedConfig);
