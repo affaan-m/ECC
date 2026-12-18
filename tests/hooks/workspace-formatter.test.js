@@ -13,12 +13,15 @@ const { clearCaches } = require('../../scripts/lib/resolve-formatter');
 // travels as an ECC_LINTER_TOKEN_<n> environment value (getLinterInvocation in
 // pre-bash-commit-quality.js). Read the shim and its arguments back from those
 // values, so the same assertions hold on every platform.
+function linterTokens(env, index = 0) {
+  const name = `ECC_LINTER_TOKEN_${index}`;
+  return name in env ? [env[name], ...linterTokens(env, index + 1)] : [];
+}
+
 function recordedCall(bin, args, options) {
   if (!options.windowsVerbatimArguments) return { bin, args: Array.from(args), cwd: options.cwd };
-  const env = options.env || {};
-  const argv = [];
-  for (let index = 0; `ECC_LINTER_TOKEN_${index}` in env; index++) argv.push(env[`ECC_LINTER_TOKEN_${index}`]);
-  return { bin: argv[0], args: argv.slice(1), cwd: options.cwd };
+  const [shim, ...shimArgs] = linterTokens(options.env || {});
+  return { bin: shim, args: shimArgs, cwd: options.cwd };
 }
 
 function loadHook(name, calls) {
