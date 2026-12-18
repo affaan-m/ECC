@@ -5,6 +5,7 @@ Runtime helpers for ecc_dashboard.py that do not depend on tkinter.
 
 from __future__ import annotations
 
+import json
 import os
 import platform
 import subprocess
@@ -68,3 +69,40 @@ def launch_terminal(path: str) -> None:
         raise ValueError(f"Path is not a valid directory: {canonical!r}")
     argv, kwargs = build_terminal_launch(canonical)
     subprocess.Popen(argv, **kwargs)  # noqa: S603 - list argv, no shell=True, path validated above
+
+
+def catalog_metadata(path: str) -> Dict[str, str]:
+    """Read top-level display fields, falling back to the first Markdown heading."""
+    fields: Dict[str, str] = {}
+    try:
+        with open(path, encoding="utf-8-sig", errors="replace") as stream:
+            first = stream.readline()
+            if first.rstrip() == "---":
+                for line in stream:
+                    if line.rstrip() in ("---", "..."):
+                        break
+                    key, sep, value = line.partition(":")
+                    if sep and key in ("name", "description"):
+                        value = value.strip()
+                        if len(value) >= 2 and value[0] == value[-1] == "'":
+                            value = value[1:-1].replace("''", "'")
+                        elif value.startswith('"') and value.endswith('"'):
+                            try:
+                                value = json.loads(value)
+                            except ValueError:
+                                value = value[1:-1]
+                        if value:
+                            fields[key] = value
+                else:
+                    return {}
+                if "description" in fields:
+                    return fields
+            elif first.startswith("# "):
+                return {"description": first[2:].strip()}
+            for line in stream:
+                if line.startswith("# "):
+                    fields["description"] = line[2:].strip()
+                    break
+    except OSError:
+        return {}
+    return fields

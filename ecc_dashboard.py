@@ -30,7 +30,7 @@ from typing import Dict, List, Optional
 import logging
 import webbrowser
 
-from scripts.lib.ecc_dashboard_runtime import launch_terminal, maximize_window
+from scripts.lib.ecc_dashboard_runtime import catalog_metadata, launch_terminal, maximize_window
 
 logger = logging.getLogger(__name__)
 
@@ -119,21 +119,7 @@ def load_skills(project_path: str) -> List[Dict]:
                 skill_file = os.path.join(skill_path, "SKILL.md")
                 description = item.replace('-', ' ').title()
                 
-                if os.path.exists(skill_file):
-                    try:
-                        with open(skill_file, 'r', encoding='utf-8') as f:
-                            content = f.read()
-                            # Extract description from first lines
-                            lines = content.split('\n')
-                            for line in lines:
-                                if line.strip() and not line.startswith('#'):
-                                    description = line.strip()[:100]
-                                    break
-                                if line.startswith('# '):
-                                    description = line[2:].strip()[:100]
-                                    break
-                    except Exception:
-                        logger.debug("Failed to parse skill file %s", skill_file, exc_info=True)
+                description = catalog_metadata(skill_file).get("description") or description
 
                 # Determine category
                 category = "General"

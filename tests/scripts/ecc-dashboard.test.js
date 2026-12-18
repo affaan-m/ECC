@@ -46,11 +46,40 @@ function runPython(source) {
   throw lastError || new Error('No Python interpreter available');
 }
 
+// Exercise the real loaders and refresh callbacks without a display or Tk installation.
+function checkCatalog(source) {
+  runPython(`
+import sys, tempfile, types
+from pathlib import Path
+from unittest.mock import Mock
+sys.modules["tkinter"] = types.SimpleNamespace(
+    Tk=object, ttk=Mock(), scrolledtext=Mock(), messagebox=Mock(), END="end"
+)
+import ecc_dashboard as dashboard
+tmp = tempfile.TemporaryDirectory()
+root = Path(tmp.name)
+def write(name, text):
+    path = root / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+${source}
+`);
+}
+
 function runTests() {
   console.log('\n=== Testing ecc_dashboard.py ===\n');
 
   let passed = 0;
   let failed = 0;
+
+  if (test('skill search sees the manifest description rather than the YAML fence', () => {
+    checkCatalog(String.raw`
+write("skills/demo/SKILL.md", '\ufeff---\nname: demo\ndescription: "Find: #42"\n---\n# Other')
+write("skills/plain/SKILL.md", "# Plain heading\nBody")
+rows = {row["name"]: row["description"] for row in dashboard.load_skills(root)}
+assert rows == {"demo": "Find: #42", "plain": "Plain heading"}, rows
+`);
+  })) passed++; else failed++;
 
   if (test('build_terminal_launch keeps Linux path separate from shell command text', () => {
     const output = runPython(`
