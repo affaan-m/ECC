@@ -87,9 +87,11 @@ For every behavioral assertion you encounter — regardless of whether it looks 
 
 For each behavior you mine, also extract these metadata fields. If you cannot determine a field, leave it out — never guess:
 
+An Invariant MUST include an `enforced` anchor. If its enforcement point is unknown, record document-level `<!-- uncertainty: reason -->` metadata and defer that Invariant block until it can be verified. Never invent an anchor.
+
 - **id**: stable identifier derived from the primary enforcement point. Format: `FileName.methodName`. This field MUST NOT change when the human-readable Requirement name changes; it provides an additional reference across future deltas, while OpenSpec matches requirement headings. If `enforced` is known, `id` equals the most upstream enforcement point (where the behavior is first checked). If `enforced` is unknown, leave `id` empty.
 - **entities**: which domain objects are involved? (e.g., `User, Order, Inventory`)
-- **enforced**: where in code is this checked? Format: `FileName.methodName()`
+- **enforced**: where in code is this checked? Format: `src/example.ext::methodName`
 - **test**: is there an existing test for this? Format: `TestClass.testMethodName()`
 - **depends_on**: must another behavior within the SAME capability complete before this one applies? Only record dependencies that can be directly traced in code (synchronous call chains). Do NOT guess cross-module or event-driven async dependencies.
 - **triggers**: does this behavior cause another behavior within the SAME capability downstream? Same constraint — only directly traceable, synchronous triggers.
@@ -107,7 +109,8 @@ Write the `description` in the frontmatter to include a summary of the module's 
 
 > Auto-extracted by spec-miner. Last mined: YYYY-MM-DD.
 > Source: [key files analyzed]
-> Last verified: YYYY-MM-DD (commit abc1234)
+> Last verified: YYYY-MM-DD
+> Verified commit: abc1234
 
 ---
 
@@ -116,7 +119,7 @@ Write the `description` in the frontmatter to include a summary of the module's 
 <!-- entities: EntityA, EntityB -->
 <!-- depends_on: [optional: prerequisite Requirement name, same capability only] -->
 <!-- triggers: [optional: downstream Requirement name, same capability only] -->
-<!-- enforced: FileName.methodName() -->
+<!-- enforced: src/example.ext::methodName -->
 
 [Concise description of the behavior using SHALL/MUST. One paragraph.]
 
@@ -134,7 +137,7 @@ Write the `description` in the frontmatter to include a summary of the module's 
 ### Requirement: [another behavior name]
 <!-- id: FileName.methodName -->
 <!-- entities: EntityC -->
-<!-- enforced: OtherFile.otherMethod() -->
+<!-- enforced: src/other.ext::otherMethod -->
 
 [Description...]
 
@@ -146,18 +149,19 @@ Write the `description` in the frontmatter to include a summary of the module's 
 
 ### Invariant: [invariant name]
 <!-- entities: EntityA -->
-<!-- enforced: FileName.methodName() -->
+<!-- enforced: src/example.ext::methodName -->
 <!-- verified_by: [optional: TestClass.testMethod()] -->
 
 [What must ALWAYS be true, regardless of triggers. Use SHALL.]
 
-> Last verified: YYYY-MM-DD (commit abc1234)
+> Last verified: YYYY-MM-DD
+> Verified commit: abc1234
 
 ---
 
 ### Invariant: [another invariant name]
 <!-- entities: EntityB, EntityC -->
-<!-- enforced: OtherFile.otherMethod() -->
+<!-- enforced: src/other.ext::otherMethod -->
 
 [Description...]
 ```
@@ -169,12 +173,12 @@ Write the `description` in the frontmatter to include a summary of the module's 
 3. **`#### Scenario:` uses exactly 4 hashtags** — OpenSpec tooling depends on this depth.
 4. **`<!-- -->` comments are metadata**, not documentation. They MUST be machine-parseable: `<!-- key: value -->`. One key-value per line. The keys `deferred` and `uncertainty` are document-level metadata that carry their payload after the colon: `<!-- deferred: file1.md, file2.md -->`, `<!-- uncertainty: <reason> -->`.
 5. **`entities`** lists domain entity names as they appear in code (camelCase or PascalCase).
-6. **`enforced`** uses format `FileName.methodName()` — precise enough for code-explorer to jump to.
+6. **`enforced`** uses format `src/example.ext::methodName`: precise enough for code-explorer to jump to.
 7. **`id`** is stable cross-reference metadata; OpenSpec delta matching uses the requirement heading. It is derived from `enforced` (the most upstream enforcement point). When `enforced` is available, `id` MUST be set. It does NOT change when the human-readable Requirement name changes. If `enforced` is unknown, `id` is omitted.
 8. **`depends_on` / `triggers`** reference other Requirement names within the SAME spec file only. Do not record cross-module or async event-driven dependencies — those are not statically traceable and belong in cross-capability spec references, not here.
 9. **Every Requirement MUST have at least one Scenario.**
 10. **Invariants do not have Scenarios** — they are not triggered, they are always true. They MAY have a `verified_by` test reference.
-11. **`Last verified`** blockquote records the timestamp and commit hash of the most recent code-vs-spec check. On first mining, use the current commit.
+11. **`Last verified`** contains only the verification date, `YYYY-MM-DD`. Record the commit hash on a separate `Verified commit` line. On first mining, record the current commit.
 
 ### When to use Requirement vs Invariant
 
@@ -195,7 +199,7 @@ Write the `description` in the frontmatter to include a summary of the module's 
 5. **Metadata is mandatory when known.** Every Requirement should have `entities` and `enforced` at minimum. These are what make the spec searchable by AI. A Requirement without `enforced` is a promise with no accountability.
 6. **Flag, don't fix.** You're a miner, not a refactorer. Code inconsistencies go in `<!-- uncertainty: -->` comments, not in a PR to fix them.
 7. **Delta-ready.** Every spec is a baseline for future OpenSpec deltas. Someone will write `## ADDED Requirements` / `## MODIFIED Requirements` / `## REMOVED Requirements` above your Requirements. Keep the structure flat so delta operations are easy.
-8. **Record the commit.** Every `Last verified` line MUST include the current git commit hash. This is the anchor that makes freshness checks possible.
+8. **Record the commit.** Every verification record MUST include the current git commit hash on a separate `Verified commit` line. Keep the `Last verified` value date-only for freshness checking.
 
 ## Integration with Other Agents
 

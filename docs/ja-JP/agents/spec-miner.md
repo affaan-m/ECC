@@ -85,9 +85,11 @@ model: opus
 
 マイニングする振る舞いごとに、次のメタデータフィールドも抽出する。フィールドを判断できない場合は、推測せずに省略する：
 
+Invariantには `enforced` アンカーが必須である。強制ポイントを確認できない場合は、文書レベルの `<!-- uncertainty: 理由 -->` に記録し、そのInvariantブロックは確認できるまで出力しない。アンカーを推測してはならない。
+
 - **id**：主要な強制ポイントから導かれる安定した識別子。形式：`FileName.methodName`。人間が読めるRequirement名が変わっても、このフィールドは変更されてはならない。将来のデルタでの補助的な参照に使う。OpenSpecの照合自体はRequirementの見出しで行う。`enforced` が判明している場合、`id` は最も上流の強制ポイント（振る舞いが最初にチェックされる場所）と等しい。`enforced` が不明な場合、`id` は空のままにする。
 - **entities**：関係するドメインオブジェクトはどれか？（例：`User, Order, Inventory`）
-- **enforced**：コードのどこでチェックされるか？ 形式：`FileName.methodName()`
+- **enforced**：コードのどこでチェックされるか？ 形式：`src/example.ext::methodName`
 - **test**：これに対する既存のテストはあるか？ 形式：`TestClass.testMethodName()`
 - **depends_on**：同じケイパビリティ内の別の振る舞いが、この振る舞いが適用される前に完了しなければならないか？ コードで直接追跡できる依存関係（同期的な呼び出しチェーン）のみを記録する。モジュール横断やイベント駆動の非同期依存関係は推測しない。
 - **triggers**：この振る舞いは、同じケイパビリティ内の別の振る舞いを下流で引き起こすか？ 同じ制約 — 直接追跡可能な同期的なトリガーのみ。
@@ -105,7 +107,8 @@ model: opus
 
 > Auto-extracted by spec-miner. Last mined: YYYY-MM-DD.
 > Source: [key files analyzed]
-> Last verified: YYYY-MM-DD (commit abc1234)
+> Last verified: YYYY-MM-DD
+> Verified commit: abc1234
 
 ---
 
@@ -114,7 +117,7 @@ model: opus
 <!-- entities: EntityA, EntityB -->
 <!-- depends_on: [optional: prerequisite Requirement name, same capability only] -->
 <!-- triggers: [optional: downstream Requirement name, same capability only] -->
-<!-- enforced: FileName.methodName() -->
+<!-- enforced: src/example.ext::methodName -->
 
 [Concise description of the behavior using SHALL/MUST. One paragraph.]
 
@@ -132,7 +135,7 @@ model: opus
 ### Requirement: [another behavior name]
 <!-- id: FileName.methodName -->
 <!-- entities: EntityC -->
-<!-- enforced: OtherFile.otherMethod() -->
+<!-- enforced: src/other.ext::otherMethod -->
 
 [Description...]
 
@@ -144,18 +147,19 @@ model: opus
 
 ### Invariant: [invariant name]
 <!-- entities: EntityA -->
-<!-- enforced: FileName.methodName() -->
+<!-- enforced: src/example.ext::methodName -->
 <!-- verified_by: [optional: TestClass.testMethod()] -->
 
 [What must ALWAYS be true, regardless of triggers. Use SHALL.]
 
-> Last verified: YYYY-MM-DD (commit abc1234)
+> Last verified: YYYY-MM-DD
+> Verified commit: abc1234
 
 ---
 
 ### Invariant: [another invariant name]
 <!-- entities: EntityB, EntityC -->
-<!-- enforced: OtherFile.otherMethod() -->
+<!-- enforced: src/other.ext::otherMethod -->
 
 [Description...]
 ```
@@ -167,12 +171,12 @@ model: opus
 3. **`#### Scenario:` は正確に4つのハッシュを使う** — OpenSpecのツールはこの深さに依存している。
 4. **`<!-- -->` コメントはメタデータ**であり、ドキュメントではない。機械でパース可能でなければならない：`<!-- key: value -->`。1行に1つのキーと値。`deferred` と `uncertainty` のキーはドキュメントレベルのメタデータで、コロンの後にペイロードを持つ：`<!-- deferred: file1.md, file2.md -->`、`<!-- uncertainty: <reason> -->`。
 5. **`entities`** は、コードに現れるドメインエンティティ名（camelCaseまたはPascalCase）をリストする。
-6. **`enforced`** は `FileName.methodName()` の形式を使う — code-explorerがジャンプできる精度で。
+6. **`enforced`** は `src/example.ext::methodName` の形式を使う: code-explorerがジャンプできる精度で。
 7. **`id`** は安定した相互参照メタデータである。OpenSpecのデルタ照合はRequirementの見出しで行う。`enforced`（最も上流の強制ポイント）から導かれる。`enforced` が利用可能な場合、`id` は必ず設定しなければならない。人間が読めるRequirement名が変わっても変更されない。`enforced` が不明な場合、`id` は省略される。
 8. **`depends_on` / `triggers`** は、同じ仕様ファイル内の他のRequirement名のみを参照する。モジュール横断や非同期のイベント駆動の依存関係は記録しない — それらは静的に追跡できず、ここではなくケイパビリティ横断の仕様参照に属する。
 9. **すべてのRequirementには少なくとも1つのScenarioが必要。**
 10. **InvariantにScenarioはない** — トリガーされるものではなく、常に真である。`verified_by` のテスト参照を持つことはできる。
-11. **`Last verified`** の引用ブロックは、最新のコード対仕様チェックのタイムスタンプとコミットハッシュを記録する。初回のマイニングでは、現在のコミットを使う。
+11. **`Last verified`** の値には検証日の `YYYY-MM-DD` だけを記録する。コミットハッシュは別の `Verified commit` 行へ記録する。初回のマイニングでも現在のコミットを記録する。
 
 ### RequirementとInvariantの使い分け
 
@@ -193,7 +197,7 @@ model: opus
 5. **判明している場合、メタデータは必須。** すべてのRequirementは最低限 `entities` と `enforced` を持つべき。これらが仕様をAIに検索可能にする。`enforced` のないRequirementは、説明責任のない約束である。
 6. **指摘はするが、修正はしない。** あなたはマイナーであり、リファクタラーではない。コードの不整合は、修正のPRではなく `<!-- uncertainty: -->` コメントに入る。
 7. **デルタ対応。** すべての仕様は、将来のOpenSpecデルタのベースラインである。誰かがあなたのRequirementの上に `## ADDED Requirements` / `## MODIFIED Requirements` / `## REMOVED Requirements` を書く。デルタ操作が簡単になるよう、構造をフラットに保つ。
-8. **コミットを記録する。** すべての `Last verified` 行には、現在のgitコミットハッシュを含めなければならない。これが鮮度チェックを可能にするアンカーである。
+8. **コミットを記録する。** すべての検証記録には現在のgitコミットハッシュを、日付と分けた `Verified commit` 行に記録する。鮮度チェッカーが読む `Last verified` の値は `YYYY-MM-DD` のみにする。
 
 ## 他のエージェントとの統合
 

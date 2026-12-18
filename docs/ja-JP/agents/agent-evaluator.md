@@ -69,7 +69,7 @@ Gitの差分はコミット済みツリー同士だけを比較する。ワー�
 
 ### ステップ4: レポートを作成する
 
-次の正確な形式を使う（`scripts/evaluate.py` の出力と一致）：
+次の正確な形式を使う（`skills/agent-self-evaluation/scripts/evaluate.py` の出力と一致）：
 
 ```
 ============================================================
@@ -110,7 +110,7 @@ VERDICT: [Deliver as-is / Fix N issues then deliver / Redo from scratch]
 
 ## 出力形式
 
-上記の構造化レポートを常に出力し、`scripts/evaluate.py` の出力形式と正確に一致させる。レポートのタイトルは "AGENT SELF-EVALUATION REPORT" とする。
+上記の構造化レポートを常に出力し、`skills/agent-self-evaluation/scripts/evaluate.py` の出力形式と正確に一致させる。レポートのタイトルは "AGENT SELF-EVALUATION REPORT" とする。
 
 ## 例
 

@@ -84,7 +84,18 @@ On a `.vue` / Vue-related PR, invoke both `vue-reviewer` and `typescript-reviewe
 npx eslint . --ext .vue,.ts,.js
 
 # Vue-specific typecheck
-npx --no-install vue-tsc --noEmit
+if node -e "const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(typeof p.scripts?.typecheck === 'string' ? 0 : 1)" >/dev/null 2>&1; then
+  npm run typecheck || exit $?
+elif [ -f tsconfig.json ]; then
+  if [ -x node_modules/.bin/vue-tsc ] || node -e "require.resolve('vue-tsc/package.json')" >/dev/null 2>&1; then
+    npx --no-install vue-tsc --noEmit || exit $?
+  elif command -v vue-tsc >/dev/null 2>&1; then
+    vue-tsc --noEmit || exit $?
+  else
+    echo 'Vue typechecker unavailable for this TypeScript project.' >&2
+    exit 1
+  fi
+fi
 
 # Targeted security rules
 npx eslint . --rule 'vue/no-v-html: warn' \
@@ -94,7 +105,7 @@ npx eslint . --rule 'vue/no-v-html: warn' \
 npm audit
 ```
 
-If `eslint-plugin-vue` or `vue-tsc` is not configured, the review will flag the gap as a HIGH config issue and continue.
+Missing `eslint-plugin-vue` remains a HIGH configuration finding. A missing Vue typechecker is HIGH when TypeScript checking is configured. JS-only projects without TypeScript checking may skip it without that finding. Prefer the project typecheck script and local compiler; use an available PATH compiler only when no local compiler is installed, and never replace a failed local check with a fallback.
 
 ## Example Usage
 
@@ -141,10 +152,11 @@ watch(userId, async (newId, _old, onCleanup) => {
   onCleanup(() => controller.abort());
   try {
     const data = await fetch(`/api/users/${newId}`, { signal: controller.signal });
+    if (!data.ok) throw new Error(`Request failed: ${data.status}`);
     user.value = await data.json();
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") return;
-    console.error("Failed to load user", error);
+    throw error;
   }
 });
 ```

@@ -8,7 +8,7 @@ description: ブロックされたエピックIssueを走査し、依存関係�
 
 ソースのみのプラグイン環境で `sql.js` が見つからない場合は、`npm --prefix "<ecc-runtime-root>" ci --omit=dev --ignore-scripts` でECCのロック済み本番依存関係を導入します。`<ecc-runtime-root>` はECCのインストール先です。
 
-ロック済み依存関係の導入先には、ECC自身の `package.json` と `package-lock.json` を含む信頼済みチェックアウトまたはプラグインのディレクトリを指定します。OpenCodeの設定ディレクトリは使いません。コピーしたOpenCodeスクリプトを実行する場合は、ホスト環境で `NODE_PATH="<ecc-runtime-root>/node_modules"` を設定します。信頼済みのECCチェックアウトやプロジェクト内インストールを使う場合は、そのディレクトリを `CLAUDE_PLUGIN_ROOT` に明示します。作業ディレクトリだけでは実行スクリプトは選択されません。
+ロック済み依存関係の導入先には、ECC自身の `package.json` と `package-lock.json` を含む信頼済みチェックアウトまたはプラグインのディレクトリを指定します。OpenCodeの設定ディレクトリは使いません。コピーしたOpenCodeスクリプトを実行する場合は、ホスト環境で `export NODE_PATH="<ecc-runtime-root>/node_modules"` で環境へ公開します。信頼済みのECCチェックアウトやプロジェクト内インストールを使う場合は、`export CLAUDE_PLUGIN_ROOT="<trusted-ecc-root>"` でそのディレクトリを環境へ公開します。作業ディレクトリだけでは実行スクリプトは選択されません。
 
 ```bash
 IFS= read -r ECC_ROOT <<'ECC_PLUGIN_ROOT_LITERAL'
@@ -31,10 +31,12 @@ node "$ECC_ROOT/scripts/github-coordination.js" unblock --repo <owner/repo>
 
 1. リポジトリ内のエピックIssueを走査します。
 2. ブロック中のエピックごとに依存リストを確認します。
-3. 完全にブロック解除されたエピックを ready へ移します。
+3. 依存関係の検査を満たしたエピックの調整ステートを ready へ移します。
 4. ラベル・コメント・ローカルスナップショットを更新します。
 
 既定の走査上限はクエリごとに100件です。対象が多い場合は `--limit <N>` を指定してください。全件同期や全依存関係の発見は保証されません。
+
+依存関係が空のblockedエピックも、ブロック理由に関係なくreadyへ移ります。レビューのchanges-requested状態は解除されません。readyだけで承認済みと判断しないでください。
 
 関連ワークフロー（エイリアスではありません）：
 

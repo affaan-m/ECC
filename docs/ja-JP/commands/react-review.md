@@ -133,7 +133,10 @@ Fix: Add AbortController and cleanup:
 useEffect(() => {
   const ac = new AbortController();
   fetch(`/api/users/${id}`, { signal: ac.signal })
-    .then(r => r.json())
+    .then(r => {
+      if (!r.ok) throw new Error(`Request failed: ${r.status}`);
+      return r.json();
+    })
     .then(setUser)
     .catch(error => {
       if (error.name !== "AbortError") console.error("Failed to load user", error);

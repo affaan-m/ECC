@@ -84,7 +84,18 @@ Vue のインポートがない純粋な `.ts`／`.js` の変更には、`/code-
 npx eslint . --ext .vue,.ts,.js
 
 # Vue-specific typecheck
-npx --no-install vue-tsc --noEmit
+if node -e "const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(typeof p.scripts?.typecheck === 'string' ? 0 : 1)" >/dev/null 2>&1; then
+  npm run typecheck || exit $?
+elif [ -f tsconfig.json ]; then
+  if [ -x node_modules/.bin/vue-tsc ] || node -e "require.resolve('vue-tsc/package.json')" >/dev/null 2>&1; then
+    npx --no-install vue-tsc --noEmit || exit $?
+  elif command -v vue-tsc >/dev/null 2>&1; then
+    vue-tsc --noEmit || exit $?
+  else
+    echo 'Vue typechecker unavailable for this TypeScript project.' >&2
+    exit 1
+  fi
+fi
 
 # Targeted security rules
 npx eslint . --rule 'vue/no-v-html: warn' \
@@ -94,7 +105,7 @@ npx eslint . --rule 'vue/no-v-html: warn' \
 npm audit
 ```
 
-`eslint-plugin-vue` や `vue-tsc` が設定されていない場合、レビューはそのギャップを HIGH の設定問題として指摘し、続行します。
+`eslint-plugin-vue` の欠落は引き続き HIGH の設定問題です。Vueの型チェッカーの欠落はTypeScriptチェックが設定されている場合に HIGH とします。型チェックを設定していないJSのみのプロジェクトは、その指摘なしでスキップできます。プロジェクトのtypecheckスクリプトとローカルのコンパイラを優先し、ローカルにない場合だけPATH上のコンパイラを使います。ローカルの型チェックが失敗しても、別のコンパイラで置き換えてはなりません。
 
 ## 使用例
 
@@ -141,10 +152,11 @@ watch(userId, async (newId, _old, onCleanup) => {
   onCleanup(() => controller.abort());
   try {
     const data = await fetch(`/api/users/${newId}`, { signal: controller.signal });
+    if (!data.ok) throw new Error(`Request failed: ${data.status}`);
     user.value = await data.json();
   } catch (error) {
     if (error instanceof Error && error.name === "AbortError") return;
-    console.error("Failed to load user", error);
+    throw error;
   }
 });
 ```

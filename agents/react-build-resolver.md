@@ -40,7 +40,17 @@ Inspect the configured build script first. Report every matching configuration/d
 ```bash
 node <<'NODE'
 const fs = require('node:fs');
-const pkg = fs.existsSync('package.json') ? JSON.parse(fs.readFileSync('package.json', 'utf8')) : {};
+let pkg = {};
+try {
+  if (fs.existsSync('package.json')) {
+    const parsed = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Expected an object');
+    pkg = parsed;
+  }
+} catch (error) {
+  console.error('Cannot read package.json:', error.message);
+  process.exitCode = 1;
+}
 const build = pkg.scripts?.build || '';
 const dependencies = { ...pkg.dependencies, ...pkg.devDependencies };
 const builders = [

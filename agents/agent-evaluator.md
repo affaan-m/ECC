@@ -69,7 +69,7 @@ For each axis:
 
 ### Step 4: Produce Report
 
-Use this exact format (matches `scripts/evaluate.py` output):
+Use this exact format (matches `skills/agent-self-evaluation/scripts/evaluate.py` output):
 
 ```
 ============================================================
@@ -110,7 +110,7 @@ VERDICT: [Deliver as-is / Fix N issues then deliver / Redo from scratch]
 
 ## Output Format
 
-Always include the structured report above, matching the `scripts/evaluate.py` output format exactly. The report title is "AGENT SELF-EVALUATION REPORT".
+Always include the structured report above, matching the `skills/agent-self-evaluation/scripts/evaluate.py` output format exactly. The report title is "AGENT SELF-EVALUATION REPORT".
 
 ## Examples
 
