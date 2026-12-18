@@ -360,6 +360,7 @@ node scripts/build-pi-core.js
 echo "Verifying OpenCode build and npm pack payload..."
 node scripts/build-opencode.js
 node tests/scripts/build-opencode.test.js
+node scripts/build-devin-plugin.js --check
 node tests/plugin-manifest.test.js
 
 # Stage, commit, tag, and push
