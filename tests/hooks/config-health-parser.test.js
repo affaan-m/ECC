@@ -332,6 +332,66 @@ print(json.dumps({'unchanged': True, 'body_count': 3, 'unreadable_count': 1}))
       `sh -e runs the next word as a script, got: ${r.stdout.trim()}`);
   });
 
+  t('a shell variable assignment is not part of the script path', () => {
+    const fx = makeFixture();
+    const hooks = path.join(fx.proj, '.claude', 'hooks');
+    fs.mkdirSync(hooks, { recursive: true });
+    fs.writeFileSync(path.join(hooks, 'check.py'), '', 'utf8');
+    writeSettings(fx.home, ONE_HOOK(
+      'f="$CLAUDE_PROJECT_DIR/.claude/hooks/check.py"; [ ! -f "$f" ] || python "$f"', 'Stop'));
+    const ok = run('--check', fx);
+    assert.ok(!ok.stdout.includes('missing script'),
+      `the NAME= prefix must not be judged as a path, got: ${ok.stdout.trim()}`);
+
+    writeSettings(fx.home, ONE_HOOK(
+      'f=$CLAUDE_PROJECT_DIR/.claude/hooks/gone.py; [ ! -f "$f" ] || python "$f"', 'Stop'));
+    const missing = run('--check', fx);
+    assert.ok(missing.stdout.includes('missing script: $CLAUDE_PROJECT_DIR/.claude/hooks/gone.py'),
+      `the assigned path must still be checked, got: ${missing.stdout.trim()}`);
+
+    for (const command of [
+      'export f=.claude/hooks/check.py; python "$f"',
+      'declare -x f=.claude/hooks/check.py; python "$f"',
+      'typeset -r -x f=.claude/hooks/check.py; python "$f"',
+      'readonly -- f=.claude/hooks/check.py; python "$f"',
+      'export bare f=.claude/hooks/check.py; python "$f"',
+      'readonly bare f=.claude/hooks/check.py; python "$f"',
+      'local bare f=.claude/hooks/check.py; python "$f"',
+      'declare bare f=.claude/hooks/check.py; python "$f"',
+      'typeset bare f=.claude/hooks/check.py; python "$f"',
+      'true\nf=.claude/hooks/check.py; python "$f"',
+      // A continued line is still the same command: the inline Python body
+      // must not be read as a script path.
+      'python3 -c \\\n"print(\'unused.py\')"; f=.claude/hooks/check.py; python "$f"',
+    ]) {
+      writeSettings(fx.home, ONE_HOOK(command, 'Stop'));
+      const r = run('--check', fx);
+      assert.ok(!r.stdout.includes('missing script'),
+        `an assignment after export or a newline is still an assignment, got for ${command}: ${r.stdout.trim()}`);
+    }
+  });
+
+  t('an argument containing = is not read as a shell assignment', () => {
+    const fx = makeFixture();
+    fs.writeFileSync(path.join(fx.proj, 'name=guard.py'), '', 'utf8');
+    fs.mkdirSync(path.join(fx.proj, 'tenant=acme', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(fx.proj, 'tenant=acme', 'hooks', 'check.py'), '', 'utf8');
+    for (const command of [
+      'python3 name=guard.py',
+      'python3 "tenant=acme/hooks/check.py"',
+      '"tenant=acme/hooks/check.py"',
+      '"tenant"=acme/hooks/check.py',
+      // A backslash-newline only continues the line, so the next word is
+      // still an argument and not a fresh command that could be assigned.
+      'python3 \\\nname=guard.py',
+    ]) {
+      writeSettings(fx.home, ONE_HOOK(command, 'Stop'));
+      const r = run('--check', fx);
+      assert.ok(!r.stdout.includes('missing script'),
+        `only a leading unquoted NAME= is an assignment, got for ${command}: ${r.stdout.trim()}`);
+    }
+  });
+
   t('a one-word quoted command is not reported as one long path', () => {
     const fx = makeFixture();
     writeSettings(fx.home, ONE_HOOK('"python3 .claude/scripts/ghost.js"'));
