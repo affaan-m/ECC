@@ -72,7 +72,7 @@ You DO NOT refactor or rewrite code — you report findings only.
 ### HIGH — Composables
 
 - **Composable with side effects in module scope**: Initializing state, starting timers, or subscribing outside `setup` / component lifecycle means the side effect persists across component instances.
-- **Missing cleanup**: `watch`, `watchEffect`, event listeners, intervals, and fetch requests inside composables must clean up in the returned teardown function or via `onUnmounted`.
+- **Missing cleanup**: `watch`/`watchEffect` created synchronously in `setup` stop automatically on unmount. Manually stop watchers that are not component-bound. Clean up event listeners, intervals, and pending fetches through lifecycle or watcher cleanup.
 - **Composable receiving reactive state but storing a snapshot**: Accepting a `ref` parameter but reading `.value` once and storing the unwrapped value — changes to the source won't propagate.
 - **Composable returning non-reactive data**: Plain objects or primitives that should use `ref()`/`reactive()`/`computed()` so consumers stay reactive.
 - **Composable not prefixed `use`**: Breaks lint detection and the Vue convention — rename to `useFoo`.
@@ -97,7 +97,7 @@ You DO NOT refactor or rewrite code — you report findings only.
 
 - **Route guards (beforeEnter, beforeEach) returning `false` without navigation alternative**: User is stuck — must redirect or show a reason.
 - **Missing `scrollBehavior` when navigating to a non-top position**: Without it, the page jumps to top unconditionally.
-- **`useRoute().params` destructured at setup top-level**: Params change on route navigation within the same component — destructuring captures one snapshot. Access via `toRefs(useRoute().params)` or `computed()`.
+- **`useRoute().params` destructured at setup top-level**: Navigation replaces the params object. Keep `const route = useRoute()` and use `computed(() => route.params.id)` or `watch(() => route.params.id, ...)`. `toRefs(route.params)` remains bound to the old object and does not solve this.
 - **Lazy-loaded routes missing error/loading components**: Chunky bundle split without fallback — show fallback UI.
 
 ### HIGH — State Management (Pinia)
@@ -110,7 +110,7 @@ You DO NOT refactor or rewrite code — you report findings only.
 ### HIGH — SSR (Nuxt-specific)
 
 - **Browser-only API used without `process.client` guard or `onMounted`**: `window`, `document`, `localStorage` crash the server build.
-- **`useAsyncData` / `useFetch` without `key`**: Duplicate server requests, broken cache deduplication.
+- **`useAsyncData` / `useFetch` key does not match data identity**: Generated keys are supported; absence of an explicit `key` alone is not a finding. Verify collisions between distinct data or unnecessary duplicate requests before requiring an appropriate key.
 - **`<ClientOnly>` wrapping content needed for SEO**: Server-rendered empty wrapper — search engines see nothing.
 - **Environment variable leaked via `useRuntimeConfig().public`**: Treat all `.public` runtime config as exposed to the client.
 - **Missing `definePageMeta` for page-level middleware, layout, or auth**: Nuxt features silently skipped if not declared.
