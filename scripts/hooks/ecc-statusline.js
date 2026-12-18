@@ -35,6 +35,12 @@ function formatDuration(isoTimestamp) {
   return remMins > 0 ? `${hours}h${remMins}m` : `${hours}h`;
 }
 
+function contextRemaining(context) {
+  const valid = value => Number.isFinite(value) && value >= 0 && value <= 100;
+  if (valid(context?.remaining_percentage)) return context.remaining_percentage;
+  return valid(context?.used_percentage) ? 100 - context.used_percentage : null;
+}
+
 /**
  * Build context progress bar with ANSI colors.
  * @param {number} remaining - Raw remaining percentage from Claude Code
@@ -120,7 +126,7 @@ function sessionDurationMs(cost, bridge) {
  */
 function buildUsageLines(data, bridge, task) {
   const render = require('../lib/statusline-render');
-  const remaining = data.context_window?.remaining_percentage;
+  const remaining = contextRemaining(data.context_window);
   const cost = data.cost || {};
   const dirname = path.basename(data.workspace?.current_dir || process.cwd());
 
@@ -179,7 +185,7 @@ function runStatusline() {
       const model = data.model?.display_name || 'Claude';
       const dir = data.workspace?.current_dir || process.cwd();
       const session = data.session_id || '';
-      const remaining = data.context_window?.remaining_percentage;
+      const remaining = contextRemaining(data.context_window);
 
       const sessionId = sanitizeSessionId(session);
       const bridge = sessionId ? readBridge(sessionId) : null;
