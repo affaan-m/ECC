@@ -840,6 +840,62 @@ function runTests() {
   })) passed++;
   else failed++;
 
+  if (test('re-fires after compaction drops the context below the threshold', () => {
+    const ctx = createContextContext();
+    const transcript = writeTranscriptFixture(170000);
+    try {
+      const first = runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript });
+      assert.ok(first.stdout.includes('Context ~170k tokens'), 'First run should fire');
+      // /compact keeps the session id, and the next usage record shows the smaller context.
+      writeTranscriptTokens(transcript, 40000);
+      const compacted = runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript });
+      assert.strictEqual(compacted.stdout.trim(), '', `Below the threshold must stay silent. Got: "${compacted.stdout}"`);
+      writeTranscriptTokens(transcript, 170000);
+      const regrown = runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript });
+      assert.ok(regrown.stdout.includes('Context ~170k tokens'), `Expected a reminder after the context grows back. Got: "${regrown.stdout}"`);
+    } finally {
+      try { fs.unlinkSync(transcript); } catch (_err) { /* ignore */ }
+      ctx.cleanup();
+    }
+  })) passed++;
+  else failed++;
+
+  if (test('keeps the fired bucket when the transcript has no usage record', () => {
+    const ctx = createContextContext();
+    const transcript = writeTranscriptFixture(170000);
+    try {
+      const first = runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript });
+      assert.ok(first.stdout.includes('Context ~170k tokens'), 'First run should fire');
+      fs.writeFileSync(transcript, 'this is not json\n');
+      runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript });
+      writeTranscriptTokens(transcript, 170000);
+      const again = runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript });
+      assert.strictEqual(again.stdout.trim(), '', `A missing usage record must not re-arm the reminder. Got: "${again.stdout}"`);
+    } finally {
+      try { fs.unlinkSync(transcript); } catch (_err) { /* ignore */ }
+      ctx.cleanup();
+    }
+  })) passed++;
+  else failed++;
+
+  if (test('keeps the fired bucket while COMPACT_CONTEXT_THRESHOLD=0 disables the signal', () => {
+    const ctx = createContextContext();
+    const transcript = writeTranscriptFixture(170000);
+    try {
+      const first = runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript });
+      assert.ok(first.stdout.includes('Context ~170k tokens'), 'First run should fire');
+      writeTranscriptTokens(transcript, 40000);
+      runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript }, { COMPACT_CONTEXT_THRESHOLD: '0' });
+      writeTranscriptTokens(transcript, 170000);
+      const again = runCompactWithInput({ session_id: ctx.sessionId, transcript_path: transcript });
+      assert.strictEqual(again.stdout.trim(), '', `A disabled signal must not re-arm the reminder. Got: "${again.stdout}"`);
+    } finally {
+      try { fs.unlinkSync(transcript); } catch (_err) { /* ignore */ }
+      ctx.cleanup();
+    }
+  })) passed++;
+  else failed++;
+
   if (test('uses the 250k default threshold for [1m] models', () => {
     const ctx = createContextContext();
     const transcript = writeTranscriptFixture(230000, 'claude-opus-4-5[1m]');
@@ -1101,6 +1157,318 @@ function runTests() {
       try { fs.unlinkSync(transcript); } catch (_err) { /* ignore */ }
       ctx.cleanup();
     }
+  })) passed++;
+  else failed++;
+
+  // The shipped hooks.json command, not the bare script: run-with-flags only
+  // runs a hook in-process when the script exports run().
+  const repoRoot = path.join(__dirname, '..', '..');
+  const shippedCommand = require('../../hooks/hooks.json').hooks.PreToolUse
+    .flatMap(entry => entry.hooks.map(hook => hook.command))
+    .find(command => command.includes('pre:edit-write:suggest-compact'));
+  const processLog = path.join(suiteTempDir, 'node-processes.log');
+  const processTracer = path.join(suiteTempDir, 'trace-node-process.js');
+  fs.writeFileSync(processTracer,
+    `require('fs').appendFileSync(${JSON.stringify(processLog)}, process.pid + '\\n');\n`);
+
+  function runShippedHook(payload, envOverrides = {}) {
+    fs.rmSync(processLog, { force: true });
+    const env = {
+      ...process.env,
+      TMPDIR: suiteTempDir,
+      TMP: suiteTempDir,
+      TEMP: suiteTempDir,
+      CLAUDE_PLUGIN_ROOT: repoRoot,
+      ECC_HOOK_PROFILE: 'standard',
+      ECC_HOOKS_ENABLED: 'true',
+      NODE_OPTIONS: `--require ${JSON.stringify(processTracer)}`,
+      ...envOverrides,
+    };
+    // The developer's own hook gating must not skip the hook under test.
+    for (const key of ['ECC_DISABLED_HOOKS', 'ECC_DRY_RUN', 'ECC_HOOK_CONFIG', 'ECC_PLUGIN_ROOT']) delete env[key];
+    const result = spawnSync(shippedCommand, {
+      shell: true, cwd: repoRoot, env, input: JSON.stringify(payload), encoding: 'utf8', timeout: 30000,
+    });
+    const processes = fs.existsSync(processLog)
+      ? fs.readFileSync(processLog, 'utf8').split('\n').filter(Boolean).length
+      : 0;
+    return { code: result.status, stdout: result.stdout || '', stderr: result.stderr || '', processes };
+  }
+
+  if (test('shipped hook runs in the runner process instead of spawning a second node', () => {
+    const ctx = createCounterContext('test-shipped');
+    try {
+      const result = runShippedHook({ session_id: ctx.sessionId, tool_name: 'Edit' });
+      assert.strictEqual(result.code, 0, result.stderr);
+      assert.strictEqual(result.processes, 1, `Expected 1 node process per tool call, got ${result.processes}`);
+      assert.strictEqual(fs.readFileSync(ctx.counterFile, 'utf8').trim(), '1');
+      assert.strictEqual(result.stdout, '');
+    } finally {
+      ctx.cleanup();
+    }
+  })) passed++;
+  else failed++;
+
+  if (test('shipped hook emits both signals as one PreToolUse additionalContext payload', () => {
+    const ctx = createContextContext();
+    const transcript = writeTranscriptFixture(190000);
+    ctx.cleanup();
+    fs.writeFileSync(ctx.counterFile, '49');
+    try {
+      const result = runShippedHook(
+        { session_id: ctx.sessionId, transcript_path: transcript, tool_name: 'Edit' },
+        { ECC_CONTEXT_WINDOW_TOKENS: '200000', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '', ECC_CONTEXT_GATE_PCT: '0' }
+      );
+      assert.strictEqual(result.code, 0, result.stderr);
+      const parsed = JSON.parse(result.stdout);
+      assert.strictEqual(parsed.hookSpecificOutput.hookEventName, 'PreToolUse');
+      const lines = parsed.hookSpecificOutput.additionalContext.split('\n');
+      assert.strictEqual(lines.length, 2, parsed.hookSpecificOutput.additionalContext);
+      assert.match(lines[0], /^\[StrategicCompact\] Context ~190k tokens \(95% of 200k window\)/);
+      assert.match(lines[1], /^\[StrategicCompact\] 50 tool calls reached/);
+      assert.ok(result.stderr.includes('50 tool calls reached'), 'suggestions still go to the debug log');
+      assert.strictEqual(fs.readFileSync(ctx.counterFile, 'utf8').trim(), '50');
+      assert.ok(fs.existsSync(ctx.bucketFile), 'the fired context bucket is recorded');
+    } finally {
+      try { fs.unlinkSync(transcript); } catch (_err) { /* ignore */ }
+      ctx.cleanup();
+    }
+  })) passed++;
+  else failed++;
+
+  if (test('shipped hook re-arms after a compact boundary without another node process', () => {
+    const ctx = createContextContext();
+    const transcript = writeTranscriptFixture(170000);
+    const payload = { session_id: ctx.sessionId, transcript_path: transcript, tool_name: 'Edit' };
+    const env = { ECC_CONTEXT_WINDOW_TOKENS: '200000', COMPACT_CONTEXT_THRESHOLD: '160000', ECC_CONTEXT_GATE_PCT: '0' };
+    try {
+      const first = runShippedHook(payload, env);
+      assert.strictEqual(first.code, 0, first.stderr);
+      assert.match(JSON.parse(first.stdout).hookSpecificOutput.additionalContext, /Context ~170k tokens/);
+      fs.appendFileSync(transcript, JSON.stringify({ type: 'system', subtype: 'compact_boundary' }) + '\n');
+      fs.appendFileSync(transcript, JSON.stringify({
+        type: 'assistant', message: { model: 'claude-sonnet-4-6', usage: { input_tokens: 40000 } }
+      }) + '\n');
+      const compacted = runShippedHook(payload, env);
+      assert.strictEqual(compacted.code, 0, compacted.stderr);
+      assert.strictEqual(compacted.stdout, '');
+      fs.appendFileSync(transcript, JSON.stringify({
+        type: 'assistant', message: { model: 'claude-sonnet-4-6', usage: { input_tokens: 170000 } }
+      }) + '\n');
+      const regrown = runShippedHook(payload, env);
+      assert.strictEqual(regrown.code, 0, regrown.stderr);
+      assert.match(JSON.parse(regrown.stdout).hookSpecificOutput.additionalContext, /Context ~170k tokens/);
+      for (const result of [first, compacted, regrown]) assert.strictEqual(result.processes, 1);
+    } finally {
+      try { fs.unlinkSync(transcript); } catch (_err) { /* ignore */ }
+      ctx.cleanup();
+    }
+  })) passed++;
+  else failed++;
+
+  if (test('unexpected state errors stay non-blocking and omit exception text in both entrypoints', () => {
+    const marker = 'synthetic-sensitive-marker';
+    const faultInjector = path.join(suiteTempDir, 'fail-compact-state.js');
+    fs.writeFileSync(faultInjector,
+      "require(process.env.ECC_TEST_COMPACT_UTILS).getTempDir = () => { throw new Error('synthetic-sensitive-marker'); };\n");
+    const faultEnv = { ECC_TEST_COMPACT_UTILS: path.join(repoRoot, 'scripts/lib/utils.js') };
+    const direct = spawnSync(process.execPath, ['--require', faultInjector, compactScript], {
+      input: '{}', encoding: 'utf8', timeout: 10000,
+      env: { ...process.env, ...faultEnv, TMPDIR: suiteTempDir, TMP: suiteTempDir, TEMP: suiteTempDir },
+    });
+    const shipped = runShippedHook({ session_id: 'failed-state', tool_name: 'Edit' }, {
+      ...faultEnv,
+      NODE_OPTIONS: `--require ${JSON.stringify(faultInjector)}`,
+    });
+    for (const result of [direct, shipped]) {
+      assert.strictEqual(result.status ?? result.code, 0, result.stderr);
+      assert.strictEqual(result.stdout, '');
+      assert.match(result.stderr, /\[StrategicCompact\]/);
+      assert.ok(!result.stderr.includes(marker), 'exception text must stay out of diagnostics');
+      assert.match(result.stderr, /\[StrategicCompact\] Error:/);
+    }
+  })) passed++;
+  else failed++;
+
+  if (test('filesystem failures omit environment-derived state paths', () => {
+    const marker = 'synthetic-private-path';
+    const blockedTempDir = path.join(suiteTempDir, marker);
+    fs.writeFileSync(blockedTempDir, 'a regular file cannot hold hook state');
+    const env = { TMPDIR: blockedTempDir, TMP: blockedTempDir, TEMP: blockedTempDir };
+    const direct = runCompactWithInput({ session_id: 'failed-directory' }, env);
+    const shipped = runShippedHook({ session_id: 'failed-directory', tool_name: 'Edit' }, env);
+    for (const result of [direct, shipped]) {
+      assert.strictEqual(result.code, 0, result.stderr);
+      assert.strictEqual(result.stdout, '');
+      assert.match(result.stderr, /directory read failed/);
+      assert.ok(!result.stderr.includes(marker), 'state paths must stay out of diagnostics');
+    }
+  })) passed++;
+  else failed++;
+
+  if (process.platform !== 'win32') {
+    if (test('direct runner skips a FIFO transcript without blocking its deadline', () => {
+      const ctx = createCounterContext('test-fifo');
+      const fifo = path.join(suiteTempDir, 'transcript.fifo');
+      try {
+        const created = spawnSync('mkfifo', [fifo], { encoding: 'utf8' });
+        assert.strictEqual(created.status, 0, created.stderr);
+        const result = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/hooks/run-with-flags.js'),
+          'pre:edit-write:suggest-compact', 'scripts/hooks/suggest-compact.js', 'standard,strict'], {
+          input: JSON.stringify({ session_id: ctx.sessionId, transcript_path: fifo }),
+          encoding: 'utf8', timeout: 1500,
+          env: { ...process.env, TMPDIR: suiteTempDir, TMP: suiteTempDir, TEMP: suiteTempDir,
+            CLAUDE_PLUGIN_ROOT: repoRoot, ECC_PLUGIN_ROOT: repoRoot, ECC_HOOKS_ENABLED: 'true',
+            ECC_HOOK_PROFILE: 'standard', ECC_DISABLED_HOOKS: '', ECC_DRY_RUN: '', ECC_HOOK_CONFIG: '',
+            COMPACT_THRESHOLD: '50', COMPACT_CONTEXT_THRESHOLD: '160000', ECC_CONTEXT_WINDOW_TOKENS: '200000',
+            ECC_HOOK_INPUT_MAX_BYTES: '1048576', ECC_HOOK_INPUT_TRUNCATED: '0',
+            ECC_HOOK_DEADLINE_MS: String(Date.now() + 300) },
+        });
+        assert.ifError(result.error);
+        assert.doesNotMatch(result.stderr, /watchdog|time budget exhausted|deadline exceeded/i);
+        assert.strictEqual(result.status, 0, result.stderr);
+        assert.strictEqual(result.stdout, '');
+        assert.strictEqual(fs.readFileSync(ctx.counterFile, 'utf8'), '1');
+      } finally {
+        fs.rmSync(fifo, { force: true });
+        ctx.cleanup();
+      }
+    })) passed++;
+    else failed++;
+  }
+
+  if (process.platform !== 'win32') {
+    for (const kind of ['counter', 'bucket']) {
+      if (test(`direct runner skips FIFO ${kind} state without blocking`, () => {
+        const ctx = createCounterContext(`test-fifo-${kind}`);
+        const transcript = kind === 'bucket' ? writeTranscriptFixture(170000) : '';
+        const fifo = kind === 'counter' ? ctx.counterFile
+          : path.join(suiteTempDir, `claude-context-bucket-${ctx.sessionId}`);
+        try {
+          assert.strictEqual(spawnSync('mkfifo', [fifo]).status, 0);
+          const result = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/hooks/run-with-flags.js'),
+            'pre:edit-write:suggest-compact', 'scripts/hooks/suggest-compact.js', 'standard,strict'], {
+            input: JSON.stringify({ session_id: ctx.sessionId, transcript_path: transcript }),
+            encoding: 'utf8', timeout: 1500,
+            env: { ...process.env, TMPDIR: suiteTempDir, TMP: suiteTempDir, TEMP: suiteTempDir,
+              CLAUDE_PLUGIN_ROOT: repoRoot, ECC_PLUGIN_ROOT: repoRoot, ECC_HOOKS_ENABLED: 'true',
+              ECC_HOOK_PROFILE: 'standard', ECC_DISABLED_HOOKS: '', ECC_DRY_RUN: '', ECC_HOOK_CONFIG: '',
+            COMPACT_THRESHOLD: '50', COMPACT_CONTEXT_THRESHOLD: '160000', ECC_CONTEXT_WINDOW_TOKENS: '200000',
+            ECC_HOOK_INPUT_MAX_BYTES: '1048576', ECC_HOOK_INPUT_TRUNCATED: '0',
+              ECC_CONTEXT_GATE_PCT: '0', ECC_HOOK_DEADLINE_MS: String(Date.now() + 300) },
+          });
+          assert.ifError(result.error);
+          assert.doesNotMatch(result.stderr, /watchdog|time budget exhausted|deadline exceeded/i);
+          assert.strictEqual(result.status, 0, result.stderr);
+          assert.strictEqual(result.stdout, '');
+          assert.ok(fs.lstatSync(fifo).isFIFO(), 'special state must not be replaced');
+        } finally {
+          fs.rmSync(fifo, { force: true });
+          if (transcript) fs.rmSync(transcript, { force: true });
+          ctx.cleanup();
+        }
+      })) passed++;
+      else failed++;
+    }
+  }
+
+  if (test('an inferred window increase does not re-arm without compaction', () => {
+    const ctx = createCounterContext('test-window-growth');
+    const transcript = writeTranscriptFixture(170000, 'unmarked-example-model');
+    const tokens = [170000, 195000, 201000, 249000, 251000, 311000];
+    try {
+      const fired = tokens.map(value => {
+        fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant',
+          message: { model: 'unmarked-example-model', usage: { input_tokens: value } } }) + '\n');
+        const result = runShippedHook({ session_id: ctx.sessionId, transcript_path: transcript }, {
+          ECC_CONTEXT_WINDOW_TOKENS: '', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '',
+          COMPACT_CONTEXT_THRESHOLD: '', COMPACT_CONTEXT_INTERVAL: '60000',
+          COMPACT_THRESHOLD: '10000', ECC_CONTEXT_GATE_PCT: '0',
+        });
+        assert.strictEqual(result.code, 0, result.stderr);
+        return result.stdout.includes('Context ~');
+      });
+      assert.deepStrictEqual(fired, [true, false, false, false, false, true]);
+    } finally { fs.rmSync(transcript, { force: true }); ctx.cleanup(); }
+  })) passed++;
+  else failed++;
+
+  if (test('sidechain usage cannot re-arm the main session reminder', () => {
+    const ctx = createCounterContext('test-sidechain');
+    const transcript = writeTranscriptFixture(170000);
+    try {
+      const call = () => runShippedHook({ session_id: ctx.sessionId, transcript_path: transcript }, {
+        ECC_CONTEXT_WINDOW_TOKENS: '200000', COMPACT_CONTEXT_THRESHOLD: '160000',
+        COMPACT_THRESHOLD: '10000', ECC_CONTEXT_GATE_PCT: '0',
+      });
+      assert.match(call().stdout, /Context ~170k/);
+      fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant', isSidechain: true,
+        message: { model: 'claude-sonnet-4-6', usage: { input_tokens: 12000 } } }) + '\n');
+      assert.strictEqual(call().stdout, '');
+      fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant',
+        message: { model: 'claude-sonnet-4-6', usage: { input_tokens: 171000 } } }) + '\n');
+      assert.strictEqual(call().stdout, '');
+    } finally { fs.rmSync(transcript, { force: true }); ctx.cleanup(); }
+  })) passed++;
+  else failed++;
+
+  if (test('missing temporary directories recover in direct and shipped entrypoints', () => {
+    for (const kind of ['direct', 'shipped']) {
+      const ctx = createCounterContext(`test-missing-${kind}`);
+      const temp = path.join(suiteTempDir, `missing-${kind}`);
+      try {
+        const env = { TMPDIR: temp, TMP: temp, TEMP: temp, COMPACT_THRESHOLD: '2',
+          COMPACT_CONTEXT_THRESHOLD: '0' };
+        const call = () => kind === 'direct'
+          ? runCompactWithInput({ session_id: ctx.sessionId }, env)
+          : runShippedHook({ session_id: ctx.sessionId }, env);
+        assert.strictEqual(call().code, 0);
+        const result = call();
+        assert.strictEqual(result.code, 0, result.stderr);
+        assert.match(result.stdout, /2 tool calls reached/);
+        assert.strictEqual(fs.readFileSync(path.join(temp, `claude-tool-count-${ctx.sessionId}`), 'utf8'), '2');
+      } finally { fs.rmSync(temp, { recursive: true, force: true }); ctx.cleanup(); }
+    }
+  })) passed++;
+  else failed++;
+
+  if (test('the actual enforcing gate keeps priority over filtered reminder usage', () => {
+    const ctx = createCounterContext('test-gate-sidechain');
+    const transcript = writeTranscriptFixture(170000);
+    try {
+      fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant', isSidechain: true,
+        message: { model: 'claude-sonnet-4-6', usage: { input_tokens: 190000 } } }) + '\n');
+      const env = { ECC_CONTEXT_GATE_MODE: 'enforce', ECC_CONTEXT_GATE_PCT: '90',
+        ECC_CONTEXT_WINDOW_TOKENS: '200000', ECC_HOOK_PROFILE: 'standard', ECC_HOOKS_ENABLED: 'true' };
+      const gate = require('../../scripts/hooks/context-gate.js').run(
+        JSON.stringify({ transcript_path: transcript }), { env });
+      assert.match(gate, /context-gate/);
+      const reminder = runShippedHook({ session_id: ctx.sessionId, transcript_path: transcript }, {
+        ...env, COMPACT_THRESHOLD: '10000', COMPACT_CONTEXT_THRESHOLD: '160000',
+      });
+      assert.strictEqual(reminder.code, 0, reminder.stderr);
+      assert.strictEqual(reminder.stdout, '', 'the reminder must defer to the actual gate decision');
+    } finally { fs.rmSync(transcript, { force: true }); ctx.cleanup(); }
+  })) passed++;
+  else failed++;
+
+  if (test('observed above-floor compaction re-arms an inferred large window', () => {
+    const ctx = createCounterContext('test-inferred-drop');
+    const transcript = writeTranscriptFixture(320000, 'unmarked-example-model');
+    try {
+      const fired = [320000, 220000, 260000].map(value => {
+        fs.appendFileSync(transcript, JSON.stringify({ type: 'assistant',
+          message: { model: 'unmarked-example-model', usage: { input_tokens: value } } }) + '\n');
+        const result = runShippedHook({ session_id: ctx.sessionId, transcript_path: transcript }, {
+          ECC_CONTEXT_WINDOW_TOKENS: '', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '',
+          COMPACT_CONTEXT_THRESHOLD: '', COMPACT_CONTEXT_INTERVAL: '60000',
+          COMPACT_THRESHOLD: '10000', ECC_CONTEXT_GATE_PCT: '0',
+        });
+        assert.strictEqual(result.code, 0, result.stderr);
+        return result.stdout.includes('Context ~');
+      });
+      assert.deepStrictEqual(fired, [true, false, true]);
+    } finally { fs.rmSync(transcript, { force: true }); ctx.cleanup(); }
   })) passed++;
   else failed++;
 
