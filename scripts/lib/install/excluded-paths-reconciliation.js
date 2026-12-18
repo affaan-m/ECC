@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 
 const { readInstallState } = require('../install-state');
-const { assertWithinTrustedRoot } = require('../path-safety');
+const { assertWithinTrustedRoot, sameFileIdentity } = require('../path-safety');
 const { getInstallTargetAdapter } = require('../install-targets/registry');
 
 /**
@@ -122,11 +122,9 @@ function hashFileNoFollow(filePath) {
     const content = fs.readFileSync(descriptor);
     const after = fs.fstatSync(descriptor, { bigint: true });
     const finalPathStat = fs.lstatSync(filePath, { bigint: true });
-    const unchanged = before.dev === after.dev
-      && before.ino === after.ino
+    const unchanged = sameFileIdentity(before, after)
       && before.size === after.size
-      && after.dev === finalPathStat.dev
-      && after.ino === finalPathStat.ino
+      && sameFileIdentity(after, finalPathStat)
       && after.size === finalPathStat.size;
     if (finalPathStat.isSymbolicLink() || !finalPathStat.isFile() || !unchanged) {
       throw new Error(`Refusing to read a file that changed during validation: ${filePath}`);

@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 
 const { readInstallState } = require('../install-state');
-const { assertWithinTrustedRoot } = require('../path-safety');
+const { assertWithinTrustedRoot, sameFileIdentity } = require('../path-safety');
 
 const ANTIGRAVITY_TARGET = 'antigravity';
 const CANONICAL_ROOT_NAME = '.agents';
@@ -372,8 +372,7 @@ function cleanupLegacyAntigravityInstall(plan) {
       if (
         currentStat.isSymbolicLink()
         || !currentStat.isFile()
-        || currentStat.dev !== fileStat.dev
-        || currentStat.ino !== fileStat.ino
+        || !sameFileIdentity(currentStat, fileStat)
       ) {
         continue;
       }

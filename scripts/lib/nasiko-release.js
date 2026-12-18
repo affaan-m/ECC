@@ -6,6 +6,7 @@ const https = require('https');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
+const { sameFileIdentity } = require('./path-safety');
 
 const REGISTRY_ORIGIN = 'https://registry.nasiko.dev';
 const REPOSITORY = 'nasiko/nasiko';
@@ -228,8 +229,7 @@ function readBoundedRegularFile(filePath, maximumBytes) {
     if (!noFollow) {
       const pathStats = fs.lstatSync(filePath);
       if (pathStats.isSymbolicLink()
-        || pathStats.dev !== stats.dev
-        || pathStats.ino !== stats.ino
+        || !sameFileIdentity(pathStats, stats)
         || pathStats.birthtimeMs !== stats.birthtimeMs) {
         const error = new Error('Nasiko managed files must not be symbolic links or reparse points.');
         error.code = 'ELOOP';
@@ -282,10 +282,6 @@ function inspectInstalledNasiko(executable, resolveRelease = getQualifiedRelease
 
 function writeMetadataExclusive(metadataPath, metadata) {
   fs.writeFileSync(metadataPath, `${JSON.stringify(metadata, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
-}
-
-function sameFileIdentity(left, right) {
-  return left.dev === right.dev && left.ino === right.ino;
 }
 
 function processIsAlive(pid) {

@@ -21,6 +21,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
+const { sameFileIdentity } = require('../path-safety');
 const { sha256Hex } = require('./canonical');
 const envelope = require('./envelope');
 
@@ -90,7 +91,7 @@ function readRegularFile(filePath, encoding) {
     fd = fs.openSync(filePath, flags);
     const opened = fs.fstatSync(fd);
     const current = fs.lstatSync(filePath);
-    if (!opened.isFile() || !current.isFile() || opened.dev !== current.dev || opened.ino !== current.ino) {
+    if (!opened.isFile() || !current.isFile() || !sameFileIdentity(opened, current)) {
       throw new GateError('gate.variant_invalid', 'inspection requires the same regular file');
     }
     return fs.readFileSync(fd, encoding);
