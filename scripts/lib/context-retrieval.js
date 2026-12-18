@@ -52,14 +52,18 @@ function addFeature(vector, feature, weight = 1) {
 function denseVector(tokensForFields) {
   const vector = new Float64Array(DENSE_DIM);
   for (const tokens of tokensForFields) {
+    // Expand each word only once per field. Map order preserves first
+    // feature occurrence when unrelated features hash to the same bucket.
+    const counts = new Map();
+    for (const token of tokens) counts.set(token, (counts.get(token) || 0) + 1);
     const seen = new Map();
-    for (const token of tokens) {
-      seen.set(token, (seen.get(token) || 0) + 1);
-      if (token.length >= 4) {
-        for (let n = 3; n <= Math.min(4, token.length); n += 1) {
-          for (let index = 0; index <= token.length - n; index += 1) {
-            seen.set(`#${n}:${token.slice(index, index + n)}`, (seen.get(`#${n}:${token.slice(index, index + n)}`) || 0) + 0.5);
-          }
+    for (const [token, count] of counts) {
+      seen.set(token, count);
+      if (token.length < 4) continue;
+      for (let n = 3; n <= 4; n += 1) {
+        for (let index = 0; index <= token.length - n; index += 1) {
+          const gram = `#${n}:${token.slice(index, index + n)}`;
+          seen.set(gram, (seen.get(gram) || 0) + count * 0.5);
         }
       }
     }

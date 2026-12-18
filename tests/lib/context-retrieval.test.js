@@ -136,3 +136,16 @@ test('computed and restored vectors use independent full precision buffers', () 
   assert.notEqual(computed.dense.buffer, restored.dense.buffer);
   assert.ok(Math.abs(internals.dot(computed.dense, restored.dense) - 1) < 1e-12);
 });
+
+test('repeated words retain field-local log weighting for shared n-grams', () => {
+  const { denseVector } = require('../../scripts/lib/context-retrieval').internals;
+  // abcd and abce share the abc trigram; the other four grams are unique.
+  const dense = denseVector([['abcd', 'abce', 'abcd', 'abce'], ['abcd']]);
+  const word = 1 + Math.log(2);
+  const gram = 1 + Math.log(0.5);
+  const weights = [word + 1, word, word + gram, 1 + gram, 1 + gram, 1, 1];
+  const norm = Math.hypot(...weights);
+  const actual = Array.from(dense).filter(Boolean).sort((a, b) => a - b);
+  assert.equal(actual.length, weights.length);
+  weights.sort((a, b) => a - b).forEach((weight, i) => assert.ok(Math.abs(actual[i] - weight / norm) < 1e-12));
+});
