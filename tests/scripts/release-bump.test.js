@@ -160,6 +160,9 @@ function runTests() {
     })) passed++; else failed++;
 
     const env = copyRepo(root, scratch);
+    // The tracked-file fixture has no install step, so resolve dependencies
+    // from the tested checkout while keeping all repository writes isolated.
+    env.NODE_PATH = [path.join(repoRoot, 'node_modules'), env.NODE_PATH].filter(Boolean).join(path.delimiter);
     // A file, not `bash -c`: Windows argument quoting mangles a long program.
     const bumpScript = path.join(scratch, 'release-bump.sh');
     fs.writeFileSync(bumpScript, source.slice(0, markerIndex).replace(/\r\n/g, '\n'));

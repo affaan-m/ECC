@@ -1,4 +1,4 @@
-**ভাষা:** [English](../../README.md) | [العربية](../ar/README.md) | [Português (Brasil)](../pt-BR/README.md) | [简体中文](../../README.zh-CN.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md) | [Türkçe](../tr/README.md) | [Русский](../ru/README.md) | [Tiếng Việt](../vi-VN/README.md) | [ไทย](../th/README.md) | [Deutsch](../de-DE/README.md) | [Español](../es/README.md) | [Українська](../uk-UA/README.md) | [اردو](../ur/README.md) | [Polski](../pl/README.md) | বাংলা | [Italiano](../it-IT/README.md)
+**ভাষা:** [English](../../README.md) | [العربية](../ar/README.md) | [Português (Brasil)](../pt-BR/README.md) | [简体中文](../../README.zh-CN.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md) | [Türkçe](../tr/README.md) | [Русский](../ru/README.md) | [Tiếng Việt](../vi-VN/README.md) | [ไทย](../th/README.md) | [Deutsch](../de-DE/README.md) | [Español](../es/README.md) | [Українська](../uk-UA/README.md) | [اردو](../ur/README.md) | [Polski](../pl/README.md) | বাংলা | [Italiano](../it-IT/README.md) | [Français](../fr-FR/README.md)
 
 # ECC
 
@@ -128,7 +128,7 @@ cp -R rules/typescript ~/.claude/rules/ecc/    # অথবা python, golang
 /plugin list ecc@ecc
 ```
 
-**হয়ে গেছে!** এখন আপনি 72 এজেন্ট, 328 স্কিল এবং 99 কমান্ড ব্যবহার করতে পারবেন।
+**হয়ে গেছে!** এখন আপনি 72 এজেন্ট, 329 স্কিল এবং 99 কমান্ড ব্যবহার করতে পারবেন।
 
 ---
 
@@ -160,7 +160,7 @@ ECC/
 |   |-- code-reviewer.md     # মান ও নিরাপত্তা পর্যালোচনা
 |   |-- bengali-reviewer.md  # বাংলা টেক্সট হ্যান্ডলিং রিভিউ
 |
-|-- skills/           # ওয়ার্কফ্লো ও ডোমেইন জ্ঞান (328)
+|-- skills/           # ওয়ার্কফ্লো ও ডোমেইন জ্ঞান (329)
 |   |-- bengali-nlp/         # বাংলা টেক্সট প্রসেসিং প্যাটার্ন
 |   |-- tdd-workflow/        # TDD পদ্ধতি
 |   |-- security-review/     # নিরাপত্তা চেকলিস্ট

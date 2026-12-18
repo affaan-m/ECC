@@ -313,11 +313,13 @@ test('actual registry: a near-tied wrong top candidate exposes no fallback', () 
 });
 
 test('actual registry: function-word overlap alone never auto-selects a skill', () => {
-  const result = resolveTaskContext({ task: task({ query: 'two services both think they own the same record' }), load: true });
-  assert.deepEqual(result.selectedIds, []);
-  assert.deepEqual(result.loadedIds, []);
-  assert.equal(result.reason, 'agent-selection-required');
-  assert.equal(result.fallback, null);
+  for (const query of ['two services both think they own the same record', 'two services both report a paper jam']) {
+    const result = resolveTaskContext({ task: task({ query }), load: true });
+    assert.deepEqual(result.selectedIds, [], query);
+    assert.deepEqual(result.loadedIds, [], query);
+    assert.equal(result.reason, 'agent-selection-required');
+    assert.equal(result.fallback, null);
+  }
 });
 
 test('actual registry: the routing corpus clears every quality gate with no wrong loads', () => {

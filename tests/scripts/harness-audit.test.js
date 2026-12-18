@@ -919,6 +919,139 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('detects a plugin installed by a directory marketplace when the cache path is missing', () => {
+    const homeDir = createTempDir('harness-audit-dirmarket-home-');
+    const projectRoot = createTempDir('harness-audit-dirmarket-project-');
+    const pluginsDir = path.join(homeDir, '.claude', 'plugins');
+    const marketplaceRoot = path.join(homeDir, 'marketplaces', 'ecc-local');
+    const installRoot = path.join(marketplaceRoot, 'ecc');
+
+    try {
+      fs.mkdirSync(path.join(installRoot, '.claude-plugin'), { recursive: true });
+      fs.writeFileSync(
+        path.join(installRoot, '.claude-plugin', 'plugin.json'),
+        JSON.stringify({ name: 'ecc', version: '2.3.0' }, null, 2)
+      );
+      // A shallower unrelated manifest must not win the breadth-first search.
+      fs.writeFileSync(
+        path.join(marketplaceRoot, 'plugin.json'),
+        JSON.stringify({ name: 'other-plugin' }, null, 2)
+      );
+      fs.mkdirSync(pluginsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(pluginsDir, 'known_marketplaces.json'),
+        JSON.stringify({
+          'ecc-local': { source: { source: 'directory', path: marketplaceRoot } },
+        }, null, 2)
+      );
+      // The manifest still points at a cache path that no longer exists, which
+      // is exactly what a directory marketplace install leaves behind.
+      fs.writeFileSync(
+        path.join(pluginsDir, 'installed_plugins.json'),
+        JSON.stringify({
+          plugins: {
+            'ecc@ecc-local': [
+              { installPath: path.join('cache', 'ecc-local', 'ecc', '0.0.1') },
+            ],
+          },
+        }, null, 2)
+      );
+
+      const originalHome = process.env.HOME;
+      const originalUserProfile = process.env.USERPROFILE;
+      process.env.HOME = homeDir;
+      process.env.USERPROFILE = homeDir;
+      try {
+        const expected = path.join(installRoot, '.claude-plugin', 'plugin.json');
+        assert.strictEqual(findPluginInstall(projectRoot), expected);
+
+        // Directory sources can store their installed location on the entry.
+        fs.writeFileSync(path.join(pluginsDir, 'known_marketplaces.json'), JSON.stringify({
+          'ecc-local': { source: { source: 'directory' }, installLocation: marketplaceRoot },
+        }));
+        assert.strictEqual(findPluginInstall(projectRoot), expected);
+
+        // Legacy manifests are supported, too.
+        fs.writeFileSync(expected, JSON.stringify({ name: 'everything-claude-code' }));
+        assert.strictEqual(findPluginInstall(projectRoot), expected);
+
+        // Inherited property names must behave like ordinary marketplace names.
+        for (const name of ['constructor', '__proto__']) {
+          fs.writeFileSync(path.join(pluginsDir, 'known_marketplaces.json'), JSON.stringify({
+            [name]: { source: { source: 'directory', path: marketplaceRoot } },
+          }));
+          fs.writeFileSync(path.join(pluginsDir, 'installed_plugins.json'), JSON.stringify({
+            plugins: { [`ecc@${name}`]: [{ installPath: 'missing-cache' }] },
+          }));
+          assert.strictEqual(findPluginInstall(projectRoot), expected);
+        }
+
+        // Unreadable/malformed or missing ECC manifests must not count.
+        fs.writeFileSync(expected, '{invalid json');
+        assert.strictEqual(findPluginInstall(projectRoot), null);
+        fs.rmSync(installRoot, { recursive: true, force: true });
+        assert.strictEqual(findPluginInstall(projectRoot), null);
+      } finally {
+        if (originalHome === undefined) {
+          delete process.env.HOME;
+        } else {
+          process.env.HOME = originalHome;
+        }
+        if (originalUserProfile === undefined) {
+          delete process.env.USERPROFILE;
+        } else {
+          process.env.USERPROFILE = originalUserProfile;
+        }
+      }
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('counts .claude/evals as eval coverage', () => {
+    const homeDir = createTempDir('harness-audit-evals-home-');
+    const projectRoot = createTempDir('harness-audit-evals-project-');
+
+    try {
+      fs.mkdirSync(path.join(projectRoot, '.claude', 'evals'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectRoot, '.claude', 'evals', 'smoke.md'),
+        '# smoke\n'
+      );
+      // Only one test file and no evals/, so only the new .claude/evals path
+      // can satisfy the check.
+      fs.mkdirSync(path.join(projectRoot, '.github', 'workflows'), { recursive: true });
+      fs.mkdirSync(path.join(projectRoot, 'tests'), { recursive: true });
+      fs.writeFileSync(path.join(projectRoot, 'tests', 'app.test.js'), 'test placeholder\n');
+      fs.writeFileSync(path.join(projectRoot, 'AGENTS.md'), '# Project instructions\n');
+      fs.writeFileSync(path.join(projectRoot, '.gitignore'), 'node_modules\n.env\n');
+      fs.writeFileSync(
+        path.join(projectRoot, 'package.json'),
+        JSON.stringify({ name: 'consumer-project', scripts: { test: 'node tests/app.test.js' } }, null, 2)
+      );
+
+      const parsed = JSON.parse(run(['repo', '--format', 'json'], { cwd: projectRoot, homeDir }));
+      const check = parsed.checks.find(item => item.id === 'consumer-eval-coverage');
+      assert.ok(check, 'consumer-eval-coverage check missing');
+      assert.ok(check.pass, 'expected .claude/evals to satisfy consumer-eval-coverage');
+
+      const evalsPath = path.join(projectRoot, '.claude', 'evals');
+      fs.rmSync(evalsPath, { recursive: true, force: true });
+      fs.writeFileSync(evalsPath, 'not a directory\n');
+      const withoutEvals = JSON.parse(run(['repo', '--format', 'json'], { cwd: projectRoot, homeDir }));
+      assert.strictEqual(withoutEvals.checks.find(item => item.id === 'consumer-eval-coverage').pass, false);
+
+      fs.writeFileSync(path.join(projectRoot, 'tests', 'second.test.js'), 'test placeholder\n');
+      fs.writeFileSync(path.join(projectRoot, 'tests', 'third.test.js'), 'test placeholder\n');
+      const withTests = JSON.parse(run(['repo', '--format', 'json'], { cwd: projectRoot, homeDir }));
+      assert.strictEqual(withTests.checks.find(item => item.id === 'consumer-eval-coverage').pass, true);
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
   if (test('detects newest Claude plugin install from cache marketplace layout', () => {
     const homeDir = createTempDir('harness-audit-cache-home-');
     const projectRoot = createTempDir('harness-audit-cache-project-');
