@@ -70,7 +70,7 @@
 
 > [!WARNING]
 > **Sources officielles uniquement.** N'installez ECC que depuis des canaux vérifiés : le dépôt GitHub [github.com/affaan-m/ECC](https://github.com/affaan-m/ECC), les paquets npm [`ecc-universal`](https://www.npmjs.com/package/ecc-universal) et [`ecc-agentshield`](https://www.npmjs.com/package/ecc-agentshield), la [GitHub App](https://github.com/apps/ecc-tools), l'identifiant de plugin `ecc@ecc` et le site du projet [ecc.tools](https://ecc.tools). Les republications par des tiers et les miroirs non officiels ne sont ni maintenus ni vérifiés par le projet et peuvent contenir des logiciels malveillants.
-
+>
 > **Note sur la traduction :** ce document est une traduction française du [README anglais](../../README.md), qui fait foi. En cas de divergence, c'est la version anglaise qui prévaut. Les noms de commandes, de skills, d'agents et de chemins de fichiers restent en anglais, car ce sont des identifiants.
 
 ## Installer avec Claude Code
