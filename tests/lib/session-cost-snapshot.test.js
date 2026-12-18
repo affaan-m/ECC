@@ -119,6 +119,24 @@ try {
     assert.strictEqual(singleCopies, 0);
   })) passed++; else failed++;
 
+  if (test('continues pruning if a concurrent writer removes a listed snapshot', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'prune-'));
+    appendSessionCostRow(dir, 'gone', row('gone'));
+    appendSessionCostRow(dir, 'old', row('old'));
+    const gone = getCostSnapshotPath(dir, 'gone');
+    const stat = fs.statSync;
+    try {
+      fs.statSync = (filePath, ...args) => {
+        if (filePath === gone) fs.rmSync(gone, { force: true });
+        return stat(filePath, ...args);
+      };
+      assert.strictEqual(maybePruneSessionCostSnapshots(dir, { force: true, maxSnapshots: 0 }), 1);
+    } finally {
+      fs.statSync = stat;
+    }
+    assert.ok(!fs.existsSync(getCostSnapshotPath(dir, 'old')));
+  })) passed++; else failed++;
+
   if (test('appends and atomically publishes a private cumulative snapshot', () => {
     const current = row('session-1', 1.25);
     assert.strictEqual(appendSessionCostRow(root, 'session-1', current), true);

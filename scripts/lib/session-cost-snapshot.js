@@ -471,9 +471,10 @@ function maybePruneSessionCostSnapshots(metricsDir, options = {}) {
     }
   }
   const snapshots = snapshotEntries
-    .map(entry => {
+    .flatMap(entry => {
       const filePath = path.join(snapshotDir, entry.name);
-      return { filePath, mtimeMs: fs.statSync(filePath).mtimeMs };
+      const stat = fs.statSync(filePath, { throwIfNoEntry: false });
+      return stat ? [{ filePath, mtimeMs: stat.mtimeMs }] : [];
     })
     .sort((left, right) => right.mtimeMs - left.mtimeMs);
   const removals = snapshots.filter((entry, index) => (
