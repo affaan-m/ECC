@@ -149,3 +149,19 @@ test('repeated words retain field-local log weighting for shared n-grams', () =>
   assert.equal(actual.length, weights.length);
   weights.sort((a, b) => a - b).forEach((weight, i) => assert.ok(Math.abs(actual[i] - weight / norm) < 1e-12));
 });
+
+test('BM25 visits only indexed hits and scores each distinct term using one IDF lookup', () => {
+  const index = buildRetrievalIndex([
+    entry('skill:one', 'one', 'keyboard navigation'),
+    entry('skill:two', 'two', 'keyboard focus navigation'),
+    entry('skill:three', 'three', 'migration'),
+  ]);
+  index.documents[2].weighted.get = () => assert.fail('read unrelated document');
+  const lookups = [];
+  const idf = index.idf;
+  index.idf = term => { lookups.push(term); return idf(term); };
+  const results = searchRetrieval(index, 'navigation keyboard navigation');
+  assert.deepEqual(lookups, ['navigation', 'keyboard']);
+  assert.deepEqual(results.map(result => result.id), ['skill:one', 'skill:two']);
+  for (const result of results) assert.deepEqual(result.matchedTerms, ['navigation', 'keyboard']);
+});

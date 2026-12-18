@@ -137,15 +137,37 @@ function buildRetrievalIndex(entries) {
       dense: entry.dense ? expandDense(entry.dense) : denseVector([fields.name, fields.description]),
       aliases: [...new Set([entry.id.slice('skill:'.length), entry.name].filter(Boolean).map(normalizedName))] };
   });
+  const postings = new Map();
   const documentFrequency = new Map();
   for (const document of documents) {
     for (const term of document.weighted.keys()) {
-      documentFrequency.set(term, (documentFrequency.get(term) || 0) + 1);
+      if (!postings.has(term)) postings.set(term, []);
+      const hits = postings.get(term);
+      hits.push(document);
+      documentFrequency.set(term, hits.length);
     }
   }
   const averageLength = documents.reduce((total, document) => total + document.docLength, 0) / (documents.length || 1);
   const idf = term => Math.log(1 + (documents.length - documentFrequency.get(term) + 0.5) / (documentFrequency.get(term) + 0.5));
-  return { documents, documentFrequency, averageLength: averageLength || 1, idf, entryCount: documents.length };
+  return { documents, postings, documentFrequency, averageLength: averageLength || 1, idf, entryCount: documents.length };
+}
+
+function scoreIndexed(index, uniqueTerms) {
+  const bm25 = new Map();
+  const matchedTerms = new Map();
+  for (const term of uniqueTerms) {
+    const hits = index.postings.get(term);
+    if (!hits) continue;
+    const idf = index.idf(term);
+    for (const document of hits) {
+      const tf = document.weighted.get(term);
+      const denominator = tf + K1 * (1 - B + B * document.docLength / index.averageLength);
+      bm25.set(document, (bm25.get(document) || 0) + idf * (tf * (K1 + 1)) / denominator);
+      if (!matchedTerms.has(document)) matchedTerms.set(document, []);
+      matchedTerms.get(document).push(term);
+    }
+  }
+  return { bm25, matchedTerms };
 }
 
 /** Rank entries for a free-text query. Returns candidates sorted by fused score. */
@@ -154,17 +176,10 @@ function searchRetrieval(index, query, { limit = 5 } = {}) {
   const normalizedQuery = ` ${normalizedName(query || '')} `;
   if (!queryTokens.length) return [];
   const queryDense = denseVector([queryTokens]);
-  const bm25 = new Map();
+  const uniqueTerms = new Set(queryTokens);
+  const { bm25, matchedTerms } = scoreIndexed(index, uniqueTerms);
   const dense = new Map();
   for (const document of index.documents) {
-    let score = 0;
-    for (const term of new Set(queryTokens)) {
-      const tf = document.weighted.get(term);
-      if (!tf) continue;
-      const denominator = tf + K1 * (1 - B + B * document.docLength / index.averageLength);
-      score += index.idf(term) * (tf * (K1 + 1)) / denominator;
-    }
-    if (score > 0) bm25.set(document, score);
     const cosine = dot(queryDense, document.dense);
     if (cosine >= DENSE_ADMIT_COSINE) dense.set(document, cosine);
   }
@@ -174,11 +189,10 @@ function searchRetrieval(index, query, { limit = 5 } = {}) {
   // "capital of Japan") is not evidence of relevance. Short queries need two
   // matched terms; longer technical queries carry signal in one strong domain
   // term. Exact names and strong morphology matches anchor regardless.
-  const uniqueTerms = new Set(queryTokens);
   const minimumCoverage = Math.min(2, uniqueTerms.size);
   const eligible = new Set();
   for (const [document] of bm25Ranked) {
-    const matchedCount = [...uniqueTerms].filter(term => document.weighted.has(term)).length;
+    const matchedCount = matchedTerms.get(document).length;
     if (matchedCount >= minimumCoverage || (matchedCount >= 1 && uniqueTerms.size >= 4)) eligible.add(document);
   }
   for (const [document, cosine] of denseRanked) if (cosine >= DENSE_ADMIT_COSINE) eligible.add(document);
@@ -202,7 +216,7 @@ function searchRetrieval(index, query, { limit = 5 } = {}) {
     .sort((a, b) => b[1] - a[1] || (a[0].entry.id < b[0].entry.id ? -1 : 1))
     .slice(0, limit)
     .map(([document, score]) => {
-      const matched = [...new Set(queryTokens)].filter(term => document.weighted.has(term));
+      const matched = matchedTerms.get(document) || [];
       const anchorTerms = matched.filter(term => document.fields.name.includes(term) || document.fields.triggers.includes(term));
       const exact = anchored.has(document);
       return { id: document.entry.id, score: Math.round(score * 10000) / 10000, exact,
