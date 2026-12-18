@@ -10,6 +10,7 @@ const {
   resolveProjectContext,
   getAliasContexts,
   removeSessionLease,
+  removeSessionLeaseEverywhere,
   listSessionLeases,
   stopObserverForContext,
   resolveSessionId
@@ -48,7 +49,12 @@ function run(rawInput) {
       log(`Retained observer for project ${observerContext.projectId}; ${remainingLeases} session lease(s) remain`);
     }
   } catch (err) {
-    log(`Observer cleanup skipped: ${err.message}`);
+    try {
+      const removed = removeSessionLeaseEverywhere(sessionId);
+      log(`Observer project resolution failed; removed ${removed} session lease(s): ${err.message}`);
+    } catch (fallbackError) {
+      log(`Observer cleanup failed; session input preserved: ${err.message}; ${fallbackError.message}`);
+    }
   }
 
   return output;

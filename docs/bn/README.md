@@ -128,7 +128,7 @@ cp -R rules/typescript ~/.claude/rules/ecc/    # অথবা python, golang
 /plugin list ecc@ecc
 ```
 
-**হয়ে গেছে!** এখন আপনি 69 এজেন্ট, 295 স্কিল এবং 94 কমান্ড ব্যবহার করতে পারবেন।
+**হয়ে গেছে!** এখন আপনি 72 এজেন্ট, 328 স্কিল এবং 99 কমান্ড ব্যবহার করতে পারবেন।
 
 ---
 
@@ -155,17 +155,17 @@ cp -R rules/typescript ~/.claude/rules/ecc/    # অথবা python, golang
 
 ```text
 ECC/
-|-- agents/           # বিশেষায়িত সাবএজেন্ট (69)
+|-- agents/           # বিশেষায়িত সাবএজেন্ট (72)
 |   |-- planner.md           # ফিচার বাস্তবায়ন পরিকল্পনা
 |   |-- code-reviewer.md     # মান ও নিরাপত্তা পর্যালোচনা
 |   |-- bengali-reviewer.md  # বাংলা টেক্সট হ্যান্ডলিং রিভিউ
 |
-|-- skills/           # ওয়ার্কফ্লো ও ডোমেইন জ্ঞান (295)
+|-- skills/           # ওয়ার্কফ্লো ও ডোমেইন জ্ঞান (328)
 |   |-- bengali-nlp/         # বাংলা টেক্সট প্রসেসিং প্যাটার্ন
 |   |-- tdd-workflow/        # TDD পদ্ধতি
 |   |-- security-review/     # নিরাপত্তা চেকলিস্ট
 |
-|-- commands/         # স্ল্যাশ কমান্ড (94)
+|-- commands/         # স্ল্যাশ কমান্ড (99)
 |-- rules/            # কোডিং নির্দেশনা
 |   |-- common/       # ভাষা-নিরপেক্ষ নীতি
 |   |-- typescript/   # TypeScript নির্দিষ্ট

@@ -17,6 +17,7 @@
  * so stdout stays parseable.
  */
 
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
@@ -46,7 +47,7 @@ const SAFE_REQUEST_PATHS = new Set([
   '/api/sessions',
   '/api/end'
 ]);
-const SESSION_REPLY_PATH = /^\/api\/session\/[a-f0-9]{12}\/(reply|typing)$/;
+const SESSION_REPLY_PATH = /^\/api\/session\/[a-f0-9]{12}\/(reply|typing|delivered)$/;
 
 function usage() {
   return [
@@ -270,7 +271,8 @@ async function cmdOpen(file, args, { stateDir, port }, profile = PLAN_PROFILE) {
 
 function awaitRequest(port, key, timeoutMs, agent = null) {
   if (!/^[a-f0-9]{12}$/.test(key)) throw new Error('invalid plan-canvas session key');
-  const params = new URLSearchParams({ key });
+  const claimId = crypto.randomBytes(16).toString('hex');
+  const params = new URLSearchParams({ key, claimId, client: 'cli' });
   if (timeoutMs !== null) params.set('timeoutMs', String(timeoutMs));
   // Tell the browser who is listening so its presence pill can name the agent.
   if (agent) params.set('agent', JSON.stringify(agent));
@@ -297,6 +299,25 @@ function awaitRequest(port, key, timeoutMs, agent = null) {
   });
 }
 
+async function confirmDelivery(port, key, result, requestImpl = request) {
+  if (result.status !== 'feedback' || !result.claimId) return result;
+  try {
+    const confirmed = await requestImpl(port, 'POST', `/api/session/${key}/delivered`, {
+      ids: result.items.map(item => item?.id), claimId: result.claimId
+    });
+    if (confirmed.statusCode !== 200 || confirmed.body.delivered !== result.items.length) {
+      return {
+        ...result,
+        delivery_confirmation: 'uncertain',
+        delivery_confirmation_error: confirmed.body.error || `confirmation returned HTTP ${confirmed.statusCode}`
+      };
+    }
+  } catch (error) {
+    return { ...result, delivery_confirmation: 'uncertain', delivery_confirmation_error: error.message };
+  }
+  return { ...result, delivery_confirmation: 'confirmed' };
+}
+
 async function cmdAwait(file, args, { stateDir, port }, profile = PLAN_PROFILE) {
   const requestedKey = valueAfter(args, '--session-key');
   if (args.includes('--session-key') && !(typeof requestedKey === 'string'
@@ -320,7 +341,8 @@ async function cmdAwait(file, args, { stateDir, port }, profile = PLAN_PROFILE) 
   const timeoutRaw = valueAfter(args, '--timeout-ms');
   const timeoutMs = timeoutRaw === null ? null : Number.parseInt(timeoutRaw, 10) || 0;
   process.stderr.write(`[${profile.tag}] waiting for human feedback... leave this running (re-run if interrupted; queued feedback is never lost)\n`);
-  const result = await awaitRequest(port, key, timeoutMs, agentDescriptor());
+  const received = await awaitRequest(port, key, timeoutMs, agentDescriptor());
+  const result = await confirmDelivery(port, key, received);
   if (result.status === 'feedback') {
     result.next_step = profile.nextSteps.feedback(result, file);
   } else if (result.status === 'ended') {
@@ -455,4 +477,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { PLAN_PROFILE, binForMode, main, ensureServer, healthCheck, valueAfter };
+module.exports = { PLAN_PROFILE, binForMode, main, ensureServer, healthCheck, valueAfter, confirmDelivery };
