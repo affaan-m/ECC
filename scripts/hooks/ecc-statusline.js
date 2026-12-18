@@ -98,6 +98,12 @@ function readCurrentTask(sessionId) {
   }
 }
 
+// Keep terminal formatting under the renderer's control, even for multiline tasks.
+function displayText(value) {
+  if (typeof value !== 'string') return '';
+  return stripVTControlCharacters(value).replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim();
+}
+
 function getEccVersion(plugins) {
   const ecc = plugins.find(p => p.name === 'ecc');
   if (ecc?.version) return ecc.version;
@@ -129,11 +135,13 @@ function buildUsageLines(data, bridge, task) {
   const render = require('../lib/statusline-render');
   const remaining = contextRemaining(data.context_window);
   const cost = data.cost || {};
-  const dirname = path.basename(data.workspace?.current_dir || process.cwd());
+  const dirname = displayText(path.basename(data.workspace?.current_dir || process.cwd()));
+  const model = displayText(data.model?.display_name) || 'Claude';
+  const taskLabel = displayText(task);
 
   if (process.env.ECC_STATUSLINE_COMPACT === '1') {
-    const segments = [`\x1b[2m${data.model?.display_name || 'Claude'}\x1b[0m`];
-    if (task) segments.push(`\x1b[1;97m${task}\x1b[0m`);
+    const segments = [`\x1b[2m${model}\x1b[0m`];
+    if (taskLabel) segments.push(`\x1b[1;97m${taskLabel}\x1b[0m`);
     const usage = render.buildUsageLine(data.rate_limits, null, { compact: true });
     if (usage) segments.push(usage);
     segments.push(`\x1b[2m${dirname}\x1b[0m`);
@@ -147,8 +155,8 @@ function buildUsageLines(data, bridge, task) {
 
   const durationMs = sessionDurationMs(cost, bridge);
   const sessionLine = render.buildSessionLine({
-    model: data.model?.display_name,
-    effort: data.effort?.level,
+    model,
+    effort: displayText(data.effort?.level),
     fastMode: data.fast_mode === true,
     ctxBar: buildContextBar(remaining, render.G),
     ctxWindowSize: data.context_window?.context_window_size,
@@ -156,14 +164,14 @@ function buildUsageLines(data, bridge, task) {
     linesAdded: cost.total_lines_added || 0,
     linesRemoved: cost.total_lines_removed || 0,
     durationMs,
-    task,
+    task: taskLabel,
   });
 
   const plugins = render.readInstalledPlugins(undefined, data.workspace?.current_dir || process.cwd());
   const eccLine = render.buildEccLine({
-    eccVersion: getEccVersion(plugins),
+    eccVersion: displayText(getEccVersion(plugins)),
     hooks: render.getHooksSummary(),
-    plugins,
+    plugins: plugins.map(p => ({ name: displayText(p.name), version: displayText(p.version) })),
     dirname,
   });
 
@@ -207,7 +215,7 @@ function runStatusline() {
     clearTimeout(stdinTimeout);
     try {
       const data = JSON.parse(input);
-      const model = data.model?.display_name || 'Claude';
+      const model = displayText(data.model?.display_name) || 'Claude';
       const dir = data.workspace?.current_dir || process.cwd();
       const session = data.session_id || '';
       const remaining = contextRemaining(data.context_window);
@@ -238,11 +246,11 @@ function runStatusline() {
       const ctx = buildContextBar(remaining);
 
       // Build output
-      const dirname = path.basename(dir);
+      const dirname = displayText(path.basename(dir));
       const segments = [`\x1b[2m${model}\x1b[0m`];
 
       if (task) {
-        segments.push(`\x1b[1;97m${task}\x1b[0m`);
+        segments.push(`\x1b[1;97m${displayText(task)}\x1b[0m`);
       }
       if (metricsStr) {
         segments.push(metricsStr);
