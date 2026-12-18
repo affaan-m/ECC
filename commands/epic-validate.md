@@ -33,6 +33,8 @@ What this checks:
 - Missing or malformed coordination blocks fall back to defaults. This is not a successful-parse guarantee.
 - Does not enforce `policy.validation` or verify CI success. It can overwrite an existing validation state with its result. Do not use it alone as a release or review approval gate.
 
+Dependency checks scan the first 200 issues by default. A closed dependency outside that window is treated as missing. Increase the window with `--limit <N>` for larger repositories; both validate and publish honor this option.
+
 Related workflows (not aliases):
 
 - `/quality-gate`

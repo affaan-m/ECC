@@ -35,27 +35,36 @@ model: sonnet
 
 ## ビルドシステムの検出
 
-次の順序で実行し、最初に一致したもので停止する：
+設定されたbuildスクリプトを先に確認する。設定や依存関係の一致はすべて表示するが、それだけで実際のビルダーを断定しない。別のスクリプトへ委譲する場合は参照先を確認する。
 
 ```bash
-if test -f next.config.js -o -f next.config.ts -o -f next.config.mjs; then
-  echo Next.js
-elif test -f vite.config.js -o -f vite.config.ts -o -f vite.config.mjs; then
-  echo Vite
-elif test -f rsbuild.config.js -o -f rsbuild.config.ts; then
-  echo Rsbuild
-elif grep -q 'react-scripts' package.json 2>/dev/null; then
-  echo CRA
-elif test -f webpack.config.js -o -f webpack.config.ts; then
-  echo webpack
-elif test -f .parcelrc || grep -q '"parcel"' package.json 2>/dev/null; then
-  echo Parcel
-elif test -f bunfig.toml && grep -q '"bun"' package.json 2>/dev/null; then
-  echo Bun
-else
-  echo 'Unknown build system; inspect package.json scripts.' >&2
-  exit 1
-fi
+node <<'NODE'
+const fs = require('node:fs');
+const pkg = fs.existsSync('package.json') ? JSON.parse(fs.readFileSync('package.json', 'utf8')) : {};
+const build = pkg.scripts?.build || '';
+const dependencies = { ...pkg.dependencies, ...pkg.devDependencies };
+const builders = [
+  ['Next.js', /\bnext\s+build\b/, 'next', ['next.config.js', 'next.config.ts', 'next.config.mjs']],
+  ['Vite', /\bvite\s+build\b/, 'vite', ['vite.config.js', 'vite.config.ts', 'vite.config.mjs']],
+  ['Rsbuild', /\brsbuild\s+build\b/, '@rsbuild/core', ['rsbuild.config.js', 'rsbuild.config.ts']],
+  ['CRA', /\breact-scripts\s+build\b/, 'react-scripts', []],
+  ['webpack', /\bwebpack\b/, 'webpack', ['webpack.config.js', 'webpack.config.ts']],
+  ['Parcel', /\bparcel\s+build\b/, 'parcel', ['.parcelrc']],
+  ['Bun', /\bbun\s+build\b/, null, ['bunfig.toml']],
+  ['esbuild', /\besbuild\b/, 'esbuild', []],
+];
+const configured = builders.filter(([, pattern]) => pattern.test(build)).map(([name]) => name);
+const signals = builders.filter(([, pattern, dependency, files]) =>
+  pattern.test(build) || (dependency && dependencies[dependency]) || files.some(file => fs.existsSync(file))
+).map(([name]) => name);
+console.log('Build script:', build || '(none)');
+console.log('Configured builders:', configured.join(', ') || '(inspect referenced scripts)');
+console.log('Config/dependency signals:', signals.join(', ') || '(none)');
+if (!configured.length && !signals.length) {
+  console.error('Unknown build system; inspect package.json scripts.');
+  process.exitCode = 1;
+}
+NODE
 ```
 
 ## 診断コマンド
@@ -156,7 +165,7 @@ CRAはメンテナンスされていない — 新規プロジェクトではVit
 よくあるトリガー：
 
 1. **レンダリング中の非決定的な値**：`Date.now()`、`Math.random()`、`new Date().toLocaleString()`。`useEffect` へ移し、最初はプレースホルダをレンダリングする。
-2. **ブラウザ専用APIへのアクセス**：`window`、`document`、`localStorage`、`navigator`。自明なケースでは `typeof window !== 'undefined'` でゲートし、コンポーネントのstateには `useEffect` を使う。
+2. **ブラウザ専用APIへのアクセス**：`window`、`document`、`localStorage`、`navigator`。サーバーと最初のクライアント描画では同じプレースホルダーを使い、ブラウザ専用の値は `useEffect` 内で読む。描画中の `typeof window` 分岐だけではハイドレーション不一致を解決できない。
 3. **スタイルシートのちらつき**：SSRセットアップのないCSS-in-JSライブラリ（`styled-components` には `ServerStyleSheet` が、`emotion` には `extractCritical` が必要）。
 4. **無効なHTMLのネスト**：`<div>` を含む `<p>`、`<a>` の中の `<a>`。ブラウザは自動修正するが、Reactはしない。
 5. **ユーザーエージェントに基づく異なるコンテンツ**：クライアント専用の分岐は `useEffect` へ移す。

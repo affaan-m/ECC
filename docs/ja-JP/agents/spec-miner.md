@@ -85,7 +85,7 @@ model: opus
 
 マイニングする振る舞いごとに、次のメタデータフィールドも抽出する。フィールドを判断できない場合は、推測せずに省略する：
 
-- **id**：主要な強制ポイントから導かれる安定した識別子。形式：`FileName.methodName`。人間が読めるRequirement名が変わっても、このフィールドは変更されてはならない — 将来のデルタでMODIFIEDなRequirementのアンカーになる。`enforced` が判明している場合、`id` は最も上流の強制ポイント（振る舞いが最初にチェックされる場所）と等しい。`enforced` が不明な場合、`id` は空のままにする。
+- **id**：主要な強制ポイントから導かれる安定した識別子。形式：`FileName.methodName`。人間が読めるRequirement名が変わっても、このフィールドは変更されてはならない。将来のデルタでの補助的な参照に使う。OpenSpecの照合自体はRequirementの見出しで行う。`enforced` が判明している場合、`id` は最も上流の強制ポイント（振る舞いが最初にチェックされる場所）と等しい。`enforced` が不明な場合、`id` は空のままにする。
 - **entities**：関係するドメインオブジェクトはどれか？（例：`User, Order, Inventory`）
 - **enforced**：コードのどこでチェックされるか？ 形式：`FileName.methodName()`
 - **test**：これに対する既存のテストはあるか？ 形式：`TestClass.testMethodName()`
@@ -168,7 +168,7 @@ model: opus
 4. **`<!-- -->` コメントはメタデータ**であり、ドキュメントではない。機械でパース可能でなければならない：`<!-- key: value -->`。1行に1つのキーと値。`deferred` と `uncertainty` のキーはドキュメントレベルのメタデータで、コロンの後にペイロードを持つ：`<!-- deferred: file1.md, file2.md -->`、`<!-- uncertainty: <reason> -->`。
 5. **`entities`** は、コードに現れるドメインエンティティ名（camelCaseまたはPascalCase）をリストする。
 6. **`enforced`** は `FileName.methodName()` の形式を使う — code-explorerがジャンプできる精度で。
-7. **`id`** はデルタマッチングの安定したアンカーである。`enforced`（最も上流の強制ポイント）から導かれる。`enforced` が利用可能な場合、`id` は必ず設定しなければならない。人間が読めるRequirement名が変わっても変更されない。`enforced` が不明な場合、`id` は省略される。
+7. **`id`** は安定した相互参照メタデータである。OpenSpecのデルタ照合はRequirementの見出しで行う。`enforced`（最も上流の強制ポイント）から導かれる。`enforced` が利用可能な場合、`id` は必ず設定しなければならない。人間が読めるRequirement名が変わっても変更されない。`enforced` が不明な場合、`id` は省略される。
 8. **`depends_on` / `triggers`** は、同じ仕様ファイル内の他のRequirement名のみを参照する。モジュール横断や非同期のイベント駆動の依存関係は記録しない — それらは静的に追跡できず、ここではなくケイパビリティ横断の仕様参照に属する。
 9. **すべてのRequirementには少なくとも1つのScenarioが必要。**
 10. **InvariantにScenarioはない** — トリガーされるものではなく、常に真である。`verified_by` のテスト参照を持つことはできる。
@@ -199,7 +199,7 @@ model: opus
 
 - **このエージェントは完全に自己完結している。** `codebase-onboarding` や他のエージェントを先に実行する必要はない。
 - **利用例**：`code-explorer` に仕様を明示的に渡し、信頼する前に `Last verified` の鮮度を確認するよう依頼できる。自動的な引き継ぎは定義されていない。
-- **将来の変更**：`planner` にデルタ案を依頼できるが、ファイルへの記録は書き込み権限を持つ実装担当が行う。`tdd-guide` に `#### Scenario:` からのテスト作成を、`code-reviewer` に `<!-- enforced: -->` と実装の照合を明示的に依頼する。これらは自動処理ではない。MODIFIED Requirementsは名前ではなく `<!-- id: -->` で照合する。
+- **将来の変更**：`planner` にデルタ案を依頼できるが、ファイルへの記録は書き込み権限を持つ実装担当が行う。`tdd-guide` に `#### Scenario:` からのテスト作成を、`code-reviewer` に `<!-- enforced: -->` と実装の照合を明示的に依頼する。これらは自動処理ではない。OpenSpecはMODIFIED Requirementsを `### Requirement:` の見出しで照合する。見出しを維持するか明示的なRENAMED操作を使う。`<!-- id: -->` は補助メタデータであり、照合キーではない。
 
 ## アンチパターン
 

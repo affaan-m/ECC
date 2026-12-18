@@ -39,7 +39,7 @@ function usage(exitCode = 0) {
     '  --config <path>          Optional coordination policy config',
     '  --db <path>              SQLite state store path',
     '  --home <dir>             Override home directory used by the state store',
-    '  --limit <n>              Limit issues scanned by sync/unblock',
+    '  --limit <n>              Limit issue scans (sync/unblock: 100; validate/publish: 200)',
     '  --dry-run                Preview changes without modifying GitHub or state',
     '  --json                   Emit machine-readable JSON',
     '  --help, -h               Show this help',
@@ -76,7 +76,7 @@ const VALUE_FLAGS = new Map([
   ['--status',        (p, v) => { p.status = v; }],
   ['--project-state', (p, v) => { p.projectState = v; }],
   ['--issue',         (p, v) => { p.issueNumber = normalizeIssueNumber(v); }],
-  ['--limit',         (p, v) => { p.limit = normalizeIssueNumber(v); }],
+  ['--limit',         (p, v) => { p.limit = normalizeIssueNumber(v); p.limitProvided = true; }],
 ]);
 
 function parseArgs(argv) {
@@ -132,11 +132,11 @@ function dispatchCommand(options, ctx) {
   }
   if (options.command === 'validate') {
     if (!options.issueNumber) throw new Error('Missing issue number.');
-    return applyValidate(options.repo, options.issueNumber, base, { store, policy, rootDir });
+    return applyValidate(options.repo, options.issueNumber, { ...base, limit: options.limitProvided ? options.limit : 200 }, { store, policy, rootDir });
   }
   if (options.command === 'publish') {
     if (!options.issueNumber) throw new Error('Missing issue number.');
-    return applyPublish(options.repo, options.issueNumber, base, { store, policy, rootDir });
+    return applyPublish(options.repo, options.issueNumber, { ...base, limit: options.limitProvided ? options.limit : 200 }, { store, policy, rootDir });
   }
   if (options.command === 'review') {
     if (!options.issueNumber) throw new Error('Missing issue number.');

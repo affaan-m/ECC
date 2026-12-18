@@ -10,7 +10,7 @@ description: Composition API の正確さ、リアクティビティ、コンポ
 
 1. **Vue の変更を識別**: `git diff` で変更された `.vue` ファイルと Vue 関連の `.ts`／`.js` ファイルを探す
 2. **Lint の実行**: `eslint-plugin-vue` とともに `eslint` を実行
-3. **型チェック**: `vue-tsc --noEmit` またはプロジェクトの正本の型チェックコマンドを実行
+3. **型チェック**: `npx --no-install vue-tsc --noEmit` またはプロジェクトの正本の型チェックコマンドを実行
 4. **Vue のレーンのみをレビュー**: リアクティビティ、コンポーザブル、テンプレートのセキュリティ、アクセシビリティ、Vue 固有の性能
 5. **レポートの生成**: 問題を重大度別に分類（CRITICAL／HIGH／MEDIUM）
 
@@ -84,7 +84,7 @@ Vue のインポートがない純粋な `.ts`／`.js` の変更には、`/code-
 npx eslint . --ext .vue,.ts,.js
 
 # Vue-specific typecheck
-vue-tsc --noEmit
+npx --no-install vue-tsc --noEmit
 
 # Targeted security rules
 npx eslint . --rule 'vue/no-v-html: warn' \
@@ -123,6 +123,7 @@ Fix: Sanitize with DOMPurify or render as text:
 ```vue
 <script setup>
 import DOMPurify from "dompurify";
+import { computed } from "vue";
 const safeBio = computed(() => DOMPurify.sanitize(user.bio));
 </script>
 <template>

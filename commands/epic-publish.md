@@ -34,6 +34,8 @@ What this does:
 3. Appends a concise publish comment.
 4. Records the final local snapshot.
 
+Dependency checks scan the first 200 issues by default. A closed dependency outside that window is treated as missing. Increase the window with `--limit <N>` for larger repositories; both validate and publish honor this option.
+
 Related workflows (not aliases):
 
 - `/pr`

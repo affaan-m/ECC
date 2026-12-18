@@ -94,6 +94,44 @@ async function runTests() {
   let passed = 0;
   let failed = 0;
 
+  if (await test('validate and publish honor an explicit dependency scan limit without changing the default', async () => {
+    const rootDir = createTempDir('github-coordination-dependency-limit-');
+    try {
+      const fields = 'number,title,body,url,state,labels,author,updatedAt,assignees';
+      const issue = { number: 12, title: 'Dependency fixture', state: 'OPEN', labels: [],
+        body: renderCoordinationState({ dependencies: [999], review: 'approved' }) };
+      const initial = Array.from({ length: 200 }, (_, i) => ({ number: i + 1, state: 'CLOSED' }));
+      const shim = writeGhShim(rootDir, {
+        [`issue view 12 --repo example/project --json ${fields}`]: issue,
+        [`issue list --repo example/project --state all --limit 200 --json ${fields}`]: initial,
+        [`issue list --repo example/project --state all --limit 100 --json ${fields}`]: initial.slice(0, 100),
+        [`issue list --repo example/project --state all --limit 1000 --json ${fields}`]: [...initial, { number: 999, state: 'CLOSED' }],
+      });
+      const env = { ECC_GH_SHIM: shim.shimPath, ECC_GH_SHIM_LOG: shim.logPath };
+      for (const command of ['validate', 'publish']) {
+        const args = [command, '12', '--repo', 'example/project', '--db', path.join(rootDir, 'state.db'), '--dry-run', '--json'];
+        const limited = run(args, { cwd: rootDir, env });
+        if (command === 'validate') {
+          assert.strictEqual(limited.status, 0, limited.stderr);
+          assert.strictEqual(parseJson(limited.stdout).ok, false);
+        } else assert.notStrictEqual(limited.status, 0);
+        const expanded = run([...args, '--limit', '1000'], { cwd: rootDir, env });
+        assert.strictEqual(expanded.status, 0, expanded.stderr);
+        const payload = parseJson(expanded.stdout);
+        assert.strictEqual(payload.validation, 'passed');
+        if (command === 'validate') assert.strictEqual(payload.ok, true);
+        const explicitSmall = run([...args, '--limit', '100'], { cwd: rootDir, env });
+        if (command === 'validate') assert.strictEqual(parseJson(explicitSmall.stdout).ok, false);
+        else assert.notStrictEqual(explicitSmall.status, 0);
+      }
+      const calls = fs.readFileSync(shim.logPath, 'utf8').trim().split(/\r?\n/).map(line => JSON.parse(line).args);
+      for (const limit of ['100', '200', '1000']) {
+        assert.ok(calls.some(args => args[1] === 'list' && args[args.indexOf('--limit') + 1] === limit));
+      }
+      assert.ok(!calls.some(args => ['edit', 'comment'].includes(args[1])), 'dry runs must not write to GitHub');
+    } finally { cleanup(rootDir); }
+  })) passed++; else failed++;
+
   if (
     await test('rejects malformed issue numbers during argument parsing', async () => {
       const { parseArgs } = require(SCRIPT);

@@ -6,6 +6,10 @@ description: エピックの依存関係を確認し、結果を調整ステー�
 
 公開やレビュー引き継ぎの前に、1件のエピックIssueを検証します。
 
+ソースのみのプラグイン環境で `sql.js` が見つからない場合は、`npm --prefix "<ecc-runtime-root>" ci --omit=dev --ignore-scripts` でECCのロック済み本番依存関係を導入します。`<ecc-runtime-root>` はECCのインストール先です。
+
+ロック済み依存関係の導入先には、ECC自身の `package.json` と `package-lock.json` を含む信頼済みチェックアウトまたはプラグインのディレクトリを指定します。OpenCodeの設定ディレクトリは使いません。コピーしたOpenCodeスクリプトを実行する場合は、ホスト環境で `NODE_PATH="<ecc-runtime-root>/node_modules"` を設定します。信頼済みのECCチェックアウトやプロジェクト内インストールを使う場合は、そのディレクトリを `CLAUDE_PLUGIN_ROOT` に明示します。作業ディレクトリだけでは実行スクリプトは選択されません。
+
 ```bash
 IFS= read -r ECC_ROOT <<'ECC_PLUGIN_ROOT_LITERAL'
 ${CLAUDE_PLUGIN_ROOT}
@@ -28,6 +32,8 @@ node "$ECC_ROOT/scripts/github-coordination.js" validate <issue-number> --repo <
 - 宣言された依存関係がクローズ済みかを確認し、結果を調整ステートへ記録します。
 - 調整ブロックが存在しない場合や不正な場合は既定値にフォールバックします。パースの成功を保証する検査ではありません。
 - `policy.validation` やCIの成功は検証しません。既存の検証ステートも結果で上書きされ得ます。リリースやレビューの承認ゲートとして単独で使用しないでください。
+
+依存関係の検査は既定で先頭200件のIssueを走査します。その範囲外の依存Issueは、クローズ済みでも見つからない扱いになります。対象が多い場合は `--limit <N>` で検査範囲を増やしてください。この指定はvalidateとpublishの両方で利用できます。
 
 関連ワークフロー（エイリアスではありません）：
 

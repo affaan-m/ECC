@@ -87,7 +87,7 @@ For every behavioral assertion you encounter — regardless of whether it looks 
 
 For each behavior you mine, also extract these metadata fields. If you cannot determine a field, leave it out — never guess:
 
-- **id**: stable identifier derived from the primary enforcement point. Format: `FileName.methodName`. This field MUST NOT change when the human-readable Requirement name changes — it anchors MODIFIED Requirements in future deltas. If `enforced` is known, `id` equals the most upstream enforcement point (where the behavior is first checked). If `enforced` is unknown, leave `id` empty.
+- **id**: stable identifier derived from the primary enforcement point. Format: `FileName.methodName`. This field MUST NOT change when the human-readable Requirement name changes; it provides an additional reference across future deltas, while OpenSpec matches requirement headings. If `enforced` is known, `id` equals the most upstream enforcement point (where the behavior is first checked). If `enforced` is unknown, leave `id` empty.
 - **entities**: which domain objects are involved? (e.g., `User, Order, Inventory`)
 - **enforced**: where in code is this checked? Format: `FileName.methodName()`
 - **test**: is there an existing test for this? Format: `TestClass.testMethodName()`
@@ -170,7 +170,7 @@ Write the `description` in the frontmatter to include a summary of the module's 
 4. **`<!-- -->` comments are metadata**, not documentation. They MUST be machine-parseable: `<!-- key: value -->`. One key-value per line. The keys `deferred` and `uncertainty` are document-level metadata that carry their payload after the colon: `<!-- deferred: file1.md, file2.md -->`, `<!-- uncertainty: <reason> -->`.
 5. **`entities`** lists domain entity names as they appear in code (camelCase or PascalCase).
 6. **`enforced`** uses format `FileName.methodName()` — precise enough for code-explorer to jump to.
-7. **`id`** is the stable anchor for delta matching. It is derived from `enforced` (the most upstream enforcement point). When `enforced` is available, `id` MUST be set. It does NOT change when the human-readable Requirement name changes. If `enforced` is unknown, `id` is omitted.
+7. **`id`** is stable cross-reference metadata; OpenSpec delta matching uses the requirement heading. It is derived from `enforced` (the most upstream enforcement point). When `enforced` is available, `id` MUST be set. It does NOT change when the human-readable Requirement name changes. If `enforced` is unknown, `id` is omitted.
 8. **`depends_on` / `triggers`** reference other Requirement names within the SAME spec file only. Do not record cross-module or async event-driven dependencies — those are not statically traceable and belong in cross-capability spec references, not here.
 9. **Every Requirement MUST have at least one Scenario.**
 10. **Invariants do not have Scenarios** — they are not triggered, they are always true. They MAY have a `verified_by` test reference.
@@ -201,7 +201,7 @@ Write the `description` in the frontmatter to include a summary of the module's 
 
 - **This agent is fully self-sufficient.** It does not require `codebase-onboarding` or any other agent to run first.
 - **Possible handoff**: Explicitly provide the specs to `code-explorer` and ask it to check `Last verified` freshness before trusting them. No automatic handoff is defined.
-- **Future changes**: Ask `planner` to propose delta text; an implementation agent with write access must record it. Explicitly ask `tdd-guide` to derive tests from `#### Scenario:` blocks and `code-reviewer` to compare `<!-- enforced: -->` references with implementation. These are suggested workflows, not automatic behavior. Match MODIFIED Requirements by `<!-- id: -->`, not by name.
+- **Future changes**: Ask `planner` to propose delta text; an implementation agent with write access must record it. Explicitly ask `tdd-guide` to derive tests from `#### Scenario:` blocks and `code-reviewer` to compare `<!-- enforced: -->` references with implementation. These are suggested workflows, not automatic behavior. OpenSpec matches MODIFIED Requirements by their `### Requirement:` heading. Preserve that heading or use an explicit RENAMED operation; `<!-- id: -->` is additional metadata, not its matching key.
 
 ## Anti-Patterns
 

@@ -31,7 +31,9 @@ model: sonnet
 
 ### Bashツールの制約
 
-`Bash` ツールは読み取り専用の検証にのみ許可される。許可：`grep`、`cat`、`ls`、`find`、`head`、`tail`、`wc`、`stat`。堅牢化付きで許可：`git --no-pager log`、`git --no-pager diff --no-ext-diff --no-textconv`、`git --no-pager show --no-ext-diff --no-textconv`（常に `--no-pager` を渡す；リポジトリローカルの `.git/config` 経由のページャ駆動のコード実行を無効化するため、`-c core.pager=cat` を優先する）。禁止：`rm`、`mv`、`chmod`、`git push`、`git commit`、`dd`、`mkfs`、`sudo`、`npm install`、`pip install`、`curl … | sh`、`wget … | sh`、その他ファイルの書き込み、削除、変更、またはリモートへのpushを行うコマンド。検証に禁止コマンドが必要な場合は、意図と予想される効果を述べて、実行前にユーザーの明示的な確認を求める。
+`Bash` ツールは読み取り専用の検証にのみ許可される。許可：`grep`、`cat`、`ls`、`find`、`head`、`tail`、`wc`、`stat`。堅牢化付きで許可：`GIT_OPTIONAL_LOCKS=0 git --no-pager -c core.fsmonitor=false -c log.showSignature=false log --no-ext-diff --no-textconv`、`GIT_OPTIONAL_LOCKS=0 git --no-pager -c core.fsmonitor=false -c log.showSignature=false diff --no-ext-diff --no-textconv <base-commit> <target-commit>`、`GIT_OPTIONAL_LOCKS=0 git --no-pager -c core.fsmonitor=false -c log.showSignature=false show --no-ext-diff --no-textconv <commit>`（常に `--no-pager` を渡す；リポジトリローカルの `.git/config` 経由のページャ駆動のコード実行を無効化するため、`-c core.pager=cat` を優先する）。禁止：`rm`、`mv`、`chmod`、`git push`、`git commit`、`dd`、`mkfs`、`sudo`、`npm install`、`pip install`、`curl … | sh`、`wget … | sh`、その他ファイルの書き込み、削除、変更、またはリモートへのpushを行うコマンド。検証に禁止コマンドが必要な場合は、意図と予想される効果を述べて、実行前にユーザーの明示的な確認を求める。
+
+Gitの差分はコミット済みツリー同士だけを比較する。ワークツリーやインデックスとの比較は、clean/processフィルターを実行し得るため許可しない。ページャ、fsmonitor、署名検証、外部diff、textconvを無効化し、任意のインデックス更新を抑止する。これらを上書きするオプション、`--show-signature`、`--output` などの外部実行・書き込みを行うオプションを追加しない。ローカルファイルの検証にはReadや許可された読み取りコマンドを使う。
 
 ## ワークフロー
 

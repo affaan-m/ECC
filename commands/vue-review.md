@@ -10,7 +10,7 @@ This command invokes the **vue-reviewer** agent for Vue-specific code review. Fo
 
 1. **Identify Vue Changes**: Find modified `.vue` files and Vue-related `.ts`/`.js` files via `git diff`
 2. **Run Lint**: Execute `eslint` with `eslint-plugin-vue`
-3. **Typecheck**: Run `vue-tsc --noEmit` or the project's canonical typecheck command
+3. **Typecheck**: Run `npx --no-install vue-tsc --noEmit` or the project's canonical typecheck command
 4. **Review Vue Lanes Only**: Reactivity, composables, template security, accessibility, Vue-specific performance
 5. **Generate Report**: Categorize issues by severity (CRITICAL / HIGH / MEDIUM)
 
@@ -84,7 +84,7 @@ On a `.vue` / Vue-related PR, invoke both `vue-reviewer` and `typescript-reviewe
 npx eslint . --ext .vue,.ts,.js
 
 # Vue-specific typecheck
-vue-tsc --noEmit
+npx --no-install vue-tsc --noEmit
 
 # Targeted security rules
 npx eslint . --rule 'vue/no-v-html: warn' \
@@ -123,6 +123,7 @@ Fix: Sanitize with DOMPurify or render as text:
 ```vue
 <script setup>
 import DOMPurify from "dompurify";
+import { computed } from "vue";
 const safeBio = computed(() => DOMPurify.sanitize(user.bio));
 </script>
 <template>

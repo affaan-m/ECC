@@ -110,7 +110,7 @@ a hand-rolled review and do not imply the diff was approved.
 ## Edge Cases
 
 - **No `gh` CLI (PR Mode)**: stop and tell the user PR Mode needs `gh`; suggest
-  Local Mode against a checked-out branch instead.
+  installing or restoring `gh` before reviewing committed PR changes. Local mode covers only uncommitted changes.
 - **Large diff**: the workflow caps reviewer concurrency automatically, so a
   large diff is slower but safe; warn the user it may take longer.
 - **Binary or generated files**: drop them from `changedFiles` before invoking —

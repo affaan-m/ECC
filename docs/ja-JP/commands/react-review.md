@@ -10,7 +10,7 @@ description: フックの正確さ、レンダリング性能、サーバー／�
 
 1. **React の変更を識別**: `git diff` で変更された `.tsx`／`.jsx` ファイル（と React を含む `.ts`／`.js` ファイル）を探す
 2. **Lint の実行**: `eslint-plugin-react-hooks` と `eslint-plugin-jsx-a11y` とともに `eslint` を実行
-3. **型チェック**: `tsc --noEmit` またはプロジェクトの正本の型チェックコマンドを実行
+3. **型チェック**: `npx --no-install tsc --noEmit` またはプロジェクトの正本の型チェックコマンドを実行
 4. **React のレーンのみをレビュー**: フックのルール、RSC 境界、アクセシビリティ、レンダリング性能、React 固有のセキュリティ
 5. **レポートの生成**: 問題を重大度別に分類（CRITICAL／HIGH／MEDIUM）
 
@@ -84,7 +84,7 @@ npx eslint . --ext .tsx,.jsx,.ts,.js
 
 # Typecheck (skip cleanly for JS-only projects)
 npm run typecheck --if-present
-[ -f tsconfig.json ] && tsc --noEmit -p tsconfig.json
+[ -f tsconfig.json ] && npx --no-install tsc --noEmit -p tsconfig.json
 
 # Targeted a11y rules
 npx eslint . --rule 'jsx-a11y/alt-text: error' \

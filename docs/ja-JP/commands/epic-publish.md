@@ -6,6 +6,10 @@ description: 検証済みのエピック更新を、Issueとローカルキャ�
 
 検証済みの調整更新を GitHub へ公開します。
 
+ソースのみのプラグイン環境で `sql.js` が見つからない場合は、`npm --prefix "<ecc-runtime-root>" ci --omit=dev --ignore-scripts` でECCのロック済み本番依存関係を導入します。`<ecc-runtime-root>` はECCのインストール先です。
+
+ロック済み依存関係の導入先には、ECC自身の `package.json` と `package-lock.json` を含む信頼済みチェックアウトまたはプラグインのディレクトリを指定します。OpenCodeの設定ディレクトリは使いません。コピーしたOpenCodeスクリプトを実行する場合は、ホスト環境で `NODE_PATH="<ecc-runtime-root>/node_modules"` を設定します。信頼済みのECCチェックアウトやプロジェクト内インストールを使う場合は、そのディレクトリを `CLAUDE_PLUGIN_ROOT` に明示します。作業ディレクトリだけでは実行スクリプトは選択されません。
+
 ```bash
 IFS= read -r ECC_ROOT <<'ECC_PLUGIN_ROOT_LITERAL'
 ${CLAUDE_PLUGIN_ROOT}
@@ -29,6 +33,8 @@ node "$ECC_ROOT/scripts/github-coordination.js" publish <issue-number> --repo <o
 2. Issue本文の調整ブロックを更新します。
 3. 簡潔な公開コメントを追加します。
 4. 最終のローカルスナップショットを記録します。
+
+依存関係の検査は既定で先頭200件のIssueを走査します。その範囲外の依存Issueは、クローズ済みでも見つからない扱いになります。対象が多い場合は `--limit <N>` で検査範囲を増やしてください。この指定はvalidateとpublishの両方で利用できます。
 
 関連ワークフロー（エイリアスではありません）：
 
