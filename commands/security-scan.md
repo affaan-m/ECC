@@ -19,16 +19,18 @@ Run AgentShield against the current project or a target path, then turn the find
 
 ## Deterministic Engine
 
-Prefer the packaged scanner:
+Prefer the packaged scanner. Fill in the path, format, and minimum severity the user passed; use `.` and `text` when the path or format is omitted, and drop `--min-severity` when it is omitted:
 
 ```bash
-npx ecc-agentshield scan --path "${TARGET_PATH:-.}" --format text
+npx ecc-agentshield scan --path "<path>" --format "<format>" --min-severity "<level>"
 ```
+
+If the user passed `--fix`, run this scan without it first, state the planned edits, then run the same command with `--fix` added.
 
 For local AgentShield development, run from the AgentShield checkout:
 
 ```bash
-npm run scan -- --path "${TARGET_PATH:-.}" --format text
+npm run scan -- --path "<path>" --format "<format>" --min-severity "<level>"
 ```
 
 Do not invent findings. Use AgentShield output as the source of truth and separate scanner facts from follow-up judgment.
