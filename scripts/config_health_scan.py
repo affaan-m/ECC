@@ -204,8 +204,10 @@ def scan_command(command, depth=0):
             tokens.extend(_word_tokens(word, quoted, single))
             index += 1
             continue
-        if declaration and at_command and not quoted and word.startswith('-'):
-            # Options such as `declare -x` do not end assignment arguments.
+        if declaration and at_command:
+            # Declarations accept options and bare names before assignments.
+            if not word.startswith('-'):
+                tokens.extend(_word_tokens(word, quoted, single))
             index += 1
             continue
         at_command = False

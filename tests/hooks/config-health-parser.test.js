@@ -354,6 +354,11 @@ print(json.dumps({'unchanged': True, 'body_count': 3, 'unreadable_count': 1}))
       'declare -x f=.claude/hooks/check.py; python "$f"',
       'typeset -r -x f=.claude/hooks/check.py; python "$f"',
       'readonly -- f=.claude/hooks/check.py; python "$f"',
+      'export bare f=.claude/hooks/check.py; python "$f"',
+      'readonly bare f=.claude/hooks/check.py; python "$f"',
+      'local bare f=.claude/hooks/check.py; python "$f"',
+      'declare bare f=.claude/hooks/check.py; python "$f"',
+      'typeset bare f=.claude/hooks/check.py; python "$f"',
       'true\nf=.claude/hooks/check.py; python "$f"',
       // A continued line is still the same command: the inline Python body
       // must not be read as a script path.

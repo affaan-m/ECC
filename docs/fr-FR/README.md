@@ -364,6 +364,11 @@ Les versions actuelles de Codex peuvent installer ECC comme plugin natif de mark
 codex plugin marketplace add affaan-m/ECC
 codex plugin add ecc@ecc
 codex plugin list --json
+```
+
+Pour vérifier le cache, exécutez cette commande depuis une copie locale du dépôt ECC :
+
+```bash
 node scripts/codex/check-plugin-cache.js
 ```
 
@@ -541,8 +546,14 @@ cp -r rules/typescript ~/.claude/rules/ecc/   # choisissez votre stack
 # Uniquement les skills de base/généraux (Claude Code charge les skills depuis les enfants
 # directs de ~/.claude/skills ; n'imbriquez pas les installations manuelles sous ~/.claude/skills/ecc/)
 mkdir -p ~/.claude/skills
-cp -r .agents/skills/* ~/.claude/skills/
-cp -r skills/search-first ~/.claude/skills/
+for skill in search-first coding-standards; do
+  destination="$HOME/.claude/skills/$skill"
+  if [ -e "$destination" ] || [ -L "$destination" ]; then
+    printf 'Conservé : %s\n' "$destination"
+  else
+    cp -R "skills/$skill" "$destination"
+  fi
+done
 
 # Optionnel : compatibilité maintenue des slash-commands pendant la migration
 mkdir -p ~/.claude/commands
@@ -1691,6 +1702,8 @@ Le système de plugins d'OpenCode compte plus de 20 types d'événements :
 **Option 1 : utilisation directe**
 ```bash
 cd ECC
+npm install
+npm run build:opencode
 opencode
 ```
 
@@ -2126,7 +2139,7 @@ Voir `skills/continuous-learning-v2/` pour la documentation complète. Ne gardez
 La cause habituelle est d'avoir installé le plugin Claude puis lancé `./install.sh --profile full` par-dessus.
 
 1. Retirez l'installation du plugin Claude Code.
-2. Exécutez `node scripts/ecc.js uninstall --dry-run` depuis la copie locale d'ECC. Après avoir vérifié l'aperçu, exécutez `node scripts/ecc.js uninstall` pour retirer l'installation manuelle.
+2. Exécutez `node scripts/ecc.js uninstall --target claude --dry-run` depuis la copie locale d'ECC. Après avoir vérifié l'aperçu, exécutez `node scripts/ecc.js uninstall --target claude` pour retirer l'installation manuelle globale. Pour une installation locale au projet, remplacez `claude` par `claude-project` et exécutez les commandes depuis ce projet, en indiquant le chemin du script dans la copie d'ECC.
 3. Supprimez les dossiers de règles supplémentaires que vous avez copiés manuellement et dont vous ne voulez plus.
 4. Réinstallez une seule fois, en suivant un seul parcours.
 
