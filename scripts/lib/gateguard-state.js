@@ -88,6 +88,30 @@ function isDirGateKey(key) {
   return at > 0 && at < key.length - 1 && require('./gateguard-target-class').COLLAPSIBLE_CLASSES.has(key.slice(0, at));
 }
 
+const MAX_CALL_ID_CHARS = 128;
+
+function isCallId(value) {
+  return typeof value === 'string' && value !== '' && value.length <= MAX_CALL_ID_CHARS;
+}
+
+/** True when a denied call (`{ call, turn, seen }`) would be read back from the state file unchanged. */
+function isDeniedCall(denied) {
+  return isPlainObject(denied) && isCallId(denied.call) &&
+    (isCallId(denied.turn) || (denied.turn === null && isCallId(denied.batch))) &&
+    (denied.seen === null || isCallId(denied.seen)) &&
+    (denied.batch === undefined || isCallId(denied.batch));
+}
+
+/** `call` (the denied call's tool_use_id) and `seen` (newest message id then, or null), kept only when well formed. */
+function deniedCallFields(entry) {
+  if (!isCallId(entry.call)) return {};
+  return {
+    call: entry.call, seen: isCallId(entry.seen) ? entry.seen : null,
+    ...(isCallId(entry.batch) ? { batch: entry.batch } : {}),
+    ...(entry.inference_ended === true ? { inference_ended: true } : {})
+  };
+}
+
 function isDirGateEntry(entry) {
   return (
     isPlainObject(entry) &&
@@ -105,16 +129,30 @@ function getDirGates(state) {
     .filter(key => isDirGateKey(key) && isDirGateEntry(raw[key]))
     .map(key => {
       const entry = raw[key];
-      return [key, { turn: entry.turn || null, at: entry.at, first: entry.first, ordinal: toCount(entry.ordinal) }];
+      return [key, { turn: entry.turn || null, at: entry.at, first: entry.first, ordinal: toCount(entry.ordinal), ...deniedCallFields(entry) }];
     });
   return nullMap(entries);
+}
+
+/** A stale writer cannot reactivate inference for the same recorded denial. */
+function mergeDeniedEntry(older, newer) {
+  if (!older) return newer;
+  const winner = newer.at >= older.at ? newer : older;
+  const sameDenial = older.call && older.call === newer.call && older.turn === newer.turn && older.at === newer.at;
+  if (!sameDenial) return winner;
+  const batch = winner.batch || older.batch || newer.batch;
+  return {
+    ...winner,
+    ...(batch ? { batch } : {}),
+    ...(older.inference_ended === true || newer.inference_ended === true ? { inference_ended: true } : {})
+  };
 }
 
 /** Merge two dir-gate maps; the newer `at` wins per key. */
 function mergeDirGates(older, newer) {
   const merged = nullMap(Object.entries(older));
   for (const [key, entry] of Object.entries(newer)) {
-    if (!Object.hasOwn(merged, key) || entry.at >= merged[key].at) merged[key] = entry;
+    merged[key] = mergeDeniedEntry(merged[key], entry);
   }
   return merged;
 }
@@ -131,16 +169,16 @@ function capDirGates(gates) {
 const MAX_BATCH_LOCKS = 50;
 
 function isBatchLockEntry(entry) {
-  return isPlainObject(entry) && typeof entry.batch === 'string' && entry.batch !== '' && typeof entry.at === 'number' && Number.isFinite(entry.at);
+  return isPlainObject(entry) && isCallId(entry.call) && (isCallId(entry.turn) || (entry.turn === null && isCallId(entry.batch))) && typeof entry.at === 'number' && Number.isFinite(entry.at);
 }
 
-/** File key -> { batch, at } for files denied at first touch whose batch was located. */
+/** File key -> { call, turn, seen, at } for files denied at first touch by a call the host named. */
 function getBatchLocks(state) {
   const raw = state && state.batch_locks;
   if (!isPlainObject(raw)) return nullMap([]);
   const entries = Object.keys(raw)
     .filter(key => isSafeKey(key) && isBatchLockEntry(raw[key]))
-    .map(key => [key, { batch: raw[key].batch, at: raw[key].at }]);
+    .map(key => [key, { ...deniedCallFields(raw[key]), turn: raw[key].turn, at: raw[key].at }]);
   return nullMap(entries);
 }
 
@@ -148,7 +186,7 @@ function getBatchLocks(state) {
 function mergeBatchLocks(older, newer) {
   const merged = nullMap(Object.entries(older));
   for (const [key, entry] of Object.entries(newer)) {
-    if (!Object.hasOwn(merged, key) || entry.at >= merged[key].at) merged[key] = entry;
+    merged[key] = mergeDeniedEntry(merged[key], entry);
   }
   return merged;
 }
@@ -174,6 +212,7 @@ module.exports = {
   getDirGates,
   mergeDirGates,
   capDirGates,
+  isDeniedCall,
   getBatchLocks,
   mergeBatchLocks,
   capBatchLocks

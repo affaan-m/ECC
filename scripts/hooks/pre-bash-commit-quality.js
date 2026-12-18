@@ -532,13 +532,23 @@ function runLinter(files) {
  * @param {string} rawInput - Raw JSON string from stdin
  * @returns {{output:string, exitCode:number}} Pass-through output and exit code
  */
+/**
+ * True when evaluate() would run git or linters for this command. Exported so
+ * an in-process caller can route such commands to a supervised child process.
+ * @param {string} command - The Bash command
+ * @returns {boolean}
+ */
+function mayRunChildProcess(command) {
+  return command.includes('git commit');
+}
+
 function evaluate(rawInput) {
   try {
     const input = JSON.parse(rawInput);
     const command = input.tool_input?.command || '';
     
     // Only run for git commit commands
-    if (!command.includes('git commit')) {
+    if (!mayRunChildProcess(command)) {
       return { output: rawInput, exitCode: 0 };
     }
     
@@ -670,6 +680,7 @@ if (require.main === module) {
 module.exports = {
   run,
   evaluate,
+  mayRunChildProcess,
   validateCommitMessage,
   findFileIssues,
   isPlaceholderSecret,

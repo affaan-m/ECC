@@ -72,6 +72,41 @@ test('parseWorkerTask extracts objective and seeded overlays', () => {
   assert.strictEqual(task.objective, 'Verify seeded files and summarize status.');
 });
 
+test('parseWorkerStatus reads status files with CRLF line endings', () => {
+  const status = parseWorkerStatus([
+    '# Status',
+    '',
+    '- State: completed',
+    '- Updated: 2026-03-12T14:09:15Z',
+    '- Branch: feature-branch',
+    '- Worktree: `C:\\work\\worktree`',
+    '- Task file: `task.md`',
+    '- Handoff file: `handoff.md`',
+    ''
+  ].join('\r\n'));
+
+  assert.deepStrictEqual(status, {
+    state: 'completed',
+    updated: '2026-03-12T14:09:15Z',
+    branch: 'feature-branch',
+    worktree: 'C:\\work\\worktree',
+    taskFile: 'task.md',
+    handoffFile: 'handoff.md'
+  });
+});
+
+test('parseWorkerTask keeps no carriage returns from CRLF task files', () => {
+  const task = parseWorkerTask([
+    '# Worker Task',
+    '',
+    '## Objective',
+    'Verify seeded files.',
+    'Then summarize status.'
+  ].join('\r\n'));
+
+  assert.strictEqual(task.objective, 'Verify seeded files.\nThen summarize status.');
+});
+
 test('parseWorkerHandoff extracts summary, validation, and risks', () => {
   const handoff = parseWorkerHandoff([
     '# Handoff',

@@ -38,7 +38,8 @@
         "grok",
         "adal",
         "mistral-vibe",
-        "continue"
+        "continue",
+        "atomcode"
       ]
     },
     "profile": {

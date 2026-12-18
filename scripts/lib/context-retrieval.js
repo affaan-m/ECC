@@ -50,30 +50,35 @@ function addFeature(vector, feature, weight = 1) {
 }
 
 function denseVector(tokensForFields) {
-  const vector = new Array(DENSE_DIM).fill(0);
+  const vector = new Float64Array(DENSE_DIM);
   for (const tokens of tokensForFields) {
+    // Expand each word only once per field. Map order preserves first
+    // feature occurrence when unrelated features hash to the same bucket.
+    const counts = new Map();
+    for (const token of tokens) counts.set(token, (counts.get(token) || 0) + 1);
     const seen = new Map();
-    for (const token of tokens) {
-      seen.set(token, (seen.get(token) || 0) + 1);
-      if (token.length >= 4) {
-        for (let n = 3; n <= Math.min(4, token.length); n += 1) {
-          for (let index = 0; index <= token.length - n; index += 1) {
-            seen.set(`#${n}:${token.slice(index, index + n)}`, (seen.get(`#${n}:${token.slice(index, index + n)}`) || 0) + 0.5);
-          }
+    for (const [token, count] of counts) {
+      seen.set(token, count);
+      if (token.length < 4) continue;
+      for (let n = 3; n <= 4; n += 1) {
+        for (let index = 0; index <= token.length - n; index += 1) {
+          const gram = `#${n}:${token.slice(index, index + n)}`;
+          seen.set(gram, (seen.get(gram) || 0) + count * 0.5);
         }
       }
     }
     for (const [feature, count] of seen) addFeature(vector, feature, 1 + Math.log(count));
   }
   let norm = 0;
-  for (const value of vector) norm += value * value;
+  for (let i = 0; i < vector.length; i += 1) norm += vector[i] * vector[i];
   norm = Math.sqrt(norm) || 1;
-  return vector.map(value => value / norm);
+  for (let i = 0; i < vector.length; i += 1) vector[i] /= norm;
+  return vector;
 }
 
 function dot(left, right) {
   let total = 0;
-  for (let index = 0; index < left.length; index += 1) total += left[index] * right[index];
+  for (let index = 0, length = left.length; index < length; index += 1) total += left[index] * right[index];
   return total;
 }
 
@@ -88,11 +93,15 @@ function fieldTokens(entry, field) {
 // the doubles exactly, so a stored vector ranks identically to a computed one.
 function sparseDense(entry) {
   const vector = denseVector([fieldTokens(entry, 'name'), fieldTokens(entry, 'description')]);
-  return vector.flatMap((value, dimension) => value === 0 ? [] : [[dimension, value]]);
+  const pairs = [];
+  for (let dimension = 0; dimension < vector.length; dimension += 1) {
+    if (vector[dimension] !== 0) pairs.push([dimension, vector[dimension]]);
+  }
+  return pairs;
 }
 
 function expandDense(pairs) {
-  const vector = new Array(DENSE_DIM).fill(0);
+  const vector = new Float64Array(DENSE_DIM);
   for (const pair of pairs) {
     if (!Array.isArray(pair) || pair.length !== 2 || !Number.isInteger(pair[0]) || pair[0] < 0 || pair[0] >= DENSE_DIM
       || !Number.isFinite(pair[1])) throw new Error('Invalid precomputed dense vector');
@@ -105,7 +114,7 @@ function expandDense(pairs) {
  * carry a `triggers` array (from the checked-in skill-triggers manifest) that
  * is weighted between name and description, and a `dense` array from
  * sparseDense to skip recomputing the n-gram leg. */
-function weightedDocument(entry) {
+function weightedDocument(entry, wantedTerms) {
   const fields = {};
   let docLength = 0;
   const weighted = new Map();
@@ -114,8 +123,8 @@ function weightedDocument(entry) {
     fields[field] = tokens;
     for (const token of tokens) {
       const contribution = FIELD_WEIGHTS[field];
-      weighted.set(token, (weighted.get(token) || 0) + contribution);
       docLength += contribution;
+      if (!wantedTerms || wantedTerms.has(token)) weighted.set(token, (weighted.get(token) || 0) + contribution);
     }
   }
   return { fields, weighted, docLength };
@@ -128,15 +137,63 @@ function buildRetrievalIndex(entries) {
       dense: entry.dense ? expandDense(entry.dense) : denseVector([fields.name, fields.description]),
       aliases: [...new Set([entry.id.slice('skill:'.length), entry.name].filter(Boolean).map(normalizedName))] };
   });
+  const aliasStarts = new Map();
+  const postings = new Map();
   const documentFrequency = new Map();
   for (const document of documents) {
+    for (const alias of document.aliases) {
+      if (!alias) continue;
+      const first = alias.split(' ', 1)[0];
+      if (!aliasStarts.has(first)) aliasStarts.set(first, []);
+      aliasStarts.get(first).push(document);
+    }
     for (const term of document.weighted.keys()) {
-      documentFrequency.set(term, (documentFrequency.get(term) || 0) + 1);
+      if (!postings.has(term)) postings.set(term, []);
+      const hits = postings.get(term);
+      hits.push(document);
+      documentFrequency.set(term, hits.length);
     }
   }
   const averageLength = documents.reduce((total, document) => total + document.docLength, 0) / (documents.length || 1);
   const idf = term => Math.log(1 + (documents.length - documentFrequency.get(term) + 0.5) / (documentFrequency.get(term) + 0.5));
-  return { documents, documentFrequency, averageLength: averageLength || 1, idf, entryCount: documents.length };
+  return { documents, aliasStarts, postings, documentFrequency, averageLength: averageLength || 1, idf, entryCount: documents.length };
+}
+
+function scoreIndexed(index, uniqueTerms) {
+  const bm25 = new Map();
+  const matchedTerms = new Map();
+  for (const term of uniqueTerms) {
+    const hits = index.postings.get(term);
+    if (!hits) continue;
+    const idf = index.idf(term);
+    for (const document of hits) {
+      const tf = document.weighted.get(term);
+      const denominator = tf + K1 * (1 - B + B * document.docLength / index.averageLength);
+      bm25.set(document, (bm25.get(document) || 0) + idf * (tf * (K1 + 1)) / denominator);
+      if (!matchedTerms.has(document)) matchedTerms.set(document, []);
+      matchedTerms.get(document).push(term);
+    }
+  }
+  return { bm25, matchedTerms };
+}
+
+function exactAnchors(index, normalizedQuery) {
+  // Unlike retrieval tokens, names can start with stop words or single letters.
+  const candidates = new Set();
+  for (const word of normalizedQuery.split(' ')) {
+    const documents = index.aliasStarts.get(word);
+    if (documents) for (const document of documents) candidates.add(document);
+  }
+  const anchored = new Map();
+  for (const document of candidates) {
+    let best = '';
+    for (const alias of document.aliases) {
+      if (alias.length > best.length && normalizedQuery.includes(` ${alias} `)) best = alias;
+    }
+    if (!best) continue;
+    anchored.set(document, best);
+  }
+  return anchored;
 }
 
 /** Rank entries for a free-text query. Returns candidates sorted by fused score. */
@@ -145,17 +202,10 @@ function searchRetrieval(index, query, { limit = 5 } = {}) {
   const normalizedQuery = ` ${normalizedName(query || '')} `;
   if (!queryTokens.length) return [];
   const queryDense = denseVector([queryTokens]);
-  const bm25 = new Map();
+  const uniqueTerms = new Set(queryTokens);
+  const { bm25, matchedTerms } = scoreIndexed(index, uniqueTerms);
   const dense = new Map();
   for (const document of index.documents) {
-    let score = 0;
-    for (const term of new Set(queryTokens)) {
-      const tf = document.weighted.get(term);
-      if (!tf) continue;
-      const denominator = tf + K1 * (1 - B + B * document.docLength / index.averageLength);
-      score += index.idf(term) * (tf * (K1 + 1)) / denominator;
-    }
-    if (score > 0) bm25.set(document, score);
     const cosine = dot(queryDense, document.dense);
     if (cosine >= DENSE_ADMIT_COSINE) dense.set(document, cosine);
   }
@@ -165,11 +215,10 @@ function searchRetrieval(index, query, { limit = 5 } = {}) {
   // "capital of Japan") is not evidence of relevance. Short queries need two
   // matched terms; longer technical queries carry signal in one strong domain
   // term. Exact names and strong morphology matches anchor regardless.
-  const uniqueTerms = new Set(queryTokens);
   const minimumCoverage = Math.min(2, uniqueTerms.size);
   const eligible = new Set();
   for (const [document] of bm25Ranked) {
-    const matchedCount = [...uniqueTerms].filter(term => document.weighted.has(term)).length;
+    const matchedCount = matchedTerms.get(document).length;
     if (matchedCount >= minimumCoverage || (matchedCount >= 1 && uniqueTerms.size >= 4)) eligible.add(document);
   }
   for (const [document, cosine] of denseRanked) if (cosine >= DENSE_ADMIT_COSINE) eligible.add(document);
@@ -182,18 +231,16 @@ function searchRetrieval(index, query, { limit = 5 } = {}) {
   addRank(denseRanked, 0.8);
   // A complete canonical/native name in the query anchors that skill first,
   // matching the previous contract and how agents cite skills.
-  const exactAnchors = index.documents.map(document => ({ document,
-    alias: document.aliases.filter(alias => alias && normalizedQuery.includes(` ${alias} `))
-      .sort((a, b) => b.length - a.length)[0] || null }))
-    .filter(anchor => anchor.alias);
-  for (const { document } of exactAnchors) fused.set(document, (fused.get(document) || 0) + 1);
+  const anchored = exactAnchors(index, normalizedQuery);
+  for (const document of anchored.keys()) {
+    fused.set(document, (fused.get(document) || 0) + 1);
+  }
   if (!fused.size) return [];
-  const anchored = new Map(exactAnchors.map(anchor => [anchor.document, anchor.alias]));
   return [...fused.entries()]
     .sort((a, b) => b[1] - a[1] || (a[0].entry.id < b[0].entry.id ? -1 : 1))
     .slice(0, limit)
     .map(([document, score]) => {
-      const matched = [...new Set(queryTokens)].filter(term => document.weighted.has(term));
+      const matched = matchedTerms.get(document) || [];
       const anchorTerms = matched.filter(term => document.fields.name.includes(term) || document.fields.triggers.includes(term));
       const exact = anchored.has(document);
       return { id: document.entry.id, score: Math.round(score * 10000) / 10000, exact,
@@ -215,17 +262,21 @@ function scoreExternal(index, query, entries) {
   const uniqueTerms = new Set(tokenize(query || ''));
   if (!uniqueTerms.size) return [];
   const minimumCoverage = Math.min(2, uniqueTerms.size);
+  const idfs = new Map();
+  for (const term of uniqueTerms) {
+    const frequency = index.documentFrequency.get(term) || 0;
+    idfs.set(term, Math.log(1 + (index.entryCount - frequency + 0.5) / (frequency + 0.5)));
+  }
   const scored = [];
   for (const entry of entries) {
-    const { weighted, docLength } = weightedDocument(entry);
-    const matched = [...uniqueTerms].filter(term => weighted.has(term));
+    const { weighted, docLength } = weightedDocument(entry, uniqueTerms);
+    const matched = [];
+    for (const term of uniqueTerms) if (weighted.has(term)) matched.push(term);
     if (!(matched.length >= minimumCoverage || (matched.length >= 1 && uniqueTerms.size >= 4))) continue;
     let score = 0;
-    for (const term of uniqueTerms) {
+    for (const term of matched) {
       const tf = weighted.get(term);
-      if (!tf) continue;
-      const frequency = index.documentFrequency.get(term) || 0;
-      const idf = Math.log(1 + (index.entryCount - frequency + 0.5) / (frequency + 0.5));
+      const idf = idfs.get(term);
       const denominator = tf + K1 * (1 - B + B * docLength / index.averageLength);
       score += idf * (tf * (K1 + 1)) / denominator;
     }

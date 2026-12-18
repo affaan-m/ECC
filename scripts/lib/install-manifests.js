@@ -5,12 +5,13 @@ const { getInstallTargetAdapter, planInstallTargetScaffold } = require('./instal
 const { resolveInvocationEnvironment } = require('./invocation-environment');
 
 const DEFAULT_REPO_ROOT = path.join(__dirname, '../..');
-const SUPPORTED_INSTALL_TARGETS = ['claude', 'claude-project', 'cursor', 'antigravity', 'antigravity-home', 'codex', 'copilot', 'gemini', 'opencode', 'codebuddy', 'joycode', 'qwen', 'zed', 'hermes', 'openclaw', 'kimi', 'kimi-home', 'adal', 'grok', 'mistral-vibe', 'continue'];
+const SUPPORTED_INSTALL_TARGETS = ['claude', 'claude-project', 'cursor', 'antigravity', 'antigravity-home', 'codex', 'copilot', 'gemini', 'opencode', 'codebuddy', 'joycode', 'qwen', 'zed', 'hermes', 'openclaw', 'kimi', 'kimi-home', 'adal', 'grok', 'mistral-vibe', 'continue', 'atomcode'];
 // Targets that accept explicit Agent Skill selections only (no profiles, rules,
 // agents, commands, hooks, or config). Values are user-facing harness labels.
 const EXPLICIT_SKILL_ONLY_TARGET_LABELS = Object.freeze({
   'mistral-vibe': 'Mistral Vibe',
   continue: 'Continue CLI',
+  atomcode: 'AtomCode',
 });
 
 function isExplicitSkillOnlyTarget(target) {
@@ -221,6 +222,17 @@ function listSkillDirectoryIds(repoRoot) {
     .sort();
 }
 
+function getSyntheticSkillTargets(skillId, target, repoRoot) {
+  const targets = isExplicitSkillOnlyTarget(target) ? [target] : SUPPORTED_INSTALL_TARGETS.slice();
+  // AtomCode excludes skills that depend on unavailable platform assets. Keep
+  // both unfiltered and target-specific discovery aligned with that boundary.
+  return targets.filter(targetId => targetId !== 'atomcode' || (
+    getInstallTargetAdapter(targetId).supportsModule({
+      id: `skill-${skillId}`, kind: 'skills', paths: [`skills/${skillId}`],
+    }, { repoRoot })
+  ));
+}
+
 function addSyntheticSkillComponents({ repoRoot, modules, components, target = null }) {
   const originalModuleIds = new Set(modules.map(module => module.id));
   const componentIds = new Set(components.map(component => component.id));
@@ -239,9 +251,7 @@ function addSyntheticSkillComponents({ repoRoot, modules, components, target = n
       kind: 'skills',
       description: `Single-skill install surface for ${skillId}.`,
       paths: [`skills/${skillId}`],
-      targets: needsTargetSpecificModule
-        ? [target]
-        : SUPPORTED_INSTALL_TARGETS.slice(),
+      targets: getSyntheticSkillTargets(skillId, target, repoRoot),
       dependencies: [],
       defaultInstall: false,
       cost: 'light',
@@ -816,7 +826,7 @@ function resolveInstallPlan(options = {}) {
   const excludedModules = manifests.modules.filter(module => excludedIds.has(module.id));
   if (isExplicitSkillOnlyTarget(target) && selectedModules.length === 0) {
     throw new Error(
-      `${EXPLICIT_SKILL_ONLY_TARGET_LABELS[target]} currently supports explicit Agent Skill installs only; use --skills <id,...>.`
+      `${EXPLICIT_SKILL_ONLY_TARGET_LABELS[target]} does not support the selected modules: ${effectiveRequestedIds.join(', ')}. Choose supported skills with --skills <id,...>.`
     );
   }
   const scaffoldPlan = target
