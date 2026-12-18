@@ -21,12 +21,20 @@ Exit 0: balanced. Exit 1: residual is open and must be reported.
 
 import argparse
 import json
+import math
 import sys
 
 
 def load_bridge(path):
     with open(path, "r", encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def finite_number(value, field):
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"{field} must be finite")
+    return number
 
 
 def check(bridge, tolerance_override=None):
@@ -37,13 +45,20 @@ def check(bridge, tolerance_override=None):
     if tolerance_override is not None:
         tolerance = tolerance_override
 
-    opening_value = float(opening.get("value", 0))
-    closing_value = float(closing.get("value", 0))
+    if "value" not in opening or "value" not in closing:
+        raise ValueError("opening and closing values are required")
+    opening_value = finite_number(opening["value"], "opening value")
+    closing_value = finite_number(closing["value"], "closing value")
+    tolerance = finite_number(tolerance, "tolerance")
+    if tolerance < 0:
+        raise ValueError("tolerance must be nonnegative")
 
     running = opening_value
     print("{:<8} {:>14}  {}".format("OPENING", "{:.2f}".format(opening_value), opening.get("system", "")))
     for index, item in enumerate(items, start=1):
-        amount = float(item.get("amount", 0))
+        if not str(item.get("evidence", "")).strip():
+            raise ValueError(f"item {index} lacks evidence")
+        amount = finite_number(item.get("amount", 0), f"item {index} amount")
         running += amount
         label = str(item.get("item", ""))
         evidence = str(item.get("evidence", ""))
@@ -55,10 +70,6 @@ def check(bridge, tolerance_override=None):
     status = "BALANCED" if balanced else "UNEXPLAINED - residual open"
     print("residual {:.2f} (tolerance {:.2f}): {}".format(residual, tolerance, status))
 
-    if not balanced:
-        missing = [i for i, item in enumerate(items, start=1) if not item.get("evidence")]
-        if missing:
-            print("items without evidence: {}".format(", ".join(str(i) for i in missing)))
     return balanced
 
 
@@ -69,7 +80,11 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     bridge = load_bridge(args.bridge)
-    return 0 if check(bridge, args.tolerance) else 1
+    try:
+        return 0 if check(bridge, args.tolerance) else 1
+    except (TypeError, ValueError) as error:
+        print(f"invalid bridge: {error}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
