@@ -25,7 +25,7 @@ function cli(project) {
 const tests = [
   ['project plugin names cannot add a line to the statusline', () => {
     write({ 'two\nwords@fixture': [{ scope: 'project', projectPath: a, version: '2.0.0' }] });
-    assert.match(cli(a), /two words 2\.0\.0/);
+    assert.match(require('node:util').stripVTControlCharacters(cli(a)), /two words 2\.0\.0/);
   }],
   ['actual B statusline excludes A-only plugins and selects B shared version independent of record order', () => {
     write(records);const first = cli(b);assert.doesNotMatch(first, /a-only|1\.1\.0/);assert.match(first, /shared.*2\.2\.0/);
