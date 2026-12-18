@@ -81,6 +81,15 @@ assert rows == {"demo": "Find: #42", "plain": "Plain heading"}, rows
 `);
   })) passed++; else failed++;
 
+  if (test('commands prefer usage metadata over command titles', () => {
+    checkCatalog(String.raw`
+write("commands/demo.md", "---\ndescription: 'Build a user''s plan'\n---\n# Demo")
+write("commands/other.md", "\n# Other title\n")
+rows = {row["name"]: row["description"] for row in dashboard.load_commands(root)}
+assert rows == {"demo": "Build a user's plan", "other": "Other title"}, rows
+`);
+  })) passed++; else failed++;
+
   if (test('build_terminal_launch keeps Linux path separate from shell command text', () => {
     const output = runPython(`
 import importlib.util, json

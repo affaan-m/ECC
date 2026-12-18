@@ -182,18 +182,7 @@ def load_commands(project_path: str) -> List[Dict]:
         for item in os.listdir(commands_dir):
             if item.endswith('.md'):
                 cmd_name = item[:-3]
-                description = ""
-                
-                try:
-                    with open(os.path.join(commands_dir, item), 'r', encoding='utf-8') as f:
-                        content = f.read()
-                        lines = content.split('\n')
-                        for line in lines:
-                            if line.startswith('# '):
-                                description = line[2:].strip()
-                                break
-                except Exception:
-                    logger.debug("Failed to parse command file %s", item, exc_info=True)
+                description = catalog_metadata(os.path.join(commands_dir, item)).get("description")
 
                 commands.append({
                     'name': cmd_name,
