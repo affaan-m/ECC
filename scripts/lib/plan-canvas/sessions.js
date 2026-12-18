@@ -22,6 +22,7 @@ const VERDICTS = new Set(['approve', 'request-changes']);
 // annotation layer) or as a UI Canvas editing surface (HTML mockup with the
 // in-page editor). Both share one server, one state file, and one queue.
 const SESSION_MODES = new Set(['plan', 'ui']);
+const DELIVERY_CLAIM_TTL_MS = 30 * 1000;
 
 // The producer and the SessionStart/Stop hooks must land on one directory. The
 // hooks resolve CLAUDE_CONFIG_DIR (they cannot require this file: managed
@@ -161,7 +162,11 @@ function createSessionStore({ stateDir = resolveStateDir() } = {}) {
     if (existing && existing.status === 'ended' && existing.endedBy === 'user' && !reopen) {
       return { session: existing, refused: true };
     }
-    const session = existing || {
+    const session = existing ? {
+      ...existing,
+      pendingFeedback: [...(existing.pendingFeedback || [])],
+      inFlightFeedback: [...(existing.inFlightFeedback || [])]
+    } : {
       key,
       file: canonical,
       chat: [],
@@ -176,9 +181,12 @@ function createSessionStore({ stateDir = resolveStateDir() } = {}) {
     }
     session.status = 'open';
     delete session.endedBy;
+    session.inFlightFeedback = [];
+    session.deliveryClaims = [];
+    session.abortedClaimIds = [];
+    session.inFlightSince = null;
     session.updatedAt = nowIso();
-    state.sessions[key] = session;
-    persist();
+    commitSession(key, session);
     return { session, refused: false };
   }
 
@@ -190,8 +198,7 @@ function createSessionStore({ stateDir = resolveStateDir() } = {}) {
     const agent = sanitizeAgentDescriptor(descriptor);
     if (!agent) return session.agent || null;
     agent.seenAt = nowIso();
-    session.agent = agent;
-    persist();
+    commitSession(key, { ...session, agent });
     return agent;
   }
 
@@ -249,26 +256,161 @@ function createSessionStore({ stateDir = resolveStateDir() } = {}) {
     return { batches: accepted.map(batch => ({ id: batch.id, editIds: batch.edits.map(edit => edit.id) })), entry };
   }
 
-  // Deliver-and-drain: feedback is handed to exactly one await call, after
-  // which the session flips back to open. An ended session keeps reporting
-  // ended (with attribution) so agents know to stop polling.
-  function takeFeedback(key) {
+  function deliveryClaimsFor(session) {
+    if (Array.isArray(session.deliveryClaims)) return session.deliveryClaims;
+    const items = session.inFlightFeedback || [];
+    return items.length ? [{
+      claimId: session.inFlightClaimId || null,
+      itemIds: items.map(item => item?.id),
+      createdAt: session.inFlightSince || session.updatedAt
+    }] : [];
+  }
+
+  function withDeliveryClaims(session, deliveryClaims) {
+    const claimed = new Set(deliveryClaims.flatMap(claim => claim.itemIds));
+    return {
+      ...session,
+      deliveryClaims,
+      inFlightFeedback: session.pendingFeedback.filter(item => claimed.has(item?.id)),
+      inFlightSince: deliveryClaims[0]?.createdAt || null
+    };
+  }
+
+  function feedbackResult(session, items, claimId) {
+    const result = { status: 'feedback', items, claimId };
+    if (session.status === 'ended') {
+      result.sessionEnded = true;
+      result.endedBy = session.endedBy;
+    }
+    return result;
+  }
+
+  function takeFeedback(key, requestedClaimId) {
+    let session = get(key);
+    if (!session) return { status: 'missing' };
+    let claims = deliveryClaimsFor(session);
+    const expiry = Date.now() - DELIVERY_CLAIM_TTL_MS;
+    const expired = claims.filter(claim => claim.claimId !== requestedClaimId
+      && Date.parse(claim.createdAt || session.updatedAt || '') <= expiry);
+    if (expired.length > 0) {
+      const remaining = claims.filter(claim => !expired.includes(claim));
+      const stillClaimed = new Set(remaining.flatMap(claim => claim.itemIds));
+      const hasUnclaimed = session.pendingFeedback.some(item => !stillClaimed.has(item?.id));
+      const abortedClaimIds = [
+        ...(session.abortedClaimIds || []),
+        ...expired.map(claim => claim.claimId).filter(Boolean)
+      ].slice(-64);
+      session = withDeliveryClaims({
+        ...session,
+        abortedClaimIds,
+        status: session.status === 'ended' ? 'ended' : hasUnclaimed ? 'feedback' : 'open',
+        updatedAt: nowIso()
+      }, remaining);
+      commitSession(key, session);
+      claims = remaining;
+    }
+    if (requestedClaimId && (session.abortedClaimIds || []).includes(requestedClaimId)) {
+      return { status: 'waiting', note: 'delivery claim was aborted; retry with a new claim ID' };
+    }
+    if (requestedClaimId) {
+      const existing = claims.find(claim => claim.claimId === requestedClaimId);
+      if (existing) {
+        const ids = new Set(existing.itemIds);
+        return feedbackResult(session, session.pendingFeedback.filter(item => ids.has(item?.id)), requestedClaimId);
+      }
+    }
+    const claimed = new Set(claims.flatMap(claim => claim.itemIds));
+    const items = session.pendingFeedback.filter(item => !claimed.has(item?.id));
+    if (items.length === 0) {
+      return session.status === 'ended' ? { status: 'ended', endedBy: session.endedBy } : { status: 'waiting' };
+    }
+    const claimId = requestedClaimId || crypto.randomBytes(16).toString('hex');
+    const createdAt = nowIso();
+    const claim = { claimId, itemIds: items.map(item => item?.id), createdAt };
+    const next = withDeliveryClaims({
+      ...session,
+      status: session.status === 'ended' ? 'ended' : 'open',
+      updatedAt: createdAt
+    }, [...claims, claim]);
+    commitSession(key, next);
+    return feedbackResult(session, items, claimId);
+  }
+
+  function peekFeedback(key) {
     const session = get(key);
     if (!session) return { status: 'missing' };
     if (session.pendingFeedback.length > 0) {
-      const items = session.pendingFeedback;
-      const result = { status: 'feedback', items };
+      const result = { status: 'feedback', items: session.pendingFeedback };
       if (session.status === 'ended') {
         result.sessionEnded = true;
         result.endedBy = session.endedBy;
       }
-      commitSession(key, { ...session, pendingFeedback: [], status: session.status === 'ended' ? 'ended' : 'open', updatedAt: nowIso() });
       return result;
     }
     if (session.status === 'ended') {
       return { status: 'ended', endedBy: session.endedBy };
     }
     return { status: 'waiting' };
+  }
+
+  function confirmFeedback(key, ids, claimId) {
+    const session = get(key);
+    if (!session) return null;
+    const confirmed = new Set(ids);
+    const claims = deliveryClaimsFor(session);
+    let completed = [];
+    if (claimId !== undefined) {
+      const claim = claims.find(entry => entry.claimId === claimId);
+      if (!claim || !claim.itemIds.every(id => confirmed.has(id))) return 0;
+      completed = [claim];
+    } else if (claims.length > 0) {
+      if (!claims.every(claim => claim.itemIds.every(id => confirmed.has(id)))) return 0;
+      completed = claims;
+    }
+    const completedIds = new Set(completed.length > 0 ? completed.flatMap(claim => claim.itemIds) : claims.length === 0 ? confirmed : []);
+    const pendingFeedback = session.pendingFeedback.filter(item => !completedIds.has(item?.id));
+    const delivered = session.pendingFeedback.length - pendingFeedback.length;
+    if (delivered > 0) {
+      const remainingClaims = claims.filter(claim => !completed.includes(claim));
+      const next = withDeliveryClaims({
+        ...session,
+        pendingFeedback,
+        status: session.status === 'ended' || pendingFeedback.length > 0 ? session.status : 'open',
+        updatedAt: nowIso()
+      }, remainingClaims);
+      commitSession(key, next);
+    }
+    return delivered;
+  }
+
+  function completeFeedbackDelivery(key, claimId) {
+    const session = get(key);
+    if (!session) return null;
+    const claims = deliveryClaimsFor(session);
+    const completed = claimId === undefined ? claims : claims.filter(claim => claim.claimId === claimId);
+    return confirmFeedback(key, completed.flatMap(claim => claim.itemIds), claimId);
+  }
+
+  function abortFeedbackDelivery(key, claimId) {
+    const session = get(key);
+    if (!session) return null;
+    const claims = deliveryClaimsFor(session);
+    const aborted = claimId === undefined ? claims : claims.filter(claim => claim.claimId === claimId);
+    if (aborted.length === 0 && claimId === undefined) return 0;
+    const remainingClaims = claims.filter(claim => !aborted.includes(claim));
+    const stillClaimed = new Set(remainingClaims.flatMap(claim => claim.itemIds));
+    const hasUnclaimed = session.pendingFeedback.some(item => !stillClaimed.has(item?.id));
+    const abortedClaimIds = claimId === undefined ? session.abortedClaimIds : [
+      ...(session.abortedClaimIds || []).filter(id => id !== claimId), claimId
+    ].slice(-64);
+    const next = withDeliveryClaims({
+      ...session,
+      abortedClaimIds,
+      status: session.status === 'ended' ? 'ended' : hasUnclaimed ? 'feedback' : 'open',
+      updatedAt: nowIso()
+    }, remainingClaims);
+    commitSession(key, next);
+    return aborted.reduce((count, claim) => count + claim.itemIds.length, 0);
   }
 
   function addAgentReply(key, text) {
@@ -310,6 +452,10 @@ function createSessionStore({ stateDir = resolveStateDir() } = {}) {
     get,
     findByFile,
     queueFeedback,
+    peekFeedback,
+    confirmFeedback,
+    completeFeedbackDelivery,
+    abortFeedbackDelivery,
     takeFeedback,
     acknowledgeUiBatches,
     addAgentReply,

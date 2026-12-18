@@ -143,13 +143,13 @@ Invece di ricostruire quel processo in ogni prompt, lo installi una volta sola e
 
 ECC è open source con licenza MIT. Oggi funziona al meglio con Claude Code, ha percorsi nativi per i plugin di Codex e Qoder e fornisce adapter con funzionalità limitate per Cursor, OpenCode, Gemini, Zed, GitHub Copilot, Antigravity, Qwen e altri harness. Consulta la [matrice dello stato di supporto](#supporto-alle-piattaforme) prima di dare per scontata la parità di funzionalità.
 
-Accesso a 71 agent, 314 skill e 98 shim di comandi legacy, oltre a hook, regole, memoria, apprendimento continuo e scansione di sicurezza con AgentShield. Gli agent sono specializzati in pianificazione, review, riparazione delle build, sicurezza, architettura e lavoro di dominio.
+Accesso a 72 agent, 328 skill e 99 shim di comandi legacy, oltre a hook, regole, memoria, apprendimento continuo e scansione di sicurezza con AgentShield. Gli agent sono specializzati in pianificazione, review, riparazione delle build, sicurezza, architettura e lavoro di dominio.
 
 | Incluso | Quantità | Cosa ti offre |
 | --- | ---: | --- |
-| Agent | 71 agent | Pianificazione, review, riparazione delle build, sicurezza, architettura e lavoro di dominio |
-| Skill | 314 skill | TDD, ricerca, sicurezza, documentazione, frontend, dati, ML, operations e altro ancora |
-| Comandi | 98 comandi | Punti di ingresso comodi mentre ECC passa a un'interfaccia basata prima di tutto sulle skill |
+| Agent | 72 agent | Pianificazione, review, riparazione delle build, sicurezza, architettura e lavoro di dominio |
+| Skill | 328 skill | TDD, ricerca, sicurezza, documentazione, frontend, dati, ML, operations e altro ancora |
+| Comandi | 99 comandi | Punti di ingresso comodi mentre ECC passa a un'interfaccia basata prima di tutto sulle skill |
 | Hook e memoria | Runtime | Applicazione delle regole, riepiloghi di sessione, apprendimento continuo, instinct e controlli sul contesto |
 | Regole | Selettivo | Standard sempre caricati, che scegli per linguaggio o progetto |
 | AgentShield | Incluso | Scansione di prompt, hook, configurazione MCP, permessi, segreti e file degli agent |
@@ -861,9 +861,9 @@ Promozione a stabile della linea 2.0: substrato del control pane, servizio per i
 
 ```text
 ECC/
-|-- agents/           # 71 subagent specializzati a cui delegare
-|-- skills/           # 314 workflow riutilizzabili caricati su richiesta
-|-- commands/         # 98 shim di slash command mantenuti
+|-- agents/           # 72 subagent specializzati a cui delegare
+|-- skills/           # 328 workflow riutilizzabili caricati su richiesta
+|-- commands/         # 99 shim di slash command mantenuti
 |-- rules/            # standard comuni e per linguaggio, opt-in
 |-- hooks/            # automazione di runtime e applicazione delle regole
 |-- scripts/          # installazione, riparazione, sync, orchestrazione e controlli
@@ -885,7 +885,7 @@ ECC/
 |   |-- plugin.json         # Metadati del plugin e percorsi dei componenti
 |   |-- marketplace.json    # Catalogo del marketplace per /plugin marketplace add
 |
-|-- agents/           # 71 subagent specializzati a cui delegare
+|-- agents/           # 72 subagent specializzati a cui delegare
 |   |-- planner.md           # Pianificazione dell'implementazione delle funzionalità
 |   |-- architect.md         # Decisioni di progettazione del sistema
 |   |-- tdd-guide.md         # Sviluppo guidato dai test
@@ -1560,7 +1560,7 @@ npm install && bash scripts/sync-ecc-to-codex.sh
 cp .codex/config.toml ~/.codex/config.toml
 ```
 
-La normale sync MCP preserva le impostazioni esistenti dei server e avvisa quando differiscono dalla raccomandazione di ECC. Una voce `chrome-devtools-mcp@latest` esistente resta quindi invariata; aggiornare soltanto il repository non adotta il pin consigliato `chrome-devtools-mcp@1.10.1`. Chi usa già la sync legacy può vedere l'anteprima e applicare esplicitamente l'aggiornamento dal checkout aggiornato di ECC:
+La normale sync MCP preserva le impostazioni esistenti dei server e avvisa quando differiscono dalla raccomandazione di ECC. Una voce `chrome-devtools-mcp@latest` esistente resta quindi invariata; aggiornare soltanto il repository non adotta il pin consigliato `chrome-devtools-mcp@1.15.0`. Chi usa già la sync legacy può vedere l'anteprima e applicare esplicitamente l'aggiornamento dal checkout aggiornato di ECC:
 
 ```bash
 bash scripts/sync-ecc-to-codex.sh --dry-run --update-mcp

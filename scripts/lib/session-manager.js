@@ -330,7 +330,7 @@ function parseSessionMetadata(content) {
   }
 
   // Extract context to load
-  const contextSection = content.match(/### Context to Load\s*\n```\n([\s\S]*?)```/);
+  const contextSection = content.match(/### Context to Load\s*\n```\r?\n([\s\S]*?)```/);
   if (contextSection) {
     metadata.context = contextSection[1].trim();
   }

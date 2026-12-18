@@ -275,3 +275,13 @@ test('one weak name-term overlap is ranking noise rather than a suggestion', () 
   const index = { entries: [{ id: 'skill:schema-tool', name: 'schema-tool', description: 'Generic helper' }] };
   assert.deepEqual(routing.suggestContext(index, 'migrate schema records carefully'), []);
 });
+
+test('an intact index built under another routing policy reads as stale, not corrupt', () => fixture(({ repoRoot, stateRoot }) => {
+  store.applyStore({ repoRoot, stateRoot, target: 'claude' });
+  routing.writeRoutingIndex({ repoRoot, stateRoot });
+  const { ROUTING_POLICY_VERSION } = require('../../scripts/lib/context-selection');
+  assert.equal(routing.readRoutingIndex(stateRoot).routingPolicyVersion, ROUTING_POLICY_VERSION);
+  // The same intact index, read by a newer policy, is stale rather than corrupt.
+  assert.equal(routing.readRoutingIndex(stateRoot, undefined, { policyVersion: ROUTING_POLICY_VERSION + 1 }), null);
+  assert.equal(routing.readRoutingIndex(stateRoot, undefined, { policyVersion: ROUTING_POLICY_VERSION - 1 }), null);
+}));

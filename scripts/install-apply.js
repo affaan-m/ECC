@@ -48,10 +48,13 @@ Targets:
   zed          - Install project settings, commands, agents, skills, and flattened rules into ./.zed/
   hermes       - Install shared rules/skills/commands into ~/.hermes/
   kimi         - Install Kimi Code project instructions, skills, and MCP config into ./.kimi-code/ (ECC hooks not configured)
+  kimi-home    - Install ECC into ~/.kimi-code/ for the current user (no global MCP or ECC hooks)
   grok         - Install through the canonical plan/apply/receipt lifecycle into ~/.grok/plugins/ecc/
   openclaw     - Install shared rules/skills/commands into ~/.openclaw/
   adal         - Install shared rules/skills/commands into ./.adal/
   mistral-vibe - Install selected skills into ./.vibe/skills/ (Vibe hooks and agents not configured)
+  continue     - Install selected skills into ./.continue/skills/ for the Continue CLI (cn rules, agents, MCP, and hooks not configured)
+  atomcode     - Install skills into ~/.atomcode/ (agents, commands, rules, and hooks not configured)
 
 Options:
   --profile <name>    Resolve and install a manifest profile

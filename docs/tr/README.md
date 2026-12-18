@@ -185,7 +185,7 @@ Manuel kurulum talimatları için `rules/` klasöründeki README'ye bakın.
 /plugin list ecc@ecc
 ```
 
-**Bu kadar!** Artık 28 agent, 116 skill ve 59 command'a erişiminiz var.
+**Bu kadar!** Artık 72 agent, 328 skill ve 99 command'a erişiminiz var.
 
 ---
 
@@ -246,7 +246,7 @@ ECC/
 |   |-- plugin.json         # Plugin metadata ve component path'leri
 |   |-- marketplace.json    # /plugin marketplace add için marketplace kataloğu
 |
-|-- agents/           # Delegation için 28 özel subagent
+|-- agents/           # Delegation için 72 özel subagent
 |   |-- planner.md           # Feature implementasyon planlama
 |   |-- architect.md         # Sistem tasarım kararları
 |   |-- tdd-guide.md         # Test-driven development

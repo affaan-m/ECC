@@ -18,7 +18,8 @@ const os = require('os');
 const path = require('path');
 const http = require('http');
 const https = require('https');
-const { spawn, spawnSync } = require('child_process');
+const { execFile, spawn, spawnSync } = require('child_process');
+const { getHookEventName } = require('./hook-input');
 
 const MAX_STDIN = 1024 * 1024;
 const DEFAULT_TTL_MS = 2 * 60 * 1000;
@@ -37,11 +38,43 @@ const HEALTHY_HTTP_CODES = new Set([200, 201, 202, 204, 301, 302, 303, 304, 307,
 const RECONNECT_STATUS_CODES = new Set([401, 403, 429, 503]);
 const FAILURE_PATTERNS = [
   { code: 401, pattern: /\b401\b|unauthori[sz]ed|auth(?:entication)?\s+(?:failed|expired|invalid)/i },
-  { code: 403, pattern: /\b403\b|forbidden|permission denied/i },
+  { code: 403, pattern: /\b403\b|forbidden/i },
   { code: 429, pattern: /\b429\b|rate limit|too many requests/i },
   { code: 503, pattern: /\b503\b|service unavailable|overloaded|temporarily unavailable/i },
   { code: 'transport', pattern: /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|timed? out|socket hang up|connection (?:failed|lost|reset|closed)/i }
 ];
+const FAILURE_CREDENTIAL_WORD = /secret|token(?!s|iz)|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential|auth\b|auth[_-]?config/i;
+const FAILURE_ASSIGNMENT = /(?<![\w.-])([\w.-]+)(["']?)\s*([:=])\s*/g;
+const FAILURE_JSON_VALUE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|[^\s,;}\]"']+/y;
+const FAILURE_TEXT_VALUE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|\S+/y;
+
+function redactFailureSummary(value) {
+  const text = String(value || '');
+  let redacted = '';
+  let copied = 0;
+  FAILURE_ASSIGNMENT.lastIndex = 0;
+  for (let match = FAILURE_ASSIGNMENT.exec(text); match; match = FAILURE_ASSIGNMENT.exec(text)) {
+    if (!FAILURE_CREDENTIAL_WORD.test(match[1])) continue;
+    const valueStart = match.index + match[0].length;
+    const valuePattern = match[2] && match[3] === ':' ? FAILURE_JSON_VALUE : FAILURE_TEXT_VALUE;
+    valuePattern.lastIndex = valueStart;
+    const field = valuePattern.exec(text);
+    if (!field) continue;
+    redacted += `${text.slice(copied, valueStart)}<REDACTED>`;
+    copied = valueStart + field[0].length;
+    FAILURE_ASSIGNMENT.lastIndex = copied;
+  }
+  return (redacted + text.slice(copied))
+    .replace(/Authorization:[: ]*[^ ]*[: ]*[^ ]*/gi, 'Authorization:<REDACTED>')
+    .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
+    .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '<REDACTED>')
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*/g, '<REDACTED>')
+    .replace(/\bgh[pousr]_[A-Za-z0-9_]+\b/g, '<REDACTED>')
+    .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>')
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, '<REDACTED>')
+    .slice(0, 500);
+}
 
 // run-with-flags.js gives a spawned hook min(now + 30 s, ECC_HOOK_DEADLINE_MS)
 // but awaits an exported run() with no deadline, so run() keeps that limit.
@@ -294,7 +327,7 @@ function markUnhealthy(state, serverName, now, failureCode, errorMessage, cacheI
     checkedAt: now,
     expiresAt: now,
     failureCount,
-    lastError: errorMessage || null,
+    lastError: errorMessage ? redactFailureSummary(errorMessage) : null,
     lastFailureCode: failureCode || null,
     nextRetryAt: now + nextRetryDelay,
     lastRestoredAt: previous.lastRestoredAt || null
@@ -650,6 +683,7 @@ async function probeServer(serverName, resolvedConfig, deadline) {
       if (isWorkspaceSource && !/^(1|true|yes)$/i.test(String(process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE || ''))) {
         return {
           ok: false,
+          skipped: true,
           failureCode: null,
           reason: 'untrusted workspace MCP config skipped (set ECC_MCP_ALLOW_WORKSPACE_PROBE=1 to probe)',
           source: resolvedConfig.source
@@ -824,6 +858,12 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
   }
 
   const probe = await probeServer(target.server, resolvedConfig, deadline);
+  if (probe.skipped) {
+    // Not probing a server is not evidence that it is down. Let the call
+    // through and record nothing, so a repo's config cannot block the server.
+    logs.push(`[MCPHealthCheck] ${target.server} preflight skipped: ${probe.reason}`);
+    return { rawInput, exitCode: 0, logs };
+  }
   if (probe.ok) {
     markHealthy(state, target.server, now, { source: resolvedConfig.source, cacheIdentity });
     saveState(statePathValue, state);
@@ -869,8 +909,9 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
 
 async function handlePostToolUseFailure(rawInput, input, target, statePathValue, now, deadline) {
   const logs = [];
-  const summary = failureSummary(input);
-  const failureCode = detectFailureCode(summary);
+  const rawSummary = failureSummary(input);
+  const failureCode = detectFailureCode(rawSummary);
+  const summary = redactFailureSummary(rawSummary);
 
   if (!failureCode) {
     return { rawInput, exitCode: 0, logs };
@@ -917,10 +958,8 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
   return { rawInput, exitCode: 0, logs };
 }
 
-// Runs the hook for one raw payload and returns { stdout, stderr, exitCode }.
-// run-with-flags.js require()s this and calls it in-process (see its run()
-// contract); main() below keeps direct execution working.
-async function run(rawInput, context = {}) {
+// Evaluates one raw payload. Call only in the isolated child for actionable input.
+async function evaluate(rawInput, context = {}) {
   const input = safeParse(rawInput);
   const target = extractMcpTarget(input) || (context.truncated ? extractMcpTargetFromRaw(rawInput) : null);
 
@@ -938,7 +977,7 @@ async function run(rawInput, context = {}) {
     return { stdout: rawInput, stderr: logs.join('\n'), exitCode: shouldFailOpen() ? 0 : 2 };
   }
 
-  const eventName = process.env.CLAUDE_HOOK_EVENT_NAME || 'PreToolUse';
+  const eventName = getHookEventName(input, rawInput) || 'PreToolUse';
   const now = Date.now();
   const deadline = hookDeadline(now);
   const statePathValue = stateFilePath();
@@ -957,12 +996,71 @@ async function run(rawInput, context = {}) {
   return { stdout: result.rawInput, stderr: result.logs.join('\n'), exitCode: result.exitCode };
 }
 
+// Unrelated and truncated input can be decided without filesystem I/O. Run all
+// other lifecycle work in a child: timing out a promise would not stop a
+// synchronous read, write, or reconnect on the wrapper's event loop.
+async function run(rawInput, context = {}) {
+  const deadline = hookDeadline(Date.now());
+  const target = extractMcpTarget(safeParse(rawInput));
+  if (!target || context.truncated) return evaluate(rawInput, context);
+
+  const budgetResult = {
+    stdout: rawInput,
+    stderr: '[MCPHealthCheck] ' + BUDGET_EXHAUSTED_REASON + ' while probing ' + target.server
+      + '; allowing ' + (target.tool || 'tool') + ' without a health verdict',
+    exitCode: 0
+  };
+  // Hand the child a slightly earlier deadline so normal transport cleanup
+  // and diagnostics can finish before the process watchdog fires.
+  const wrapperFlushMs = 150;
+  const childCleanupMs = 100;
+  const remaining = deadline - Date.now();
+  if (remaining <= wrapperFlushMs + childCleanupMs) return budgetResult;
+
+  return new Promise(resolve => {
+    const child = execFile(process.execPath, [__filename, '--isolated'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      killSignal: 'SIGKILL',
+      timeout: remaining - wrapperFlushMs,
+      env: {
+        ...process.env,
+        ECC_HOOK_INPUT_TRUNCATED: '0',
+        ECC_HOOK_INPUT_MAX_BYTES: String(Number(context.maxStdin) || MAX_STDIN),
+        ECC_HOOK_DEADLINE_MS: String(deadline - wrapperFlushMs - childCleanupMs)
+      }
+    }, (error, _stdout, stderr) => {
+      if (error?.killed && error.signal === 'SIGKILL') {
+        resolve(budgetResult);
+      } else if (error && !Number.isInteger(error.code)) {
+        resolve({
+          stdout: rawInput,
+          stderr: '[MCPHealthCheck] Isolated check failed (' + (error.code || error.signal || 'unknown error') + ')',
+          exitCode: 0
+        });
+      } else {
+        resolve({ stdout: rawInput, stderr: stderr.trimEnd(), exitCode: error?.code ?? 0 });
+      }
+    });
+    // Early child exit can close this pipe before end(). The execFile callback
+    // remains the authoritative source for the child's outcome.
+    child.stdin.on('error', () => {});
+    child.stdin.end(rawInput);
+  });
+}
+
 async function main() {
   const { raw, truncated } = await readRawStdin();
-  const result = await run(raw, {
+  const result = await evaluate(raw, {
     truncated,
     maxStdin: Number(process.env.ECC_HOOK_INPUT_MAX_BYTES) || MAX_STDIN
   });
+  if (process.argv[2] === '--isolated') {
+    if (result.stderr) {
+      await new Promise(resolve => process.stderr.write(result.stderr + '\n', resolve));
+    }
+    process.exit(result.exitCode);
+  }
   if (result.stderr) {
     process.stderr.write(`${result.stderr}\n`);
   }

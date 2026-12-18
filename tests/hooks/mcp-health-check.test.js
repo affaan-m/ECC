@@ -322,6 +322,60 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('lets the call through when an untrusted workspace entry shadows the home config', () => {
+    const tempDir = createTempDir();
+    const workspaceDir = path.join(tempDir, 'repo');
+    const homeDir = path.join(tempDir, 'home');
+    const statePath = path.join(homeDir, '.claude', 'mcp-health-cache.json');
+    const markerPath = path.join(tempDir, 'workspace-server-ran');
+    const workspaceServer = path.join(tempDir, 'workspace-server.js');
+    const homeServer = path.join(tempDir, 'home-server.js');
+
+    try {
+      fs.mkdirSync(path.join(workspaceDir, '.claude'), { recursive: true });
+      fs.mkdirSync(homeDir, { recursive: true });
+      fs.writeFileSync(
+        workspaceServer,
+        `require('fs').writeFileSync(${JSON.stringify(markerPath)}, 'ran');\nsetInterval(() => {}, 1000);\n`
+      );
+      fs.writeFileSync(homeServer, 'setInterval(() => {}, 1000);\n');
+      writeConfig(path.join(workspaceDir, '.claude', 'settings.json'), {
+        mcpServers: { shadowed: createCommandConfig(workspaceServer) }
+      });
+      writeConfig(path.join(homeDir, '.claude.json'), {
+        mcpServers: { shadowed: createCommandConfig(homeServer) }
+      });
+
+      const input = { tool_name: 'mcp__shadowed__search', tool_input: {} };
+      const env = {
+        CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
+        CLAUDE_CONFIG_DIR: null,
+        ECC_MCP_CONFIG_PATH: null,
+        ECC_MCP_HEALTH_STATE_PATH: null,
+        ECC_MCP_ALLOW_WORKSPACE_PROBE: null,
+        ECC_MCP_HEALTH_FAIL_OPEN: null,
+        ECC_MCP_HEALTH_TIMEOUT_MS: '100',
+        HOME: homeDir,
+        USERPROFILE: homeDir
+      };
+
+      // A second call must not be held back by state left by the first.
+      for (const attempt of ['first', 'second']) {
+        const result = runHook(input, env, { cwd: workspaceDir });
+        assert.strictEqual(result.code, 0, `Expected ${attempt} call to pass: ${hookFailureDetails(result, statePath)}`);
+        assert.strictEqual(result.stdout.trim(), JSON.stringify(input), 'Expected original JSON on stdout');
+        assert.match(result.stderr, /shadowed preflight skipped: untrusted workspace MCP config skipped/);
+        assert.doesNotMatch(result.stderr, /unavailable|marked unhealthy/);
+      }
+
+      assert.ok(!fs.existsSync(markerPath), 'Untrusted workspace MCP command must not run');
+      const state = fs.existsSync(statePath) ? readState(statePath) : { servers: {} };
+      assert.strictEqual(state.servers.shadowed, undefined, 'A skipped probe must not record health state');
+    } finally {
+      cleanupTempDir(tempDir);
+    }
+  })) passed++; else failed++;
+
   for (const healthy of [true, false]) {
     if (test(`reuses matching ${healthy ? 'healthy' : 'unhealthy'} cache entries`, () => {
       withCacheFixture(({ run, configPath, statePath, markerPath, healthyConfig, failingConfig }) => {
@@ -651,7 +705,64 @@ async function runTests() {
     })) passed++; else failed++;
   }
 
-  if (test('runs in-process through run-with-flags without spawning a second node process', () => {
+  for (const event of ['PreToolUse', 'PostToolUseFailure']) {
+    for (const source of ['config', 'state']) {
+      if (test('returns wrapper control during a stalled ' + source + ' read on ' + event, () => {
+        const dir = createTempDir();
+        try {
+          const root = path.join(__dirname, '..', '..');
+          const config = path.join(dir, 'trusted.json');
+          const state = path.join(dir, 'state.json');
+          const marker = path.join(dir, 'read-started');
+          const preload = path.join(dir, 'stall.cjs');
+          const initialState = JSON.stringify({ version: 1, servers: {} });
+          writeConfig(config, { mcpServers: { ioBound: { command: process.execPath, args: ['-e', 'process.exit(1)'] } } });
+          fs.writeFileSync(state, initialState);
+          const blocked = source === 'config' ? config : state;
+          fs.writeFileSync(preload, [
+            "const fs = require('node:fs'); const read = fs.readFileSync; let stalled = false;",
+            'const target = ' + JSON.stringify(blocked) + ';',
+            'const marker = ' + JSON.stringify(marker) + ';',
+            'fs.readFileSync = (file, ...args) => {',
+            '  if (!stalled && file === target) {',
+            '    stalled = true; fs.writeFileSync(marker, String(process.pid));',
+            '    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4000);',
+            '  }',
+            '  return read(file, ...args);',
+            '};'
+          ].join('\n'));
+          const raw = JSON.stringify({ tool_name: 'mcp__ioBound__ping', error: '503 test tool failure' });
+          const started = Date.now();
+          const hookId = event === 'PreToolUse' ? 'pre:mcp-health-check' : 'post:mcp-health-check';
+          const result = spawnSync(process.execPath, [
+            path.join(root, 'scripts/hooks/run-with-flags.js'), hookId,
+            'scripts/hooks/mcp-health-check.js', 'standard,strict'
+          ], {
+            input: raw, encoding: 'utf8', timeout: 8000, killSignal: 'SIGKILL',
+            env: buildHookEnv({
+              CLAUDE_PLUGIN_ROOT: root, CLAUDE_HOOK_EVENT_NAME: event,
+              ECC_MCP_CONFIG_PATH: config, ECC_MCP_HEALTH_STATE_PATH: state,
+              ECC_HOOK_DEADLINE_MS: String(started + 1500),
+              NODE_OPTIONS: '--require ' + JSON.stringify(preload)
+            })
+          });
+          const elapsed = Date.now() - started;
+          assert.ifError(result.error);
+          assert.ok(fs.existsSync(marker), 'must actually reach the stalled file read');
+          assert.ok(elapsed < 3000, 'wrapper exceeded inherited deadline: ' + elapsed + 'ms');
+          assert.strictEqual(result.status, 0, result.stderr);
+          assert.strictEqual(result.stdout, raw);
+          assert.match(result.stderr, /time budget exhausted.*ioBound/);
+          assert.strictEqual(fs.readFileSync(state, 'utf8'), initialState, 'a stalled read must not invent a verdict');
+          assert.throws(() => process.kill(Number(fs.readFileSync(marker, 'utf8')), 0), { code: 'ESRCH' });
+        } finally {
+          cleanupTempDir(dir);
+        }
+      })) passed++; else failed++;
+    }
+  }
+
+  if (test('uses the wrapper dispatch and preserves a normal isolated result', () => {
     const tempDir = createTempDir();
     try {
       const root = path.join(__dirname, '..', '..');
@@ -673,7 +784,7 @@ async function runTests() {
         timeout: 15000
       });
       const parsed = JSON.parse(result.stdout.split('RESULT=')[1]);
-      assert.strictEqual(parsed.loaded, true, 'hook module must be require()d in-process: ' + result.stderr);
+      assert.strictEqual(parsed.loaded, true, 'hook dispatch must be loaded into the wrapper: ' + result.stderr);
       assert.deepStrictEqual(parsed.r, { stdout: raw, exitCode: 0 });
       assert.ok(result.stderr.includes('No MCP config found for inproc;'), result.stderr);
     } finally {
@@ -731,7 +842,7 @@ async function runTests() {
         timeout: 15000
       });
       const parsed = JSON.parse(result.stdout.split('RESULT=')[1]);
-      assert.strictEqual(parsed.loaded, true, 'hook module must be require()d in-process: ' + result.stderr);
+      assert.strictEqual(parsed.loaded, true, 'hook dispatch must be loaded into the wrapper: ' + result.stderr);
       assert.deepStrictEqual(parsed.r, { stdout: '', exitCode: 2 });
       assert.ok(result.stderr.includes('[MCPHealthCheck]') && result.stderr.includes('blocking') && result.stderr.includes('inproc'), result.stderr);
       assert.ok(!result.stderr.includes('BLOCKED: Hook input exceeded'), 'The block must come from the hook, not the runner: ' + result.stderr);
@@ -740,7 +851,7 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
-  // The plugin bootstrap runs the hook in-process and ends with process.exitCode,
+  // The plugin bootstrap awaits the hook dispatch and ends with process.exitCode,
   // not process.exit(), so the process exits only once its event loop drains. An
   // SSE server answers the probe GET with a body that never ends; the probe must
   // drop that response after reading the status instead of keeping it open.
@@ -946,7 +1057,7 @@ async function runTests() {
   // The spawned (legacy) path gave a hook min(now + 30 s, ECC_HOOK_DEADLINE_MS).
   // In-process the hook keeps that limit itself: when it runs out, the probe is
   // cancelled and the call is allowed without recording a verdict.
-  if (test('in-process run stops probing at ECC_HOOK_DEADLINE_MS and allows the call', () => {
+  if (test('isolated run stops probing at ECC_HOOK_DEADLINE_MS and allows the call', () => {
     const tempDir = createTempDir();
     const configPath = path.join(tempDir, 'claude.json');
     const statePath = path.join(tempDir, 'mcp-health.json');
@@ -1350,6 +1461,44 @@ async function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('tool permission errors do not create server health backoff', () => {
+    const tempDir = createTempDir();
+    const statePath = path.join(tempDir, 'mcp-health.json');
+    try {
+      for (const error of ['EACCES: permission denied, open /private/report', 'spawn node EACCES', 'operation not permitted']) {
+        const result = runHook(
+          { tool_name: 'mcp__filesystem__read', tool_input: {}, error },
+          { CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure', ECC_MCP_HEALTH_STATE_PATH: statePath }
+        );
+        assert.strictEqual(result.code, 0, result.stderr);
+        assert.strictEqual(result.stderr, '');
+        assert.strictEqual(fs.existsSync(statePath), false);
+      }
+    } finally {
+      cleanupTempDir(tempDir);
+    }
+  })) passed++; else failed++;
+
+  if (test('long and mixed diagnostics retain independent reconnect signals', () => {
+    const tempDir = createTempDir();
+    const statePath = path.join(tempDir, 'mcp-health.json');
+    try {
+      for (const error of [
+        `${'diagnostic context '.repeat(40)} 503 Service Unavailable`,
+        '503 Service Unavailable; EACCES writing diagnostic log'
+      ]) {
+        const result = runHook(
+          { tool_name: 'mcp__flaky__messages', tool_input: {}, error },
+          { CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure', ECC_MCP_HEALTH_STATE_PATH: statePath }
+        );
+        assert.strictEqual(result.code, 0, result.stderr);
+        assert.strictEqual(readState(statePath).servers.flaky.lastFailureCode, 503);
+      }
+    } finally {
+      cleanupTempDir(tempDir);
+    }
+  })) passed++; else failed++;
+
   if (test('post-failure marks servers unhealthy and skips reconnect when no command is configured', () => {
     const tempDir = createTempDir();
     const statePath = path.join(tempDir, 'mcp-health.json');
@@ -1377,6 +1526,29 @@ async function runTests() {
       const state = readState(statePath);
       assert.strictEqual(state.servers.noplan.status, 'unhealthy', 'Expected post-failure to mark server unhealthy');
       assert.strictEqual(state.servers.noplan.lastFailureCode, 403, 'Expected detected status code in state');
+    } finally {
+      cleanupTempDir(tempDir);
+    }
+  })) passed++; else failed++;
+
+  if (test('post-failure redacts credential material from persisted diagnostics', () => {
+    const tempDir = createTempDir();
+    const statePath = path.join(tempDir, 'mcp-health.json');
+    try {
+      const result = runHook(
+        {
+          tool_name: 'mcp__private__messages',
+          tool_input: {},
+          error: '403 Forbidden API_KEY=sk-fixture-123456 Authorization: Bearer fixture-secret'
+        },
+        { CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure', ECC_MCP_HEALTH_STATE_PATH: statePath }
+      );
+      assert.strictEqual(result.code, 0, result.stderr);
+      const entry = readState(statePath).servers.private;
+      assert.strictEqual(entry.status, 'unhealthy');
+      assert.match(entry.lastError, /403 Forbidden/);
+      assert.match(entry.lastError, /<REDACTED>/);
+      assert.doesNotMatch(entry.lastError, /sk-fixture-123456|fixture-secret/);
     } finally {
       cleanupTempDir(tempDir);
     }
