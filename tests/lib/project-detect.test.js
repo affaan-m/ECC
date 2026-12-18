@@ -335,6 +335,18 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('detects Axum from a Cargo dependency subtable', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'Cargo.toml', '[package]\nname = "test"\n\n[dependencies.axum]\nversion = "0.8"');
+      const result = detectProjectType(dir);
+      assert.ok(result.languages.includes('rust'));
+      assert.ok(result.frameworks.includes('axum'));
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   // Ruby detection
   console.log('\nRuby Detection:');
 
@@ -459,6 +471,31 @@ function runTests() {
       const deps = getRustDeps(dir);
       assert.ok(deps.includes('serde'));
       assert.ok(deps.includes('tokio'));
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('getRustDeps reads dev dependency subtables and ignores unrelated tables', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'Cargo.toml', [
+        '[package]',
+        'description = """Example manifest:',
+        '[dependencies.rocket]',
+        'version = "0.5"',
+        '"""',
+        '',
+        '[dependencies]',
+        'serde = "1.0"',
+        '',
+        `['dev-dependencies' . "tower-http"] # integration tests`,
+        'version = "0.6"',
+        '',
+        '[package.metadata.dependencies.actix-web]',
+        'version = "4"',
+      ].join('\r\n'));
+      assert.deepStrictEqual(getRustDeps(dir), ['serde', 'tower-http']);
     } finally {
       cleanupDir(dir);
     }
