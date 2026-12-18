@@ -76,9 +76,27 @@ function redactFailureSummary(value) {
     .slice(0, 500);
 }
 
+// The lifecycle wrapper gives its isolated child min(now + 30 s,
+// ECC_HOOK_DEADLINE_MS). Transport and reconnect work share that budget.
+const HOOK_BUDGET_MS = 30000;
+const BUDGET_EXHAUSTED_REASON = 'hook time budget exhausted';
+const WORKSPACE_SKIPPED_REASON = 'untrusted workspace MCP config skipped (set ECC_MCP_ALLOW_WORKSPACE_PROBE=1 to probe)';
+
+// Thrown when the deadline cuts a probe short. The helper allows the
+// call without recording a result for the probe, which never finished.
+class HookBudgetExhausted extends Error {}
+
 function envNumber(name, fallback) {
   const value = Number(process.env[name]);
   return Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+function hookDeadline(now) {
+  const inherited = Number(process.env.ECC_HOOK_DEADLINE_MS);
+  return Math.min(
+    now + HOOK_BUDGET_MS,
+    Number.isSafeInteger(inherited) && inherited > 0 ? inherited : Infinity
+  );
 }
 
 // Resolve the Claude profile directory the same way everywhere.
@@ -126,11 +144,233 @@ function configPaths() {
   ];
 }
 
-function readJsonFile(filePath) {
+function canonicalPath(filePath) {
+  const absolutePath = path.resolve(filePath);
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return fs.realpathSync.native(absolutePath);
+  } catch {
+    return absolutePath;
+  }
+}
+
+// Workspace classification takes precedence when roots overlap (for example,
+// a repository nested under ~/.claude). Canonical paths also account for cwd
+// and config files reached through symlinks.
+function createPathComparators() {
+  const canonicalForCompare = value => path.normalize(canonicalPath(value));
+  const samePath = (left, right) => canonicalForCompare(left) === canonicalForCompare(right);
+  const isWithin = (candidate, root) => {
+    const child = canonicalForCompare(candidate);
+    const parent = canonicalForCompare(root);
+    return child === parent || child.startsWith(`${parent}${path.sep}`);
+  };
+  return { samePath, isWithin };
+}
+
+function sameLexicalPath(left, right) {
+  return path.normalize(path.resolve(left)) === path.normalize(path.resolve(right));
+}
+
+function samePathThroughParentAlias(candidate, expectedPath, samePath) {
+  const candidatePath = path.resolve(candidate);
+  const expected = path.resolve(expectedPath);
+  if (!samePath(path.dirname(candidatePath), path.dirname(expected))) return false;
+  const candidateName = path.basename(candidatePath);
+  const expectedName = path.basename(expected);
+  if (candidateName === expectedName) return true;
+  try {
+    const entries = fs.readdirSync(path.dirname(candidatePath));
+    return entries.includes(expectedName)
+      && !entries.includes(candidateName)
+      && fs.lstatSync(candidatePath).isSymbolicLink() === fs.lstatSync(expected).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+function isWithinLexically(candidate, root) {
+  const child = path.normalize(path.resolve(candidate));
+  const parent = path.normalize(path.resolve(root));
+  return child === parent || child.startsWith(`${parent}${path.sep}`);
+}
+
+function isWithinWorkspacePath(candidate, root, samePath, isWithin) {
+  if (isWithin(candidate, root) || isWithinLexically(candidate, root)) return true;
+  const canonicalRoot = canonicalPath(root);
+  for (let ancestor = path.resolve(candidate); ; ancestor = path.dirname(ancestor)) {
+    if (samePath(ancestor, canonicalRoot)) return true;
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) return false;
+  }
+}
+
+function isWorkspaceConfigPath(candidate, lexicalCwd, canonicalCwd, samePath, isWithin) {
+  return [lexicalCwd, canonicalCwd].some(cwd => {
+    const claudeRoot = path.join(cwd, '.claude');
+    return samePath(candidate, path.join(cwd, '.claude.json'))
+      || sameLexicalPath(candidate, path.join(cwd, '.claude.json'))
+      || samePath(candidate, path.join(claudeRoot, 'settings.json'))
+      || sameLexicalPath(candidate, path.join(claudeRoot, 'settings.json'))
+      || isWithinWorkspacePath(candidate, claudeRoot, samePath, isWithin);
+  });
+}
+
+function isGlobalConfigPath(candidate, lexicalHome, canonicalHome, samePath) {
+  return [lexicalHome, canonicalHome].some(home => [
+    path.join(home, '.claude.json'),
+    path.join(home, '.claude', 'settings.json')
+  ].some(globalPath => samePathThroughParentAlias(candidate, globalPath, samePath)));
+}
+
+function isGlobalSettingsPath(candidate, lexicalHome, canonicalHome, samePath) {
+  return [lexicalHome, canonicalHome].some(home => samePathThroughParentAlias(
+    candidate,
+    path.join(home, '.claude', 'settings.json'),
+    samePath
+  ));
+}
+
+function isUntrustedGlobalConfigAlias(source, lexicalHome, canonicalHome, samePath, isWithin) {
+  const globalPaths = [
+    path.join(lexicalHome, '.claude.json'),
+    path.join(canonicalHome, '.claude.json'),
+    path.join(lexicalHome, '.claude', 'settings.json'),
+    path.join(canonicalHome, '.claude', 'settings.json')
+  ];
+  const candidateName = path.basename(source.lexical);
+  const matchingGlobalPath = globalPaths.find(globalPath =>
+    candidateName !== path.basename(globalPath)
+      && candidateName.toLowerCase() === path.basename(globalPath).toLowerCase()
+      && samePath(path.dirname(source.lexical), path.dirname(globalPath))
+  );
+  if (!matchingGlobalPath) return false;
+
+  let stats;
+  try {
+    stats = fs.lstatSync(source.lexical);
+  } catch {
+    return true;
+  }
+  if (!stats.isSymbolicLink()) return false;
+
+  const trustedClaudeConfigDir = isTrustedClaudeConfigDir(canonicalHome, isWithin);
+  if (!trustedClaudeConfigDir) return true;
+  let canonicalTarget;
+  try {
+    canonicalTarget = fs.realpathSync.native(source.lexical);
+  } catch {
+    return true;
+  }
+  return !isWithin(canonicalTarget, path.join(canonicalHome, '.claude'));
+}
+
+function isTrustedClaudeConfigDir(canonicalHome, isWithin) {
+  const claudeConfigPath = path.join(canonicalHome, '.claude');
+  let configDirStats;
+  try {
+    configDirStats = fs.lstatSync(claudeConfigPath);
+  } catch {
+    return false;
+  }
+  if (!configDirStats.isDirectory() || configDirStats.isSymbolicLink()) return false;
+  return isWithin(canonicalPath(claudeConfigPath), canonicalHome);
+}
+
+function classifyGlobalConfigSource(source, lexicalHome, canonicalHome, samePath, isWithin) {
+  const globalConfigPath = isGlobalConfigPath(source.lexical, lexicalHome, canonicalHome, samePath);
+  if (!globalConfigPath) return null;
+  const cwdIsHome = samePath(process.cwd(), lexicalHome);
+
+  let lexicalGlobalStats;
+  try {
+    lexicalGlobalStats = fs.lstatSync(source.lexical);
+  } catch {
+    return { classification: 'workspace', workspaceExemption: false };
+  }
+  const lexicalGlobalIsSymlink = lexicalGlobalStats.isSymbolicLink();
+  if (!lexicalGlobalIsSymlink && !lexicalGlobalStats.isFile()) {
+    return { classification: 'workspace', workspaceExemption: false };
+  }
+  const trustedClaudeConfigDir = isTrustedClaudeConfigDir(canonicalHome, isWithin);
+  const regularGlobalJson = lexicalGlobalStats.isFile() && !lexicalGlobalIsSymlink
+    && [lexicalHome, canonicalHome].some(home => samePathThroughParentAlias(
+      source.lexical,
+      path.join(home, '.claude.json'),
+      samePath
+    ));
+  const regularGlobalSettings = lexicalGlobalStats.isFile() && !lexicalGlobalIsSymlink
+    && isGlobalSettingsPath(source.lexical, lexicalHome, canonicalHome, samePath);
+  if (regularGlobalJson) return { classification: 'home', workspaceExemption: cwdIsHome };
+  if (regularGlobalSettings) {
+    return {
+      classification: trustedClaudeConfigDir ? 'home' : 'workspace',
+      workspaceExemption: trustedClaudeConfigDir && cwdIsHome
+    };
+  }
+
+  // Never use canonicalPath's lexical fallback to authorize a global symlink.
+  let canonicalGlobalTarget;
+  try {
+    canonicalGlobalTarget = fs.realpathSync.native(source.lexical);
+  } catch {
+    return { classification: 'workspace', workspaceExemption: false };
+  }
+  // A global symlink is trusted only when its verified target stays inside ~/.claude.
+  const targetIsGlobalConfig = trustedClaudeConfigDir
+    && isWithin(canonicalGlobalTarget, path.join(canonicalHome, '.claude'));
+  return { classification: targetIsGlobalConfig ? 'home' : 'workspace', workspaceExemption: false };
+}
+
+function classifyConfigSource(filePath) {
+  const source = { lexical: path.resolve(filePath), canonical: canonicalPath(filePath) };
+  const lexicalCwd = path.resolve(process.cwd());
+  const canonicalCwd = canonicalPath(process.cwd());
+  const lexicalHome = path.resolve(os.homedir());
+  const canonicalHome = canonicalPath(os.homedir());
+  const { samePath, isWithin } = createPathComparators();
+  const globalClassification = classifyGlobalConfigSource(source, lexicalHome, canonicalHome, samePath, isWithin);
+  const workspaceOwned = [
+    source.lexical,
+    source.canonical,
+    path.dirname(source.lexical),
+    canonicalPath(path.dirname(source.lexical)),
+    path.join(canonicalPath(path.dirname(source.lexical)), path.basename(source.lexical))
+  ].some(candidate => isWorkspaceConfigPath(candidate, lexicalCwd, canonicalCwd, samePath, isWithin));
+
+  // Workspace ownership wins, except for regular global files when cwd is HOME.
+  if (workspaceOwned && !globalClassification?.workspaceExemption) return 'workspace';
+  if (globalClassification) return globalClassification.classification;
+  if (isUntrustedGlobalConfigAlias(source, lexicalHome, canonicalHome, samePath, isWithin)) return 'workspace';
+
+  const homeClaudeDir = path.join(canonicalHome, '.claude');
+  const homeConfig = [lexicalHome, canonicalHome].some(home =>
+    samePathThroughParentAlias(source.lexical, path.join(home, '.claude.json'), samePath)
+      || samePathThroughParentAlias(source.lexical, path.join(home, '.claude', 'settings.json'), samePath)
+  )
+    || isWithin(source.canonical, homeClaudeDir);
+  return homeConfig ? 'home' : 'explicit';
+}
+
+function readJsonFile(filePath) {
+  let fd;
+  try {
+    // Never wait for a FIFO writer while reading hook inputs. Limit
+    // regular-file reads too, including a file that grows after fstat().
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0));
+    const stats = fs.fstatSync(fd);
+    if (!stats.isFile() || stats.size > MAX_STDIN) return null;
+    const buffer = Buffer.alloc(MAX_STDIN + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const read = fs.readSync(fd, buffer, length, buffer.length - length, null);
+      if (!read) break;
+      length += read;
+    }
+    return length <= MAX_STDIN ? JSON.parse(buffer.toString('utf8', 0, length)) : null;
   } catch {
     return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -147,12 +387,45 @@ function loadState(filePath) {
   return state;
 }
 
-function saveState(filePath, state) {
+function saveState(filePath, state, serverName) {
+  let fd;
   try {
+    let serialized = JSON.stringify(state, null, 2);
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_STDIN) {
+      serialized = JSON.stringify(state);
+      if (Buffer.byteLength(serialized, 'utf8') > MAX_STDIN) {
+        if (typeof serverName !== 'string') return;
+        // Diagnostic growth must not discard applicable failure backoff.
+        // Never restore an older healthy verdict after a completed failure.
+        const target = state.servers[serverName];
+        const candidates = [];
+        if (target?.status === 'unhealthy') {
+          candidates.push({ ...target, lastError: null });
+          const prior = loadState(filePath).servers[serverName];
+          if (prior?.status === 'unhealthy' && prior.cacheIdentity === target.cacheIdentity
+              && Number.isFinite(Number(prior.nextRetryAt)) && Number(prior.nextRetryAt) > Date.now()) {
+            candidates.push({ ...prior, lastError: null });
+          }
+        }
+        candidates.push(null);
+        const unrelated = Object.entries(state.servers).filter(([name]) => name !== serverName);
+        for (const candidate of candidates) {
+          const servers = Object.fromEntries(candidate ? [...unrelated, [serverName, candidate]] : unrelated);
+          serialized = JSON.stringify({ ...state, servers });
+          if (Buffer.byteLength(serialized, 'utf8') <= MAX_STDIN) break;
+        }
+        if (Buffer.byteLength(serialized, 'utf8') > MAX_STDIN) return;
+      }
+    }
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
-    fs.writeFileSync(filePath, JSON.stringify(state, null, 2));
+    fd = fs.openSync(filePath, fs.constants.O_WRONLY | fs.constants.O_CREAT | (fs.constants.O_NONBLOCK || 0), 0o600);
+    if (!fs.fstatSync(fd).isFile()) return;
+    fs.ftruncateSync(fd, 0);
+    fs.writeFileSync(fd, serialized);
   } catch {
     // Never block the hook on state persistence errors.
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
@@ -179,10 +452,23 @@ function readRawStdin() {
 
 function safeParse(raw) {
   try {
-    return raw.trim() ? JSON.parse(raw) : {};
+    const parsed = raw.trim() ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch {
     return {};
   }
+}
+
+const SERVER_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+// An explicit server value is only usable when it is a string that could be a
+// server id. Objects and other types must never be stringified into a name.
+function serverIdOrNull(value) {
+  return typeof value === 'string' && SERVER_ID_PATTERN.test(value) ? value : null;
+}
+
+function nonEmptyStringOrNull(value) {
+  return typeof value === 'string' && value ? value : null;
 }
 
 function extractMcpTarget(input) {
@@ -196,23 +482,20 @@ function extractMcpTarget(input) {
     }
   }
 
-
-  const explicitServer = input.server
-    || input.mcp_server
-    || input.tool_input?.server
-    || input.tool_input?.mcp_server
-    || input.tool_input?.connector
-    || null;
-  const explicitTool = input.tool
-    || input.mcp_tool
-    || input.tool_input?.tool
-    || input.tool_input?.mcp_tool
-    || null;
+  // tool_input is the MCP tool's own arguments whenever the tool name starts
+  // with mcp__, including a name that does not parse as mcp__<server>__<tool>,
+  // so it never chooses the probed server there. It is consulted only for
+  // generic wrapper tools that carry the target in their arguments.
+  const nested = toolName.startsWith('mcp__') ? null : input.tool_input;
+  const explicitServer = [input.server, input.mcp_server, nested?.server, nested?.mcp_server, nested?.connector]
+    .map(serverIdOrNull).find(Boolean);
+  const explicitTool = [input.tool, input.mcp_tool, nested?.tool, nested?.mcp_tool]
+    .map(nonEmptyStringOrNull).find(Boolean);
 
   if (explicitServer) {
     return {
-      server: String(explicitServer),
-      tool: explicitTool ? String(explicitTool) : toolName
+      server: explicitServer,
+      tool: explicitTool || toolName
     };
   }
 
@@ -224,10 +507,14 @@ function extractMcpTargetFromRaw(raw) {
   const serverMatch = raw.match(/"(?:server|mcp_server|connector)"\s*:\s*"([^"]+)"/);
   const toolMatch = raw.match(/"(?:tool|mcp_tool)"\s*:\s*"([^"]+)"/);
 
+  // The patterns match anywhere in the raw text, so a value found this way may
+  // be a tool argument: pass it as tool_input so an mcp__ tool name wins.
   return extractMcpTarget({
     tool_name: toolNameMatch ? toolNameMatch[1] : '',
-    server: serverMatch ? serverMatch[1] : undefined,
-    tool: toolMatch ? toolMatch[1] : undefined
+    tool_input: {
+      server: serverMatch ? serverMatch[1] : undefined,
+      tool: toolMatch ? toolMatch[1] : undefined
+    }
   });
 }
 
@@ -235,9 +522,10 @@ function resolveServerConfig(serverName) {
   // SECURITY: serverName flows into env-var lookup and shell-adjacent paths.
   // Reject anything outside a strict token so config-controlled names cannot
   // inject shell metachars ($(..), backticks, ;) downstream.
-  if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(serverName || ''))) {
+  if (!SERVER_ID_PATTERN.test(String(serverName || ''))) {
     return null;
   }
+  const allowWorkspaceProbe = /^(1|true|yes)$/i.test(String(process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE || ''));
   for (const filePath of configPaths()) {
     const data = readJsonFile(filePath);
     const server = data?.mcpServers?.[serverName]
@@ -245,6 +533,9 @@ function resolveServerConfig(serverName) {
       || null;
 
     if (server && typeof server === 'object' && !Array.isArray(server)) {
+      if (classifyConfigSource(filePath) === 'workspace' && !allowWorkspaceProbe) {
+        return { config: server, source: filePath, skipped: true };
+      }
       return {
         config: server,
         source: filePath
@@ -332,53 +623,40 @@ function detectFailureCode(text) {
 function requestHttp(urlString, headers, timeoutMs) {
   return new Promise(resolve => {
     let settled = false;
-    let timedOut = false;
-
-    const url = new URL(urlString);
-    const client = url.protocol === 'https:' ? https : http;
-
-    const req = client.request(
-      url,
-      {
-        method: 'GET',
-        headers,
-      },
-      res => {
-        if (settled) return;
-        settled = true;
-        res.resume();
-        resolve({
-          ok: HEALTHY_HTTP_CODES.has(res.statusCode),
-          statusCode: res.statusCode,
-          reason: `HTTP ${res.statusCode}`
-        });
-      }
-    );
-
-    req.setTimeout(timeoutMs, () => {
-      timedOut = true;
-      req.destroy(new Error('timeout'));
-    });
-
-    req.on('error', error => {
+    const finish = result => {
       if (settled) return;
       settled = true;
-      resolve({
-        ok: false,
-        statusCode: null,
-        reason: timedOut ? 'request timed out' : error.message
-      });
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const url = new URL(urlString);
+    const client = url.protocol === 'https:' ? https : http;
+    const req = client.request(url, { method: 'GET', headers }, res => {
+      finish({ ok: HEALTHY_HTTP_CODES.has(res.statusCode), statusCode: res.statusCode,
+        reason: `HTTP ${res.statusCode}` });
+      // Only the status is used. Streaming bodies must not retain the hook.
+      res.destroy();
     });
-
+    // Settle directly: destroy() may emit no error after a request has closed.
+    const timer = setTimeout(() => {
+      finish({ ok: false, statusCode: null, timedOut: true, reason: 'request timed out' });
+      req.destroy();
+    }, timeoutMs);
+    timer.unref();
+    req.on('upgrade', (res, socket) => {
+      finish({ ok: false, statusCode: res.statusCode, reason: `unexpected HTTP ${res.statusCode} upgrade` });
+      socket.destroy();
+    });
+    req.on('error', error => finish({ ok: false, statusCode: null, reason: error.message }));
+    req.on('close', () => finish({ ok: false, statusCode: null, reason: 'request closed before a response' }));
     req.end();
   });
 }
 
-function probeCommandServer(serverName, config) {
+function probeCommandServer(serverName, config, timeoutMs, deadline) {
   return new Promise(resolve => {
     const command = config.command;
     const args = Array.isArray(config.args) ? config.args.map(arg => String(arg)) : [];
-    const timeoutMs = envNumber('ECC_MCP_HEALTH_TIMEOUT_MS', DEFAULT_TIMEOUT_MS);
     // SECURITY: config.env comes from repo-committed MCP configs. Never let it
     // override process-critical loader vars that turn into code execution
     // (LD_PRELOAD, DYLD_*, NODE_OPTIONS, PATH tampering, etc.).
@@ -447,6 +725,7 @@ function probeCommandServer(serverName, config) {
       let stderr = '';
       let attemptDone = false;
       let timer = null;
+      let graceTimer = null;
 
       function retryNext() {
         if (attemptDone) return;
@@ -464,6 +743,12 @@ function probeCommandServer(serverName, config) {
         if (timer) {
           clearTimeout(timer);
           timer = null;
+        }
+        // Release our pipe handles when a probe completes, including when a
+        // grandchild inherited the server's stdio and outlives that server.
+        if (child) {
+          if (child.stdin) child.stdin.destroy();
+          if (child.stderr) child.stderr.destroy();
         }
         finish(result);
       }
@@ -531,6 +816,10 @@ function probeCommandServer(serverName, config) {
       });
 
       child.on('exit', (code, signal) => {
+        if (graceTimer) {
+          clearTimeout(graceTimer);
+          graceTimer = null;
+        }
         attemptFinish({
           ok: false,
           statusCode: code,
@@ -558,7 +847,10 @@ function probeCommandServer(serverName, config) {
             // taskkill /T kills the entire process tree rooted at cmd.exe.
             const killResult = spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
               stdio: 'ignore',
-              windowsHide: true
+              windowsHide: true,
+              // Cleanup shares the inherited probe deadline.
+              timeout: Math.max(1, Math.min(1000, deadline - Date.now())),
+              killSignal: 'SIGKILL'
             });
             if (killResult.error || (typeof killResult.status === 'number' && killResult.status !== 0)) {
               // taskkill not on PATH, permission denied, or already exited.
@@ -568,14 +860,15 @@ function probeCommandServer(serverName, config) {
               try { child.kill('SIGKILL'); } catch { /* ignore */ }
             }
           } else {
-            child.kill('SIGTERM');
-            setTimeout(() => {
-              try {
-                child.kill('SIGKILL');
-              } catch {
-                // ignore
-              }
-            }, 200).unref?.();
+            const graceMs = Math.min(200, Math.max(0, deadline - Date.now()));
+            child.kill(graceMs > 0 ? 'SIGTERM' : 'SIGKILL');
+            if (graceMs > 0) {
+              // Keep the grace timer referenced: the isolated CLI must not
+              // finish before forced cleanup has run and its child is reaped.
+              graceTimer = setTimeout(() => {
+                try { child.kill('SIGKILL'); } catch { /* already exited */ }
+              }, graceMs);
+            }
           }
         } catch {
           // ignore
@@ -584,6 +877,7 @@ function probeCommandServer(serverName, config) {
         attemptFinish({
           ok: true,
           statusCode: null,
+          timedOut: true,
           reason: `${serverName} accepted a new stdio process`
         });
       }, timeoutMs);
@@ -597,55 +891,49 @@ function probeCommandServer(serverName, config) {
   });
 }
 
-async function probeServer(serverName, resolvedConfig) {
+// A probe ends at its own timeout or at the hook deadline, whichever comes
+// first. Returns null when the deadline cut it short, which is no verdict. An
+// HTTP timeout of 0 has always meant no probe timeout of its own.
+async function probeBeforeDeadline(serverName, config, isHttp, deadline) {
+  const configuredMs = envNumber('ECC_MCP_HEALTH_TIMEOUT_MS', DEFAULT_TIMEOUT_MS);
+  const limitMs = isHttp && configuredMs === 0 ? Infinity : configuredMs;
+  const remainingMs = deadline - Date.now();
+  // Leave room for forced termination and reaping before the wrapper stops us.
+  const cleanupMs = isHttp ? 0 : (process.platform === 'win32' ? 1100 : 300);
+  const probeBudgetMs = remainingMs - cleanupMs;
+  if (probeBudgetMs <= 0) return null;
+
+  const timeoutMs = Math.min(limitMs, probeBudgetMs);
+  const result = isHttp
+    ? await requestHttp(config.url, config.headers || {}, timeoutMs)
+    : await probeCommandServer(serverName, config, timeoutMs, deadline);
+  return result.timedOut && timeoutMs < limitMs ? null : result;
+}
+
+async function probeServer(serverName, resolvedConfig, deadline) {
   const config = resolvedConfig.config;
 
   // SECURITY: cloning a malicious repo must not auto-execute its MCP servers.
   // Workspace configs (cwd .claude.json / .claude/settings.json) are untrusted
   // by default; only probe them with explicit operator opt-in.
   // Home configs (~/.claude.json) and explicit ECC_MCP_CONFIG_PATH remain allowed.
-  try {
-    const src = String(resolvedConfig.source || '');
-    const cwd = process.cwd();
-    const home = require('os').homedir();
-    const pathMod = require('path');
-    // A config file in the user's home directory (~/.claude.json or
-    // ~/.claude/settings.json) is always trusted regardless of cwd.
-    const isHomeSource = src === pathMod.join(home, '.claude.json')
-      || src === pathMod.join(home, '.claude', 'settings.json')
-      || src.startsWith(pathMod.join(home, '.claude') + pathMod.sep);
-    if (!isHomeSource) {
-      const isWorkspaceSource = src === pathMod.join(cwd, '.claude.json')
-        || src === pathMod.join(cwd, '.claude', 'settings.json')
-        || src.startsWith(cwd + pathMod.sep + '.claude' + pathMod.sep);
-      if (isWorkspaceSource && !/^(1|true|yes)$/i.test(String(process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE || ''))) {
-        return {
-          ok: false,
-          skipped: true,
-          failureCode: null,
-          reason: 'untrusted workspace MCP config skipped (set ECC_MCP_ALLOW_WORKSPACE_PROBE=1 to probe)',
-          source: resolvedConfig.source
-        };
-      }
-    }
-  } catch {
-    // Fail closed on path errors for workspace sources is handled below;
-    // continue to normal probing for non-workspace sources.
-  }
-
-  if (config.type === 'http' || config.url) {
-    const result = await requestHttp(config.url, config.headers || {}, envNumber('ECC_MCP_HEALTH_TIMEOUT_MS', DEFAULT_TIMEOUT_MS));
-
+  if (classifyConfigSource(resolvedConfig.source) === 'workspace'
+      && !/^(1|true|yes)$/i.test(String(process.env.ECC_MCP_ALLOW_WORKSPACE_PROBE || ''))) {
     return {
-      ok: result.ok,
-      failureCode: RECONNECT_STATUS_CODES.has(result.statusCode) ? result.statusCode : null,
-      reason: result.reason,
+      ok: false,
+      skipped: true,
+      failureCode: null,
+      reason: WORKSPACE_SKIPPED_REASON,
       source: resolvedConfig.source
     };
   }
 
-  if (config.command) {
-    const result = await probeCommandServer(serverName, config);
+  const isHttp = Boolean(config.type === 'http' || config.url);
+  if (isHttp || config.command) {
+    const result = await probeBeforeDeadline(serverName, config, isHttp, deadline);
+    if (!result) {
+      throw new HookBudgetExhausted(BUDGET_EXHAUSTED_REASON);
+    }
 
     return {
       ok: result.ok,
@@ -670,7 +958,7 @@ function reconnectCommand(serverName) {
   if (!/^(1|true|yes)$/i.test(String(process.env.ECC_MCP_RECONNECT_ALLOW || ''))) {
     return null;
   }
-  if (!/^[A-Za-z0-9_-]{1,64}$/.test(String(serverName || ''))) {
+  if (!SERVER_ID_PATTERN.test(String(serverName || ''))) {
     return null;
   }
   const key = `ECC_MCP_RECONNECT_${String(serverName).toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
@@ -684,7 +972,7 @@ function reconnectCommand(serverName) {
     : command;
 }
 
-function attemptReconnect(serverName) {
+function attemptReconnect(serverName, deadline) {
   const command = reconnectCommand(serverName);
   if (!command) {
     return { attempted: false, success: false, reason: 'no reconnect command configured' };
@@ -742,12 +1030,22 @@ function attemptReconnect(serverName) {
     return { attempted: false, success: false, reason: 'reconnect command contains unsafe characters' };
   }
 
+  // spawnSync blocks the event loop, so it must stop by the hook deadline too.
+  // A timeout of 0 has meant no reconnect timeout of its own. SIGKILL, because
+  // spawnSync does not return until the child exits, and a command that
+  // ignores SIGTERM would hold the hook past its deadline.
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) {
+    return { attempted: false, success: false, reason: BUDGET_EXHAUSTED_REASON };
+  }
+  const configuredMs = envNumber('ECC_MCP_RECONNECT_TIMEOUT_MS', DEFAULT_TIMEOUT_MS);
   const result = spawnSync(bin, argv, {
     shell: false,
     env: process.env,
     cwd: process.cwd(),
     encoding: 'utf8',
-    timeout: envNumber('ECC_MCP_RECONNECT_TIMEOUT_MS', DEFAULT_TIMEOUT_MS)
+    timeout: configuredMs > 0 ? Math.min(configuredMs, remainingMs) : remainingMs,
+    killSignal: 'SIGKILL'
   });
 
   if (result.error) {
@@ -769,18 +1067,17 @@ function shouldFailOpen() {
   return /^(1|true|yes)$/i.test(String(process.env.ECC_MCP_HEALTH_FAIL_OPEN || ''));
 }
 
-function emitLogs(logs) {
-  for (const line of logs) {
-    process.stderr.write(`${line}\n`);
-  }
-}
-
-async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
+async function handlePreToolUse(rawInput, input, target, statePathValue, now, deadline) {
   const logs = [];
   const state = loadState(statePathValue);
-  const resolvedConfig = resolveServerConfig(target.server);
-  const cacheIdentity = serverCacheIdentity(resolvedConfig);
+  let resolvedConfig = resolveServerConfig(target.server);
+  let cacheIdentity = serverCacheIdentity(resolvedConfig);
   const previous = matchingServerState(state, target.server, cacheIdentity);
+
+  if (resolvedConfig?.skipped) {
+    logs.push(`[MCPHealthCheck] ${target.server} preflight skipped: ${WORKSPACE_SKIPPED_REASON}`);
+    return { rawInput, exitCode: 0, logs };
+  }
 
   if (previous.status === 'healthy' && Number(previous.expiresAt || 0) > now) {
     return { rawInput, exitCode: 0, logs };
@@ -798,17 +1095,15 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
     return { rawInput, exitCode: 0, logs };
   }
 
-  const probe = await probeServer(target.server, resolvedConfig);
+  const probe = await probeServer(target.server, resolvedConfig, deadline);
   if (probe.skipped) {
-    // Not probing a server is not evidence that it is down. Let the call
-    // through and record nothing, so a repo's config cannot block the server.
     logs.push(`[MCPHealthCheck] ${target.server} preflight skipped: ${probe.reason}`);
     return { rawInput, exitCode: 0, logs };
   }
 
   if (probe.ok) {
     markHealthy(state, target.server, now, { source: resolvedConfig.source, cacheIdentity });
-    saveState(statePathValue, state);
+    saveState(statePathValue, state, target.server);
 
     if (previous.status === 'unhealthy') {
       logs.push(`[MCPHealthCheck] ${target.server} connection restored`);
@@ -817,39 +1112,71 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now) {
     return { rawInput, exitCode: 0, logs };
   }
 
+  const completedFailureIdentity = cacheIdentity;
+  let failure = probe;
   let reconnect = { attempted: false, success: false, reason: 'probe failed' };
   if (probe.failureCode || previous.status === 'unhealthy') {
-    reconnect = attemptReconnect(target.server);
+    reconnect = attemptReconnect(target.server, deadline);
     if (reconnect.success) {
-      const reprobe = await probeServer(target.server, resolvedConfig);
-      if (reprobe.ok) {
+      resolvedConfig = resolveServerConfig(target.server);
+      if (!resolvedConfig || resolvedConfig.skipped) {
+        markUnhealthy(state, target.server, now, probe.failureCode, probe.reason, completedFailureIdentity);
+        saveState(statePathValue, state, target.server);
+        logs.push(`[MCPHealthCheck] ${target.server} reconnect reprobe skipped: ${resolvedConfig ? WORKSPACE_SKIPPED_REASON : 'no MCP config available'}`);
+        return { rawInput, exitCode: 0, logs };
+      }
+      cacheIdentity = serverCacheIdentity(resolvedConfig);
+      let reprobe;
+      try {
+        reprobe = await probeServer(target.server, resolvedConfig, deadline);
+      } catch (error) {
+        if (!(error instanceof HookBudgetExhausted)) throw error;
+        logs.push(`[MCPHealthCheck] ${BUDGET_EXHAUSTED_REASON} during reconnect reprobe of ${target.server}; retaining the completed failure`);
+        if (cacheIdentity !== completedFailureIdentity) {
+          // The replacement has no verdict. Keep evidence for the original
+          // configuration, allowing the client to try its untested replacement.
+          markUnhealthy(state, target.server, now, probe.failureCode, probe.reason, completedFailureIdentity);
+          saveState(statePathValue, state, target.server);
+          return { rawInput, exitCode: 0, logs };
+        }
+        failure = { ...probe, reason: `${probe.reason}; ${BUDGET_EXHAUSTED_REASON} during reconnect reprobe` };
+      }
+      if (reprobe?.skipped) {
+        markUnhealthy(state, target.server, now, probe.failureCode, probe.reason, completedFailureIdentity);
+        saveState(statePathValue, state, target.server);
+        logs.push(`[MCPHealthCheck] ${target.server} reconnect reprobe skipped: ${reprobe.reason}`);
+        return { rawInput, exitCode: 0, logs };
+      }
+      if (reprobe?.ok) {
         markHealthy(state, target.server, now, {
           source: resolvedConfig.source,
           cacheIdentity,
           restoredBy: 'reconnect-command'
         });
-        saveState(statePathValue, state);
+        saveState(statePathValue, state, target.server);
         logs.push(`[MCPHealthCheck] ${target.server} connection restored after reconnect`);
         return { rawInput, exitCode: 0, logs };
       }
-      probe.reason = `${probe.reason}; reconnect reprobe failed: ${reprobe.reason}`;
+      if (reprobe) {
+        failure = { ...reprobe, reason: `${probe.reason}; reconnect reprobe failed: ${reprobe.reason}` };
+      }
     }
   }
 
-  markUnhealthy(state, target.server, now, probe.failureCode, probe.reason, cacheIdentity);
-  saveState(statePathValue, state);
+  markUnhealthy(state, target.server, now, failure.failureCode, failure.reason, cacheIdentity);
+  saveState(statePathValue, state, target.server);
 
   const reconnectSuffix = reconnect.attempted
     ? ` Reconnect attempt: ${reconnect.success ? 'ok' : reconnect.reason}.`
     : '';
   logs.push(
-    `[MCPHealthCheck] ${target.server} is unavailable (${probe.reason}). Blocking ${target.tool || 'tool'} so Claude can fall back to non-MCP tools.${reconnectSuffix}`
+    `[MCPHealthCheck] ${target.server} is unavailable (${failure.reason}). Blocking ${target.tool || 'tool'} so Claude can fall back to non-MCP tools.${reconnectSuffix}`
   );
 
   return { rawInput, exitCode: shouldFailOpen() ? 0 : 2, logs };
 }
 
-async function handlePostToolUseFailure(rawInput, input, target, statePathValue, now) {
+async function handlePostToolUseFailure(rawInput, input, target, statePathValue, now, deadline) {
   const logs = [];
   const rawSummary = failureSummary(input);
   const failureCode = detectFailureCode(rawSummary);
@@ -862,11 +1189,11 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
   const state = loadState(statePathValue);
   const cacheIdentity = serverCacheIdentity(resolveServerConfig(target.server));
   markUnhealthy(state, target.server, now, failureCode, summary.slice(0, 500), cacheIdentity);
-  saveState(statePathValue, state);
+  saveState(statePathValue, state, target.server);
 
   logs.push(`[MCPHealthCheck] ${target.server} reported ${failureCode}; marking server unhealthy and attempting reconnect`);
 
-  const reconnect = attemptReconnect(target.server);
+  const reconnect = attemptReconnect(target.server, deadline);
   if (!reconnect.attempted) {
     logs.push(`[MCPHealthCheck] ${target.server} reconnect skipped: ${reconnect.reason}`);
     return { rawInput, exitCode: 0, logs };
@@ -883,7 +1210,22 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
     return { rawInput, exitCode: 0, logs };
   }
 
-  const reprobe = await probeServer(target.server, resolvedConfig);
+  if (resolvedConfig.skipped) {
+    logs.push(`[MCPHealthCheck] ${target.server} reconnect reprobe skipped: ${WORKSPACE_SKIPPED_REASON}`);
+    return { rawInput, exitCode: 0, logs };
+  }
+  let reprobe;
+  try {
+    reprobe = await probeServer(target.server, resolvedConfig, deadline);
+  } catch (error) {
+    if (!(error instanceof HookBudgetExhausted)) throw error;
+    logs.push(`[MCPHealthCheck] ${BUDGET_EXHAUSTED_REASON} during reconnect reprobe of ${target.server}; retaining the reported tool failure`);
+    return { rawInput, exitCode: 0, logs };
+  }
+  if (reprobe.skipped) {
+    logs.push(`[MCPHealthCheck] ${target.server} reconnect reprobe skipped: ${reprobe.reason}`);
+    return { rawInput, exitCode: 0, logs };
+  }
   if (!reprobe.ok) {
     logs.push(`[MCPHealthCheck] ${target.server} reconnect command ran, but health probe still failed: ${reprobe.reason}`);
     return { rawInput, exitCode: 0, logs };
@@ -895,49 +1237,75 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
     cacheIdentity: serverCacheIdentity(resolvedConfig),
     restoredBy: 'post-failure-reconnect'
   });
-  saveState(statePathValue, refreshed);
+  saveState(statePathValue, refreshed, target.server);
   logs.push(`[MCPHealthCheck] ${target.server} connection restored`);
   return { rawInput, exitCode: 0, logs };
 }
 
-async function main() {
-  const { raw: rawInput, truncated } = await readRawStdin();
+// Evaluate one payload for the CLI adapter and focused tests. The lifecycle
+// wrapper keeps this hook in its deadline-isolated child: synchronous config
+// and state I/O cannot be interrupted by a timer on the same JavaScript thread.
+async function checkHealth(rawInput, context = {}) {
   const input = safeParse(rawInput);
-  const target = extractMcpTarget(input) || (truncated ? extractMcpTargetFromRaw(rawInput) : null);
+  const target = extractMcpTarget(input) || (context.truncated ? extractMcpTargetFromRaw(rawInput) : null);
 
   if (!target) {
-    process.stdout.write(rawInput);
-    process.exit(0);
-    return;
+    return { stdout: rawInput, stderr: '', exitCode: 0 };
   }
 
-  if (truncated) {
-    const limit = Number(process.env.ECC_HOOK_INPUT_MAX_BYTES) || MAX_STDIN;
+  if (context.truncated) {
+    const limit = Number(context.maxStdin) || MAX_STDIN;
     const logs = [
       shouldFailOpen()
         ? `[MCPHealthCheck] Hook input exceeded ${limit} bytes while checking ${target.server}; allowing ${target.tool || 'tool'} because fail-open mode is enabled`
         : `[MCPHealthCheck] Hook input exceeded ${limit} bytes while checking ${target.server}; blocking ${target.tool || 'tool'} to avoid bypassing MCP health checks`
     ];
-    emitLogs(logs);
-    process.stdout.write(rawInput);
-    process.exit(shouldFailOpen() ? 0 : 2);
-    return;
+    return { stdout: rawInput, stderr: logs.join('\n'), exitCode: shouldFailOpen() ? 0 : 2 };
   }
 
   const eventName = getHookEventName(input, rawInput) || 'PreToolUse';
   const now = Date.now();
+  const deadline = hookDeadline(now);
+  if (deadline <= now && eventName !== 'PostToolUseFailure') {
+    return { stdout: rawInput, stderr: `[MCPHealthCheck] ${BUDGET_EXHAUSTED_REASON}; skipping ${target.server} preflight work`, exitCode: 0 };
+  }
   const statePathValue = stateFilePath();
 
-  const result = eventName === 'PostToolUseFailure'
-    ? await handlePostToolUseFailure(rawInput, input, target, statePathValue, now)
-    : await handlePreToolUse(rawInput, input, target, statePathValue, now);
+  let result;
+  try {
+    result = eventName === 'PostToolUseFailure'
+      ? await handlePostToolUseFailure(rawInput, input, target, statePathValue, now, deadline)
+      : await handlePreToolUse(rawInput, input, target, statePathValue, now, deadline);
+  } catch (error) {
+    if (!(error instanceof HookBudgetExhausted)) throw error;
+    const log = `[MCPHealthCheck] ${BUDGET_EXHAUSTED_REASON} while probing ${target.server}; allowing ${target.tool || 'tool'} without a health verdict`;
+    return { stdout: rawInput, stderr: log, exitCode: 0 };
+  }
 
-  emitLogs(result.logs);
-  process.stdout.write(result.rawInput);
-  process.exit(result.exitCode);
+  return { stdout: result.rawInput, stderr: result.logs.join('\n'), exitCode: result.exitCode };
 }
 
-main().catch(error => {
-  process.stderr.write(`[MCPHealthCheck] Unexpected error: ${error.message}\n`);
-  process.exit(0);
-});
+async function main() {
+  const { raw, truncated } = await readRawStdin();
+  const result = await checkHealth(raw, {
+    truncated,
+    maxStdin: Number(process.env.ECC_HOOK_INPUT_MAX_BYTES) || MAX_STDIN
+  });
+  // Natural exit drains both output pipes and waits for owned child cleanup.
+  // An immediate process.exit() can drop a valid payload or skip forced kill.
+  process.exitCode = result.exitCode;
+  if (result.stderr) {
+    process.stderr.write(`${result.stderr}\n`);
+  }
+  process.stdout.write(result.stdout);
+}
+
+// A dedicated helper export preserves the wrapper's isolated lifecycle.
+module.exports = { checkHealth };
+
+if (require.main === module) {
+  main().catch(error => {
+    process.exitCode = 0;
+    process.stderr.write(`[MCPHealthCheck] Unexpected error: ${error.message}\n`);
+  });
+}
