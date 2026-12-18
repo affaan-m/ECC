@@ -166,7 +166,15 @@ function getLastRun(records) {
     .at(-1)?.timestamp || null;
 }
 
-function collectSkillHealthSnapshot(options = {}) {
+function getSkillMetadata(skillDir) {
+  const version = skillDir ? versioning.getCurrentVersion(skillDir) : 0;
+  return {
+    current_version: version > 0 ? 'v' + version : null,
+    pending_amendments: countPendingAmendments(skillDir),
+  };
+}
+
+function collectSkillHealthSnapshot(options = {}, { includeMetadata = true } = {}) {
   const now = options.now || new Date().toISOString();
   const nowMs = Date.parse(now);
   if (Number.isNaN(nowMs)) {
@@ -209,14 +217,12 @@ function collectSkillHealthSnapshot(options = {}) {
       const records30d = filterRecordsWithinDays(skillRecords, nowMs, 30);
       const successRate7d = calculateSuccessRate(records7d);
       const successRate30d = calculateSuccessRate(records30d);
-      const currentVersionNumber = skill.skill_dir ? versioning.getCurrentVersion(skill.skill_dir) : 0;
       const failureTrend = getFailureTrend(successRate7d, successRate30d, warnThreshold);
 
       return {
         skill_id: skill.skill_id,
         skill_type: skill.skill_type,
-        current_version: currentVersionNumber > 0 ? `v${currentVersionNumber}` : null,
-        pending_amendments: countPendingAmendments(skill.skill_dir),
+        ...(includeMetadata ? getSkillMetadata(skill.skill_dir) : {}),
         success_rate_7d: successRate7d,
         success_rate_30d: successRate30d,
         failure_trend: failureTrend,

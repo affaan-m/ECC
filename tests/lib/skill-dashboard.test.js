@@ -364,6 +364,26 @@ function runTests() {
       assert.strictEqual(scans, 1);
     })) passed++; else failed++;
 
+    if (test('telemetry panels avoid unrelated version and amendment reads', () => {
+      const options = { skillsRoot, learnedRoot, importedRoot, runsFilePath: runsFile, now };
+      const currentVersion = versioning.getCurrentVersion;
+      const evolutionLog = versioning.getEvolutionLog;
+      const report = health.collectSkillHealth(options);
+      assert.strictEqual(report.skills[0].current_version, 'v2');
+      assert.strictEqual(report.skills[0].pending_amendments, 1);
+      try {
+        versioning.getCurrentVersion = () => assert.fail('unexpected version read');
+        versioning.getEvolutionLog = () => assert.fail('unexpected amendment read');
+        for (const panel of ['success-rate', 'failures']) {
+          const result = dashboard.renderDashboard({ ...options, panel });
+          assert.deepStrictEqual(result.data.summary, health.summarizeHealthReport(report));
+        }
+      } finally {
+        versioning.getCurrentVersion = currentVersion;
+        versioning.getEvolutionLog = evolutionLog;
+      }
+    })) passed++; else failed++;
+
     if (test('renderDashboard produces all four panels', () => {
       const result = dashboard.renderDashboard({
         skillsRoot,

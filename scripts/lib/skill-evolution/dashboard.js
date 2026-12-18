@@ -339,7 +339,9 @@ function renderDashboard(options = {}) {
   }
 
   const dashboardOptions = { ...options, now };
-  const { records, skillsById, report } = health.collectSkillHealthSnapshot(dashboardOptions);
+  const { records, skillsById, report } = health.collectSkillHealthSnapshot(dashboardOptions, {
+    includeMetadata: false,
+  });
   const summary = health.summarizeHealthReport(report);
 
   const panelRenderers = {
