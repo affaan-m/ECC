@@ -366,10 +366,10 @@ codex plugin add ecc@ecc
 codex plugin list --json
 ```
 
-Pour vérifier le cache, exécutez cette commande depuis une copie locale du dépôt ECC :
+Pour vérifier le cache, repérez la racine du plugin actif dans `codex plugin list --json`. Depuis une copie locale du dépôt ECC, remplacez le chemin ci-dessous par cette racine :
 
 ```bash
-node scripts/codex/check-plugin-cache.js
+node scripts/codex/check-plugin-cache.js --plugin-dir "/chemin/du/cache/actif"
 ```
 
 Les deux commandes d'ajout sont idempotentes. Pour actualiser plus tard, exécutez `codex plugin marketplace upgrade ecc`, puis `codex plugin add ecc@ecc`. Codex stocke un seul état de plugin activé dans le `CODEX_HOME` actif ; il ne propose pas les portées `user`, `project` et `local` de Claude. Ses hooks natifs exigent une décision de confiance explicite et n'utilisent pas les quatre profils de hooks ECC de Claude. Dans Codex, invoquez `$configure-ecc` pour le flux guidé adapté au fournisseur.
@@ -2155,10 +2155,10 @@ Pour les vérifications propres aux hooks, voir le [README des hooks](../../hook
 <details>
 <summary><strong>La marketplace Codex s'installe mais les skills ne se chargent pas</strong></summary>
 
-Lancez la vérification du cache depuis une copie locale d'ECC :
+Repérez la racine du plugin actif dans `codex plugin list --json`. Depuis une copie locale d'ECC, lancez la vérification en remplaçant le chemin ci-dessous par cette racine :
 
 ```bash
-node scripts/codex/check-plugin-cache.js
+node scripts/codex/check-plugin-cache.js --plugin-dir "/chemin/du/cache/actif"
 ```
 
 Si elle signale des références parentes non résolues, actualisez le cache natif avec `codex plugin marketplace upgrade ecc`, relancez `codex plugin add ecc@ecc`, puis redémarrez Codex. L'enregistrement dans `codex plugin list` confirme l'entrée de marketplace, tandis que la vérification du cache contrôle que le manifeste installé peut résoudre ses skills, sa configuration MCP et ses ressources. N'utilisez `bash scripts/sync-ecc-to-codex.sh` que si vous avez intentionnellement besoin du parcours de compatibilité hérité avec configuration copiée.
