@@ -125,3 +125,14 @@ test('stored vectors serialize only occupied dimensions, in ascending order', ()
   assert.deepEqual(sparseDense(reference), expected);
   assert.deepEqual(sparseDense(entry('skill:a', 'a', 'in the')), []);
 });
+
+test('computed and restored vectors use independent full precision buffers', () => {
+  const { sparseDense, internals } = require('../../scripts/lib/context-retrieval');
+  const source = entry('skill:node', 'Node', 'Build node services');
+  const [computed, restored] = buildRetrievalIndex([source, { ...source, dense: sparseDense(source) }]).documents;
+  assert.ok(computed.dense instanceof Float64Array);
+  assert.equal(computed.dense.length, internals.DENSE_DIM);
+  assert.deepEqual(restored.dense, computed.dense);
+  assert.notEqual(computed.dense.buffer, restored.dense.buffer);
+  assert.ok(Math.abs(internals.dot(computed.dense, restored.dense) - 1) < 1e-12);
+});

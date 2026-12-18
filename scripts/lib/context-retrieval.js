@@ -50,7 +50,7 @@ function addFeature(vector, feature, weight = 1) {
 }
 
 function denseVector(tokensForFields) {
-  const vector = new Array(DENSE_DIM).fill(0);
+  const vector = new Float64Array(DENSE_DIM);
   for (const tokens of tokensForFields) {
     const seen = new Map();
     for (const token of tokens) {
@@ -66,14 +66,15 @@ function denseVector(tokensForFields) {
     for (const [feature, count] of seen) addFeature(vector, feature, 1 + Math.log(count));
   }
   let norm = 0;
-  for (const value of vector) norm += value * value;
+  for (let i = 0; i < vector.length; i += 1) norm += vector[i] * vector[i];
   norm = Math.sqrt(norm) || 1;
-  return vector.map(value => value / norm);
+  for (let i = 0; i < vector.length; i += 1) vector[i] /= norm;
+  return vector;
 }
 
 function dot(left, right) {
   let total = 0;
-  for (let index = 0; index < left.length; index += 1) total += left[index] * right[index];
+  for (let index = 0, length = left.length; index < length; index += 1) total += left[index] * right[index];
   return total;
 }
 
@@ -96,7 +97,7 @@ function sparseDense(entry) {
 }
 
 function expandDense(pairs) {
-  const vector = new Array(DENSE_DIM).fill(0);
+  const vector = new Float64Array(DENSE_DIM);
   for (const pair of pairs) {
     if (!Array.isArray(pair) || pair.length !== 2 || !Number.isInteger(pair[0]) || pair[0] < 0 || pair[0] >= DENSE_DIM
       || !Number.isFinite(pair[1])) throw new Error('Invalid precomputed dense vector');
