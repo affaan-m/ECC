@@ -42,6 +42,22 @@ let passed = 0;
 let failed = 0;
 
 try {
+  if (test('keeps warm cursors valid across short fingerprint reads', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'short-'));
+    const current = row('short');
+    appendSessionCostRow(dir, 'short', current);
+    const read = fs.readSync;
+    try {
+      fs.readSync = (fd, buffer, offset, length, position) =>
+        read(fd, buffer, offset, Math.min(length, 17), position);
+      const cached = readSessionCostSnapshot(dir, 'short');
+      assert.deepStrictEqual(cached.row, current);
+      assert.strictEqual(cached.scannedBytes, 0);
+    } finally {
+      fs.readSync = read;
+    }
+  })) passed++; else failed++;
+
   if (test('appends and atomically publishes a private cumulative snapshot', () => {
     const current = row('session-1', 1.25);
     assert.strictEqual(appendSessionCostRow(root, 'session-1', current), true);

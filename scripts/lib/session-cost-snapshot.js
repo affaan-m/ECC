@@ -77,9 +77,19 @@ function sourceIdentity(stat) {
   return `${stat.dev}:${stat.ino}`;
 }
 
+function readExact(descriptor, position, length) {
+  const buffer = Buffer.allocUnsafe(length);
+  let offset = 0;
+  while (offset < length) {
+    const count = fs.readSync(descriptor, buffer, offset, length - offset, position + offset);
+    if (count === 0) throw new Error('Cost data was truncated during read');
+    offset += count;
+  }
+  return buffer;
+}
+
 function hashWindow(descriptor, position, length) {
-  const buffer = Buffer.alloc(length);
-  if (length > 0) fs.readSync(descriptor, buffer, 0, length, position);
+  const buffer = readExact(descriptor, position, length);
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
