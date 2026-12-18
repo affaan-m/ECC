@@ -112,7 +112,7 @@ test('actual registry: suggestions need a name or trigger anchor like implicit a
     store.applyStore({ stateRoot, target: 'claude' });
     routing.writeRoutingIndex({ stateRoot });
     const index = routing.readRoutingIndex(stateRoot);
-    assert.deepEqual(routing.suggestContext(index, 'two services both think they own the same record'), []);
+    assert.deepEqual(routing.suggestContext(index, 'two services both report a paper jam'), []);
     assert.equal(routing.suggestContext(index, 'add keyboard focus handling to our react settings form')[0].id, 'skill:frontend-a11y');
   } finally { fs.rmSync(parent, { recursive: true, force: true }); }
 });
