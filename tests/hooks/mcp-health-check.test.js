@@ -3511,7 +3511,7 @@ require(script).checkHealth(JSON.stringify({tool_name:'mcp__graceClear__ping'}))
       assert.strictEqual(second.code, 0, second.stderr);
       const after = fs.statSync(statePath);
       assert.strictEqual(after.ino, before.ino, 'the state inode must survive rollback');
-      assert.strictEqual(after.mode & 0o777, 0o640, 'the existing mode must survive rollback');
+      assert.strictEqual(after.mode & 0o777, before.mode & 0o777, 'the existing mode must survive rollback');
       assert.deepStrictEqual(readState(statePath), readState(aliasPath), 'hardlinked readers must see the same valid snapshot');
       assert.strictEqual(readState(statePath).servers.cache.status, 'unhealthy');
       assert.strictEqual(readState(`${statePath}.backup`).servers.cache.status, 'unhealthy');
