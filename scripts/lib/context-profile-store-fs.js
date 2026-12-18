@@ -4,10 +4,11 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { stableStringify, validateRelativePath } = require('./context-profile-support');
+const { sameFileIdentity } = require('./path-safety');
 
 const MAX_BYTES = 16 * 1024 * 1024;
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
-const same = (a, b) => a.dev === b.dev && a.ino === b.ino && a.mode === b.mode;
+const same = (a, b) => sameFileIdentity(a, b) && a.mode === b.mode;
 
 function pathSegments(absolute, pathApi = path) {
   const root = pathApi.parse(absolute).root;

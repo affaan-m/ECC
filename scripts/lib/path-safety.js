@@ -102,8 +102,27 @@ function assertWithinTrustedRoot(target, root, action = 'write') {
   return containment.realTarget;
 }
 
+/**
+ * Compare two fs.Stats / fs.BigIntStats objects for file identity.
+ * On Windows, libuv 1.49.0-1.50.x (Node 22.12-22.16 and 24.0-24.1) can leave
+ * `dev` unset (0 / 0n) on path-based stat()/lstat() calls while fstat() on an
+ * open descriptor reports the volume serial. Keep device checks strict on POSIX
+ * and whenever both stats report a non-zero device on Windows.
+ */
+function sameFileIdentity(left, right) {
+  if (!left || !right || left.ino !== right.ino) {
+    return false;
+  }
+  if (left.dev === right.dev) {
+    return true;
+  }
+  return process.platform === 'win32'
+    && (left.dev === 0 || left.dev === 0n || right.dev === 0 || right.dev === 0n);
+}
+
 module.exports = {
   realpathNearestExisting,
   isWithinRoot,
-  assertWithinTrustedRoot
+  assertWithinTrustedRoot,
+  sameFileIdentity
 };
