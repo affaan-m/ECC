@@ -190,6 +190,7 @@ Si vous débutez avec les outils en ligne de commande, suivez ce parcours à cop
 
    ```powershell
    node --version
+   npx.cmd --version
    git --version
    claude --version
    ```
@@ -197,19 +198,21 @@ Si vous débutez avec les outils en ligne de commande, suivez ce parcours à cop
 4. Lancez l'installateur guidé :
 
    ```powershell
-   npx ecc-universal@2.2.3 setup
+   npx.cmd ecc-universal@2.2.3 setup
    ```
 
 5. Pour une installation personnelle classique, choisissez **Global user**, choisissez les hooks **Standard** et confirmez.
 6. Démarrez une nouvelle session Claude Code et exécutez `/plugin list` pour vérifier que `ecc@ecc` est activé.
 
-Ce parcours n'exige pas de cloner le dépôt. Si une commande de prérequis est introuvable, installez ou réparez ce prérequis avant de relancer l'installation d'ECC.
+Ce parcours n'exige pas de cloner le dépôt. `npx.cmd` sélectionne le lanceur Windows, car PowerShell peut résoudre `npx` vers `npx.ps1`, bloqué lorsque l'exécution des scripts est désactivée. Si une commande de prérequis est introuvable, installez ou réparez ce prérequis avant de relancer l'installation d'ECC.
 
 Si npm signale une erreur de version ou de cache, vérifiez la version du registre avant de réessayer :
 
 ```bash
 npm view ecc-universal version
 ```
+
+Sous Windows PowerShell, utilisez `npm.cmd view ecc-universal version` pour la même raison.
 
 ECC 2.2 prend en charge la même installation guidée via les gestionnaires de paquets modernes :
 
@@ -423,24 +426,28 @@ Clonez ECC une seule fois, puis choisissez la cible qui correspond à votre harn
 ```bash
 git clone https://github.com/affaan-m/ECC.git
 cd ECC
+ECC_CLONE="$PWD"
+cd /chemin/vers/votre-projet
 ```
+
+Exécutez les commandes suivantes depuis votre projet. `ECC_CLONE` désigne la copie locale d'ECC.
 
 | Harness | Installation ou configuration | Notes |
 |---|---|---|
-| Cursor | `./install.sh --profile minimal --target cursor` | Adaptateur `.cursor/` local au projet |
-| OpenCode | `npm install && npm run build:opencode && ./install.sh --profile full --target opencode --enable-hooks` | Construit la charge utile du plugin avant l'installation complète |
-| Gemini CLI | `./install.sh --profile minimal --target gemini` | Configuration `.gemini/` locale au projet |
-| Zed | `./install.sh --profile minimal --target zed` | Adaptateur `.zed/` local au projet |
-| Antigravity (plugin global) | `./install.sh --target antigravity-home --profile core --enable-hooks` | Plugin global expérimental (`~/.gemini/config/plugins/ecc/`) avec hooks de cycle de vie · [Guide](../ANTIGRAVITY-GUIDE.md) |
-| Antigravity (local au projet) | `./install.sh --target antigravity --profile minimal` | Adaptateur `.agents/` local au projet · [Guide](../ANTIGRAVITY-GUIDE.md) |
-| Qwen CLI | `./install.sh --profile minimal --target qwen` | Voir le [guide Qwen](../QWEN-GUIDE.md) |
-| Hermes | `./install.sh --profile minimal --target hermes` | Voir le [guide d'installation Hermes](../HERMES-SETUP.md) |
-| OpenClaw | `./install.sh --profile minimal --target openclaw` | Installation gérée dans le répertoire personnel |
-| Kimi Code CLI | `./install.sh --profile minimal --target kimi` | Installation `.kimi-code/` locale au projet · [Obtenir Kimi Code](https://www.kimi.ai/code?aff=ecc) |
-| Mistral Vibe | `./install.sh --target mistral-vibe --skills tdd-workflow` | Installation `.vibe/skills/` locale au projet · [Guide Mistral Vibe](../MISTRAL-VIBE-GUIDE.md) |
-| CodeBuddy | `./install.sh --profile minimal --target codebuddy` | Installation `.codebuddy/` locale au projet |
-| JoyCode | `./install.sh --profile minimal --target joycode` | Installation `.joycode/` locale au projet |
-| GitHub Copilot | `./install.sh --profile full --target copilot` | Installe les skills dans `.github/skills/` et les agents dans `.github/agents/` pour Copilot CLI |
+| Cursor | `"$ECC_CLONE/install.sh" --profile minimal --target cursor` | Adaptateur `.cursor/` local au projet |
+| OpenCode | `(cd "$ECC_CLONE" && npm install && npm run build:opencode) && "$ECC_CLONE/install.sh" --profile full --target opencode --enable-hooks` | Construit la charge utile du plugin avant l'installation complète |
+| Gemini CLI | `"$ECC_CLONE/install.sh" --profile minimal --target gemini` | Configuration `.gemini/` locale au projet |
+| Zed | `"$ECC_CLONE/install.sh" --profile minimal --target zed` | Adaptateur `.zed/` local au projet |
+| Antigravity (plugin global) | `"$ECC_CLONE/install.sh" --target antigravity-home --profile core --enable-hooks` | Plugin global expérimental (`~/.gemini/config/plugins/ecc/`) avec hooks de cycle de vie · [Guide](../ANTIGRAVITY-GUIDE.md) |
+| Antigravity (local au projet) | `"$ECC_CLONE/install.sh" --target antigravity --profile minimal` | Adaptateur `.agents/` local au projet · [Guide](../ANTIGRAVITY-GUIDE.md) |
+| Qwen CLI | `"$ECC_CLONE/install.sh" --profile minimal --target qwen` | Voir le [guide Qwen](../QWEN-GUIDE.md) |
+| Hermes | `"$ECC_CLONE/install.sh" --profile minimal --target hermes` | Voir le [guide d'installation Hermes](../HERMES-SETUP.md) |
+| OpenClaw | `"$ECC_CLONE/install.sh" --profile minimal --target openclaw` | Installation gérée dans le répertoire personnel |
+| Kimi Code CLI | `"$ECC_CLONE/install.sh" --profile minimal --target kimi` | Installation `.kimi-code/` locale au projet · [Obtenir Kimi Code](https://www.kimi.ai/code?aff=ecc) |
+| Mistral Vibe | `"$ECC_CLONE/install.sh" --target mistral-vibe --skills tdd-workflow` | Installation `.vibe/skills/` locale au projet · [Guide Mistral Vibe](../MISTRAL-VIBE-GUIDE.md) |
+| CodeBuddy | `"$ECC_CLONE/install.sh" --profile minimal --target codebuddy` | Installation `.codebuddy/` locale au projet |
+| JoyCode | `"$ECC_CLONE/install.sh" --profile minimal --target joycode` | Installation `.joycode/` locale au projet |
+| GitHub Copilot | `"$ECC_CLONE/install.sh" --profile full --target copilot` | Installe les skills dans `.github/skills/` et les agents dans `.github/agents/` pour Copilot CLI |
 
 La prise en charge de GitHub Copilot est déjà incluse dans ce dépôt. `.github/copilot-instructions.md` fournit la couche d'instructions, `.github/prompts/` contient les prompts réutilisables `/plan`, `/tdd`, `/security-review`, `/build-fix` et `/refactor`, et `.vscode/settings.json` active `chat.promptFiles`. GitHub Copilot CLI découvre en outre le sous-ensemble `.agents/skills/` à partir d'un simple clone, sans configuration ; voir [Compatibilité des plateformes](#compatibilité-des-plateformes) pour le catalogue complet et les agents.
 
@@ -1857,8 +1864,8 @@ ne sont pas portées vers Copilot. Copilot CLI expose bien un système de hooks 
 de plugin, mais ECC ne fournit actuellement pas de plugin Copilot : aucun hook d'ECC
 n'y est donc exécuté.
 
-ECC n'installe pas non plus de règles, de commandes ni de hooks pour Copilot. La cible `copilot`
-n'installe que des skills et des agents. Les skills qui appellent des scripts embarqués
+ECC n'installe pas de commandes ni de hooks pour Copilot. La cible `copilot`
+installe des règles dans `.github/instructions/ecc/`, des skills et des agents. Les skills qui appellent des scripts embarqués
 supposent les mêmes interpréteurs que sous Claude Code. Copilot Chat dans VS Code
 ne lit ni `.github/skills/` ni `.github/agents/` ; ces chemins sont des surfaces de Copilot
 CLI. C'est la couche d'instructions et de prompts qui transmet la philosophie de code d'ECC aux sessions de Copilot Chat.
@@ -2119,7 +2126,7 @@ Voir `skills/continuous-learning-v2/` pour la documentation complète. Ne gardez
 La cause habituelle est d'avoir installé le plugin Claude puis lancé `./install.sh --profile full` par-dessus.
 
 1. Retirez l'installation du plugin Claude Code.
-2. Exécutez `node scripts/ecc.js uninstall --dry-run` depuis la copie locale d'ECC.
+2. Exécutez `node scripts/ecc.js uninstall --dry-run` depuis la copie locale d'ECC. Après avoir vérifié l'aperçu, exécutez `node scripts/ecc.js uninstall` pour retirer l'installation manuelle.
 3. Supprimez les dossiers de règles supplémentaires que vous avez copiés manuellement et dont vous ne voulez plus.
 4. Réinstallez une seule fois, en suivant un seul parcours.
 

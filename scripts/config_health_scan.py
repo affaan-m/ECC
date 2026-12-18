@@ -187,11 +187,11 @@ def scan_command(command, depth=0):
     # Only the words before the command word can be assignments, as in
     # `f="$CLAUDE_PROJECT_DIR/hooks/check.py"; python "$f"`. After it,
     # `name=guard.py` is an ordinary argument and stays whole.
-    at_command = True
+    at_command, declaration = True, False
     while index < len(words):
         word, quoted, single, assign_end = words[index]
         if not quoted and _is_separator(word):
-            interpreter, option_arg, at_command = None, False, True
+            interpreter, option_arg, at_command, declaration = None, False, True, False
             index += 1
             continue
         if at_command and assign_end:
@@ -200,7 +200,12 @@ def scan_command(command, depth=0):
             continue
         if at_command and not quoted and word in DECLARATION_BUILTINS:
             # `export f=...` assigns too: keep reading assignments after it.
+            declaration = True
             tokens.extend(_word_tokens(word, quoted, single))
+            index += 1
+            continue
+        if declaration and at_command and not quoted and word.startswith('-'):
+            # Options such as `declare -x` do not end assignment arguments.
             index += 1
             continue
         at_command = False

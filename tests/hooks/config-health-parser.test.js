@@ -351,6 +351,9 @@ print(json.dumps({'unchanged': True, 'body_count': 3, 'unreadable_count': 1}))
 
     for (const command of [
       'export f=.claude/hooks/check.py; python "$f"',
+      'declare -x f=.claude/hooks/check.py; python "$f"',
+      'typeset -r -x f=.claude/hooks/check.py; python "$f"',
+      'readonly -- f=.claude/hooks/check.py; python "$f"',
       'true\nf=.claude/hooks/check.py; python "$f"',
       // A continued line is still the same command: the inline Python body
       // must not be read as a script path.
