@@ -110,6 +110,27 @@ assert dashboard.load_commands(root)[0]["description"] == "one\ntwo"
 `);
   })) passed++; else failed++;
 
+  if (test('display blocks accept YAML indicators and preserve paragraphs and extra indentation', () => {
+    checkCatalog(String.raw`
+from scripts.lib.ecc_dashboard_runtime import catalog_metadata
+cases = [
+    ("description: >- # summary\n  Alpha\n  Beta", "Alpha Beta"),
+    ("description: >2-\n    Alpha\n    Beta", "  Alpha\n  Beta"),
+    ("description: |-\n  first\n    indented\n  last", "first\n  indented\nlast"),
+    ("description: >-\n  Alpha\n\n  Beta", "Alpha\nBeta"),
+    ("description: >-\n  Alpha\n    indented\n\n  Beta", "Alpha\n  indented\n\nBeta"),
+    ('description: ">"', ">"),
+    ("description: Plain text # comment", "Plain text"),
+    ('description: "Find #42" # comment', "Find #42"),
+]
+for index, (header, expected) in enumerate(cases):
+    name = "commands/case%d.md" % index
+    write(name, "---\n" + header + "\n---\n# Fallback")
+    actual = catalog_metadata(root / name).get("description")
+    assert actual == expected, (header, actual, expected)
+`);
+  })) passed++; else failed++;
+
   if (test('empty catalogs and non-file entries do not invent installed components', () => {
     checkCatalog(String.raw`
 write("skills/cache/notes.md", "notes")
