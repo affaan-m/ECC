@@ -147,6 +147,17 @@ function runTests() {
   else failed++;
 
   if (
+    test('Read hashes do not assume omitted and explicit defaults are equivalent', () => {
+      assert.notStrictEqual(
+        hashToolCall('Read', { file_path: '/repo/big.log' }),
+        hashToolCall('Read', { file_path: '/repo/big.log', offset: 1, limit: 2000 })
+      );
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('non-file tools hash by stable input to avoid false loop collisions', () => {
       const h1 = hashToolCall('Glob', { pattern: '**/*.js', path: '/repo/a' });
       const h2 = hashToolCall('Glob', { pattern: '**/*.md', path: '/repo/a' });

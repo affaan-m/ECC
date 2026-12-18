@@ -775,6 +775,31 @@ test('updating a personal instinct replaces its single-instinct file', () => {
   }
 });
 
+test('post-recovery duplicates use maximum confidence and clean every stale copy', () => {
+  const root = createTempDir();
+  try {
+    const inheritedDir = path.join(root, 'instincts', 'inherited');
+    writeSource(inheritedDir, 'a-old.yaml', [['updated', 0.5]]);
+    writeSource(inheritedDir, 'z-recovered.yaml', [['updated', 0.9], ['sibling', 0.7]]);
+    const lower = writeSource(path.join(root, 'sources'), 'lower.yaml', [['updated', 0.8]]);
+    const higher = writeSource(path.join(root, 'sources'), 'higher.yaml', [['updated', 0.95]]);
+
+    const skipped = importFile(root, lower, 'global');
+    assert.match(skipped.stdout, /Nothing to import/);
+    assert.deepStrictEqual(storedInstincts(path.join(root, 'instincts')), [
+      'sibling=0.7', 'updated=0.5', 'updated=0.9',
+    ]);
+
+    const updated = importFile(root, higher, 'global');
+    assert.match(updated.stdout, /Updated: 1/);
+    assert.deepStrictEqual(storedInstincts(path.join(root, 'instincts')), [
+      'sibling=0.7', 'updated=0.95',
+    ]);
+  } finally {
+    cleanupDir(root);
+  }
+});
+
 console.log(`\nPassed: ${passed}`);
 console.log(`Failed: ${failed}`);
 

@@ -977,7 +977,11 @@ def cmd_import(args) -> int:
     for inst in deduped_instincts:
         inst_id = inst.get('id')
         if inst_id in existing_ids:
-            existing_inst = next((e for e in existing if e.get('id') == inst_id), None)
+            existing_inst = max(
+                (e for e in existing if e.get('id') == inst_id),
+                key=lambda e: e.get('confidence', 0),
+                default=None,
+            )
             if existing_inst:
                 if inst.get('confidence', 0) > existing_inst.get('confidence', 0):
                     to_update.append(inst)
@@ -1043,11 +1047,11 @@ def cmd_import(args) -> int:
     stale_ids_by_file = {}
     for inst in to_update:
         inst_id = inst.get('id')
-        stale = next((e for e in existing if e.get('id') == inst_id), None)
-        if stale and stale.get('_source_file'):
-            stale_path = Path(stale['_source_file']).resolve()
-            if stale_path.exists() and str(stale_path).startswith(str(scope_root) + os.sep):
-                stale_ids_by_file.setdefault(stale_path, set()).add(inst_id)
+        for stale in (e for e in existing if e.get('id') == inst_id):
+            if stale.get('_source_file'):
+                stale_path = Path(stale['_source_file']).resolve()
+                if stale_path.exists() and str(stale_path).startswith(str(scope_root) + os.sep):
+                    stale_ids_by_file.setdefault(stale_path, set()).add(inst_id)
 
     # Write new file first (safe: if this fails, stale files are preserved)
     timestamp = datetime.now().strftime('%Y%m%d-%H%M%S')
