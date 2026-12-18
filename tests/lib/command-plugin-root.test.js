@@ -300,7 +300,7 @@ test('resolveEccRoot module covers current and legacy marketplace plugin roots',
   assert.ok(INLINE_RESOLVE.includes("scripts','lib','resolve-ecc-root"));
 });
 
-for (const name of ['auto-update', 'instinct-status', 'skill-health', 'skill-host-compat']) {
+for (const name of ['auto-update', 'instinct-status', 'skill-health']) {
   const doc = fs.readFileSync(path.join(__dirname, '..', '..', 'commands', `${name}.md`), 'utf8');
   const assignments = doc.split('\n').filter(line => line.startsWith('ECC_ROOT='));
   for (const [index, assignment] of assignments.entries()) {
@@ -324,6 +324,36 @@ for (const name of ['auto-update', 'instinct-status', 'skill-health', 'skill-hos
     });
   }
 }
+
+for (const locale of ['', 'docs/ja-JP/']) {
+  const doc = fs.readFileSync(path.join(__dirname, '../..', locale, 'commands/skill-host-compat.md'), 'utf8');
+  const blocks = [...doc.matchAll(/```bash\n([\s\S]*?)```/g)].map(match => match[1]);
+  for (const [index, block] of blocks.entries()) {
+    test(`${locale}skill-host-compat block ${index + 1} validates the checkout despite an installed plugin`, () => {
+      const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc checkout '));
+      try {
+        const checkout = path.join(temp, 'checkout');
+        const installed = path.join(temp, 'installed');
+        for (const root of [checkout, installed]) {
+          fs.mkdirSync(path.join(root, 'scripts/ci'), { recursive: true });
+          fs.writeFileSync(path.join(root, 'scripts/ci/validate-skill-host-compat.js'),
+            root === checkout ? 'console.log("checkout"); process.exit(7);' : 'console.log("installed");');
+        }
+        const init = spawnSync('git', ['init', checkout], { encoding: 'utf8' });
+        assert.strictEqual(init.status, 0, init.stderr);
+        const env = { ...process.env, CLAUDE_PLUGIN_ROOT: installed, CLAUDE_CONFIG_DIR: installed };
+        const [bash] = resolveWindowsBashCandidates(['bash.exe', 'bash'], { env });
+        const shell = process.platform === 'win32' ? bash : 'bash';
+        assert.ok(shell, 'A native Git Bash executable is required');
+        const result = spawnSync(shell, ['-s'], { input: block, cwd: path.join(checkout, 'scripts'), env, encoding: 'utf8' });
+        assert.strictEqual(result.status, 7, result.stderr);
+        assert.strictEqual(result.stdout.trim(), 'checkout');
+        assert.strictEqual(result.stderr, '');
+      } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+    });
+  }
+}
+
 for (const broken of [false, true]) {
   test(`auto-update legacy-only cache ${broken ? 'rejects corrupt current cache before follow-up' : 'runs the actual selected updater'}`, () => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-legacy-update-'));
@@ -436,7 +466,7 @@ test('inline resolver copies in commands and hooks match canonical buildInlineRe
     'INLINE_RESOLVE must embed canonical INLINE_WSL_CONVERSION from helpers.js'
   );
 
-  for (const cmdName of ['instinct-status', 'sessions', 'skill-health', 'skill-host-compat']) {
+  for (const cmdName of ['instinct-status', 'sessions', 'skill-health']) {
     const cmdDoc = fs.readFileSync(path.join(__dirname, '..', '..', 'commands', `${cmdName}.md`), 'utf8');
     const matches = cmdDoc.match(/\(function\(\)\{var p=require\(.+?return d\}\)\(\)/g) || [];
     assert.ok(matches.length > 0, `Expected inline resolver in commands/${cmdName}.md`);

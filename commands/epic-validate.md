@@ -1,5 +1,5 @@
 ---
-description: Validate epic readiness, dependencies, and coordination policy.
+description: Check epic dependencies and record the result in coordination state.
 ---
 
 # /epic-validate
@@ -29,11 +29,10 @@ node "$ECC_ROOT/scripts/github-coordination.js" validate <issue-number> --repo <
 
 What this checks:
 
-1. Coordination state exists and is parseable.
-2. Validation state is satisfied by policy.
-3. Declared dependencies are closed.
-4. The epic is ready for the next workflow stage.
+- Checks whether declared dependencies are closed and records the result in coordination state.
+- Missing or malformed coordination blocks fall back to defaults. This is not a successful-parse guarantee.
+- Does not enforce `policy.validation` or verify CI success. It can overwrite an existing validation state with its result. Do not use it alone as a release or review approval gate.
 
-Compatibility aliases:
+Related workflows (not aliases):
 
 - `/quality-gate`

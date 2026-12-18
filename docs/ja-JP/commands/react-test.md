@@ -13,7 +13,7 @@ description: React の TDD ワークフローを強制します。まず React T
 3. **テストを実行**: 正しい理由で失敗することを確認
 4. **最小限のコードを実装**: 通すのに十分なだけ — GREEN
 5. **リファクタリング**: テストをグリーンに保ちながら改善
-6. **カバレッジを確認**: [rules/react/testing.md](../rules/react/testing.md) の目標を達成
+6. **カバレッジを確認**: [rules/react/testing.md](../../../rules/react/testing.md) の目標を達成
 
 ## 使用するタイミング
 
@@ -37,9 +37,12 @@ REPEAT   -> Next behavior
 ## ランナーの検出
 
 ```bash
-test -f vitest.config.ts -o -f vitest.config.js -o -f vite.config.ts   # Vitest
-grep -l '"jest"' package.json                                          # Jest
+node -e 'console.log(JSON.stringify(require("./package.json").scripts || {}, null, 2))'
+# Inspect runner configuration in this package and its workspace root:
+find . -maxdepth 1 -type f \( -name 'vitest.config.*' -o -name 'jest.config.*' \) -print
 ```
+
+テストスクリプトを参照先のワークスペースや設定ファイルまで追い、VitestかJestかを確認します。Viteの設定や依存パッケージ名だけではランナーを判定しません。両方が設定されている場合は対象テストを実行するスクリプトを選びます。
 
 新しい Vite ベースのプロジェクトでは Vitest を優先し、既存のセットアップでは Jest を尊重します。
 

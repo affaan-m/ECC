@@ -34,7 +34,7 @@ What this does:
 3. Leaves task branches out of the workflow.
 4. Appends a concise audit comment.
 
-Compatibility aliases:
+Related workflows (not aliases):
 
 - `/plan`
 - `/prp-plan`

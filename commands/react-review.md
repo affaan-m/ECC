@@ -59,7 +59,7 @@ On a TSX/JSX PR, invoke both `react-reviewer` and `typescript-reviewer`. Finding
 - Stale closures in handlers/intervals
 - Server-only imports in Client Components
 - Sensitive data leaked via props to Client Components
-- Server Actions without auth checks
+- Server Actions without authentication and authorization checks
 - Accessibility violations (missing labels, non-semantic interactive elements, ARIA misuse)
 - `key={index}` in dynamic lists
 - Duplicated state, useEffect chains
@@ -134,7 +134,10 @@ useEffect(() => {
   const ac = new AbortController();
   fetch(`/api/users/${id}`, { signal: ac.signal })
     .then(r => r.json())
-    .then(setUser);
+    .then(setUser)
+    .catch(error => {
+      if (error.name !== "AbortError") console.error("Failed to load user", error);
+    });
   return () => ac.abort();
 }, [id]);
 ```

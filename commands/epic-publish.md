@@ -34,7 +34,7 @@ What this does:
 3. Appends a concise publish comment.
 4. Records the final local snapshot.
 
-Compatibility aliases:
+Related workflows (not aliases):
 
 - `/pr`
 - `/prp-pr`

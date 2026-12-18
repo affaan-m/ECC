@@ -34,7 +34,7 @@ What this does:
 3. Records the review outcome in an audit comment.
 4. Keeps the local cache aligned with the issue body.
 
-Compatibility aliases:
+Related workflows (not aliases):
 
 - `/review-pr`
 - `/code-review`

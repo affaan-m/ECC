@@ -34,7 +34,9 @@ What this does:
 3. Writes a fresh local snapshot for each epic issue.
 4. Keeps the SQLite cache aligned with GitHub.
 
-Compatibility aliases:
+The default scan limit is 100 results per query. Use `--limit <N>` for larger repositories. This bounded scan does not guarantee that every epic or dependency is found.
+
+Related workflows (not aliases):
 
 - `/projects`
 - `/work-items sync-github`

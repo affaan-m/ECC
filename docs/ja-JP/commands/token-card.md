@@ -1,5 +1,5 @@
 ---
-description: ローカルのエージェントセッションログからトークン使用量の統計カードを描画し、リポジトリにコミットします。token-card スキルを呼び出します。
+description: ローカルのエージェントセッションログからトークン使用量の統計カードを描画し、SVGファイルを書き出してパスを報告します。token-card スキルを呼び出します。
 argument-hint: "[--out PATH] [--theme auto|light|dark] [--dry-run]"
 ---
 

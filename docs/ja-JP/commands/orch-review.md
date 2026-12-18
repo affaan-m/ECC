@@ -26,6 +26,8 @@ argument-hint: "[pr-number | pr-url | blank for local uncommitted changes]"
 
 **ローカルモード：**
 
+レビュー対象の新規ファイルは、ユーザー自身が `git add -- <path>` でステージしてください。`git ls-files --others --exclude-standard` に対象の未追跡ファイルがあれば、差分が空でもレビュー完了とせず、ステージ後に再実行します。追跡済み変更と新規ファイルが混在する場合も同様です。
+
 ```bash
 git diff --name-only HEAD          # changedFiles
 git diff HEAD                      # diff text
@@ -35,11 +37,11 @@ git diff HEAD                      # diff text
 
 **PR モード：**
 
-まず `$ARGUMENTS` から**安全な数値の PR id** を導出します — 生の引数をシェルに渡してはいけません。裸の整数か、`https://github.com/<owner>/<repo>/pull/<N>` URL の末尾の数値のいずれかを受け付けます。それ以外（余分なテキスト、シェルのメタ文字、PR でない URL）は拒否し、エラーで停止します。以下では抽出した整数 `<NUMBER>` のみを使います：
+`$ARGUMENTS` は安全な整数、または厳密な `https://github.com/<owner>/<repo>/pull/<N>` 形式のみ受け付けます。余分なテキスト、シェルのメタ文字、非PR URLを拒否します。生の引数をシェルに渡してはいけません。URLからは番号 `<NUMBER>` と検証済みの `<OWNER>/<REPO>` の両方を保持します。整数のみなら現在のリポジトリを `gh repo view --json nameWithOwner --jq .nameWithOwner` で解決します。以下の `<OWNER>/<REPO>` は解決したリポジトリです：
 
 ```bash
-gh pr diff <NUMBER>                       # diff text
-gh pr view <NUMBER> --json files \
+gh pr diff <NUMBER> --repo <OWNER>/<REPO>                       # diff text
+gh pr view <NUMBER> --repo <OWNER>/<REPO> --json files \
   --jq '.files[].path'                    # changedFiles
 ```
 

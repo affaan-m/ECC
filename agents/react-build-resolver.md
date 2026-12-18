@@ -38,13 +38,24 @@ This agent owns **React build / bundler / runtime hydration** failures. For pure
 Run in order, stop at first match:
 
 ```bash
-test -f next.config.js -o -f next.config.ts -o -f next.config.mjs   # Next.js
-test -f vite.config.js -o -f vite.config.ts -o -f vite.config.mjs   # Vite
-test -f rsbuild.config.js -o -f rsbuild.config.ts                   # Rsbuild
-grep -l "react-scripts" package.json                                # CRA
-test -f webpack.config.js -o -f webpack.config.ts                   # webpack
-{ test -f .parcelrc || grep -q '"parcel"' package.json; }          # Parcel
-{ test -f bunfig.toml && grep -q '"bun"' package.json; }           # Bun
+if test -f next.config.js -o -f next.config.ts -o -f next.config.mjs; then
+  echo Next.js
+elif test -f vite.config.js -o -f vite.config.ts -o -f vite.config.mjs; then
+  echo Vite
+elif test -f rsbuild.config.js -o -f rsbuild.config.ts; then
+  echo Rsbuild
+elif grep -q 'react-scripts' package.json 2>/dev/null; then
+  echo CRA
+elif test -f webpack.config.js -o -f webpack.config.ts; then
+  echo webpack
+elif test -f .parcelrc || grep -q '"parcel"' package.json 2>/dev/null; then
+  echo Parcel
+elif test -f bunfig.toml && grep -q '"bun"' package.json 2>/dev/null; then
+  echo Bun
+else
+  echo 'Unknown build system; inspect package.json scripts.' >&2
+  exit 1
+fi
 ```
 
 ## Diagnostic Commands

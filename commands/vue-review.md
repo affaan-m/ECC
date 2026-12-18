@@ -138,8 +138,13 @@ Fix: Use onCleanup to abort:
 watch(userId, async (newId, _old, onCleanup) => {
   const controller = new AbortController();
   onCleanup(() => controller.abort());
-  const data = await fetch(`/api/users/${newId}`, { signal: controller.signal });
-  user.value = await data.json();
+  try {
+    const data = await fetch(`/api/users/${newId}`, { signal: controller.signal });
+    user.value = await data.json();
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") return;
+    console.error("Failed to load user", error);
+  }
 });
 ```
 

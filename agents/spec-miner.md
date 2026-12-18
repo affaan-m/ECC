@@ -200,8 +200,8 @@ Write the `description` in the frontmatter to include a summary of the module's 
 ## Integration with Other Agents
 
 - **This agent is fully self-sufficient.** It does not require `codebase-onboarding` or any other agent to run first.
-- **After you run**: `code-explorer` will use your specs as the primary information source — checking `Last verified` freshness before trusting
-- **Future changes**: `planner` will add `## ADDED Requirements` blocks; `tdd-guide` will read `#### Scenario:` blocks to generate test skeletons; `code-reviewer` will grep `<!-- enforced: -->` to verify implementation still matches spec; MODIFIED Requirements will match by `<!-- id: -->`, not by name
+- **Possible handoff**: Explicitly provide the specs to `code-explorer` and ask it to check `Last verified` freshness before trusting them. No automatic handoff is defined.
+- **Future changes**: Ask `planner` to propose delta text; an implementation agent with write access must record it. Explicitly ask `tdd-guide` to derive tests from `#### Scenario:` blocks and `code-reviewer` to compare `<!-- enforced: -->` references with implementation. These are suggested workflows, not automatic behavior. Match MODIFIED Requirements by `<!-- id: -->`, not by name.
 
 ## Anti-Patterns
 

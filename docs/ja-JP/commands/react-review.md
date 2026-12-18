@@ -59,7 +59,7 @@ TSX/JSX の PR では、`react-reviewer` と `typescript-reviewer` の両方を�
 - ハンドラー／インターバルでの古いクロージャ
 - クライアントコンポーネントでのサーバー専用インポート
 - props 経由でクライアントコンポーネントへ漏れる機微データ
-- 認証チェックのない Server Action
+- 認証・認可チェックのない Server Action
 - アクセシビリティ違反（ラベルの欠落、意味を持たない対話要素、ARIA の誤用）
 - 動的リストでの `key={index}`
 - 状態の重複、useEffect の連鎖
@@ -134,7 +134,10 @@ useEffect(() => {
   const ac = new AbortController();
   fetch(`/api/users/${id}`, { signal: ac.signal })
     .then(r => r.json())
-    .then(setUser);
+    .then(setUser)
+    .catch(error => {
+      if (error.name !== "AbortError") console.error("Failed to load user", error);
+    });
   return () => ac.abort();
 }, [id]);
 ```

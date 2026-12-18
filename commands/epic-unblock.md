@@ -1,5 +1,5 @@
 ---
-description: Sweep blocked epic issues and reopen anything whose dependencies are closed.
+description: Sweep blocked epic issues and move coordination state to ready when dependencies are closed. Does not reopen GitHub issues.
 ---
 
 # /epic-unblock
@@ -34,6 +34,8 @@ What this does:
 3. Moves fully unblocked epics to ready.
 4. Updates labels, comments, and local snapshots.
 
-Compatibility aliases:
+The default scan limit is 100 results per query. Use `--limit <N>` for larger repositories. This bounded scan does not guarantee that every epic or dependency is found.
+
+Related workflows (not aliases):
 
 - `/loop-status`

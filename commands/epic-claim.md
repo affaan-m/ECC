@@ -36,7 +36,7 @@ What this does:
 3. Updates labels and the local SQLite cache.
 4. Appends an audit comment for the claim.
 
-Compatibility aliases:
+Related workflows (not aliases):
 
 - `/orch-add-feature`
 - `/orch-change-feature`
