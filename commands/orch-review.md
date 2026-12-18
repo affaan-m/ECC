@@ -29,6 +29,8 @@ Build the unified diff and the metadata the workflow needs.
 
 **Local Mode:**
 
+Ask the user to stage intended new files with `git add -- <path>`. Check `git ls-files --others --exclude-standard` first. If intended untracked files remain, stop and request staging, even when the tracked diff is empty or mixed with tracked changes. Re-run after staging.
+
 ```bash
 git diff --name-only HEAD          # changedFiles
 git diff HEAD                      # diff text
@@ -38,15 +40,11 @@ If the diff is empty, stop: "Nothing to review."
 
 **PR Mode:**
 
-First derive a **safe numeric PR id** from `$ARGUMENTS` — never pass the raw
-argument to the shell. Accept either a bare integer, or the trailing number of a
-`https://github.com/<owner>/<repo>/pull/<N>` URL. Reject anything else (extra
-text, shell metacharacters, a non-PR URL) and stop with an error. Use only the
-extracted integer `<NUMBER>` below:
+Accept only a safe integer or the exact form `https://github.com/<owner>/<repo>/pull/<N>`. Reject extra text, shell metacharacters, and non-PR URLs. Never pass the raw argument to the shell. For a URL, retain both the integer `<NUMBER>` and the validated `<OWNER>/<REPO>`. For a bare integer, resolve the current repository with `gh repo view --json nameWithOwner --jq .nameWithOwner`. Use that resolved repository below:
 
 ```bash
-gh pr diff <NUMBER>                       # diff text
-gh pr view <NUMBER> --json files \
+gh pr diff <NUMBER> --repo <OWNER>/<REPO>                       # diff text
+gh pr view <NUMBER> --repo <OWNER>/<REPO> --json files \
   --jq '.files[].path'                    # changedFiles
 ```
 
@@ -112,7 +110,7 @@ a hand-rolled review and do not imply the diff was approved.
 ## Edge Cases
 
 - **No `gh` CLI (PR Mode)**: stop and tell the user PR Mode needs `gh`; suggest
-  Local Mode against a checked-out branch instead.
+  installing or restoring `gh` before reviewing committed PR changes. Local mode covers only uncommitted changes.
 - **Large diff**: the workflow caps reviewer concurrency automatically, so a
   large diff is slower but safe; warn the user it may take longer.
 - **Binary or generated files**: drop them from `changedFiles` before invoking —

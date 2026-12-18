@@ -39,7 +39,7 @@ godot --headless --path . res://tests/<verify_scene>.tscn
 
 Reading the results:
 
-- `--check-only --script` does not register autoloads, so "Identifier not found" for an autoload name is a false positive. Compare the name against `[autoload]` in `project.godot`. The boot check (`--quit-after`) is the authoritative compile test.
+- `--check-only --script` does not register autoloads, so "Identifier not found" for an autoload name is a false positive. Compare the name against `[autoload]` in `project.godot`. The boot check (`--quit-after`) covers only scripts loaded by the main scene and autoloads. Check every changed `.gd` file individually with `--check-only --script`, and cross-check autoload-related diagnostics against the registered autoloads.
 - If a test scene runs longer than about a minute, it probably never calls `get_tree().quit()`. Report that as a finding about the test harness instead of waiting on it. Use a timeout when running it.
 
 If the project has gdUnit4 or GUT, run its command-line runner too (see `skill: godot-testing`).
