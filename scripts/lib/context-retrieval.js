@@ -88,7 +88,11 @@ function fieldTokens(entry, field) {
 // the doubles exactly, so a stored vector ranks identically to a computed one.
 function sparseDense(entry) {
   const vector = denseVector([fieldTokens(entry, 'name'), fieldTokens(entry, 'description')]);
-  return vector.flatMap((value, dimension) => value === 0 ? [] : [[dimension, value]]);
+  const pairs = [];
+  for (let dimension = 0; dimension < vector.length; dimension += 1) {
+    if (vector[dimension] !== 0) pairs.push([dimension, vector[dimension]]);
+  }
+  return pairs;
 }
 
 function expandDense(pairs) {

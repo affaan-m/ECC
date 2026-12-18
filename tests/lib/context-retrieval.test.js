@@ -116,3 +116,12 @@ test('precomputed dense vectors rank identically to computed ones', () => {
   }
   assert.throws(() => buildRetrievalIndex([{ ...entries[0], dense: [[2048, 1]] }]), /dense vector/);
 });
+
+test('stored vectors serialize only occupied dimensions, in ascending order', () => {
+  const { sparseDense } = require('../../scripts/lib/context-retrieval');
+  const reference = entry('skill:go', 'Go', 'Go go gopher testing');
+  const [{ dense }] = buildRetrievalIndex([reference]).documents;
+  const expected = Array.from(dense.entries()).filter(([, weight]) => weight !== 0);
+  assert.deepEqual(sparseDense(reference), expected);
+  assert.deepEqual(sparseDense(entry('skill:a', 'a', 'in the')), []);
+});
