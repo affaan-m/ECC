@@ -965,6 +965,12 @@ function runTests() {
         const expected = path.join(installRoot, '.claude-plugin', 'plugin.json');
         assert.strictEqual(findPluginInstall(projectRoot), expected);
 
+        // Directory sources can store their installed location on the entry.
+        fs.writeFileSync(path.join(pluginsDir, 'known_marketplaces.json'), JSON.stringify({
+          'ecc-local': { source: { source: 'directory' }, installLocation: marketplaceRoot },
+        }));
+        assert.strictEqual(findPluginInstall(projectRoot), expected);
+
         // Legacy manifests are supported, too.
         fs.writeFileSync(expected, JSON.stringify({ name: 'everything-claude-code' }));
         assert.strictEqual(findPluginInstall(projectRoot), expected);

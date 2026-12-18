@@ -450,12 +450,13 @@ function readKnownMarketplaces(marketsPaths) {
   return marketplaces;
 }
 
-function directoryMarketplaceRoot(source, baseDir) {
+function directoryMarketplaceRoot(marketplace, baseDir) {
+  const source = marketplace?.source;
   if (!source || source.source !== 'directory') {
     return null;
   }
 
-  const candidate = source.installLocation || source.path;
+  const candidate = marketplace.installLocation || source.installLocation || source.path;
   if (typeof candidate !== 'string' || !candidate.trim()) {
     return null;
   }
@@ -509,7 +510,7 @@ function findPluginInstallDirectoryMarketplaces(installedPluginsPaths, marketsPa
           ? marketplaces[marketplaceName]
           : null;
         const root = directoryMarketplaceRoot(
-          marketplace && marketplace.source,
+          marketplace,
           path.dirname(installedPath)
         );
         if (!root) {
