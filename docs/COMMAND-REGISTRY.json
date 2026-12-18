@@ -123,7 +123,7 @@
     {
       "command": "epic-claim",
       "description": "Claim an epic issue, stamp coordination state, and sync local ownership.",
-      "type": "review",
+      "type": "testing",
       "primaryAgents": [],
       "allAgents": [],
       "skills": [
@@ -135,7 +135,7 @@
     {
       "command": "epic-decompose",
       "description": "Break an epic into task children without creating task branches.",
-      "type": "review",
+      "type": "testing",
       "primaryAgents": [],
       "allAgents": [],
       "skills": [],
@@ -144,7 +144,7 @@
     {
       "command": "epic-publish",
       "description": "Publish a validated epic update back to the issue and local cache.",
-      "type": "general",
+      "type": "testing",
       "primaryAgents": [],
       "allAgents": [],
       "skills": [],
@@ -153,7 +153,7 @@
     {
       "command": "epic-review",
       "description": "Mark epic review requested, approved, or changes requested.",
-      "type": "review",
+      "type": "testing",
       "primaryAgents": [],
       "allAgents": [],
       "skills": [],
@@ -162,7 +162,7 @@
     {
       "command": "epic-sync",
       "description": "Sync epic issue bodies, labels, and local coordination snapshots from GitHub.",
-      "type": "general",
+      "type": "testing",
       "primaryAgents": [],
       "allAgents": [],
       "skills": [],
@@ -171,7 +171,7 @@
     {
       "command": "epic-unblock",
       "description": "Sweep blocked epic issues and reopen anything whose dependencies are closed.",
-      "type": "general",
+      "type": "testing",
       "primaryAgents": [],
       "allAgents": [],
       "skills": [],
@@ -180,7 +180,7 @@
     {
       "command": "epic-validate",
       "description": "Validate epic readiness, dependencies, and coordination policy.",
-      "type": "review",
+      "type": "testing",
       "primaryAgents": [],
       "allAgents": [],
       "skills": [],
@@ -1095,12 +1095,12 @@
   "statistics": {
     "byType": {
       "build": 2,
-      "general": 13,
+      "general": 10,
       "orchestration": 12,
       "planning": 2,
       "refactoring": 1,
-      "review": 16,
-      "testing": 54
+      "review": 12,
+      "testing": 61
     },
     "topAgents": [
       {

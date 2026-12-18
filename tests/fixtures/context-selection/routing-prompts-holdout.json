@@ -1,0 +1,170 @@
+{
+  "description": "Held-out paraphrased routing prompts. Never used to tune routing vocabulary (triggers, synonyms or any future query expansion); reported with --holdout so generalization is measured apart from the tuning corpus. Like the community paraphrased set, prompts avoid the target skill vocabulary; auto admission may load nothing, but anything it loads must be in expected. Limitation: 24 prompts written by one contributor; independence and sample size are limited.",
+  "paraphrased": [
+    {
+      "query": "the checkout screen takes forever to show up on older phones",
+      "expected": [
+        "skill:react-performance",
+        "skill:frontend-patterns",
+        "skill:latency-critical-systems"
+      ]
+    },
+    {
+      "query": "people using only a keyboard cannot reach the submit control",
+      "expected": [
+        "skill:accessibility",
+        "skill:frontend-a11y"
+      ]
+    },
+    {
+      "query": "someone could read another customer's invoices by changing the number in the address bar",
+      "expected": [
+        "skill:security-review",
+        "skill:web-perimeter-owasp-2025-audit",
+        "skill:api-design"
+      ]
+    },
+    {
+      "query": "our nightly job got noticeably sluggish after the table grew",
+      "expected": [
+        "skill:postgres-patterns",
+        "skill:database-migrations",
+        "skill:mysql-patterns"
+      ]
+    },
+    {
+      "query": "renaming that column will lock production for hours, how do we roll it out safely",
+      "expected": [
+        "skill:database-migrations",
+        "skill:postgres-patterns"
+      ]
+    },
+    {
+      "query": "we accidentally pushed a cloud credential to the public repository",
+      "expected": [
+        "skill:security-review",
+        "skill:security-scan"
+      ]
+    },
+    {
+      "query": "the container image is almost two gigabytes and takes ages to ship",
+      "expected": [
+        "skill:docker-patterns",
+        "skill:deployment-patterns"
+      ]
+    },
+    {
+      "query": "pods keep restarting in a loop after the rollout",
+      "expected": [
+        "skill:kubernetes-patterns",
+        "skill:deployment-patterns"
+      ]
+    },
+    {
+      "query": "nobody on the team can follow how a request travels through this codebase",
+      "expected": [
+        "skill:codebase-onboarding",
+        "skill:code-tour"
+      ]
+    },
+    {
+      "query": "write a failing check first, then make it pass, for the discount rule",
+      "expected": [
+        "skill:tdd-workflow"
+      ]
+    },
+    {
+      "query": "the clicking-through-the-browser checks break every time the layout shifts",
+      "expected": [
+        "skill:e2e-testing",
+        "skill:browser-qa"
+      ]
+    },
+    {
+      "query": "our model bill tripled this month and we do not know which feature caused it",
+      "expected": [
+        "skill:cost-tracking",
+        "skill:cost-aware-llm-pipeline",
+        "skill:token-budget-advisor"
+      ]
+    },
+    {
+      "query": "the assistant keeps forgetting earlier constraints halfway through long sessions",
+      "expected": [
+        "skill:context-budget",
+        "skill:strategic-compact"
+      ]
+    },
+    {
+      "query": "errors get swallowed silently and the user just sees a blank page",
+      "expected": [
+        "skill:error-handling"
+      ]
+    },
+    {
+      "query": "the French and German screens are missing half the new labels",
+      "expected": [
+        "skill:i18n-sync"
+      ]
+    },
+    {
+      "query": "decide and record why we picked event sourcing so future hires understand",
+      "expected": [
+        "skill:architecture-decision-records"
+      ]
+    },
+    {
+      "query": "the endpoints return different shapes for the same failure",
+      "expected": [
+        "skill:api-design",
+        "skill:error-handling"
+      ]
+    },
+    {
+      "query": "commit history is a mess of 'fix' and 'wip' messages",
+      "expected": [
+        "skill:git-workflow",
+        "skill:conventional-commit-review"
+      ]
+    },
+    {
+      "query": "terraform plan wants to destroy and recreate the database on every run",
+      "expected": [
+        "skill:terraform-patterns"
+      ]
+    },
+    {
+      "query": "the cache serves stale prices after an update",
+      "expected": [
+        "skill:redis-patterns",
+        "skill:content-hash-cache-pattern"
+      ]
+    },
+    {
+      "query": "our search page ranks badly and nobody finds us on google",
+      "expected": [
+        "skill:seo"
+      ]
+    },
+    {
+      "query": "the app freezes while two coroutines wait on each other",
+      "expected": [
+        "skill:kotlin-coroutines-flows",
+        "skill:swift-concurrency-6-2"
+      ]
+    },
+    {
+      "query": "cargo test passes locally but the property tests flake in the pipeline",
+      "expected": [
+        "skill:rust-testing",
+        "skill:rust-patterns"
+      ]
+    },
+    {
+      "query": "the active record callbacks fire twice when saving an order",
+      "expected": [
+        "skill:rails-patterns"
+      ]
+    }
+  ]
+}

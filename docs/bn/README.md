@@ -1,4 +1,4 @@
-**ভাষা:** [English](../../README.md) | [العربية](../ar/README.md) | [Português (Brasil)](../pt-BR/README.md) | [简体中文](../../README.zh-CN.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md) | [Türkçe](../tr/README.md) | [Русский](../ru/README.md) | [Tiếng Việt](../vi-VN/README.md) | [ไทย](../th/README.md) | [Deutsch](../de-DE/README.md) | [Español](../es/README.md) | [Українська](../uk-UA/README.md) | [اردو](../ur/README.md) | [Polski](../pl/README.md) | বাংলা | [Italiano](../it-IT/README.md)
+**ভাষা:** [English](../../README.md) | [العربية](../ar/README.md) | [Português (Brasil)](../pt-BR/README.md) | [简体中文](../../README.zh-CN.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md) | [Türkçe](../tr/README.md) | [Русский](../ru/README.md) | [Tiếng Việt](../vi-VN/README.md) | [ไทย](../th/README.md) | [Deutsch](../de-DE/README.md) | [Español](../es/README.md) | [Українська](../uk-UA/README.md) | [اردو](../ur/README.md) | [Polski](../pl/README.md) | বাংলা | [Italiano](../it-IT/README.md) | [Français](../fr-FR/README.md)
 
 # ECC
 
@@ -128,7 +128,7 @@ cp -R rules/typescript ~/.claude/rules/ecc/    # অথবা python, golang
 /plugin list ecc@ecc
 ```
 
-**হয়ে গেছে!** এখন আপনি 69 এজেন্ট, 295 স্কিল এবং 94 কমান্ড ব্যবহার করতে পারবেন।
+**হয়ে গেছে!** এখন আপনি 72 এজেন্ট, 330 স্কিল এবং 100 কমান্ড ব্যবহার করতে পারবেন।
 
 ---
 
@@ -155,17 +155,17 @@ cp -R rules/typescript ~/.claude/rules/ecc/    # অথবা python, golang
 
 ```text
 ECC/
-|-- agents/           # বিশেষায়িত সাবএজেন্ট (69)
+|-- agents/           # বিশেষায়িত সাবএজেন্ট (72)
 |   |-- planner.md           # ফিচার বাস্তবায়ন পরিকল্পনা
 |   |-- code-reviewer.md     # মান ও নিরাপত্তা পর্যালোচনা
 |   |-- bengali-reviewer.md  # বাংলা টেক্সট হ্যান্ডলিং রিভিউ
 |
-|-- skills/           # ওয়ার্কফ্লো ও ডোমেইন জ্ঞান (295)
+|-- skills/           # ওয়ার্কফ্লো ও ডোমেইন জ্ঞান (330)
 |   |-- bengali-nlp/         # বাংলা টেক্সট প্রসেসিং প্যাটার্ন
 |   |-- tdd-workflow/        # TDD পদ্ধতি
 |   |-- security-review/     # নিরাপত্তা চেকলিস্ট
 |
-|-- commands/         # স্ল্যাশ কমান্ড (94)
+|-- commands/         # স্ল্যাশ কমান্ড (100)
 |-- rules/            # কোডিং নির্দেশনা
 |   |-- common/       # ভাষা-নিরপেক্ষ নীতি
 |   |-- typescript/   # TypeScript নির্দিষ্ট

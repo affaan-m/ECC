@@ -137,7 +137,7 @@ cp -R rules/typescript ~/.claude/rules/ecc/  # اپنی زبان منتخب کر
 /plugin list ecc@ecc
 ```
 
-**بس!** آپ کو اب 61 agents، 246 skills، اور 76 legacy command shims تک رسائی حاصل ہے۔
+**بس!** آپ کو اب 72 agents، 330 skills، اور 100 legacy command shims تک رسائی حاصل ہے۔
 
 ### Dashboard GUI
 
@@ -155,7 +155,7 @@ python3 ./ecc_dashboard.py
 
 ```
 ECC/
-├── agents/           # 60 مخصوص subagents
+├── agents/           # 72 مخصوص subagents
 ├── skills/           # Workflow تعریفیں اور ڈومین علم
 ├── commands/         # Slash-entry compatibility
 ├── rules/            # ہمیشہ پیروی کرنے والی ہدایات

@@ -213,6 +213,34 @@ test('all six directed scope pairs migrate destination-first with exact verifica
   }
 });
 
+test('migration preserves a disabled account-synced copy', () => {
+  const synced = { id: 'ecc@synced', scope: 'synced', enabled: false };
+  withFixture({ plugins: [synced, plugin('user')], marketplaces: [marketplace('user')] }, fixture => {
+    const result = migrateClaudePluginScope(migrationOptions(fixture, 'project'));
+    assert.strictEqual(result.action, 'migrated');
+    assert.deepStrictEqual(readCalls(fixture), expectedMigrationCalls('user', 'project'));
+    assert.deepStrictEqual(readState(fixture).plugins, [synced, plugin('project', { version: '2.0.0' })]);
+  });
+});
+
+test('the public setup CLI rejects enabled account-synced ECC before any migration mutation', () => {
+  const synced = { id: 'ecc@synced', scope: 'synced', enabled: true };
+  withFixture({ plugins: [synced, plugin('user')], marketplaces: [marketplace('user')] }, fixture => {
+    const before = fs.readFileSync(fixture.statePath, 'utf8');
+    const result = require('child_process').spawnSync(process.execPath, [
+      path.join(repoRoot, 'scripts/ecc.js'), 'setup', '--mode', 'claude-plugin',
+      '--scope', 'project', '--move-scope', '--yes', '--json',
+    ], { cwd: fixture.projectRoot, env: process.env, encoding: 'utf8', timeout: 15000 });
+    assert.strictEqual(result.error, undefined);
+    assert.strictEqual(result.status, 1, result.stderr);
+    const error = JSON.parse(result.stderr).error;
+    assert.strictEqual(error.code, 'DUPLICATE_ECC_PLUGIN');
+    assert.deepStrictEqual(error.recovery, ['claude plugin disable ecc@synced']);
+    assert.deepStrictEqual(mutationCalls(fixture), []);
+    assert.strictEqual(fs.readFileSync(fixture.statePath, 'utf8'), before);
+  });
+});
+
 test('a missing marketplace is added at the destination before plugin installation', () => {
   withFixture({ plugins: [plugin('user')] }, fixture => {
     migrateClaudePluginScope(migrationOptions(fixture, 'project'));
