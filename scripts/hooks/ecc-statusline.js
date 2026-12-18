@@ -11,6 +11,7 @@
 'use strict';
 
 const fs = require('fs');
+const { stripVTControlCharacters } = require('node:util');
 const os = require('os');
 const path = require('path');
 const { sanitizeSessionId, readBridge, writeContextObservation } = require('../lib/session-bridge');
@@ -169,6 +170,11 @@ function buildUsageLines(data, bridge, task) {
   return [usageLine, sessionLine, eccLine].filter(Boolean);
 }
 
+function writeStatusline(output) {
+  const plain = process.env.NO_COLOR !== undefined || process.env.TERM === 'dumb';
+  process.stdout.write(plain ? stripVTControlCharacters(output) : output);
+}
+
 function runStatusline() {
   let input = '';
   const stdinTimeout = setTimeout(() => process.exit(0), 3000);
@@ -203,7 +209,7 @@ function runStatusline() {
       const task = sessionId ? readCurrentTask(sessionId) : '';
 
       if (process.env.ECC_STATUSLINE_USAGE === '1') {
-        process.stdout.write(buildUsageLines(data, bridge, task).join('\n'));
+        writeStatusline(buildUsageLines(data, bridge, task).join('\n'));
         return;
       }
 
@@ -244,7 +250,7 @@ function runStatusline() {
       }
       segments.push(`\x1b[2m${dirname}\x1b[0m`);
 
-      process.stdout.write(segments.join(' \x1b[2m\u2502\x1b[0m ') + ctx);
+      writeStatusline(segments.join(' \x1b[2m\u2502\x1b[0m ') + ctx);
     } catch {
       // Silent fail
     }

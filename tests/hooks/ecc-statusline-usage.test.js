@@ -108,3 +108,16 @@ test('all layouts accept used-only context and prefer explicit zero remaining', 
     assert.doesNotMatch(render({ remaining_percentage: 'bad', used_percentage: 120 }), /%/);
   }
 });
+
+test('NO_COLOR and dumb terminals remove styling without losing layout', t => {
+  const { home } = taskFixture(t);
+  const payload = { context_window: { remaining_percentage: 80 } };
+  for (const mode of ['0', '1']) {
+    const render = options => display(home, payload, { ECC_STATUSLINE_USAGE: mode, ...options });
+    const styled = render({});
+    assert.ok(styled.includes('\x1b['));
+    const plain = require('node:util').stripVTControlCharacters(styled);
+    assert.equal(render({ NO_COLOR: '1' }), plain);
+    assert.equal(render({ TERM: 'dumb' }), plain);
+  }
+});
