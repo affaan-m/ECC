@@ -121,6 +121,34 @@ for load in (dashboard.load_skills, dashboard.load_agents, dashboard.load_comman
 `);
   })) passed++; else failed++;
 
+  if (test('refresh reconciles choices and counts against the newly selected project', () => {
+    checkCatalog(String.raw`
+write("agents/a.md", "# Alpha")
+write("skills/python-demo/SKILL.md", "# Python")
+write("rules/common/test.md", "")
+write("rules/go/test.md", "")
+view = dashboard.ECCDashboard.__new__(dashboard.ECCDashboard)
+for field in ("path_entry notebook agent_details skill_details agent_count_label skill_count_label "
+              "status_label skill_category rules_language agent_search skill_search populate_commands "
+              "populate_skills populate_agents populate_rules").split():
+    setattr(view, field, Mock())
+view.path_entry.get.return_value = str(root)
+view.agent_search.get.return_value = "missing"
+view.skill_search.get.return_value = "python"
+view.rules_language.get.return_value = "Go"
+view.skill_category.get.side_effect = ["Old", "All"]
+view.refresh_data()
+view.skill_category.configure.assert_called_once_with(values=["All", "Python"])
+view.skill_category.set.assert_called_once_with("All")
+view.rules_language.set.assert_not_called()
+assert [r["language"] for r in view.populate_rules.call_args[0][0]] == ["Go"]
+view.agent_count_label.config.assert_called_with(text="0")
+view.skill_count_label.config.assert_called_with(text="1")
+for details in (view.agent_details, view.skill_details):
+    details.delete.assert_called_once_with("1.0", "end")
+`);
+  })) passed++; else failed++;
+
   if (test('build_terminal_launch keeps Linux path separate from shell command text', () => {
     const output = runPython(`
 import importlib.util, json

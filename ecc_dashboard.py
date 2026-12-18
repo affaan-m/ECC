@@ -830,12 +830,20 @@ Project: github.com/affaan-m/ECC"""
         self.notebook.tab(2, text=f"Commands ({len(self.commands)})")
         self.notebook.tab(3, text=f"Rules ({len(self.rules)})")
         
-        # Repopulate
-        self.populate_agents(self.agents)
-        self.populate_skills(self.skills)
+        # Preserve active filters only when the new project still offers them.
+        for widget, choices in ((self.skill_category, self.get_categories()),
+                                (self.rules_language, self.get_rule_languages())):
+            values = ['All'] + choices
+            widget.configure(values=values)
+            if widget.get() not in values:
+                widget.set('All')
+        self.agent_details.delete('1.0', tk.END)
+        self.skill_details.delete('1.0', tk.END)
+        self.filter_agents()
+        self.filter_skills()
         self.populate_commands(self.commands)
-        self.populate_rules(self.rules)
-        
+        self.filter_rules()
+
         # Update status
         self.status_label.config(
             text=f"Ready | Agents: {len(self.agents)} | Skills: {len(self.skills)} | Commands: {len(self.commands)}"
