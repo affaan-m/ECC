@@ -413,10 +413,14 @@ function appendSessionCostRow(metricsDir, sessionId, row) {
   if (!isValidCostRow(row, sessionId)) {
     throw new Error('Cost snapshot requires valid non-negative numeric totals for its session');
   }
+  const serialized = JSON.stringify(row);
+  if (Buffer.byteLength(serialized) > MAX_JSONL_LINE_BYTES) {
+    throw new RangeError('Cost row exceeds the JSONL byte limit');
+  }
   const prefix = costLogNeedsSeparator(metricsDir) ? '\n' : '';
   fs.appendFileSync(
     path.join(metricsDir, COST_LOG_FILENAME),
-    `${prefix}${JSON.stringify(row)}\n`,
+    `${prefix}${serialized}\n`,
     'utf8'
   );
   const result = refreshSessionCostSnapshot(metricsDir, sessionId);
@@ -428,7 +432,7 @@ function appendSessionCostRow(metricsDir, sessionId, row) {
     // persistent failure remains visible without rolling back the log append.
     warnSessionCostSnapshotFailure('retention', metricsDir, sessionId, error);
   }
-  return JSON.stringify(result.row) === JSON.stringify(row);
+  return JSON.stringify(result.row) === serialized;
 }
 
 function readSessionCostSnapshot(metricsDir, sessionId) {

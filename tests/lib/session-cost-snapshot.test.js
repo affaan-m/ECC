@@ -72,6 +72,19 @@ try {
     assert.ok(fs.statSync(cachePath).size < 1024);
   })) passed++; else failed++;
 
+  if (test('rejects rows beyond the UTF-8 byte limit before appending', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'large-row-'));
+    const current = { ...row('large-row'), note: '' };
+    const room = 1024 * 1024 - Buffer.byteLength(JSON.stringify(current));
+    const exact = { ...current, note: 'x'.repeat(room) };
+    assert.strictEqual(appendSessionCostRow(dir, 'large-row', exact), true);
+    const filePath = path.join(dir, 'costs.jsonl');
+    const before = fs.statSync(filePath).size;
+    const oversized = { ...current, note: 'é'.repeat(512 * 1024) };
+    assert.throws(() => appendSessionCostRow(dir, 'large-row', oversized), /byte limit/);
+    assert.strictEqual(fs.statSync(filePath).size, before);
+  })) passed++; else failed++;
+
   if (test('appends and atomically publishes a private cumulative snapshot', () => {
     const current = row('session-1', 1.25);
     assert.strictEqual(appendSessionCostRow(root, 'session-1', current), true);
