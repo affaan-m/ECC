@@ -12,6 +12,8 @@ const COST_SNAPSHOT_DIRECTORY = 'cost-snapshots';
 const COST_LOG_FILENAME = 'costs.jsonl';
 const READ_CHUNK_BYTES = 64 * 1024;
 const MAX_JSONL_LINE_BYTES = 1024 * 1024;
+// Allow space for the cursor and session metadata around a full-size row.
+const MAX_SNAPSHOT_BYTES = MAX_JSONL_LINE_BYTES + 4096;
 const MAX_SCAN_BYTES = 16 * 1024 * 1024;
 const FINGERPRINT_WINDOW_BYTES = 256;
 const PRUNE_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -48,10 +50,16 @@ function isValidCostRow(row, sessionId) {
 }
 
 function readJsonFile(filePath) {
+  let descriptor;
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    descriptor = fs.openSync(filePath, 'r');
+    const stat = fs.fstatSync(descriptor);
+    if (!stat.isFile() || stat.size > MAX_SNAPSHOT_BYTES) return null;
+    return JSON.parse(readExact(descriptor, null, stat.size).toString('utf8'));
   } catch {
     return null;
+  } finally {
+    if (descriptor !== undefined) fs.closeSync(descriptor);
   }
 }
 
@@ -77,9 +85,24 @@ function sourceIdentity(stat) {
   return `${stat.dev}:${stat.ino}`;
 }
 
+function readExact(descriptor, position, length) {
+  const buffer = Buffer.allocUnsafe(length);
+  let offset = 0;
+  while (offset < length) {
+    const from = position === null ? null : position + offset;
+    const count = fs.readSync(descriptor, buffer, offset, length - offset, from);
+    if (count === 0) {
+      const error = new Error('Cost data was truncated during read');
+      error.code = 'ERR_COST_DATA_TRUNCATED';
+      throw error;
+    }
+    offset += count;
+  }
+  return buffer;
+}
+
 function hashWindow(descriptor, position, length) {
-  const buffer = Buffer.alloc(length);
-  if (length > 0) fs.readSync(descriptor, buffer, 0, length, position);
+  const buffer = readExact(descriptor, position, length);
   return crypto.createHash('sha256').update(buffer).digest('hex');
 }
 
@@ -182,6 +205,9 @@ function consumeLineSegment(scan, segment, terminated, sessionId) {
       discardingLine: !terminated
     };
   }
+  if (terminated && scan.pendingBytes === 0) {
+    return { ...scan, state: processCostLine(scan.state, segment.toString('utf8'), sessionId) };
+  }
   const pendingChunks = segment.length > 0
     ? [...scan.pendingChunks, Buffer.from(segment)]
     : scan.pendingChunks;
@@ -216,7 +242,8 @@ function consumeJsonlChunk(scan, chunk, sessionId, absoluteStart, processedOffse
   return { scan: nextScan, processedOffset: nextOffset };
 }
 
-function scanJsonlRange(descriptor, start, end, sessionId, initialRow, initialDiscard = false) {
+function scanJsonlRange(descriptor, start, size, sessionId, initialRow, initialDiscard = false) {
+  const end = Math.min(size, start + MAX_SCAN_BYTES);
   const buffer = Buffer.allocUnsafe(READ_CHUNK_BYTES);
   let lineScan = {
     state: createScanState(initialRow),
@@ -243,7 +270,8 @@ function scanJsonlRange(descriptor, start, end, sessionId, initialRow, initialDi
     processedOffset = consumed.processedOffset;
     position += bytesRead;
   }
-  if (lineScan.pendingBytes > 0) {
+  // Only a physical EOF can represent a valid row missing its final newline.
+  if (position === size && lineScan.pendingBytes > 0) {
     const line = Buffer.concat(lineScan.pendingChunks, lineScan.pendingBytes).toString('utf8');
     lineScan = {
       ...lineScan,
@@ -341,15 +369,22 @@ function refreshSessionCostSnapshot(metricsDir, sessionId) {
   const costsPath = path.join(metricsDir, COST_LOG_FILENAME);
   const descriptor = fs.openSync(costsPath, 'r');
   try {
-    const stat = fs.fstatSync(descriptor);
+    let stat = fs.fstatSync(descriptor);
     const snapshot = readJsonFile(getCostSnapshotPath(metricsDir, sessionId));
-    const base = validSnapshotBase(snapshot, descriptor, stat, sessionId);
+    let base;
+    try {
+      base = validSnapshotBase(snapshot, descriptor, stat, sessionId);
+    } catch (error) {
+      if (error.code !== 'ERR_COST_DATA_TRUNCATED') throw error;
+      // A stale fingerprint cannot invalidate the surviving log records.
+      stat = fs.fstatSync(descriptor);
+      base = null;
+    }
     if (base?.offset === stat.size) return emptySnapshotResult(base.row);
-    const scanEnd = Math.min(stat.size, (base?.offset || 0) + MAX_SCAN_BYTES);
     const scan = scanJsonlRange(
       descriptor,
       base?.offset || 0,
-      scanEnd,
+      stat.size,
       sessionId,
       base?.row || null,
       base?.discardingLine || false
@@ -394,10 +429,14 @@ function appendSessionCostRow(metricsDir, sessionId, row) {
   if (!isValidCostRow(row, sessionId)) {
     throw new Error('Cost snapshot requires valid non-negative numeric totals for its session');
   }
+  const serialized = JSON.stringify(row);
+  if (Buffer.byteLength(serialized) > MAX_JSONL_LINE_BYTES) {
+    throw new RangeError('Cost row exceeds the JSONL byte limit');
+  }
   const prefix = costLogNeedsSeparator(metricsDir) ? '\n' : '';
   fs.appendFileSync(
     path.join(metricsDir, COST_LOG_FILENAME),
-    `${prefix}${JSON.stringify(row)}\n`,
+    `${prefix}${serialized}\n`,
     'utf8'
   );
   const result = refreshSessionCostSnapshot(metricsDir, sessionId);
@@ -409,7 +448,7 @@ function appendSessionCostRow(metricsDir, sessionId, row) {
     // persistent failure remains visible without rolling back the log append.
     warnSessionCostSnapshotFailure('retention', metricsDir, sessionId, error);
   }
-  return JSON.stringify(result.row) === JSON.stringify(row);
+  return JSON.stringify(result.row) === serialized;
 }
 
 function readSessionCostSnapshot(metricsDir, sessionId) {
@@ -444,9 +483,10 @@ function maybePruneSessionCostSnapshots(metricsDir, options = {}) {
     }
   }
   const snapshots = snapshotEntries
-    .map(entry => {
+    .flatMap(entry => {
       const filePath = path.join(snapshotDir, entry.name);
-      return { filePath, mtimeMs: fs.statSync(filePath).mtimeMs };
+      const stat = fs.statSync(filePath, { throwIfNoEntry: false });
+      return stat ? [{ filePath, mtimeMs: stat.mtimeMs }] : [];
     })
     .sort((left, right) => right.mtimeMs - left.mtimeMs);
   const removals = snapshots.filter((entry, index) => (
