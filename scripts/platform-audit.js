@@ -304,12 +304,36 @@ function parseGitStatus(output) {
   };
 }
 
+// The escapes Git writes in a quoted path, besides three-digit octal bytes.
+const GIT_PATH_ESCAPES = Object.freeze({ a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r', '"': '"', '\\': '\\' });
+
+// git status prints a path that has a space, a double quote, a backslash, a
+// control character or (by default) a non-ASCII byte as a C-style string, such
+// as "docs/drafts/caf\303\251.md". Read it back as the file's name.
+function unquoteGitPath(value) {
+  if (!/^".*"$/s.test(value)) {
+    return value;
+  }
+
+  const chunks = [];
+  for (const [token] of value.slice(1, -1).matchAll(/\\(?:[0-3][0-7]{2}|.)|[^\\]+/gs)) {
+    if (!token.startsWith('\\')) {
+      chunks.push(Buffer.from(token));
+    } else if (/^\\[0-3][0-7]{2}$/.test(token)) {
+      chunks.push(Buffer.from([Number.parseInt(token.slice(1), 8)]));
+    } else {
+      chunks.push(Buffer.from(GIT_PATH_ESCAPES[token[1]] ?? token[1]));
+    }
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 function isAllowedUntracked(statusLine, allowUntracked) {
   if (!statusLine.startsWith('?? ')) {
     return false;
   }
 
-  const relativePath = statusLine.slice(3).replace(/\\/g, '/');
+  const relativePath = unquoteGitPath(statusLine.slice(3));
   return allowUntracked.some(prefix => relativePath === prefix || relativePath.startsWith(prefix));
 }
 

@@ -525,6 +525,66 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('git check honors allowances for names Git prints in quotes', () => {
+    const projectRoot = createTempDir('platform-audit-git-quoted-');
+
+    try {
+      seedRepo(projectRoot);
+      const { audit } = gitFixture(projectRoot);
+      writeFile(projectRoot, 'docs/drafts/caf\u00e9.md', 'draft\n');
+      writeFile(projectRoot, 'docs/drafts/meeting notes.md', 'notes\n');
+      writeFile(projectRoot, 'docs/drafts/plan.md', 'plan\n');
+      writeFile(projectRoot, 'caf\u00e9.md', 'menu\n');
+      writeFile(projectRoot, 'todo list.md', 'todo\n');
+
+      const parsed = audit(['--allow-untracked', 'docs/drafts/', '--allow-untracked', 'caf\u00e9.md']);
+
+      assert.deepStrictEqual(parsed.git.ignoredDirty, [
+        String.raw`?? "caf\303\251.md"`,
+        String.raw`?? "docs/drafts/caf\303\251.md"`,
+        '?? "docs/drafts/meeting notes.md"',
+        '?? docs/drafts/plan.md'
+      ]);
+      assert.deepStrictEqual(parsed.git.blockingDirty, ['?? "todo list.md"']);
+    } finally {
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('git check decodes quoted names with a tab, a double quote or a backslash', () => {
+    if (process.platform === 'win32') {
+      console.log('    (skipped on Windows: file names there cannot hold a double quote, a backslash or a tab)');
+      return;
+    }
+
+    const projectRoot = createTempDir('platform-audit-git-escapes-');
+
+    try {
+      seedRepo(projectRoot);
+      const { audit } = gitFixture(projectRoot);
+      writeFile(projectRoot, 'docs/drafts/back\\slash.md', 'backslash\n');
+      writeFile(projectRoot, 'say "hi".md', 'quote\n');
+      writeFile(projectRoot, 'tab\there.md', 'tab\n');
+      // On Linux and macOS a backslash is part of a file name, not a folder separator.
+      writeFile(projectRoot, 'docs\\drafts\\notes.md', 'not in docs/drafts\n');
+
+      const parsed = audit([
+        '--allow-untracked', 'docs/drafts/',
+        '--allow-untracked', 'say "hi".md',
+        '--allow-untracked', 'tab\there.md'
+      ]);
+
+      assert.deepStrictEqual(parsed.git.ignoredDirty, [
+        String.raw`?? "docs/drafts/back\\slash.md"`,
+        String.raw`?? "say \"hi\".md"`,
+        String.raw`?? "tab\there.md"`
+      ]);
+      assert.deepStrictEqual(parsed.git.blockingDirty, [String.raw`?? "docs\\drafts\\notes.md"`]);
+    } finally {
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
   if (test('git check reads the --root repository when a Git hook\'s GIT_DIR points elsewhere', () => {
     const projectRoot = createTempDir('platform-audit-git-root-');
     const otherRoot = createTempDir('platform-audit-git-other-');
