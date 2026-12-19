@@ -312,7 +312,9 @@ function isAllowedUntracked(statusLine, allowUntracked) {
 
 function inspectGit(rootDir, options) {
   try {
-    const parsed = parseGitStatus(runCommand('git', ['status', '--short', '--branch'], { cwd: rootDir }));
+    // --porcelain output is never colored, and --untracked-files=normal keeps
+    // status.showUntrackedFiles from changing which untracked files are listed.
+    const parsed = parseGitStatus(runCommand('git', ['status', '--porcelain', '--branch', '--untracked-files=normal'], { cwd: rootDir }));
     const ignoredDirty = parsed.dirtyLines.filter(line => isAllowedUntracked(line, options.allowUntracked));
     const blockingDirty = parsed.dirtyLines.filter(line => !isAllowedUntracked(line, options.allowUntracked));
 

@@ -150,6 +150,31 @@ function runProcess(args = [], options = {}) {
   });
 }
 
+// A Git repository for the git check. Git's repository variables (set when this
+// runs from a Git hook), the developer's global and system config, and their
+// global ignore file stay out of it.
+function gitFixture(rootDir) {
+  const absent = path.join(rootDir, 'absent');
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_'))),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: absent,
+    XDG_CONFIG_HOME: absent
+  };
+  const git = args => execFileSync('git', args, { cwd: rootDir, env, stdio: 'pipe' });
+  git(['init', '-q', '-b', 'main']);
+  git(['add', '-A']);
+  git(['-c', 'user.name=ECC Test', '-c', 'user.email=ecc@example.com', 'commit', '-q', '-m', 'fixture']);
+  const audit = args => JSON.parse(execFileSync('node', [SCRIPT, '--format=json', `--root=${rootDir}`, '--skip-github', ...args], {
+    cwd: rootDir,
+    env,
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe'],
+    timeout: 10000
+  }));
+  return { git, audit };
+}
+
 function test(name, fn) {
   try {
     fn();
@@ -433,6 +458,50 @@ function runTests() {
       assert.strictEqual(parsed.github.repos[0].discussions.enabled, false);
       assert.strictEqual(parsed.github.repos[0].discussions.totalCount, 0);
       assert.strictEqual(parsed.github.totals.errors, 0);
+    } finally {
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('git check reads untracked files when color.ui is always', () => {
+    const projectRoot = createTempDir('platform-audit-git-color-');
+
+    try {
+      seedRepo(projectRoot);
+      const { git, audit } = gitFixture(projectRoot);
+      // "always" colors output that goes to a pipe, not only to a terminal.
+      git(['config', 'color.ui', 'always']);
+      writeFile(projectRoot, 'docs/drafts/notes.md', 'draft\n');
+
+      const parsed = audit(['--allow-untracked', 'docs/drafts/']);
+      const check = parsed.checks.find(item => item.id === 'git-worktree-blockers');
+
+      assert.strictEqual(parsed.git.branch, 'main');
+      assert.deepStrictEqual(parsed.git.ignoredDirty, ['?? docs/drafts/']);
+      assert.deepStrictEqual(parsed.git.blockingDirty, []);
+      assert.strictEqual(check.status, 'pass');
+      assert.strictEqual(parsed.ready, true);
+    } finally {
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('git check lists untracked files when status.showUntrackedFiles is no', () => {
+    const projectRoot = createTempDir('platform-audit-git-untracked-');
+
+    try {
+      seedRepo(projectRoot);
+      const { git, audit } = gitFixture(projectRoot);
+      git(['config', 'status.showUntrackedFiles', 'no']);
+      writeFile(projectRoot, 'notes.txt', 'scratch\n');
+      fs.appendFileSync(path.join(projectRoot, 'docs', 'architecture', 'progress-sync-contract.md'), '\nlocal edit\n');
+
+      const parsed = audit([]);
+      const check = parsed.checks.find(item => item.id === 'git-worktree-blockers');
+
+      assert.deepStrictEqual(parsed.git.blockingDirty, [' M docs/architecture/progress-sync-contract.md', '?? notes.txt']);
+      assert.strictEqual(check.status, 'fail');
+      assert.strictEqual(parsed.ready, false);
     } finally {
       cleanup(projectRoot);
     }
