@@ -13,7 +13,8 @@ const path = require('path');
 const {
   assertWithinTrustedRoot,
   isWithinRoot,
-  realpathNearestExisting
+  realpathNearestExisting,
+  sameFileIdentity
 } = require('../../scripts/lib/path-safety');
 
 let passed = 0;
@@ -173,6 +174,43 @@ try {
 
   test('refuses a missing destination path', () => {
     assert.throws(() => assertWithinTrustedRoot('', root, 'repair'), /missing destination path/);
+  });
+
+  test('sameFileIdentity compares ino and allows zero dev only on Windows', () => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+    const setPlatform = value => Object.defineProperty(process, 'platform', {
+      value,
+      configurable: true,
+    });
+    try {
+      assert.strictEqual(sameFileIdentity(null, { dev: 1, ino: 1 }), false);
+      assert.strictEqual(sameFileIdentity({ dev: 1, ino: 10 }, { dev: 1, ino: 10 }), true);
+      assert.strictEqual(sameFileIdentity({ dev: 1n, ino: 10n }, { dev: 1n, ino: 10n }), true);
+      assert.strictEqual(sameFileIdentity({ dev: 1, ino: 10 }, { dev: 1, ino: 11 }), false);
+
+      setPlatform('win32');
+      assert.strictEqual(sameFileIdentity({ dev: 42, ino: 10 }, { dev: 0, ino: 10 }), true);
+      assert.strictEqual(sameFileIdentity({ dev: 0n, ino: 10n }, { dev: 42n, ino: 10n }), true);
+      assert.strictEqual(sameFileIdentity({ dev: 42, ino: 10 }, { dev: 0, ino: 11 }), false);
+      assert.strictEqual(sameFileIdentity({ dev: 42, ino: 10 }, { dev: 99, ino: 10 }), false);
+      assert.strictEqual(sameFileIdentity({ dev: 42, ino: 10 }, { dev: undefined, ino: 10 }), false);
+      assert.strictEqual(sameFileIdentity({ dev: 42n, ino: 10n }, { dev: null, ino: 10n }), false);
+      assert.strictEqual(sameFileIdentity({ dev: undefined, ino: 10 }, { dev: undefined, ino: 10 }), false);
+      assert.strictEqual(sameFileIdentity({ dev: null, ino: 10 }, { dev: null, ino: 10 }), false);
+      assert.strictEqual(sameFileIdentity({ dev: 0, ino: 10 }, { dev: undefined, ino: 10 }), false);
+      assert.strictEqual(sameFileIdentity({ dev: 0n, ino: 10n }, { dev: null, ino: 10n }), false);
+      assert.strictEqual(sameFileIdentity({ dev: NaN, ino: 10 }, { dev: NaN, ino: 10 }), false);
+      assert.strictEqual(sameFileIdentity({ dev: 1, ino: undefined }, { dev: 1, ino: undefined }), false);
+
+      setPlatform('linux');
+      assert.strictEqual(sameFileIdentity({ dev: 42, ino: 10 }, { dev: 0, ino: 10 }), false);
+      assert.strictEqual(sameFileIdentity({ dev: 0n, ino: 10n }, { dev: 42n, ino: 10n }), false);
+      assert.strictEqual(sameFileIdentity({ dev: 42, ino: 10 }, { dev: 99, ino: 10 }), false);
+      assert.strictEqual(sameFileIdentity({ dev: undefined, ino: 10 }, { dev: undefined, ino: 10 }), false);
+      assert.strictEqual(sameFileIdentity({ dev: null, ino: 10 }, { dev: null, ino: 10 }), false);
+    } finally {
+      Object.defineProperty(process, 'platform', originalPlatform);
+    }
   });
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
