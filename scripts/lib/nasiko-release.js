@@ -223,39 +223,35 @@ function metadataPathFor(executable) { return path.join(path.dirname(executable)
 function readBoundedRegularFile(filePath, maximumBytes) {
   const noFollow = fs.constants.O_NOFOLLOW;
   const descriptor = fs.openSync(filePath, fs.constants.O_RDONLY | (noFollow || 0));
+  let recheckFd = null;
   try {
+    // Open both handles before any identity check. A later pathname check
+    // must describe the path after every open, including the Windows fallback.
+    if (!noFollow && process.platform === 'win32') {
+      recheckFd = fs.openSync(filePath, fs.constants.O_RDONLY);
+    }
     const stats = fs.fstatSync(descriptor);
     if (!stats.isFile() || stats.size <= 0 || stats.size > maximumBytes) return null;
     if (!noFollow) {
-      // On Windows runtimes where lstat() omits the volume serial (dev === 0),
-      // compare a second descriptor. Open it before checking the pathname so
-      // a link replacement during that open is still rejected by lstat().
-      const recheckFd = process.platform === 'win32'
-        ? fs.openSync(filePath, fs.constants.O_RDONLY)
-        : null;
-      try {
-        const pathStats = fs.lstatSync(filePath);
-        const rejectLink = () => {
-          const error = new Error('Nasiko managed files must not be symbolic links or reparse points.');
-          error.code = 'ELOOP';
-          throw error;
-        };
-        if (pathStats.isSymbolicLink()
-          || !sameFileIdentity(pathStats, stats)
-          || pathStats.birthtimeMs !== stats.birthtimeMs) {
+      const pathStats = fs.lstatSync(filePath);
+      const rejectLink = () => {
+        const error = new Error('Nasiko managed files must not be symbolic links or reparse points.');
+        error.code = 'ELOOP';
+        throw error;
+      };
+      if (pathStats.isSymbolicLink()
+        || !sameFileIdentity(pathStats, stats)
+        || pathStats.birthtimeMs !== stats.birthtimeMs) {
+        rejectLink();
+      }
+      if (recheckFd !== null) {
+        const recheckStats = fs.fstatSync(recheckFd);
+        if (!recheckStats.isFile()
+          || recheckStats.dev !== stats.dev
+          || recheckStats.ino !== stats.ino
+          || recheckStats.birthtimeMs !== stats.birthtimeMs) {
           rejectLink();
         }
-        if (recheckFd !== null) {
-          const recheckStats = fs.fstatSync(recheckFd);
-          if (!recheckStats.isFile()
-            || recheckStats.dev !== stats.dev
-            || recheckStats.ino !== stats.ino
-            || recheckStats.birthtimeMs !== stats.birthtimeMs) {
-            rejectLink();
-          }
-        }
-      } finally {
-        if (recheckFd !== null) fs.closeSync(recheckFd);
       }
     }
     const bytes = Buffer.allocUnsafe(stats.size);
@@ -267,7 +263,11 @@ function readBoundedRegularFile(filePath, maximumBytes) {
     }
     if (fs.fstatSync(descriptor).size !== stats.size) return null;
     return bytes;
-  } finally { fs.closeSync(descriptor); }
+  } finally {
+    try {
+      if (recheckFd !== null) fs.closeSync(recheckFd);
+    } finally { fs.closeSync(descriptor); }
+  }
 }
 
 function readMetadata(executable) {

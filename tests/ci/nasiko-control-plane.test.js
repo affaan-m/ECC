@@ -261,10 +261,11 @@ async function main() {
       fs.writeFileSync(executable, 'placeholder binary', { mode: 0o700 });
       const nativeNoFollow = Object.getOwnPropertyDescriptor(fs.constants, 'O_NOFOLLOW');
       try {
-        for (const { recheckDev, replaceWithLink } of [
+        for (const { recheckDev, replaceWithLink, reopenFails } of [
           { recheckDev: 42, replaceWithLink: true },
           { recheckDev: 99, replaceWithLink: false },
           { recheckDev: 42, replaceWithLink: false },
+          { recheckDev: 42, replaceWithLink: false, reopenFails: true },
         ]) {
           const active = new Map();
           const opened = [];
@@ -286,6 +287,9 @@ async function main() {
               });
             },
             openSync(target, flags, mode) {
+              if (target === executable && opened.length === 1 && reopenFails) {
+                throw Object.assign(new Error('fixture recheck denied'), { code: 'EACCES' });
+              }
               const descriptor = fs.openSync(target, flags, mode);
               if (target === executable) {
                 events.push('open');
@@ -306,15 +310,17 @@ async function main() {
           };
           try {
             const { inspectInstalledNasiko } = loadWindowsModule('scripts/lib/nasiko-release.js', fileSystem);
-            if (replaceWithLink || recheckDev !== 42) {
+            if (reopenFails) {
+              assert.throws(() => inspectInstalledNasiko(executable, () => null), /fixture recheck denied/);
+            } else if (replaceWithLink || recheckDev !== 42) {
               assert.throws(() => inspectInstalledNasiko(executable, () => null), /regular file, not a symlink/i);
             } else {
               const result = inspectInstalledNasiko(executable, () => null);
               assert.strictEqual(result.installed, true);
               assert.strictEqual(result.qualified, false);
             }
-            assert.strictEqual(opened.length, 2);
-            assert.deepStrictEqual(events, ['open', 'open', 'lstat']);
+            assert.strictEqual(opened.length, reopenFails ? 1 : 2);
+            assert.deepStrictEqual(events, reopenFails ? ['open'] : ['open', 'open', 'lstat']);
             assert.deepStrictEqual(closed, [...opened].reverse());
             assert.strictEqual(active.size, 0);
           } finally {
