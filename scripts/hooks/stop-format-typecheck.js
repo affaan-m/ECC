@@ -279,7 +279,12 @@ function run(rawInput) {
           : '';
         let reason = guidance + diagnostics.join('\n');
         if (reason.length > MAX_STOP_REASON_LENGTH) {
-          reason = reason.slice(0, MAX_STOP_REASON_LENGTH - TRUNCATED_MARK.length) + TRUNCATED_MARK;
+          let cut = MAX_STOP_REASON_LENGTH - TRUNCATED_MARK.length;
+          // A character outside the BMP takes two UTF-16 units. Cutting between
+          // them would leave a lone high surrogate before the mark.
+          const last = reason.charCodeAt(cut - 1);
+          if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+          reason = reason.slice(0, cut) + TRUNCATED_MARK;
         }
         return JSON.stringify({ decision: 'block', reason });
       }

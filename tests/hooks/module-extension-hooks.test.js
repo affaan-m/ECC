@@ -325,6 +325,19 @@ test('Stop caps the complete reason with and without repair guidance', ({ root, 
   }
 });
 
+test('Stop does not split a surrogate pair where it caps the reason', ({ root, files }) => {
+  const file = files.find(candidate => candidate.endsWith('.mts'));
+  const prefix = `${file}(1,1): error TS2322: `;
+  // The emoji's two UTF-16 units sit at 3,987 and 3,988, either side of the cut.
+  const message = 'x'.repeat(3_987 - prefix.length) + '\u{1F600}' + 'y'.repeat(20);
+  const input = JSON.stringify({ session_id: 'pair', hook_event_name: 'Stop', stop_hook_active: false });
+  fs.writeFileSync(path.join(root, 'ecc-edited-pair.txt'), file);
+  const { output } = invokeHook('stop-format-typecheck', root, input, {
+    compilerResult: { status: 2, stdout: 'source.mts(1,1): error TS2322: ' + message }, expectBlock: true,
+  });
+  assert.strictEqual(JSON.parse(output).reason, `${(prefix + message).slice(0, 3_987)} [truncated]`);
+});
+
 test('Stop identifies same-named edited files in different TypeScript projects', ({ root }) => {
   const projects = ['first', 'second'].map(name => path.join(root, name));
   const edited = projects.map(project => path.join(project, 'source.mts'));
