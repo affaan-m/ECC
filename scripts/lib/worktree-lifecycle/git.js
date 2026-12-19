@@ -182,8 +182,16 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
         return { conflicted: true, files: [], method: 'merge-tree-error' };
       }
 
-      // Legacy form (older Git): conflict markers in output.
-      const legacy = runImpl(['merge-tree', baseBranch, baseBranch, branch], { cwd: probeCwd });
+      // Legacy form (Git 2.36/2.37): `merge-tree <base> <branch1> <branch2>`
+      // takes the merge base as its first argument. Passing the base branch
+      // twice merges it with itself and always reports a clean result, so ask
+      // git for the real merge base first.
+      const mergeBase = runImpl(['merge-base', baseBranch, branch], { cwd: probeCwd });
+      const mergeBaseSha = String(mergeBase.stdout || '').trim();
+      if (mergeBase.status !== 0 || !mergeBaseSha) {
+        return { conflicted: true, files: [], method: 'merge-tree-error' };
+      }
+      const legacy = runImpl(['merge-tree', mergeBaseSha, baseBranch, branch], { cwd: probeCwd });
       if (legacy.status !== 0) {
         return { conflicted: true, files: [], method: 'merge-tree-error' };
       }

@@ -495,7 +495,9 @@ test('real git: a missing linked worktree directory never reports a conflicting 
     if (conflict.conflictMethod === 'merge-tree') {
       assert.deepStrictEqual(conflict.conflictFiles, ['app.js']);
     } else {
-      console.log(`  (conflict verified without file names: ${conflict.conflictMethod})`);
+      // A missing file list is only acceptable from the legacy probe.
+      assert.strictEqual(conflict.conflictMethod, 'merge-tree-legacy');
+      console.log('  (conflict verified without file names: legacy merge-tree)');
     }
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
@@ -555,12 +557,14 @@ test('real git: conflict file names come back whole, including hex, space, tab a
 
     const result = createGitRunner(repo).predictMergeConflicts('feat', 'main');
     assert.strictEqual(result.conflicted, true);
-    if (result.method !== 'merge-tree') {
-      // Git older than 2.38 falls back to the legacy probe, which returns no
-      // file names at all.
-      console.log(`  (skipped filename assertions: ${result.method} has no file list)`);
+    if (result.method === 'merge-tree-legacy') {
+      // Git older than 2.38 has no `--write-tree`, so the legacy probe cannot
+      // report file names; any other non-modern method (merge-tree-error, or a
+      // method this test does not know) must still fail here.
+      console.log('  (skipped filename assertions: legacy merge-tree has no file list)');
       return;
     }
+    assert.strictEqual(result.method, 'merge-tree');
     assert.deepStrictEqual([...result.files].sort(), [...names].sort());
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
@@ -622,19 +626,44 @@ test('git.predictMergeConflicts keeps modern probe failures when the legacy form
 });
 
 test('git.predictMergeConflicts falls back to the legacy probe only when --write-tree is unsupported', () => {
+  const calls = [];
   const git = createGitRunner('/repo', (args) => {
+    calls.push(args.join(' '));
+    if (args[0] === 'merge-base') {
+      return { status: 0, stdout: 'abc1234\n', stderr: '' };
+    }
     if (args[0] !== 'merge-tree') {
       return { status: 1, stdout: '', stderr: 'unscripted' };
     }
     if (args.includes('--write-tree')) {
       return { status: 129, stdout: '', stderr: "error: unknown option `write-tree'\nusage: git merge-tree <base-tree> <branch1> <branch2>\n" };
     }
-    return { status: 0, stdout: '<<<<<<< ours\nmain side\n=======\nfeature side\n>>>>>>> theirs\n', stderr: '' };
+    return { status: 0, stdout: 'changed in both\n+<<<<<<< .our\nmain side\n+=======\n+feature side\n+>>>>>>> .their\n', stderr: '' };
   });
   const result = git.predictMergeConflicts('feature', 'main');
   assert.strictEqual(result.conflicted, true);
   assert.strictEqual(result.method, 'merge-tree-legacy');
   assert.deepStrictEqual(result.files, []);
+  // The legacy three-argument form needs the merge base, not the base branch:
+  // `merge-tree main main feature` merges main with itself and reports a clean
+  // result for a conflicting branch.
+  assert.ok(calls.includes('merge-tree abc1234 main feature'), calls.join(' | '));
+  assert.ok(!calls.includes('merge-tree main main feature'), calls.join(' | '));
+});
+
+test('git.predictMergeConflicts reports a failed legacy merge-base lookup instead of a clean merge', () => {
+  const git = createGitRunner('/repo', (args) => {
+    if (args[0] === 'merge-base') {
+      return { status: 128, stdout: '', stderr: 'fatal: Not a valid object name main' };
+    }
+    if (args[0] === 'merge-tree' && args.includes('--write-tree')) {
+      return { status: 129, stdout: '', stderr: 'usage: git merge-tree <base-tree> <branch1> <branch2>\n' };
+    }
+    return { status: 0, stdout: 'merged\n', stderr: '' };
+  });
+  const result = git.predictMergeConflicts('feature', 'main');
+  assert.strictEqual(result.conflicted, true);
+  assert.strictEqual(result.method, 'merge-tree-error');
 });
 
 test('git.predictMergeConflicts probes from the repository root when the linked directory is gone', () => {
