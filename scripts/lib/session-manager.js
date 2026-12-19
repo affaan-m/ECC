@@ -247,23 +247,28 @@ function getSessionContent(sessionPath) {
  * marker char, at least opening length, and only trailing whitespace).
  * When `allowIndented` is true, fences indented 4+ spaces (e.g. nested under
  * checklist items) are also recognized.
- * @param {{char: string, length: number}|null} fence
+ * @param {{char: string, length: number, indent: number}|null} fence
  * @param {string} line
  * @param {{allowIndented?: boolean}} [options]
- * @returns {{char: string, length: number}|null}
+ * @returns {{char: string, length: number, indent: number}|null}
  */
 function updateFenceState(fence, line, options = {}) {
   const pattern = options.allowIndented
-    ? /^[ \t]*(`{3,}|~{3,})(.*)$/
-    : /^ {0,3}(`{3,}|~{3,})(.*)$/;
+    ? /^([ \t]*)(`{3,}|~{3,})(.*)$/
+    : /^( {0,3})(`{3,}|~{3,})(.*)$/;
   const match = line.match(pattern);
   if (!match) return fence;
-  const [, marker, rest] = match;
+  const [, leading, marker, rest] = match;
   if (!fence) {
     if (marker[0] === '`' && rest.includes('`')) return null;
-    return { char: marker[0], length: marker.length };
+    return { char: marker[0], length: marker.length, indent: leading.length };
   }
-  if (marker[0] === fence.char && marker.length >= fence.length && rest.trim() === '') {
+  if (
+    marker[0] === fence.char &&
+    marker.length >= fence.length &&
+    leading.length <= fence.indent + 3 &&
+    rest.trim() === ''
+  ) {
     return null;
   }
   return fence;
@@ -275,12 +280,35 @@ function updateFenceState(fence, line, options = {}) {
  * snippet in an earlier section cannot hide later session headings.
  */
 function collectClosedFenceLines(lineCount, getLine) {
+  const maxCloseBacktick = new Array(lineCount + 1).fill(0);
+  const maxCloseTilde = new Array(lineCount + 1).fill(0);
+  for (let idx = lineCount - 1; idx >= 0; idx -= 1) {
+    maxCloseBacktick[idx] = maxCloseBacktick[idx + 1];
+    maxCloseTilde[idx] = maxCloseTilde[idx + 1];
+    const match = getLine(idx).match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+    if (!match) continue;
+    const marker = match[1];
+    if (marker[0] === '`') {
+      maxCloseBacktick[idx] = Math.max(maxCloseBacktick[idx], marker.length);
+    } else {
+      maxCloseTilde[idx] = Math.max(maxCloseTilde[idx], marker.length);
+    }
+  }
+
   const closed = new Set();
   let index = 0;
 
   while (index < lineCount) {
     const opener = updateFenceState(null, getLine(index));
     if (!opener) {
+      index += 1;
+      continue;
+    }
+
+    const maxClose = opener.char === '`'
+      ? maxCloseBacktick[index + 1]
+      : maxCloseTilde[index + 1];
+    if (maxClose < opener.length) {
       index += 1;
       continue;
     }
@@ -355,19 +383,22 @@ function extractChecklistItems(sectionBody, checked) {
   if (!sectionBody) return [];
   const itemPattern = checked ? /- \[x\]\s*(.+)/ : /- \[ \]\s*(.+)/;
   const fenceOptions = { allowIndented: true };
+  const items = [];
+  let fence = null;
 
-  return sectionBody.split(/\r?\n/).reduce((state, line) => {
-    const nextFence = updateFenceState(state.fence, line, fenceOptions);
-    if (state.fence || nextFence) {
-      return { fence: nextFence, items: state.items };
+  for (const line of sectionBody.split(/\r?\n/)) {
+    const nextFence = updateFenceState(fence, line, fenceOptions);
+    if (fence || nextFence) {
+      fence = nextFence;
+      continue;
     }
+    fence = nextFence;
     const match = line.match(itemPattern);
     const text = match ? match[1].trim() : '';
-    return {
-      fence: nextFence,
-      items: text ? [...state.items, text] : state.items,
-    };
-  }, { fence: null, items: [] }).items;
+    if (text) items.push(text);
+  }
+
+  return items;
 }
 
 /**

@@ -2863,6 +2863,37 @@ file.ts
     assert.strictEqual(meta.context, 'scripts/lib/session-manager.js');
   })) passed++; else failed++;
 
+  if (test('does not let a 4-space indented fence close a top-level code block', () => {
+    const content = [
+      '# Session',
+      '',
+      '### Completed',
+      '- [x] Real task',
+      '```markdown',
+      '    ```',
+      '- [x] Example task inside top-level fence',
+      '```',
+      '- [x] Second real task',
+    ].join('\n');
+    const meta = sessionManager.parseSessionMetadata(content);
+    assert.deepStrictEqual(meta.completed, ['Real task', 'Second real task']);
+  })) passed++; else failed++;
+
+  if (test('handles repeated unclosed fence openers in linear time', () => {
+    const unclosed = Array.from({ length: 1500 }, () => '```text').join('\n');
+    const content = [
+      '# Session',
+      '',
+      '### Notes for Next Session',
+      unclosed,
+      '',
+      '### Completed',
+      '- [x] Parsed after unclosed openers',
+    ].join('\n');
+    const meta = sessionManager.parseSessionMetadata(content);
+    assert.deepStrictEqual(meta.completed, ['Parsed after unclosed openers']);
+  })) passed++; else failed++;
+
   // Summary
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);
