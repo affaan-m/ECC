@@ -27,6 +27,20 @@ function runHook(hook, filePath) {
       findProjectRoot: () => root, detectFormatter: () => 'prettier',
       resolveFormatterBin: () => ({ bin: 'prettier.cmd', prefix: [] }),
     };
+    if (request === './pre-bash-commit-quality') {
+      const helper = actualRequire(request);
+      return {
+        ...helper,
+        runLinterCommand: (command, args, options = {}) => {
+          const invocation = helper.getLinterInvocation(command, args, options.platform);
+          const overrides = { ...options };
+          delete overrides.platform;
+          return record(invocation.command, invocation.args, {
+            ...invocation.options, ...overrides, shell: false
+          });
+        }
+      };
+    }
     return actualRequire(request);
   };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {

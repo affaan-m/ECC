@@ -61,6 +61,20 @@ function invokeHook(name, root, input, options = {}) {
       ...actualRequire(request),
       resolveFormatterBin: () => ({ bin: 'prettier.cmd', prefix: [] }),
     };
+    if (request === './pre-bash-commit-quality') {
+      const helper = actualRequire(request);
+      return {
+        ...helper,
+        runLinterCommand: (command, args, options = {}) => {
+          const invocation = helper.getLinterInvocation(command, args, options.platform);
+          const overrides = { ...options };
+          delete overrides.platform;
+          return requireHook('child_process').spawnSync(invocation.command, invocation.args, {
+            ...invocation.options, ...overrides, shell: false
+          });
+        }
+      };
+    }
     return actualRequire(request);
   };
   const direct = name === 'post-edit-typecheck';

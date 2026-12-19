@@ -442,10 +442,11 @@ function getLinterInvocation(command, args, platform = process.platform) {
   };
 }
 
-function runLinterCommand(command, args) {
+function runLinterCommand(command, args, options = {}) {
   try {
-    const invocation = getLinterInvocation(command, args);
-    return spawnSync(invocation.command, invocation.args, { ...invocation.options, shell: false });
+    const { platform = process.platform, ...overrides } = options;
+    const invocation = getLinterInvocation(command, args, platform);
+    return spawnSync(invocation.command, invocation.args, { ...invocation.options, ...overrides, shell: false });
   } catch (error) {
     return { status: null, stdout: '', stderr: '', error };
   }
@@ -685,6 +686,7 @@ module.exports = {
   findFileIssues,
   isPlaceholderSecret,
   getLinterInvocation,
+  runLinterCommand,
   golintSucceeded,
   runLinter
 };

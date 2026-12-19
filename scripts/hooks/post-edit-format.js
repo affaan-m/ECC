@@ -17,11 +17,11 @@
  * Fails silently if no formatter is found or installed.
  */
 
-const { execFileSync, spawnSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const path = require('path');
 
 const { findProjectRoot, detectFormatter, resolveFormatterBin } = require('../lib/resolve-formatter');
-const { getLinterInvocation } = require('./pre-bash-commit-quality');
+const { runLinterCommand } = require('./pre-bash-commit-quality');
 
 const MAX_DIRECT_STDIN_BYTES = 16 * 1024 * 1024;
 
@@ -57,12 +57,10 @@ function run(rawInput) {
           // cmd.exe never parses, so a project under "C:\Users\Jane Doe" or a
           // route file such as app\(marketing)\page.tsx is formatted, not skipped.
           // The platform is passed so this module's process decides (tests swap it).
-          const invocation = getLinterInvocation(resolved.bin, args, process.platform);
-          const result = spawnSync(invocation.command, invocation.args, {
-            ...invocation.options,
+          const result = runLinterCommand(resolved.bin, args, {
+            platform: process.platform,
             cwd: projectRoot,
-            timeout: 15000,
-            shell: false
+            timeout: 15000
           });
           if (result.error) throw result.error;
           if (typeof result.status === 'number' && result.status !== 0) {

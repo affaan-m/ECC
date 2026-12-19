@@ -390,6 +390,17 @@ if (process.platform === 'win32') {
   skipped++;
 }
 
+if (test('forwards linter cwd and timeout through the shared execution wrapper', () => {
+  inTempRepo(repoDir => {
+    const result = hook.runLinterCommand(process.execPath, ['-e', 'process.stdout.write(process.cwd())'], {
+      cwd: repoDir,
+      timeout: 5000
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.error?.message);
+    assert.strictEqual(result.stdout, fs.realpathSync(repoDir));
+  });
+})) passed++; else failed++;
+
 if (test('rejects characters that can break Windows cmd token boundaries', () => {
   assert.throws(
     () => hook.getLinterInvocation('C:\\tools\\eslint.cmd', ['bad"name.js'], 'win32'),

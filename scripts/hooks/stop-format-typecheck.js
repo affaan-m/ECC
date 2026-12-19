@@ -24,7 +24,7 @@ const path = require('path');
 
 const { findProjectRoot, detectFormatter, resolveFormatterBin } = require('../lib/resolve-formatter');
 const { resolveHookSessionId } = require('../lib/hook-session');
-const { getLinterInvocation } = require('./pre-bash-commit-quality');
+const { runLinterCommand } = require('./pre-bash-commit-quality');
 
 const MAX_STDIN = 1024 * 1024;
 const MAX_DIAGNOSTICS = 10;
@@ -105,9 +105,8 @@ function formatBatch(projectRoot, files, timeoutMs) {
       // environment values (the quality-gate.js runner), so a batch with a space
       // or a route group such as app\(marketing)\page.tsx is still formatted.
       // The platform is passed so this module's process decides (tests swap it).
-      const invocation = getLinterInvocation(resolved.bin, fileArgs, process.platform);
-      const result = spawnSync(invocation.command, invocation.args, {
-        ...invocation.options, cwd: projectRoot, timeout: timeoutMs, shell: false
+      const result = runLinterCommand(resolved.bin, fileArgs, {
+        platform: process.platform, cwd: projectRoot, timeout: timeoutMs
       });
       if (result.error) throw result.error;
     } else {
