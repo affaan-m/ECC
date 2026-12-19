@@ -29,6 +29,9 @@ const EMPTY_SESSION_BODY = '## Current State\n\n[Session context goes here]\n\n#
  */
 function userMessageText(entry) {
   if (entry.type !== 'user' && entry.role !== 'user' && entry.message?.role !== 'user') return '';
+  // After /compact or auto-compaction, Claude Code records its summary of the
+  // earlier conversation as a user entry. It is not a user ask.
+  if (entry.isCompactSummary === true) return '';
   // Support both direct content and nested message.content (Claude Code JSONL format)
   const rawContent = entry.message?.content ?? entry.content;
   // Skip tool_result carrier turns — they are not user asks.
