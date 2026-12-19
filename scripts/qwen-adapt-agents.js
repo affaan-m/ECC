@@ -109,24 +109,32 @@ function formatToolLine(tools) {
 }
 
 // A quote opens a YAML scalar only where a scalar may begin: at the start of
-// the value or directly after a flow indicator or block sequence entry. Any
-// other quote character belongs to a plain scalar. Without that boundary rule
-// the apostrophe in `tools: [Read, custom'tool]` reads as an opening quote and
-// swallows every field after it, while the conversion still reports success.
-function isYamlQuoteBoundary(previousCharacter) {
-  return previousCharacter === null
-    || previousCharacter === '['
-    || previousCharacter === '{'
-    || previousCharacter === ','
-    || previousCharacter === ':'
-    || previousCharacter === '?'
-    || previousCharacter === '-';
+// the value, directly after a flow collection opener or separator, after a
+// `:`/`?` mapping indicator that is followed by whitespace, or after a node
+// property such as `!!str` or `&anchor`. Any other quote character belongs to a
+// plain scalar. Without that boundary rule the apostrophe in
+// `tools: [Read, custom'tool]` reads as an opening quote and swallows every
+// field after it, while the conversion still reports success.
+const YAML_NODE_PROPERTY = /(?:^|[\s\[{,:])(?:![^\s]*|&[^\s]*)\s*$/;
+
+function isYamlQuoteBoundary(previousCharacter, precededBySpace, prefix) {
+  if (previousCharacter === null) {
+    return true;
+  }
+  if (previousCharacter === '[' || previousCharacter === '{' || previousCharacter === ',') {
+    return true;
+  }
+  if (precededBySpace && (previousCharacter === ':' || previousCharacter === '?')) {
+    return true;
+  }
+  return YAML_NODE_PROPERTY.test(prefix);
 }
 
 function stripUnquotedYamlComment(value) {
   let quote = null;
   let escaped = false;
   let previous = null;
+  let precededBySpace = true;
 
   for (let index = 0; index < value.length; index += 1) {
     const character = value[index];
@@ -141,14 +149,20 @@ function stripUnquotedYamlComment(value) {
       else if (character === "'") quote = null;
       continue;
     }
-    if ((character === '"' || character === "'") && isYamlQuoteBoundary(previous)) {
+    if ((character === '"' || character === "'")
+      && isYamlQuoteBoundary(previous, precededBySpace, value.slice(0, index))) {
       quote = character;
       continue;
     }
     if (character === '#' && (index === 0 || /\s/.test(value[index - 1]))) {
       return value.slice(0, index).trim();
     }
-    if (!/\s/.test(character)) previous = character;
+    if (/\s/.test(character)) {
+      precededBySpace = true;
+      continue;
+    }
+    precededBySpace = false;
+    previous = character;
   }
 
   return value.trim();
@@ -200,6 +214,8 @@ function adaptColor(line) {
 }
 
 function advanceFlowBracketState(rawLine, state) {
+  // A new line always separates the next character from the previous one.
+  state.precededBySpace = true;
   for (let index = 0; index < rawLine.length; index += 1) {
     const ch = rawLine[index];
     if (state.quote === '"') {
@@ -213,12 +229,18 @@ function advanceFlowBracketState(rawLine, state) {
       else if (ch === "'") state.quote = null;
       continue;
     }
-    if ((ch === '"' || ch === "'") && isYamlQuoteBoundary(state.previous)) {
+    if ((ch === '"' || ch === "'")
+      && isYamlQuoteBoundary(state.previous, state.precededBySpace, rawLine.slice(0, index))) {
       state.quote = ch;
       continue;
     }
     if (ch === '#' && (index === 0 || /\s/.test(rawLine[index - 1]))) break;
-    if (!/\s/.test(ch)) state.previous = ch;
+    if (/\s/.test(ch)) {
+      state.precededBySpace = true;
+      continue;
+    }
+    state.precededBySpace = false;
+    state.previous = ch;
     if (ch === '[') state.depth += 1;
     else if (ch === ']') state.depth -= 1;
   }
@@ -230,7 +252,7 @@ function findToolsBlockEnd(lines, startIndex) {
   const valuePart = afterColon.replace(/^(?:(?:&|!)[^\s]+\s*)+/, '');
 
   if (valuePart.startsWith('[')) {
-    const state = { depth: 0, quote: null, escaped: false, previous: null };
+    const state = { depth: 0, quote: null, escaped: false, previous: null, precededBySpace: true };
     advanceFlowBracketState(valuePart, state);
     let end = startIndex;
     while ((state.depth > 0 || state.quote !== null) && end + 1 < lines.length) {

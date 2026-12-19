@@ -589,6 +589,29 @@ function runTests() {
     } finally { cleanupTempDir(tempDir); }
   })) passed++; else failed++;
 
+  if (test('keeps metadata when a quote inside a plain tool name follows a hyphen or a node property', () => {
+    const { adaptFrontmatter } = require(SCRIPT);
+    const yaml = require('js-yaml');
+    const hyphen = adaptFrontmatter(['---', 'name: hyphen', "tools: [Read, my-'tool]", 'description: Preserve me', 'model: opus', 'color: teal', '---', 'BODY_SENTINEL'].join('\n'));
+    const hyphenParsed = yaml.load(hyphen.text.match(/^---\n([\s\S]*?)\n---/)[1]);
+    assert.strictEqual(hyphenParsed.tools, "read_file, my-'tool");
+    assert.strictEqual(hyphenParsed.description, 'Preserve me');
+    assert.strictEqual(hyphenParsed.model, 'inherit');
+    assert.strictEqual(hyphenParsed.color, 'cyan');
+    assert.ok(hyphen.text.endsWith('BODY_SENTINEL'));
+    assert.strictEqual(adaptFrontmatter(hyphen.text).changed, false);
+
+    // `!!str "custom[tool"` is a quoted scalar after a tag; the `[` inside the
+    // quotes must not count as another flow-sequence opener.
+    const tagged = adaptFrontmatter(['---', 'name: tagged', 'tools: [Read,', '  !!str "custom[tool"', '  ]', 'description: Preserve me', 'model: sonnet', '---', 'BODY_SENTINEL'].join('\n'));
+    const taggedParsed = yaml.load(tagged.text.match(/^---\n([\s\S]*?)\n---/)[1]);
+    assert.strictEqual(taggedParsed.tools, 'read_file, custom[tool');
+    assert.strictEqual(taggedParsed.description, 'Preserve me');
+    assert.strictEqual(taggedParsed.model, 'inherit');
+    assert.ok(tagged.text.endsWith('BODY_SENTINEL'));
+    assert.strictEqual(adaptFrontmatter(tagged.text).changed, false);
+  })) passed++; else failed++;
+
   if (test('still converts genuinely quoted multiline flow items', () => {
     const { adaptFrontmatter } = require(SCRIPT);
     const yaml = require('js-yaml');
