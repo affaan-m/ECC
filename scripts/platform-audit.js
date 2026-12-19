@@ -43,7 +43,7 @@ function usage() {
     '  --max-open-prs <n>         Fail when open PR count is above n (default: 20)',
     '  --max-open-issues <n>      Fail when open issue count is above n (default: 20)',
     '  --max-dirty-files <n>      Fail when blocking dirty file count is above n (default: 0)',
-    '  --allow-untracked <path>   Ignore untracked files under path, relative to the repository root; repeatable',
+    '  --allow-untracked <path>   Ignore an untracked file or folder, relative to the repository root; repeatable',
     '  --use-env-github-token     Keep GITHUB_TOKEN when invoking gh',
     '  --exit-code                Return 2 when the audit is not ready',
     '  --help, -h                 Show this help',

@@ -31,7 +31,7 @@ function usage() {
     '  --max-open-prs <n>         PR budget passed through to platform:audit',
     '  --max-open-issues <n>      Issue budget passed through to platform:audit',
     '  --max-dirty-files <n>      Dirty-file budget passed through to platform:audit',
-    '  --allow-untracked <path>   Ignore untracked files under path, relative to the repository root; repeatable',
+    '  --allow-untracked <path>   Ignore an untracked file or folder, relative to the repository root; repeatable',
     '  --use-env-github-token     Keep GITHUB_TOKEN when invoking gh',
     '  --generated-at <iso>       Override generatedAt for deterministic tests',
     '  --exit-code                Return 2 when the objective is not ready',
@@ -60,7 +60,8 @@ function normalizeRelativePrefix(value) {
     .replace(/\\/g, '/')
     .replace(/^\.\/+/, '')
     .replace(/\/+$/, '');
-  return normalized ? `${normalized}/` : '';
+  // A trailing slash marks a folder; without one the path can also be a file.
+  return normalized && String(value || '').endsWith('/') ? `${normalized}/` : normalized;
 }
 
 // Flags that take a value, as `--flag value` or `--flag=value`.
