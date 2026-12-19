@@ -111,61 +111,132 @@ function formatToolLine(tools) {
 // A quote opens a YAML scalar only where a scalar may begin: at the start of
 // the value, directly after a flow collection opener or separator, after a
 // `:`/`?` mapping indicator that is followed by whitespace, or after a node
-// property such as `!!str` or `&anchor`. Any other quote character belongs to a
-// plain scalar. Without that boundary rule the apostrophe in
-// `tools: [Read, custom'tool]` reads as an opening quote and swallows every
-// field after it, while the conversion still reports success.
-const YAML_NODE_PROPERTY = /(?:^|[\s\[{,:])(?:![^\s]*|&[^\s]*)\s*$/;
+// property such as `!!str` or `&anchor` that starts the scalar itself. Any
+// other quote character belongs to a plain scalar; reading it as an opening
+// quote makes `tools: [Read, custom'tool]` swallow every field after it while
+// the conversion still reports success.
+function createYamlScanState() {
+  return {
+    depth: 0,
+    quote: null,
+    escaped: false,
+    previous: null,
+    precededBySpace: true,
+    scalarStart: true,
+    nodeProperty: false
+  };
+}
 
-function isYamlQuoteBoundary(previousCharacter, precededBySpace, prefix) {
-  if (previousCharacter === null) {
+function isYamlQuoteBoundary(state) {
+  if (state.nodeProperty) {
     return true;
   }
-  if (previousCharacter === '[' || previousCharacter === '{' || previousCharacter === ',') {
+  if (state.previous === null
+    || state.previous === '['
+    || state.previous === '{'
+    || state.previous === ',') {
     return true;
   }
-  if (precededBySpace && (previousCharacter === ':' || previousCharacter === '?')) {
+  return state.precededBySpace && (state.previous === ':' || state.previous === '?');
+}
+
+function closeYamlScalar(state) {
+  state.quote = null;
+  state.scalarStart = false;
+  state.nodeProperty = false;
+}
+
+// Advances the state for one character inside a quoted scalar. Returns true
+// when the next character is the second half of a doubled single quote.
+function advanceQuotedYamlCharacter(character, nextCharacter, state) {
+  if (state.quote === '"') {
+    if (state.escaped) {
+      state.escaped = false;
+    } else if (character === '\\') {
+      state.escaped = true;
+    } else if (character === '"') {
+      closeYamlScalar(state);
+    }
+    return false;
+  }
+  if (character === "'" && nextCharacter === "'") {
     return true;
   }
-  return YAML_NODE_PROPERTY.test(prefix);
+  if (character === "'") {
+    closeYamlScalar(state);
+  }
+  return false;
+}
+
+// Advances the state for one unquoted non-space character. Returns true when
+// the character opened a quoted scalar.
+function advanceUnquotedYamlCharacter(character, state) {
+  if ((character === '"' || character === "'") && isYamlQuoteBoundary(state)) {
+    state.quote = character;
+    return true;
+  }
+  if (character === '[' || character === '{') {
+    state.depth += 1;
+    state.scalarStart = true;
+    state.nodeProperty = false;
+  } else if (character === ']' || character === '}') {
+    state.depth -= 1;
+    state.scalarStart = false;
+    state.nodeProperty = false;
+  } else if (character === ',') {
+    state.scalarStart = true;
+    state.nodeProperty = false;
+  } else if ((character === '!' || character === '&') && state.scalarStart) {
+    // `!!str`, `!tag`, `&anchor`: the quoted scalar after it still starts a
+    // scalar, but a `!`/`&` inside an existing plain scalar does not.
+    state.nodeProperty = true;
+  } else if (!state.nodeProperty || state.precededBySpace) {
+    // The rest of a node property token leaves `nodeProperty` set; any other
+    // character belongs to a plain scalar.
+    state.scalarStart = false;
+    state.nodeProperty = false;
+  }
+  return false;
+}
+
+// Walks one line of YAML outside quoted scalars and updates the scan state.
+// Returns the index of an unquoted comment marker, or -1 when the line has no
+// comment. Depth, quote and node-property state carry over between lines.
+function scanYamlLine(line, state) {
+  // A line break separates tokens and ends any escape sequence: a backslash at
+  // the end of a line escapes the line break, not the next line's first
+  // character.
+  state.precededBySpace = true;
+  state.escaped = false;
+
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line[index];
+    if (state.quote !== null) {
+      if (advanceQuotedYamlCharacter(character, line[index + 1], state)) {
+        index += 1;
+      }
+      continue;
+    }
+    if (character === '#' && (index === 0 || /\s/.test(line[index - 1]))) {
+      return index;
+    }
+    if (/\s/.test(character)) {
+      state.precededBySpace = true;
+      continue;
+    }
+    if (advanceUnquotedYamlCharacter(character, state)) {
+      continue;
+    }
+    state.precededBySpace = false;
+    state.previous = character;
+  }
+
+  return -1;
 }
 
 function stripUnquotedYamlComment(value) {
-  let quote = null;
-  let escaped = false;
-  let previous = null;
-  let precededBySpace = true;
-
-  for (let index = 0; index < value.length; index += 1) {
-    const character = value[index];
-    if (quote === '"') {
-      if (escaped) escaped = false;
-      else if (character === '\\') escaped = true;
-      else if (character === '"') quote = null;
-      continue;
-    }
-    if (quote === "'") {
-      if (character === "'" && value[index + 1] === "'") index += 1;
-      else if (character === "'") quote = null;
-      continue;
-    }
-    if ((character === '"' || character === "'")
-      && isYamlQuoteBoundary(previous, precededBySpace, value.slice(0, index))) {
-      quote = character;
-      continue;
-    }
-    if (character === '#' && (index === 0 || /\s/.test(value[index - 1]))) {
-      return value.slice(0, index).trim();
-    }
-    if (/\s/.test(character)) {
-      precededBySpace = true;
-      continue;
-    }
-    precededBySpace = false;
-    previous = character;
-  }
-
-  return value.trim();
+  const commentIndex = scanYamlLine(value, createYamlScanState());
+  return (commentIndex >= 0 ? value.slice(0, commentIndex) : value).trim();
 }
 
 function unquoteYamlScalar(rawValue) {
@@ -213,51 +284,18 @@ function adaptColor(line) {
   return { line: null, changed: true };
 }
 
-function advanceFlowBracketState(rawLine, state) {
-  // A new line always separates the next character from the previous one.
-  state.precededBySpace = true;
-  for (let index = 0; index < rawLine.length; index += 1) {
-    const ch = rawLine[index];
-    if (state.quote === '"') {
-      if (state.escaped) state.escaped = false;
-      else if (ch === '\\') state.escaped = true;
-      else if (ch === '"') state.quote = null;
-      continue;
-    }
-    if (state.quote === "'") {
-      if (ch === "'" && rawLine[index + 1] === "'") index += 1;
-      else if (ch === "'") state.quote = null;
-      continue;
-    }
-    if ((ch === '"' || ch === "'")
-      && isYamlQuoteBoundary(state.previous, state.precededBySpace, rawLine.slice(0, index))) {
-      state.quote = ch;
-      continue;
-    }
-    if (ch === '#' && (index === 0 || /\s/.test(rawLine[index - 1]))) break;
-    if (/\s/.test(ch)) {
-      state.precededBySpace = true;
-      continue;
-    }
-    state.precededBySpace = false;
-    state.previous = ch;
-    if (ch === '[') state.depth += 1;
-    else if (ch === ']') state.depth -= 1;
-  }
-}
-
 function findToolsBlockEnd(lines, startIndex) {
   const line = lines[startIndex];
   const afterColon = stripUnquotedYamlComment(line.slice(line.indexOf(':') + 1));
   const valuePart = afterColon.replace(/^(?:(?:&|!)[^\s]+\s*)+/, '');
 
   if (valuePart.startsWith('[')) {
-    const state = { depth: 0, quote: null, escaped: false, previous: null, precededBySpace: true };
-    advanceFlowBracketState(valuePart, state);
+    const state = createYamlScanState();
+    scanYamlLine(valuePart, state);
     let end = startIndex;
     while ((state.depth > 0 || state.quote !== null) && end + 1 < lines.length) {
       end += 1;
-      advanceFlowBracketState(lines[end], state);
+      scanYamlLine(lines[end], state);
     }
     return end;
   }

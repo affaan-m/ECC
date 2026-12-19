@@ -610,6 +610,25 @@ function runTests() {
     assert.strictEqual(taggedParsed.model, 'inherit');
     assert.ok(tagged.text.endsWith('BODY_SENTINEL'));
     assert.strictEqual(adaptFrontmatter(tagged.text).changed, false);
+
+    // The tag may sit on its own line: node-property state carries over the
+    // line break, so the quoted scalar on the next line still opens.
+    const taggedOnOwnLine = adaptFrontmatter(['---', 'name: tagged-next-line', 'tools: [Read,', '  !!str', '  "custom[tool"', '  ]', 'description: Preserve me', 'model: sonnet', '---', 'BODY_SENTINEL'].join('\n'));
+    const nextLineParsed = yaml.load(taggedOnOwnLine.text.match(/^---\n([\s\S]*?)\n---/)[1]);
+    assert.strictEqual(nextLineParsed.tools, 'read_file, custom[tool');
+    assert.strictEqual(nextLineParsed.description, 'Preserve me');
+    assert.strictEqual(nextLineParsed.model, 'inherit');
+    assert.ok(taggedOnOwnLine.text.endsWith('BODY_SENTINEL'));
+    assert.strictEqual(adaptFrontmatter(taggedOnOwnLine.text).changed, false);
+
+    // `!tag` inside an already-started plain scalar is not a node property.
+    const plainWithTag = adaptFrontmatter(['---', 'name: plain-tag', "tools: [Read, custom !tag'tool]", 'description: Preserve me', 'model: sonnet', '---', 'BODY_SENTINEL'].join('\n'));
+    const plainWithTagParsed = yaml.load(plainWithTag.text.match(/^---\n([\s\S]*?)\n---/)[1]);
+    assert.strictEqual(plainWithTagParsed.tools, "read_file, custom !tag'tool");
+    assert.strictEqual(plainWithTagParsed.description, 'Preserve me');
+    assert.strictEqual(plainWithTagParsed.model, 'inherit');
+    assert.ok(plainWithTag.text.endsWith('BODY_SENTINEL'));
+    assert.strictEqual(adaptFrontmatter(plainWithTag.text).changed, false);
   })) passed++; else failed++;
 
   if (test('still converts genuinely quoted multiline flow items', () => {
