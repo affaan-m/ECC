@@ -515,6 +515,83 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('discovers transcripts from CLAUDE_CONFIG_DIR without scanning the legacy profile', () => {
+    const homeDir = createTempHome();
+    const profileDir = path.join(homeDir, 'isolated profile');
+    try {
+      writeTranscript(homeDir, '-legacy-project', 'legacy.jsonl', [
+        assistantMessage(NOW, 'legacy', 'legacy profile'),
+      ]);
+      const projectDir = path.join(profileDir, 'projects', '-isolated-project');
+      fs.mkdirSync(projectDir, { recursive: true });
+      fs.writeFileSync(path.join(projectDir, 'isolated.jsonl'), JSON.stringify(
+        assistantMessage(NOW, 'isolated', 'isolated profile')
+      ) + '\n');
+      const env = { HOME: homeDir, CLAUDE_CONFIG_DIR: profileDir };
+      const result = run(['--now', NOW, '--json'], { env });
+      assert.strictEqual(result.code, 0, result.stderr);
+      const payload = parsePayload(result.stdout);
+      assert.strictEqual(payload.source.transcriptRoot, path.join(profileDir, 'projects'));
+      assert.deepStrictEqual(payload.sessions.map(session => session.sessionId), ['isolated']);
+
+      // Explicit --home continues to inspect the requested home, not the environment profile.
+      const explicit = run(['--home', homeDir, '--now', NOW, '--json'], { env });
+      assert.deepStrictEqual(parsePayload(explicit.stdout).sessions.map(session => session.sessionId), ['legacy']);
+
+      const fallback = run(['--now', NOW, '--json'], { env: { ...env, CLAUDE_CONFIG_DIR: '' } });
+      assert.deepStrictEqual(parsePayload(fallback.stdout).sessions.map(session => session.sessionId), ['legacy']);
+      const missing = run(['--now', NOW, '--json'], {
+        env: { ...env, CLAUDE_CONFIG_DIR: path.join(homeDir, 'missing profile') },
+      });
+      assert.deepStrictEqual(parsePayload(missing.stdout).sessions, []);
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
+  if (test('watch discovers a new transcript in the configured profile after the first frame', () => {
+    const homeDir = createTempHome();
+    const profileDir = path.join(homeDir, 'isolated profile');
+    const projectDir = path.join(profileDir, 'projects', '-isolated-project');
+    try {
+      fs.mkdirSync(projectDir, { recursive: true });
+      const env = { ...process.env, HOME: homeDir, USERPROFILE: homeDir, CLAUDE_CONFIG_DIR: profileDir };
+      // Spawn a child that writes the second transcript only after receiving the first status frame.
+      const driver = `
+        const fs = require('fs');
+        const path = require('path');
+        const { spawn } = require('child_process');
+        const readline = require('readline');
+        const projectDir = process.argv[1];
+        const script = process.argv[2];
+        const write = id => fs.writeFileSync(path.join(projectDir, id + '.jsonl'), JSON.stringify({
+          timestamp: '${NOW}', sessionId: id, type: 'assistant',
+          message: { role: 'assistant', content: [{ type: 'text', text: 'progress' }] }
+        }) + String.fromCharCode(10));
+        write('first');
+        const child = spawn(process.execPath, [script, '--json', '--now', '${NOW}', '--watch',
+          '--watch-count', '2', '--watch-interval-seconds', '1']);
+        child.stderr.pipe(process.stderr);
+        let count = 0;
+        readline.createInterface({ input: child.stdout }).on('line', line => {
+          console.log(line);
+          if (++count === 1) write('second');
+        });
+        child.on('close', code => { process.exitCode = code; });
+      `;
+      const result = spawnSync(process.execPath, ['-e', driver, projectDir, SCRIPT], {
+        env, encoding: 'utf8', timeout: 10000,
+      });
+      assert.strictEqual(result.status, 0, result.stderr);
+      const frames = result.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line));
+      assert.strictEqual(frames.length, 2);
+      assert.deepStrictEqual(frames[0].sessions.map(session => session.sessionId), ['first']);
+      assert.deepStrictEqual(frames[1].sessions.map(session => session.sessionId).sort(), ['first', 'second']);
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
   if (test('watch mode honors exit-code after bounded refreshes', () => {
     const homeDir = createTempHome();
 
