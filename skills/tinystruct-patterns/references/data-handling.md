@@ -60,7 +60,7 @@ for (int i = 0; i < parsedArray.size(); i++) {
 ```
 
 ### Parse Untrusted JSON Strictly
-`parse(String)` is lenient: it accepts some text that is not JSON, such as `[1,,2]`, `{"a":1,}`, `[tru]` (read as the string `"tru"`) or content after the document. For request bodies and other untrusted input, use `parseStrict`, which follows RFC 8259 and throws `ApplicationException` (with the character index) for anything else. Valid JSON parses the same either way, and a rejected input leaves the target unchanged.
+`parse(String)` is lenient: it accepts some text that is not JSON, such as `[1,,2]`, `{"a":1,}`, `[tru]` (read as the string `"tru"`) or content after the document. For request bodies and other untrusted input, use `parseStrict`, which follows RFC 8259 and throws `ApplicationException` (with the character index) for anything else. Valid JSON parses the same either way. Syntax rejections leave the target unchanged, but numeric overflow (such as `1e2147483648`) can throw `IllegalArgumentException` after partially modifying the target — parse into a new target instance and handle `IllegalArgumentException` before using the result.
 ```java
 Builder body = new Builder();
 body.parseStrict(request.body());          // root must be an object; default limit 1000 levels

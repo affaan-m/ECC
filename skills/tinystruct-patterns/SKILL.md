@@ -378,7 +378,7 @@ Access config values in your application:
 String port = this.getConfiguration("server.port");
 ```
 
-`Settings.set(key, value)` and `remove(key)` change the in-memory values only. Call `saveProperties()` to write them back to the file; the write is atomic, and nothing is written when the file is inside a jar.
+`Settings.set(key, value)` and `remove(key)` change the in-memory values only. Call `saveProperties()` to write them back to the file; persistence is atomic when `ATOMIC_MOVE` is supported, while 1.8.3 uses a non-atomic replacement fallback when it is not, and nothing is written when the file is inside a jar.
 
 ## Logging and Diagnostics
 

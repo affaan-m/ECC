@@ -101,8 +101,8 @@ JDBC can bind values but not identifiers, so the framework allow-lists identifie
 
 ```java
 Condition c = new Condition();
-c.setRequestFields("book_id, MAX(chapter_id) AS max_chapter");
-Table t = book.find(c.select("bible").and("book_id = ?").orderBy("book_id"), new Object[]{bookId});
+c.setRequestFields("MAX(chapter_id) AS max_chapter");
+Table t = book.find(c.select("bible").and("book_id = ?"), new Object[]{bookId});
 ```
 
 ### Running SQL from the CLI
@@ -114,7 +114,7 @@ bin/dispatcher sql-execute --sql-file db/seed.sql
 
 - `sql-execute` runs one statement (`--sql`) or a script (`--sql-file`, UTF-8). Statements that return rows print them, like `sql-query`.
 - A script stops at the first failing statement with `Statement N failed: ...` and exit status 1. There is no transaction around the script: statements that already ran stay committed.
-- Scripts are split at `;` outside quotes and comments. `'...'`, `"..."`, `` `...` ``, `/* ... */`, trailing `-- ...` comments and PostgreSQL `$$`/`$tag$` bodies are handled. For MySQL procedures and triggers use `DELIMITER //` ... `DELIMITER ;`.
+- Scripts are split at `;` outside quotes and comments. `'...'`, `"..."`, `` `...` ``, `/* ... */`, trailing `-- ...` comments and PostgreSQL `$$`/`$tag$` bodies are handled. For MySQL procedures and triggers use `DELIMITER //` ... `DELIMITER ;`. In 1.8.3, any unquoted `--` is treated as a comment even without a following space, so adjacent minus operators in MySQL scripts (for example `balance--1`) can be misread as a comment and truncate the statement — separate adjacent minus operators (e.g. `balance - -1`) before running.
 - Save scripts without a UTF-8 byte-order mark; a BOM makes statement 1 fail.
 - Both commands are CLI-only and use the database configured in `application.properties`.
 

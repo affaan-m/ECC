@@ -60,7 +60,7 @@ org.tinystruct/
 
 By default, the framework assumes a view template is required. If `templateRequired` is `true`, `toString()` looks for a `.view` file in `src/main/resources/themes/<ClassName>.view`. Use `setVariable("name", value)` to pass data to templates, which use `{%name%}` for interpolation.
 
-**Template values are HTML-escaped by default** (`&`, `<`, `>`, `"`, `'`), so request data put into a variable cannot inject markup or script. Pass raw text and let the template escape it. For markup your application itself built or sanitized, use an `HtmlVariable`, which is inserted as is:
+**Template values are HTML-escaped by default** (`&`, `<`, `>`, `"`, `'`), which protects HTML text contexts from injected markup. Pass raw text and let the template escape it. Escaping alone does not make values safe in URL, script, or other non-text contexts — validate URLs (e.g., allow-listing `http`/`https`) and apply context-specific handling for attributes such as `href`. For markup your application itself built or sanitized, use an `HtmlVariable`, which is inserted as is:
 
 ```java
 import org.tinystruct.system.template.variable.HtmlVariable;
