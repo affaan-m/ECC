@@ -3,7 +3,7 @@ name: tinystruct-patterns
 description: Expert guidance for developing with the tinystruct Java framework. Use when working on the tinystruct codebase or any project built on tinystruct — including generating the bin/dispatcher and bin/dispatcher.cmd launcher scripts when a project lacks them, creating Application classes, @Action-mapped routes, unit tests, ActionRegistry, HTTP/CLI dual-mode handling, the built-in HTTP server, the event system, JSON with Builder/Builders, database persistence with AbstractData, POJO generation, Server-Sent Events (SSE), file uploads, and outbound HTTP networking.
 metadata:
   origin: ECC
-  upstream: tinystruct==1.7.37
+  upstream: tinystruct==1.8.3
 ---
 
 # tinystruct Development Patterns
@@ -83,7 +83,9 @@ bin/dispatcher.cmd text eol=crlf
 - **On Windows use `bin\dispatcher.cmd`.** The shell script joins the classpath with `:`, so under Git Bash/MSYS it fails with `ClassNotFoundException: org.tinystruct.system.Dispatcher`. Use WSL, or the `.cmd`.
 - **Only the tinystruct jar is on the classpath.** The framework no longer ships a fat jar by default, so your other modules, JDBC drivers and libraries (jjwt, lettuce, …) must be in `lib/`: `mvn dependency:copy-dependencies -DoutputDirectory=lib` (and git-ignore `lib/`). In a multi-module build, keep the launcher in the directory that holds `target/classes` and `lib/`, and copy the sibling modules' jars into that `lib/`; running it from a module whose siblings are not on its classpath fails with `NoClassDefFoundError`.
 - **Load applications with `--import` or configuration.** One `--import` per class (`--import a.A,b.B` fails; write `--import a.A --import b.B`), or list them once in `application.properties`: `default.import.applications=a.A;b.B` (`;`-separated).
-- **`JAVA_HOME` must be set** for the `.cmd`; it stops with an error otherwise.
+- **JDK lookup.** Both scripts use `JAVA_HOME`, then `java` on `PATH`, then a `jdk-21` or legacy `jdk-17` folder in the project root. If none is found they download Adoptium Temurin 21 into `<project>/jdk-21` (network needed; nothing is installed system-wide). A JDK from `JAVA_HOME` or `PATH` that is 21 or newer is always kept; an older one is replaced by `<project>/jdk-21` when that folder exists. Tell the user when a download happens, and git-ignore `jdk-21/`, `jdk-17/` and `.jdk-upgrade-declined`.
+- **JDK 21 upgrade prompt.** On a JDK older than 21 with no `jdk-21` folder, an interactive run asks once whether to download JDK 21, because virtual threads (`server.virtual_threads=true`) need it. Declining creates `<project>/.jdk-upgrade-declined`, after which runs only print a notice to stderr; delete the file to be asked again. A non-interactive run prints the same notice and carries on. `--upgrade-jdk` installs `jdk-21` without asking; on its own it only installs the JDK, and with an action it installs and then runs it. Use `--skip-jdk-check` or `TINYSTRUCT_SKIP_JDK_CHECK=1` to skip the check in scripts and CI. The launcher removes both flags before calling `Dispatcher`.
+- **Exit status.** `bin/dispatcher` exits with status 1 when a CLI action throws, and 0 otherwise, so scripts and CI can rely on `$?` / `%ERRORLEVEL%`.
 - **`bin/` sits directly under the directory that holds `target/classes` and `lib/`.** The `.cmd` treats the parent of `bin/` as the root, so a `bin/` nested in the wrong directory puts the wrong classpath in front of `Dispatcher`.
 
 ## When to Activate
@@ -159,11 +161,14 @@ public String doLogin(Request<?, ?> request) throws ApplicationException {
         throw new ApplicationException("Invalid credentials");
     }
 
-    // Only touch the session after a successful authentication
-    request.getSession().setAttribute("userId", userId);
+    // Only touch the session after a successful authentication. Move the session to a new id first,
+    // so an id an attacker planted or saw before login becomes useless (session fixation).
+    request.regenerateSession().setAttribute("userId", userId);
     return "Logged in";
 }
 ```
+
+Session ids are always issued by the server; an id the client makes up is ignored and a new session is created. Call `regenerateSession()` whenever the privilege level changes (login, logout, role change), before the response headers are sent. It keeps the session's attributes and resends the `JSESSIONID` cookie.
 
 ### Native JSON Data Handling (Builder + Builders)
 ```java
@@ -200,7 +205,6 @@ Builder msg = new Builder();
 msg.put("text", "Hello, user!");
 SSEPushManager.getInstance().push(sessionId, msg);
 
-// Broadcast to all
 // Broadcast to all
 SSEPushManager.getInstance().broadcast(msg);
 ```
@@ -245,7 +249,7 @@ The MCP APIs (e.g., `org.tinystruct.mcp.MCPTool`, `org.tinystruct.mcp.MCPServer`
 <dependency>
     <groupId>org.tinystruct</groupId>
     <artifactId>tinystruct</artifactId>
-    <version>1.7.37</version>
+    <version>1.8.3</version>
 </dependency>
 ```
 
@@ -315,7 +319,7 @@ bin/dispatcher start --import org.tinystruct.system.HttpServer --import com.exam
 ### Overloaded Tool Methods
 tinystruct supports overloaded methods for the same tool name in `MCPTool` (sharing the same tool name but accepting different parameter signatures).
 - **Schema Merging**: Input schemas of all overloads with the same name are dynamically merged into a unified JSON schema. Properties are unioned, and required properties are intersected (only fields required across *all* overloads remain marked mandatory).
-- **Execution Routing**: When executing a tool, the server iterates sequentially through the available overloaded methods, attempting execution. Each method's schema validation is performed first, and the first overload that validates against the provided arguments successfully executes. If no signature matches or succeeds, the framework throws an appropriate exception.
+- **Execution Routing**: The server binds the call to the first overload whose schema the arguments satisfy, then invokes only that method. Arguments bind by `@Argument` key name, not by position (the framework is compiled with `-parameters`; compile your tools with it too). An exception thrown by the method is reported to the caller as is; other overloads are not retried. If no overload binds, the call fails with an `MCPException`.
 
 ## Configuration
 
@@ -334,6 +338,12 @@ database.password=
 default.home.page=hello
 server.port=8080
 default.server.open_browser=true
+# Maximum HTTP worker threads (default 200)
+# default.server.threads.max=200
+# Maximum request body in bytes; larger bodies get 413 (default 4 MB)
+# default.http.max_content_length=4194304
+# 5xx responses carry details only in development; elsewhere the body is "Internal Server Error"
+# system.environment=development
 # Static files are served only from these directories (comma- or semicolon-separated),
 # Use real public directories without symlinked root components.
 # Do not expose the working directory or its ancestors. Default: static
@@ -367,6 +377,8 @@ Access config values in your application:
 ```java
 String port = this.getConfiguration("server.port");
 ```
+
+`Settings.set(key, value)` and `remove(key)` change the in-memory values only. Call `saveProperties()` to write them back to the file; persistence is atomic when `ATOMIC_MOVE` is supported, while 1.8.3 uses a non-atomic replacement fallback when it is not, and nothing is written when the file is inside a jar.
 
 ## Logging and Diagnostics
 
@@ -408,12 +420,21 @@ Use a real, dedicated public-assets directory such as `static/`, containing only
 | A static file returns 404 though it exists | Check `server.static.dirs` / `server.static.dir` (default `static/`), forbidden request names, and resolved-root containment. Use a real public directory; symlinked configured roots can expose project or ancestor files before the project-root check. |
 | No log file is written | `FileHandler` is opt-in: add `java.util.logging.FileHandler` to `handlers`. Set `java.util.logging.FileHandler.pattern` or the file lands in `%h/java%u.log` (your home directory). |
 | `FINE` / debug messages never appear | Both gates must allow them: set `logging.level=FINE` (or a package override like `org.tinystruct.level=FINE`) and make sure the handler's `.level` is not stricter. |
+| HTML from a template variable shows up as `&lt;b&gt;` text | Template variables are HTML-escaped by default. For markup your application built or sanitized, use `setVariable(new HtmlVariable(name, html), true)`. Never wrap user input. |
+| `setVariable(...)` with HTML escaping done by hand | Pass the raw text; the template escapes it. Escaping it yourself shows `&amp;lt;` to the user. |
+| `IllegalArgumentException: Unknown column` / `Invalid SQL identifier` / `Invalid SQL projection` | Identifiers are allow-listed. Use mapped column names in `setRequestFields`, `orderBy` and `findOneByKey`; put values in `?` parameters, never in the SQL text. |
+| Building `"... WHERE name = '" + input + "'"` | Use `?` placeholders with `findWith(where, params)` or `Condition.and("name = ?")` and pass the values as parameters. |
+| Login keeps the session id the browser had before login | Call `request.regenerateSession()` after authenticating and before writing the response; it keeps the attributes, issues a new id and resends the `JSESSIONID` cookie. |
+| An action returns 500 for "not found" | Throw `new ApplicationException("Not found", 404)`; the status you choose is kept. |
+| Large uploads fail with 413 | Raise `default.http.max_content_length` (bytes) in `application.properties`. |
+| A script or CI step ignores a failing `bin/dispatcher` call | It exits 1 on failure; check the exit code instead of parsing output. |
 
 ## Best Practices
 
 1. **`bin/dispatcher` first**: For transport-neutral and `Mode.CLI` actions, develop and verify against `bin/dispatcher` before anything else — run the action from the CLI, confirm behavior, then layer on HTTP/mode concerns. Actions with an HTTP mode (`Mode.HTTP_POST`, ...) are rejected from the CLI, so start the server and test them over HTTP instead. It's the fastest inner-loop and the one tool guaranteed to match how the framework actually routes and binds arguments.
 2. **Granular Applications**: Break logic into smaller, focused applications rather than one monolithic class.
 3. **Setup in `init()`**: Leverage `init()` for setup (config, DB) rather than the constructor. Do NOT call `setAction()` — use `@Action` annotation.
+   - **Per-session instances**: by default each session (and language) gets its own clone of the application. A stateless API app (`setTemplateRequired(false)`) that keeps no per-request or per-user state in fields can call `setSharedInstance(true)` in `init()`; requests in the app's own locale then run on the one registered instance, which saves a clone and a cache lookup per request. All users and threads share its fields, so read request data from `getContext()` (thread-local) or the session.
 4. **Mode Awareness**: Use the `Mode` parameter in `@Action` to restrict sensitive operations to `CLI` only or specific HTTP methods.
 5. **Context over Params**: For optional CLI flags, use `getContext().getAttribute("--flag")` rather than adding parameters to the method signature.
 6. **Asynchronous Events**: For heavy tasks triggered by events, use `CompletableFuture.runAsync()` inside the event handler.
