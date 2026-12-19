@@ -230,7 +230,7 @@ function runCommand(command, args, options = {}) {
     cwd: options.cwd,
     env: options.env || process.env,
     encoding: 'utf8',
-    maxBuffer: 10 * 1024 * 1024,
+    maxBuffer: options.maxBuffer ?? 10 * 1024 * 1024,
   });
 
   if (result.error) {
@@ -346,8 +346,9 @@ function inspectGit(rootDir, options) {
     // --porcelain output is never colored and gives paths from the repository
     // root. --untracked-files=all lists each untracked file whatever
     // status.showUntrackedFiles says, so an allowance can name one file in a
-    // new folder.
-    const parsed = parseGitStatus(runCommand('git', ['status', '--porcelain', '--branch', '--untracked-files=all'], { cwd: rootDir, env }));
+    // new folder. That list has no size limit: a cut-off read would leave the
+    // check unavailable, which only warns.
+    const parsed = parseGitStatus(runCommand('git', ['status', '--porcelain', '--branch', '--untracked-files=all'], { cwd: rootDir, env, maxBuffer: Infinity }));
     const ignoredDirty = parsed.dirtyLines.filter(line => isAllowedUntracked(line, options.allowUntracked));
     const blockingDirty = parsed.dirtyLines.filter(line => !isAllowedUntracked(line, options.allowUntracked));
 

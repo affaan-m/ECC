@@ -169,6 +169,7 @@ function gitFixture(rootDir) {
     cwd: rootDir,
     env: { ...env, ...extraEnv },
     encoding: 'utf8',
+    maxBuffer: 256 * 1024 * 1024,
     stdio: ['pipe', 'pipe', 'pipe'],
     timeout: 10000
   }));
@@ -625,6 +626,35 @@ function runTests() {
     } finally {
       cleanup(projectRoot);
       cleanup(otherRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('git check reads a status listing longer than 10 MB', () => {
+    if (process.platform === 'win32') {
+      console.log('    (skipped on Windows: these paths are longer than Git for Windows reads by default)');
+      return;
+    }
+
+    const projectRoot = createTempDir('platform-audit-git-large-');
+
+    try {
+      seedRepo(projectRoot);
+      const { audit } = gitFixture(projectRoot);
+      // Git prints each byte of an accented letter as a three-digit escape, so
+      // each of these lines is about 2.4 KB and the 5,000 come to about 12 MB.
+      const word = '\u00e9'.repeat(100);
+      const folder = path.join(projectRoot, word, word);
+      fs.mkdirSync(folder, { recursive: true });
+      for (let index = 0; index < 5000; index += 1) {
+        fs.writeFileSync(path.join(folder, `${word}-${index}.md`), '');
+      }
+
+      const check = audit([]).checks.find(item => item.id === 'git-worktree-blockers');
+
+      assert.strictEqual(check.summary, 'blocking dirty files: 5000');
+      assert.strictEqual(check.status, 'fail');
+    } finally {
+      cleanup(projectRoot);
     }
   })) passed++; else failed++;
 
