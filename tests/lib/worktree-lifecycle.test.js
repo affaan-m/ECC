@@ -496,7 +496,7 @@ test('real git: a missing linked worktree directory never reports a conflicting 
   }
 });
 
-test('real git: conflict file names come back whole, including hex, tab and newline names', () => {
+test('real git: conflict file names come back whole, including hex, space, tab and newline names', () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-wl-filenames-'));
   try {
     const repo = path.join(base, 'repo');
@@ -505,11 +505,17 @@ test('real git: conflict file names come back whole, including hex, tab and newl
     fs.writeFileSync(emptyConfig, '');
     const env = fixtureEnv(emptyConfig);
     const git = (args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    // Windows cannot create files whose names contain control characters, so the
+    // tab and newline cases only run on POSIX. The hex and space cases stay on
+    // every platform.
+    const controlCharacterNames = process.platform === 'win32' ? [] : ['tab\tname.txt', 'line\nbreak.txt'];
+    if (process.platform === 'win32') {
+      console.log('  (skipped tab/newline filename cases on Windows)');
+    }
     const names = [
       '0123456789abcdef0123456789abcdef01234567',
       'f'.repeat(64),
-      'tab\tname.txt',
-      'line\nbreak.txt',
+      ...controlCharacterNames,
       'plain name.txt'
     ];
     try {
