@@ -175,10 +175,18 @@ function typecheckBatch(tsConfigDir, editedFiles, timeoutMs) {
     return [];
   }
 
+  const isTscError = line => /^.+?\(\d+,\d+\): error TS\d+:\s+\S/.test(line);
   const lines = [result.stdout, result.stderr]
     .filter(stream => typeof stream === 'string')
-    .flatMap(stream => stream.split(/\r\n?|[\n\u2028\u2029]/))
-    .filter(line => /^.+?\(\d+,\d+\): error TS\d+:\s+\S/.test(line));
+    .flatMap(stream => {
+      const streamLines = stream.split(/\r\n?|[\n\u2028\u2029]/);
+      // After an overflow, the text past the last line break is the line tsc
+      // was printing when Node stopped it, so an error there is cut short.
+      const cutOff = overflowed ? streamLines.pop() : '';
+      const errors = streamLines.filter(isTscError);
+      if (isTscError(cutOff)) errors.push(`${cutOff} [truncated]`);
+      return errors;
+    });
 
   let diagnostics = [];
   for (const filePath of editedFiles) {

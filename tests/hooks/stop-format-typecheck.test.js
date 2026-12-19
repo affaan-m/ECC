@@ -355,7 +355,9 @@ function runStopWithFakeTsc(fakeTscSource, extraEnv = {}) {
     return { result, editedFile };
   } finally {
     cleanAccumFile();
-    fs.rmSync(projectDir, { recursive: true, force: true });
+    // On Windows a timed-out tsc can outlive its cmd.exe shim for a moment,
+    // still holding the project as its working directory.
+    fs.rmSync(projectDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 
@@ -386,6 +388,38 @@ if (test('Stop reports edited-file errors tsc printed before its output passed 6
   const decision = JSON.parse(result.stdout);
   assert.strictEqual(decision.decision, 'block');
   assert.ok(decision.reason.endsWith(EDITED_FILE_ERROR.replace('src/index.ts', editedFile)), decision.reason);
+})) passed++; else failed++;
+
+if (test('Stop marks the edited-file error that tsc was printing when its output passed 64 MiB', () => {
+  // The output passes 64 MiB inside the last error, after its message has
+  // begun. Node keeps the read that crossed the limit, so wherever that read
+  // ended, the kept part of the error reaches its message.
+  const lateError = "src/index.ts(2,7): error TS2322: Type 'boolean' is not assignable to type 'number'.";
+  const keptOfLateError = lateError.indexOf(': Type') + ': Type'.length;
+  const head = `${EDITED_FILE_ERROR}\n`;
+  const fill = 64 * 1024 * 1024 - keptOfLateError - head.length;
+  const count = Math.floor((fill - 1) / OTHER_FILE_ERROR.length);
+  const pad = `${'x'.repeat(fill - count * OTHER_FILE_ERROR.length - 1)}\n`;
+  const { result, editedFile } = runStopWithFakeTsc(
+    `process.stdout.write(${JSON.stringify(head)} + ${JSON.stringify(OTHER_FILE_ERROR)}.repeat(${count}) + ` +
+      `${JSON.stringify(pad + lateError)});\nprocess.exitCode = 2;\n`
+  );
+  assert.ok(result.stderr.includes('ENOBUFS'), result.stderr);
+  const decision = JSON.parse(result.stdout);
+  assert.strictEqual(decision.decision, 'block');
+  const reasonLines = decision.reason.split('\n');
+  const last = reasonLines.pop();
+  assert.strictEqual(reasonLines.pop(), EDITED_FILE_ERROR.replace('src/index.ts', editedFile));
+  assert.ok(last.startsWith(lateError.slice(0, keptOfLateError).replace('src/index.ts', editedFile)), last);
+  assert.ok(last.endsWith(' [truncated]'), last);
+})) passed++; else failed++;
+
+if (test('Stop leaves the last tsc error unmarked when tsc ends it without a line break', () => {
+  const { result, editedFile } = runStopWithFakeTsc(
+    `process.stdout.write(${JSON.stringify(EDITED_FILE_ERROR)});\nprocess.exitCode = 2;\n`
+  );
+  const { reason } = JSON.parse(result.stdout);
+  assert.ok(reason.endsWith(EDITED_FILE_ERROR.replace('src/index.ts', editedFile)), reason);
 })) passed++; else failed++;
 
 if (test('Stop ignores the errors of a tsc run that timed out', () => {
