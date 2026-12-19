@@ -550,14 +550,24 @@ test('defaultRunGit returns empty output for a failed probe when allowFailure is
 });
 
 test('collectChanges keeps color codes out of the diffs when Git is set to always color', () => {
-  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'astra-review-color-'));
-  // Without GIT_* variables, so a run from inside a Git hook stays in the fixture.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'astra-review-color-'));
+  const repo = path.join(scratch, 'repo');
+  const hooks = path.join(scratch, 'hooks');
+  fs.mkdirSync(repo);
+  fs.mkdirSync(hooks);
+  // Without GIT_* variables, so a run from inside a Git hook stays in the fixture,
+  // and without the developer's global and system config, whose hooks or
+  // signing settings would otherwise apply to the fixture's commits.
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_'))),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: os.devNull,
+  };
   const git = (args) => execFileSync('git', args, { cwd: repo, env, stdio: 'pipe' });
   // The review's own Git calls, through the real defaultRunGit, with the same environment.
   const runGit = (args, cwd, options) => scope.defaultRunGit(args, cwd, options,
     (command, argv, spawnOptions) => spawnSync(command, argv, { ...spawnOptions, env }));
-  const commit = (message) => git(['-c', 'user.email=t@t.local', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', message]);
+  const commit = (message) => git(['-c', 'user.email=t@t.local', '-c', 'user.name=t', 'commit', '-q', '-m', message]);
   const write = (file, text) => fs.writeFileSync(path.join(repo, file), text);
   const assertPlain = (diff, line) => {
     assert.ok(!diff.includes('\x1b['), `expected no color codes, got: ${JSON.stringify(diff.slice(0, 160))}`);
@@ -565,6 +575,7 @@ test('collectChanges keeps color codes out of the diffs when Git is set to alway
   };
   try {
     git(['init', '-q']);
+    git(['config', 'core.hooksPath', hooks]);
     // "always" colors output that goes to a pipe, not only to a terminal.
     git(['config', 'color.ui', 'always']);
     write('a.js', 'const a = 1;\n');
@@ -586,7 +597,7 @@ test('collectChanges keeps color codes out of the diffs when Git is set to alway
     assertPlain(review('commit', 'HEAD'), '+const a = 2;');
     assertPlain(review('commit', 'HEAD~1'), '+const a = 1;');
   } finally {
-    fs.rmSync(repo, { recursive: true, force: true });
+    fs.rmSync(scratch, { recursive: true, force: true });
   }
 });
 
