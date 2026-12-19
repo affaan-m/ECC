@@ -319,6 +319,46 @@ if (test('Stop reports a diagnostic only for its edited file and forwards it thr
   }
 })) passed++; else failed++;
 
+if (test('Stop still reports edited-file errors when tsc prints more than 1 MiB', () => {
+  const { spawnSync } = require('child_process');
+  const projectDir = fs.mkdtempSync(path.join(accumulatorTempRoot, 'ts-large-output-'));
+  const binDir = path.join(projectDir, 'bin');
+  fs.mkdirSync(path.join(projectDir, 'src'));
+  fs.mkdirSync(binDir);
+  fs.writeFileSync(path.join(projectDir, 'tsconfig.json'), '{}');
+  const editedFile = path.join(projectDir, 'src', 'index.ts');
+  fs.writeFileSync(editedFile, 'export const bad: number = "x";\n');
+  const diagnostic = "src/index.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.";
+  // Pre-existing errors in other files take the project's tsc output past
+  // Node's 1 MiB spawnSync default (about 1.6 MB here).
+  const unrelated = "src/legacy.ts(1,10): error TS7006: Parameter 'x' implicitly has an 'any' type.\n";
+  const fakeTsc = path.join(binDir, 'fake-tsc.js');
+  fs.writeFileSync(fakeTsc, `process.stdout.write(${JSON.stringify(`${diagnostic}\n`)} + ${JSON.stringify(unrelated)}.repeat(20000));\nprocess.exitCode = 2;\n`);
+  if (process.platform === 'win32') {
+    fs.writeFileSync(path.join(binDir, 'npx.cmd'), `@echo off\r\nnode "${fakeTsc}" %*\r\n`);
+  } else {
+    fs.writeFileSync(path.join(binDir, 'npx'), `#!/usr/bin/env node\nrequire(${JSON.stringify(fakeTsc)});\n`);
+    fs.chmodSync(path.join(binDir, 'npx'), 0o755);
+  }
+  const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path') || 'PATH';
+  try {
+    fs.writeFileSync(getAccumFile(), editedFile + '\n');
+    const result = spawnSync(process.execPath, [path.resolve(__dirname, '../../scripts/hooks/stop-format-typecheck.js')], {
+      input: JSON.stringify({ session_id: TEST_SESSION_ID, hook_event_name: 'Stop', stop_hook_active: false }),
+      env: { ...process.env, CLAUDE_SESSION_ID: TEST_SESSION_ID, [pathKey]: binDir + path.delimiter + process.env[pathKey] },
+      encoding: 'utf8',
+      timeout: 10000,
+    });
+    assert.ok(!result.stderr.includes('could not complete'), result.stderr);
+    const decision = JSON.parse(result.stdout);
+    assert.strictEqual(decision.decision, 'block');
+    assert.ok(decision.reason.endsWith(diagnostic.replace('src/index.ts', editedFile)), decision.reason);
+  } finally {
+    cleanAccumFile();
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  }
+})) passed++; else failed++;
+
 if (test('stop hook clears accumulator after processing duplicates', () => {
   cleanAccumFile();
   fs.writeFileSync(getAccumFile(), '/nonexistent/x.ts\n/nonexistent/x.ts\n/nonexistent/y.ts\n', 'utf8');
