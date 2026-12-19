@@ -2810,6 +2810,59 @@ file.ts
     );
   })) passed++; else failed++;
 
+  if (test('ignores checklist examples inside fences indented under list items', () => {
+    const content = [
+      '# Session',
+      '',
+      '### Completed',
+      '- [x] Real completed item',
+      '    ```markdown',
+      '    - [x] Example completed inside indented fence',
+      '    ```',
+      '- [x] Second completed item',
+      '',
+      '### In Progress',
+      '- [ ] Real pending item',
+      '    ~~~markdown',
+      '    - [ ] Example pending inside indented fence',
+      '    ~~~',
+      '- [ ] Second pending item',
+    ].join('\n');
+    const meta = sessionManager.parseSessionMetadata(content);
+    assert.deepStrictEqual(meta.completed, ['Real completed item', 'Second completed item']);
+    assert.deepStrictEqual(meta.inProgress, ['Real pending item', 'Second pending item']);
+  })) passed++; else failed++;
+
+  if (test('recovers later metadata sections after an unclosed fence while keeping closed fences protected', () => {
+    const content = [
+      '# Session',
+      '',
+      '### Notes for Next Session',
+      'Unfinished snippet:',
+      '````bash',
+      'echo "forgot to close outer fence"',
+      '```markdown',
+      '### Fake Heading Inside Inner Closed Fence',
+      '- [x] Fake task',
+      '```',
+      '',
+      '### Completed',
+      '- [x] Real task after unclosed fence',
+      '',
+      '### In Progress',
+      '- [ ] Pending task after unclosed fence',
+      '',
+      '### Context to Load',
+      '```text',
+      'scripts/lib/session-manager.js',
+      '```',
+    ].join('\n');
+    const meta = sessionManager.parseSessionMetadata(content);
+    assert.deepStrictEqual(meta.completed, ['Real task after unclosed fence']);
+    assert.deepStrictEqual(meta.inProgress, ['Pending task after unclosed fence']);
+    assert.strictEqual(meta.context, 'scripts/lib/session-manager.js');
+  })) passed++; else failed++;
+
   // Summary
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);

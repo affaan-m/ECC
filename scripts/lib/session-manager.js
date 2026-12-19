@@ -245,12 +245,18 @@ function getSessionContent(sessionPath) {
  * Advance fenced-code-block state for one line using CommonMark fence rules
  * (up to 3 leading spaces, 3+ backticks or tildes; closing fence uses the same
  * marker char, at least opening length, and only trailing whitespace).
+ * When `allowIndented` is true, fences indented 4+ spaces (e.g. nested under
+ * checklist items) are also recognized.
  * @param {{char: string, length: number}|null} fence
  * @param {string} line
+ * @param {{allowIndented?: boolean}} [options]
  * @returns {{char: string, length: number}|null}
  */
-function updateFenceState(fence, line) {
-  const match = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+function updateFenceState(fence, line, options = {}) {
+  const pattern = options.allowIndented
+    ? /^[ \t]*(`{3,}|~{3,})(.*)$/
+    : /^ {0,3}(`{3,}|~{3,})(.*)$/;
+  const match = line.match(pattern);
   if (!match) return fence;
   const [, marker, rest] = match;
   if (!fence) {
@@ -264,26 +270,68 @@ function updateFenceState(fence, line) {
 }
 
 /**
+ * Identify line indices belonging to properly closed fenced code blocks.
+ * Unclosed fences do not swallow the rest of the document, so an unfinished
+ * snippet in an earlier section cannot hide later session headings.
+ */
+function collectClosedFenceLines(lineCount, getLine) {
+  const closed = new Set();
+  let index = 0;
+
+  while (index < lineCount) {
+    const opener = updateFenceState(null, getLine(index));
+    if (!opener) {
+      index += 1;
+      continue;
+    }
+
+    let fence = opener;
+    let closeIndex = -1;
+    for (let cursor = index + 1; cursor < lineCount; cursor += 1) {
+      fence = updateFenceState(fence, getLine(cursor));
+      if (!fence) {
+        closeIndex = cursor;
+        break;
+      }
+    }
+
+    if (closeIndex === -1) {
+      index += 1;
+      continue;
+    }
+    for (let cursor = index; cursor <= closeIndex; cursor += 1) {
+      closed.add(cursor);
+    }
+    index = closeIndex + 1;
+  }
+
+  return closed;
+}
+
+function isSessionHeading(line, heading) {
+  const match = line.match(/^ {0,3}### (.*)$/);
+  return Boolean(match && match[1].replace(/[ \t]+$/, '') === heading);
+}
+
+/**
  * Extract the raw body of a level-3 session section (`### <heading>`),
- * preserving original line endings and ignoring headings inside code fences.
+ * preserving original line endings and ignoring headings inside closed fences.
  */
 function extractSessionSection(content, heading) {
   const lines = content.split(/(\r?\n)/);
-  const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const headingPattern = new RegExp(`^ {0,3}### ${escaped}[ \\t]*$`);
+  const lineCount = Math.ceil(lines.length / 2);
+  const closedFenceLines = collectClosedFenceLines(lineCount, idx => lines[idx * 2]);
   const boundaryPattern = /^ {0,3}#{1,3}[ \t]+/;
-  let fence = null;
   let capturing = false;
   let body = '';
 
-  for (let i = 0; i < lines.length; i += 2) {
-    const line = lines[i];
-    const ending = lines[i + 1] || '';
-    const inFence = Boolean(fence);
-    fence = updateFenceState(fence, line);
+  for (let idx = 0; idx < lineCount; idx += 1) {
+    const line = lines[idx * 2];
+    const ending = lines[idx * 2 + 1] || '';
+    const inFence = closedFenceLines.has(idx);
 
     if (!capturing) {
-      if (!inFence && headingPattern.test(line)) {
+      if (!inFence && isSessionHeading(line, heading)) {
         capturing = true;
       }
       continue;
@@ -300,26 +348,26 @@ function extractSessionSection(content, heading) {
 
 /**
  * Extract Markdown checklist items from a section body while skipping lines
- * inside fenced code blocks. Keeps lowercase `[x]` to match existing behavior.
+ * inside fenced code blocks (including fences nested under list items).
+ * Keeps lowercase `[x]` to match existing behavior.
  */
 function extractChecklistItems(sectionBody, checked) {
   if (!sectionBody) return [];
   const itemPattern = checked ? /- \[x\]\s*(.+)/ : /- \[ \]\s*(.+)/;
-  const items = [];
-  let fence = null;
+  const fenceOptions = { allowIndented: true };
 
-  for (const line of sectionBody.split(/\r?\n/)) {
-    const nextFence = updateFenceState(fence, line);
-    if (fence || nextFence) {
-      fence = nextFence;
-      continue;
+  return sectionBody.split(/\r?\n/).reduce((state, line) => {
+    const nextFence = updateFenceState(state.fence, line, fenceOptions);
+    if (state.fence || nextFence) {
+      return { fence: nextFence, items: state.items };
     }
     const match = line.match(itemPattern);
     const text = match ? match[1].trim() : '';
-    if (text) items.push(text);
-  }
-
-  return items;
+    return {
+      fence: nextFence,
+      items: text ? [...state.items, text] : state.items,
+    };
+  }, { fence: null, items: [] }).items;
 }
 
 /**
