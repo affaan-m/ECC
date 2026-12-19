@@ -55,7 +55,8 @@ def main() -> int:
     if not path:
         _warn(f"no path found in tool_input for tool {tool!r} — skipping")
         return 0
-    if not re.search(r"\.[tj]sx?$", path) or EXCLUDE.search(path):
+    # EXCLUDE is written with "/" separators; Windows tools report "\\" paths.
+    if not re.search(r"\.[tj]sx?$", path) or EXCLUDE.search(path.replace("\\", "/")):
         return 0
     if not os.path.isfile(path):
         _warn(f"{path} is not a regular file on disk — skipping")

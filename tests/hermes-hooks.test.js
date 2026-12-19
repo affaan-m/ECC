@@ -233,6 +233,23 @@ run('stays silent for clean files, tests, and non-edit tools', () => {
   }
 });
 
+run('stays silent for excluded directories when the path uses native separators', () => {
+  // path.join yields backslashes on Windows, where the hook receives them as-is.
+  for (const dir of ['scripts', path.join('src', '__tests__')]) {
+    const folder = path.join(tmp, dir);
+    fs.mkdirSync(folder, { recursive: true });
+    const target = path.join(folder, 'tool.js');
+    fs.writeFileSync(target, 'console.log("allowed here");\n');
+    const { stdout, stderr } = runHook(LOGGER, {
+      hook_event_name: 'post_tool_call',
+      tool_name: 'write_file',
+      tool_input: { path: target },
+    });
+    assert.strictEqual(stdout.trim(), '', 'no stdout');
+    assert.ok(!stderr.includes('console.log() present'), `${target} must not warn`);
+  }
+});
+
 run('unreadable file: skips AND reports on stderr', () => {
   const { stderr } = runHook(LOGGER, {
     hook_event_name: 'post_tool_call',
