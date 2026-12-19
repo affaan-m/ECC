@@ -608,6 +608,56 @@ async function runTests() {
   else failed++;
 
   if (
+    await asyncTest('keeps the top copy of each action per scope before applying the instinct cap (#4286)', async () => {
+      const isoHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-distinct-actions-'));
+      const homunculusDir = path.join(isoHome, 'homunculus');
+      const instinctsDir = path.join(homunculusDir, 'instincts', 'personal');
+      try {
+        fs.mkdirSync(instinctsDir, { recursive: true });
+        const projectDir = path.join(homunculusDir, 'projects', 'demo', 'instincts', 'personal');
+        fs.mkdirSync(projectDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(homunculusDir, 'projects.json'),
+          JSON.stringify({ demo: { id: 'demo', root: isoHome } })
+        );
+        const rules = [
+          [instinctsDir, 'a-copy', 0.85, 'Run the tests.'],
+          [instinctsDir, 'b-original', 0.95, 'Run the tests.'],
+          [projectDir, 'project-copy', 0.9, 'Run the tests.'],
+          [instinctsDir, 'c-next', 0.8, 'Run the tests twice.'],
+          [instinctsDir, 'd-extra', 0.75, 'Check the logs.'],
+        ];
+        for (const [dir, id, confidence, action] of rules) {
+          fs.writeFileSync(
+            path.join(dir, `${id}.md`),
+            `---\nid: ${id}\nconfidence: ${confidence}\n---\n## Action\n${action}\n`
+          );
+        }
+        const result = await runScript(path.join(scriptsDir, 'session-start.js'), '', {
+          HOME: isoHome,
+          USERPROFILE: isoHome,
+          CLV2_HOMUNCULUS_DIR: homunculusDir,
+          CLAUDE_PROJECT_DIR: isoHome,
+          ECC_MAX_INJECTED_INSTINCTS: '3',
+          ECC_INSTINCT_CONFIDENCE_THRESHOLD: '0.7',
+          ECC_INSTINCT_RELEVANCE_RANKING: 'off',
+        });
+        assert.strictEqual(result.code, 0, result.stderr);
+        const context = getSessionStartAdditionalContext(result.stdout);
+        assert.deepStrictEqual(context.split('\n').filter(line => /^- \[(global|project) /.test(line)), [
+          '- [global 95%] Run the tests.',
+          '- [project 90%] Run the tests.',
+          '- [global 80%] Run the tests twice.',
+        ]);
+      } finally {
+        fs.rmSync(isoHome, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     await asyncTest('honors ECC_INSTINCT_CONFIDENCE_THRESHOLD for injected instincts', async () => {
       const isoHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-instinct-threshold-'));
       const homunculusDir = path.join(isoHome, 'homunculus');
@@ -3494,8 +3544,9 @@ async function runTests() {
       // Strip comments to avoid matching "shell: true" in comment text
       const codeOnly = formatSource.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
       assert.ok(!/execFileSync\([^)]*shell\s*:/.test(codeOnly), 'post-edit-format.js should not pass shell option to execFileSync');
-      assert.ok(codeOnly.includes("process.platform === 'win32' && resolved.bin.endsWith('.cmd')"), 'Windows shell execution must stay gated to .cmd shims');
-      assert.ok(codeOnly.includes('UNSAFE_PATH_CHARS'), 'Must guard against shell metacharacters before using shell: true');
+      assert.ok(codeOnly.includes("process.platform === 'win32' && resolved.bin.endsWith('.cmd')"), 'cmd.exe execution must stay gated to Windows .cmd shims');
+      assert.ok(codeOnly.includes('getLinterInvocation('), '.cmd shims must run through the shared literal-argument runner');
+      assert.ok(!/shell\s*:\s*true/.test(codeOnly), 'post-edit-format.js must not hand arguments to a shell');
       // npx.cmd handling in shared resolve-formatter.js
       const resolverSource = fs.readFileSync(path.join(scriptsDir, '..', 'lib', 'resolve-formatter.js'), 'utf8');
       assert.ok(resolverSource.includes('npx.cmd'), 'resolve-formatter.js should use npx.cmd for Windows cross-platform safety');
@@ -3506,7 +3557,7 @@ async function runTests() {
   else failed++;
 
   if (
-    await asyncTest('blocks Windows shell metacharacters before shell:true formatter execution', async () => {
+    await asyncTest('hands Windows .cmd formatter shims each path as a literal argument', async () => {
       const hookPath = path.join(scriptsDir, 'post-edit-format.js');
       const resolverPath = path.join(scriptsDir, '..', 'lib', 'resolve-formatter.js');
       const childProcess = require('child_process');
@@ -3517,7 +3568,10 @@ async function runTests() {
       const resolvedHookPath = require.resolve(hookPath);
       const originalResolverCache = require.cache[resolvedResolverPath];
       const originalHookCache = require.cache[resolvedHookPath];
-      const blockedPaths = ['semicolon;test.js', 'backtick`test.js', 'subshell$(test).js', 'group(test).js'];
+      const shellLikePaths = ['semicolon;test.js', 'backtick`test.js', 'subshell$(test).js', 'group(test).js', 'two words & more.js'];
+      // The hook loads the shared cmd runner, which keeps its own spawnSync: load it
+      // before stubbing child_process so the stub cannot stay cached in it.
+      require(path.join(scriptsDir, 'pre-bash-commit-quality.js'));
 
       try {
         Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
@@ -3545,11 +3599,17 @@ async function runTests() {
 
         const { run } = require(hookPath);
 
-        for (const filePath of blockedPaths) {
+        for (const filePath of shellLikePaths) {
           spawnCalls = [];
           const stdinJson = JSON.stringify({ tool_input: { file_path: filePath } });
           assert.strictEqual(run(stdinJson), stdinJson, 'Should pass through original stdin JSON');
-          assert.strictEqual(spawnCalls.length, 0, `Should reject ${filePath} before spawnSync`);
+          assert.strictEqual(spawnCalls.length, 1, `Should format ${filePath}`);
+          const [command, args, options] = spawnCalls[0];
+          assert.strictEqual(options.shell, false, 'Must not add a second shell');
+          assert.strictEqual(options.windowsVerbatimArguments, true);
+          assert.ok([command, ...args].every(part => !part.includes(path.basename(filePath, '.js'))), `${filePath} must stay out of cmd.exe source`);
+          const tokens = Object.keys(options.env).filter(key => key.startsWith('ECC_LINTER_TOKEN_')).sort();
+          assert.deepStrictEqual(tokens.map(key => options.env[key]), ['formatter.cmd', '--write', path.resolve(filePath)]);
         }
       } finally {
         if (originalPlatform) {
