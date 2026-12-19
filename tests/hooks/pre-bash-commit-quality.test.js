@@ -12,6 +12,11 @@ const { spawnSync } = require('child_process');
 
 const hook = require('../../scripts/hooks/pre-bash-commit-quality');
 
+// A Git hook sets these for its own repository. Left in place, they would send
+// the fixture repositories' Git calls, and the hook's own, there instead.
+// tests/run-all.js drops them too.
+for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX']) delete process.env[key];
+
 function test(name, fn) {
   try {
     fn();

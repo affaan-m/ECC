@@ -1296,19 +1296,23 @@ async function runTests() {
   else failed++;
 
   if (
-    await asyncTest('finds console.log in a modified file whose name is not ASCII', async () => {
+    await asyncTest('finds console.log in modified files whose names are not ASCII or start with a space', async () => {
       const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-console-log-'));
       try {
         fs.mkdirSync(path.join(repo, 'src'));
+        // ' lead.ts' comes first in Git's output, where a trim would cut its space.
+        const files = [' lead.ts', 'src/café.ts'];
         execFileSync('git', ['init', '-q'], fixtureGitOptions(repo));
-        fs.writeFileSync(path.join(repo, 'src', 'café.ts'), 'export const a = 1;\n');
+        for (const file of files) fs.writeFileSync(path.join(repo, file), 'export const a = 1;\n');
         execFileSync('git', ['add', '-A'], fixtureGitOptions(repo));
         execFileSync('git', ['-c', 'user.email=t@t.local', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'seed'], fixtureGitOptions(repo));
-        fs.writeFileSync(path.join(repo, 'src', 'café.ts'), 'export const a = 1;\nconsole.log(a);\n');
+        for (const file of files) fs.writeFileSync(path.join(repo, file), 'export const a = 1;\nconsole.log(a);\n');
 
         const result = await runScript(path.join(scriptsDir, 'check-console-log.js'), '{}', {}, repo);
         assert.strictEqual(result.code, 0);
-        assert.ok(result.stderr.includes('console.log found in src/café.ts'), `Should warn about the file, got: ${result.stderr}`);
+        for (const file of files) {
+          assert.ok(result.stderr.includes(`console.log found in ${file}`), `Should warn about ${file}, got: ${result.stderr}`);
+        }
       } finally {
         fs.rmSync(repo, { recursive: true, force: true });
       }

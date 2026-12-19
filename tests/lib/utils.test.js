@@ -789,11 +789,12 @@ function runTests() {
     assert.ok(Array.isArray(files));
   })) passed++; else failed++;
 
-  if (test('getGitModifiedFiles returns names Git would quote as written', () => {
+  if (test('getGitModifiedFiles returns file names as written', () => {
     const { execFileSync } = require('child_process');
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-modified-names-'));
+    // ' lead.ts' comes first in Git's output, where a trim would cut its space.
     // Windows file names cannot contain '"'.
-    const names = process.platform === 'win32' ? ['café.ts', 'plain.ts'] : ['café.ts', 'plain.ts', 'say "hi".ts'];
+    const names = process.platform === 'win32' ? [' lead.ts', 'café.ts', 'plain.ts'] : [' lead.ts', 'café.ts', 'plain.ts', 'say "hi".ts'];
     // Without GIT_* variables, so a run from inside a Git hook stays in the fixture.
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
     try {
