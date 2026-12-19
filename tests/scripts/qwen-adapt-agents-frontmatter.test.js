@@ -316,6 +316,62 @@ function runTests() {
     } finally { cleanupTempDir(tempDir); }
   })) passed++; else failed++;
 
+  if (test('keeps metadata when an anchor name contains a verbatim tag opener', () => {
+    const { adaptFrontmatter } = require(SCRIPT);
+    const yaml = require('js-yaml');
+    const result = adaptFrontmatter([
+      '---', 'name: anchor-tag', 'tools: [Read, &a!<b Grep]', 'description: Preserve me',
+      'model: sonnet', 'color: teal', '---', 'BODY_SENTINEL',
+    ].join('\n'));
+    const parsed = yaml.load(result.text.match(/^---\n([\s\S]*?)\n---/)[1]);
+    assert.strictEqual(parsed.tools, 'read_file, grep_search');
+    assert.strictEqual(parsed.description, 'Preserve me');
+    assert.strictEqual(parsed.model, 'inherit');
+    assert.strictEqual(parsed.color, 'cyan');
+    assert.ok(result.text.endsWith('BODY_SENTINEL'));
+    assert.strictEqual(adaptFrontmatter(result.text).changed, false);
+  })) passed++; else failed++;
+
+  if (test('keeps the closing-line comment when a multiline tools value is collapsed', () => {
+    const { adaptFrontmatter } = require(SCRIPT);
+    const yaml = require('js-yaml');
+    const flow = adaptFrontmatter([
+      '---', 'name: flow-comment', 'tools: [Read,', '  Grep', '  ] # note', 'description: Preserve me',
+      'model: sonnet', '---', 'BODY_SENTINEL',
+    ].join('\n'));
+    const flowParsed = yaml.load(flow.text.match(/^---\n([\s\S]*?)\n---/)[1]);
+    assert.strictEqual(flowParsed.tools, 'read_file, grep_search');
+    assert.ok(flow.text.includes('tools: read_file, grep_search # note\n'), flow.text);
+    assert.strictEqual(flowParsed.description, 'Preserve me');
+    assert.strictEqual(flowParsed.model, 'inherit');
+    assert.strictEqual(adaptFrontmatter(flow.text).changed, false);
+
+    const sequence = adaptFrontmatter([
+      '---', 'name: sequence-comment', 'tools:', '  - Read', '  - Grep # note', 'model: sonnet', '---', 'BODY_SENTINEL',
+    ].join('\n'));
+    assert.ok(sequence.text.includes('tools: read_file, grep_search # note\n'), sequence.text);
+    assert.strictEqual(yaml.load(sequence.text.match(/^---\n([\s\S]*?)\n---/)[1]).tools, 'read_file, grep_search');
+    assert.strictEqual(adaptFrontmatter(sequence.text).changed, false);
+  })) passed++; else failed++;
+
+  if (test('quotes a serialized tools scalar that would otherwise read as a comment', () => {
+    const { adaptFrontmatter } = require(SCRIPT);
+    const { normalizeAgentTools } = require('../../scripts/lib/agent-tools');
+    const yaml = require('js-yaml');
+    const result = adaptFrontmatter([
+      '---', 'name: hash-tool', 'tools: [Read, "custom #tool"]', 'description: Preserve me',
+      'model: sonnet', '---', 'BODY_SENTINEL',
+    ].join('\n'));
+    assert.ok(result.text.includes('tools: "read_file, custom #tool"\n'), result.text);
+    const parsed = yaml.load(result.text.match(/^---\n([\s\S]*?)\n---/)[1]);
+    assert.strictEqual(parsed.tools, 'read_file, custom #tool');
+    assert.deepStrictEqual(normalizeAgentTools(parsed.tools), ['read_file', 'custom #tool']);
+    assert.strictEqual(parsed.description, 'Preserve me');
+    assert.strictEqual(parsed.model, 'inherit');
+    assert.ok(result.text.endsWith('BODY_SENTINEL'));
+    assert.strictEqual(adaptFrontmatter(result.text).changed, false);
+  })) passed++; else failed++;
+
   if (test('a real managed plan preserves metadata around a quoted plain tool name', () => {
     const { createManifestInstallPlan, previewInstallPlan, applyInstallPlan } = require('../../scripts/lib/install-executor');
     const { adaptFrontmatter } = require(SCRIPT);

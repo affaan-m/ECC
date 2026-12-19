@@ -105,7 +105,24 @@ function formatToolLine(tools) {
   // Comma-separated scalar rather than the JSON flow sequence
   // gemini-adapt-agents.js emits: Qwen Code parses both, and the scalar form is
   // what its own agent examples use.
-  return `tools: ${tools.join(', ')}`;
+  const joined = tools.join(', ');
+  const plainLine = `tools: ${joined}`;
+  // A tool name may hold characters YAML would read as a comment or as flow
+  // syntax (`custom #tool`), so the plain form is used only when it parses back
+  // to exactly the same tools list; otherwise the whole scalar is quoted.
+  if (yamlLoadsToolValue(plainLine, joined)) {
+    return plainLine;
+  }
+  return `tools: ${JSON.stringify(joined)}`;
+}
+
+function yamlLoadsToolValue(line, expected) {
+  try {
+    const parsed = yaml.load(line);
+    return Boolean(parsed) && parsed.tools === expected;
+  } catch (_error) {
+    return false;
+  }
 }
 
 // A quote opens a YAML scalar only where a scalar may begin: at the start of
@@ -180,9 +197,13 @@ function advanceUnquotedYamlCharacter(character, nextCharacter, state) {
     state.quote = character;
     return true;
   }
-  if (character === '!' && state.scalarStart && nextCharacter === '<') {
+  if (character === '!'
+    && state.scalarStart
+    && nextCharacter === '<'
+    && (!state.nodeProperty || state.nodePropertySeparated)) {
     // `!<tag:yaml.org,2002:str> ` is one tag token: the URI may hold commas
-    // and brackets, and none of them are flow syntax.
+    // and brackets, and none of them are flow syntax. `&a!<b` is an anchor
+    // name, not a tag, so this only starts where a node property may begin.
     state.verbatimTag = true;
     state.nodeProperty = true;
     state.nodePropertySeparated = false;
@@ -388,12 +409,21 @@ function parseSourceTools(rawFrontmatter) {
   return { hasTools, sourceTools };
 }
 
-// Everything after a single-line tools value: trailing spacing plus any inline
-// comment, so a compatible line stays byte for byte.
-function trailingYamlLineTail(line) {
-  const commentIndex = scanYamlLine(line, createYamlScanState());
-  const codePart = commentIndex >= 0 ? line.slice(0, commentIndex) : line;
-  return line.slice(codePart.replace(/\s+$/, '').length);
+// Everything after a tools value: trailing spacing plus any inline comment, so
+// a compatible line stays byte for byte and a rewritten block keeps the comment
+// on its closing line. The comment marker is located with the scan state
+// carried through the whole value, so a `#` inside a quoted tool name is not
+// mistaken for one.
+function toolsBlockTail(lines, startIndex, endIndex) {
+  const state = createYamlScanState();
+  let commentIndex = -1;
+  for (let index = startIndex; index <= endIndex; index += 1) {
+    const found = scanYamlLine(lines[index], state);
+    commentIndex = index === endIndex ? found : -1;
+  }
+  const closingLine = lines[endIndex];
+  const codePart = commentIndex >= 0 ? closingLine.slice(0, commentIndex) : closingLine;
+  return closingLine.slice(codePart.replace(/\s+$/, '').length);
 }
 
 function rewriteFrontmatterLines(lines, hasTools, sourceTools) {
@@ -417,12 +447,12 @@ function rewriteFrontmatterLines(lines, hasTools, sourceTools) {
     if (/^tools\s*:/.test(line) && hasTools) {
       const endIndex = findToolsBlockEnd(lines, index);
       const singleLine = endIndex === index;
+      const tail = toolsBlockTail(lines, index, endIndex);
       if (!singleLine) {
         index = endIndex;
         changed = true;
       }
-      const updatedLine = buildAdaptedToolsLine(sourceTools)
-        + (singleLine ? trailingYamlLineTail(line) : '');
+      const updatedLine = buildAdaptedToolsLine(sourceTools) + tail;
       if (updatedLine !== line) changed = true;
       updatedLines.push(updatedLine);
       continue;
