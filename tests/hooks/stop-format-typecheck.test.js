@@ -319,21 +319,19 @@ if (test('Stop reports a diagnostic only for its edited file and forwards it thr
   }
 })) passed++; else failed++;
 
-if (test('Stop still reports edited-file errors when tsc prints more than 1 MiB', () => {
+// Runs the Stop hook for an edited src/index.ts in a project whose tsc is the
+// script `fakeTscSource`. Returns the hook's result and the edited file's path.
+function runStopWithFakeTsc(fakeTscSource, extraEnv = {}) {
   const { spawnSync } = require('child_process');
-  const projectDir = fs.mkdtempSync(path.join(accumulatorTempRoot, 'ts-large-output-'));
+  const projectDir = fs.mkdtempSync(path.join(accumulatorTempRoot, 'ts-fake-tsc-'));
   const binDir = path.join(projectDir, 'bin');
   fs.mkdirSync(path.join(projectDir, 'src'));
   fs.mkdirSync(binDir);
   fs.writeFileSync(path.join(projectDir, 'tsconfig.json'), '{}');
   const editedFile = path.join(projectDir, 'src', 'index.ts');
   fs.writeFileSync(editedFile, 'export const bad: number = "x";\n');
-  const diagnostic = "src/index.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.";
-  // Pre-existing errors in other files take the project's tsc output past
-  // Node's 1 MiB spawnSync default (about 1.6 MB here).
-  const unrelated = "src/legacy.ts(1,10): error TS7006: Parameter 'x' implicitly has an 'any' type.\n";
   const fakeTsc = path.join(binDir, 'fake-tsc.js');
-  fs.writeFileSync(fakeTsc, `process.stdout.write(${JSON.stringify(`${diagnostic}\n`)} + ${JSON.stringify(unrelated)}.repeat(20000));\nprocess.exitCode = 2;\n`);
+  fs.writeFileSync(fakeTsc, fakeTscSource);
   if (process.platform === 'win32') {
     fs.writeFileSync(path.join(binDir, 'npx.cmd'), `@echo off\r\nnode "${fakeTsc}" %*\r\n`);
   } else {
@@ -345,18 +343,65 @@ if (test('Stop still reports edited-file errors when tsc prints more than 1 MiB'
     fs.writeFileSync(getAccumFile(), editedFile + '\n');
     const result = spawnSync(process.execPath, [path.resolve(__dirname, '../../scripts/hooks/stop-format-typecheck.js')], {
       input: JSON.stringify({ session_id: TEST_SESSION_ID, hook_event_name: 'Stop', stop_hook_active: false }),
-      env: { ...process.env, CLAUDE_SESSION_ID: TEST_SESSION_ID, [pathKey]: binDir + path.delimiter + process.env[pathKey] },
+      env: {
+        ...process.env,
+        CLAUDE_SESSION_ID: TEST_SESSION_ID,
+        [pathKey]: binDir + path.delimiter + process.env[pathKey],
+        ...extraEnv,
+      },
       encoding: 'utf8',
       timeout: 10000,
     });
-    assert.ok(!result.stderr.includes('could not complete'), result.stderr);
-    const decision = JSON.parse(result.stdout);
-    assert.strictEqual(decision.decision, 'block');
-    assert.ok(decision.reason.endsWith(diagnostic.replace('src/index.ts', editedFile)), decision.reason);
+    return { result, editedFile };
   } finally {
     cleanAccumFile();
     fs.rmSync(projectDir, { recursive: true, force: true });
   }
+}
+
+const EDITED_FILE_ERROR = "src/index.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.";
+const OTHER_FILE_ERROR = "src/legacy.ts(1,10): error TS7006: Parameter 'x' implicitly has an 'any' type.\n";
+
+// A fake tsc that prints the edited file's error, then `count` pre-existing
+// errors from another file, and fails.
+function tscPrintingErrors(count) {
+  return `process.stdout.write(${JSON.stringify(`${EDITED_FILE_ERROR}\n`)} + ${JSON.stringify(OTHER_FILE_ERROR)}.repeat(${count}));\n` +
+    'process.exitCode = 2;\n';
+}
+
+if (test('Stop still reports edited-file errors when tsc prints more than 1 MiB', () => {
+  // About 1.6 MB, past Node's 1 MiB spawnSync default.
+  const { result, editedFile } = runStopWithFakeTsc(tscPrintingErrors(20000));
+  assert.ok(!result.stderr.includes('could not complete'), result.stderr);
+  const decision = JSON.parse(result.stdout);
+  assert.strictEqual(decision.decision, 'block');
+  assert.ok(decision.reason.endsWith(EDITED_FILE_ERROR.replace('src/index.ts', editedFile)), decision.reason);
+})) passed++; else failed++;
+
+if (test('Stop reports edited-file errors tsc printed before its output passed 64 MiB', () => {
+  // About 65 MiB. Node stops tsc with ENOBUFS partway through.
+  const count = Math.ceil((65 * 1024 * 1024) / OTHER_FILE_ERROR.length);
+  const { result, editedFile } = runStopWithFakeTsc(tscPrintingErrors(count));
+  assert.ok(result.stderr.includes('could not complete') && result.stderr.includes('ENOBUFS'), result.stderr);
+  const decision = JSON.parse(result.stdout);
+  assert.strictEqual(decision.decision, 'block');
+  assert.ok(decision.reason.endsWith(EDITED_FILE_ERROR.replace('src/index.ts', editedFile)), decision.reason);
+})) passed++; else failed++;
+
+if (test('Stop ignores the errors of a tsc run that timed out', () => {
+  // The budget is split across the formatter and tsc batches, so tsc gets
+  // about a second: time to print the error, not to finish.
+  const hangingTsc = `process.stdout.write(${JSON.stringify(`${EDITED_FILE_ERROR}\n`)});\nsetTimeout(() => { process.exitCode = 2; }, 2500);\n`;
+  const { result } = runStopWithFakeTsc(hangingTsc, { ECC_STOP_FORMAT_TYPECHECK_BUDGET_MS: '2000' });
+  assert.ok(result.stderr.includes('could not complete') && result.stderr.includes('ETIMEDOUT'), result.stderr);
+  assert.strictEqual(JSON.parse(result.stdout).decision, undefined, result.stdout);
+})) passed++; else failed++;
+
+if (test('Stop ignores error lines from a tsc run that exits 0', () => {
+  const passingTsc = `process.stdout.write(${JSON.stringify(`${EDITED_FILE_ERROR}\n`)});\n`;
+  const { result } = runStopWithFakeTsc(passingTsc);
+  assert.ok(!result.stderr.includes('could not complete'), result.stderr);
+  assert.strictEqual(JSON.parse(result.stdout).decision, undefined, result.stdout);
 })) passed++; else failed++;
 
 if (test('stop hook clears accumulator after processing duplicates', () => {

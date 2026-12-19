@@ -161,15 +161,19 @@ function typecheckBatch(tsConfigDir, editedFiles, timeoutMs) {
     shell: isWin,
   });
 
-  // Only a completed compiler failure can produce actionable diagnostics.
+  // Only a completed compiler failure can produce actionable diagnostics, with
+  // one exception: output past the buffer means Node stopped tsc while it was
+  // still printing errors, and the ones it printed before that still count.
+  const overflowed = result.error?.code === 'ENOBUFS';
   if (result.error || result.signal || !Number.isInteger(result.status)) {
     const detail = result.error
       ? result.error.code || result.error.message
       : result.signal || 'missing exit status';
     process.stderr.write(`[Hook] TypeScript check could not complete in ${tsConfigDir}: ${detail}\n`);
+    if (!overflowed) return [];
+  } else if (result.status <= 0) {
     return [];
   }
-  if (result.status <= 0) return [];
 
   const lines = [result.stdout, result.stderr]
     .filter(stream => typeof stream === 'string')
