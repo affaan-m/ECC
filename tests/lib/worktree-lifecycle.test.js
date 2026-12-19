@@ -604,6 +604,39 @@ test('git.predictMergeConflicts reports a probe that could not run instead of a 
   assert.strictEqual(result.method, 'merge-tree-error');
 });
 
+test('git.predictMergeConflicts keeps modern probe failures when the legacy form succeeds', () => {
+  const git = createGitRunner('/repo', (args) => {
+    if (args[0] !== 'merge-tree') {
+      return { status: 1, stdout: '', stderr: 'unscripted' };
+    }
+    if (args.includes('--write-tree')) {
+      return { status: 128, stdout: '', stderr: 'fatal: refusing to merge unrelated histories\n' };
+    }
+    // The legacy command answers 0 with no conflict markers here, so reading it
+    // as a clean merge would turn a failed probe into a merge-ready branch.
+    return { status: 0, stdout: '', stderr: '' };
+  });
+  const result = git.predictMergeConflicts('feature', 'main');
+  assert.strictEqual(result.conflicted, true);
+  assert.strictEqual(result.method, 'merge-tree-error');
+});
+
+test('git.predictMergeConflicts falls back to the legacy probe only when --write-tree is unsupported', () => {
+  const git = createGitRunner('/repo', (args) => {
+    if (args[0] !== 'merge-tree') {
+      return { status: 1, stdout: '', stderr: 'unscripted' };
+    }
+    if (args.includes('--write-tree')) {
+      return { status: 129, stdout: '', stderr: "error: unknown option `write-tree'\nusage: git merge-tree <base-tree> <branch1> <branch2>\n" };
+    }
+    return { status: 0, stdout: '<<<<<<< ours\nmain side\n=======\nfeature side\n>>>>>>> theirs\n', stderr: '' };
+  });
+  const result = git.predictMergeConflicts('feature', 'main');
+  assert.strictEqual(result.conflicted, true);
+  assert.strictEqual(result.method, 'merge-tree-legacy');
+  assert.deepStrictEqual(result.files, []);
+});
+
 test('git.predictMergeConflicts probes from the repository root when the linked directory is gone', () => {
   const calls = [];
   const git = createGitRunner('/repo', (args, opts = {}) => {

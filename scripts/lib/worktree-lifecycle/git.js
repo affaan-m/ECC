@@ -173,7 +173,16 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
         };
       }
 
-      // Fallback to the legacy form (older Git): conflict markers in output.
+      // Fallback to the legacy form only when this Git has no --write-tree.
+      // Any other failure (for example "refusing to merge unrelated histories")
+      // is a probe that could not run, never a clean merge.
+      const modernUnsupported = modern.status === 129
+        || /unknown option|unknown switch|usage:/i.test(modern.stderr || '');
+      if (!modernUnsupported) {
+        return { conflicted: true, files: [], method: 'merge-tree-error' };
+      }
+
+      // Legacy form (older Git): conflict markers in output.
       const legacy = runImpl(['merge-tree', baseBranch, baseBranch, branch], { cwd: probeCwd });
       if (legacy.status !== 0) {
         return { conflicted: true, files: [], method: 'merge-tree-error' };
