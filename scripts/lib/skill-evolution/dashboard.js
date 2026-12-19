@@ -1,7 +1,6 @@
 'use strict';
 
 const health = require('./health');
-const tracker = require('./tracker');
 const versioning = require('./versioning');
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000;
@@ -53,53 +52,48 @@ function panelBox(title, lines, width) {
   return output.join('\n');
 }
 
-function bucketByDay(records, nowMs, days) {
-  const buckets = [];
-  for (let i = days - 1; i >= 0; i -= 1) {
-    const dayEnd = nowMs - (i * DAY_IN_MS);
-    const dayStart = dayEnd - DAY_IN_MS;
-    const dateStr = new Date(dayEnd).toISOString().slice(0, 10);
-    buckets.push({ date: dateStr, start: dayStart, end: dayEnd, records: [] });
+function bucketByDay(records, nowMs, requestedDays) {
+  const days = Math.trunc(requestedDays);
+  if (!Number.isFinite(days) || days < 1) {
+    return [];
   }
 
+  const buckets = Array.from({ length: days }, (_, index) => ({
+    date: new Date(nowMs - (days - 1 - index) * DAY_IN_MS).toISOString().slice(0, 10),
+    successes: 0,
+    runs: 0,
+  }));
+
   for (const record of records) {
-    const recordMs = Date.parse(record.recorded_at);
-    if (Number.isNaN(recordMs)) {
+    const age = nowMs - Date.parse(record.recorded_at);
+    if (!Number.isFinite(age) || age < 0 || age > days * DAY_IN_MS) {
       continue;
     }
 
-    for (const bucket of buckets) {
-      if (recordMs >= bucket.start && recordMs <= bucket.end) {
-        bucket.records.push(record);
-        break;
-      }
+    // Exact internal boundaries belong to the older day. The oldest day
+    // also includes the start of the entire window.
+    const index = Math.max(0, days - 1 - Math.floor(age / DAY_IN_MS));
+    const bucket = buckets[index];
+    bucket.runs += 1;
+    if (record.outcome === 'success') {
+      bucket.successes += 1;
     }
   }
 
-  return buckets.map(bucket => ({
-    date: bucket.date,
-    rate: bucket.records.length > 0
-      ? health.calculateSuccessRate(bucket.records)
-      : null,
-    runs: bucket.records.length,
+  return buckets.map(({ date, successes, runs }) => ({
+    date,
+    rate: health.successRateFromCounts(successes, runs),
+    runs,
   }));
 }
 
-function getTrendArrow(successRate7d, successRate30d) {
-  if (successRate7d === null || successRate30d === null) {
-    return '\u2192';
-  }
-
-  const delta = successRate7d - successRate30d;
-  if (delta >= 0.1) {
+function getTrendArrow(successRate7d, successRate30d, warnThreshold = 0.1) {
+  const trend = health.getFailureTrend(successRate7d, successRate30d, health.normalizeWarnThreshold(warnThreshold));
+  if (trend === 'improving') {
     return '\u2197';
   }
 
-  if (delta <= -0.1) {
-    return '\u2198';
-  }
-
-  return '\u2192';
+  return trend === 'worsening' ? '\u2198' : '\u2192';
 }
 
 function formatPercent(value) {
@@ -142,7 +136,7 @@ function renderSuccessRatePanel(records, skills, options = {}) {
     const records30d = health.filterRecordsWithinDays(skillRecords, nowMs, 30);
     const current7d = health.calculateSuccessRate(records7d);
     const current30d = health.calculateSuccessRate(records30d);
-    const trend = getTrendArrow(current7d, current30d);
+    const trend = getTrendArrow(current7d, current30d, options.warnThreshold);
 
     skillData.push({
       skill_id: skillId,
@@ -177,7 +171,8 @@ function renderFailureClusterPanel(records, options = {}) {
 
   const clusterMap = new Map();
   for (const record of failures) {
-    const reason = (record.failure_reason || 'unknown').toLowerCase().trim();
+    const rawReason = typeof record.failure_reason === 'string' ? record.failure_reason : '';
+    const reason = rawReason.trim().replace(/\s+/g, ' ').toLowerCase() || 'unknown';
     if (!clusterMap.has(reason)) {
       clusterMap.set(reason, { count: 0, skill_ids: new Set() });
     }
@@ -348,13 +343,13 @@ function renderDashboard(options = {}) {
   }
 
   const dashboardOptions = { ...options, now };
-  const records = tracker.readSkillExecutionRecords(dashboardOptions);
-  const skillsById = health.discoverSkills(dashboardOptions);
-  const report = health.collectSkillHealth(dashboardOptions);
+  const { records, retainedCount, skillsById, report } = health.collectSkillHealthSnapshot(dashboardOptions, {
+    includeMetadata: false,
+  });
   const summary = health.summarizeHealthReport(report);
 
   const panelRenderers = {
-    'success-rate': () => renderSuccessRatePanel(records, report.skills, dashboardOptions),
+    'success-rate': () => renderSuccessRatePanel(records, report.skills, { ...dashboardOptions, warnThreshold: report.warn_threshold }),
     'failures': () => renderFailureClusterPanel(records, dashboardOptions),
     'amendments': () => renderAmendmentPanel(skillsById, dashboardOptions),
     'versions': () => renderVersionTimelinePanel(skillsById, dashboardOptions),
@@ -379,11 +374,13 @@ function renderDashboard(options = {}) {
 
   if (summary.unmeasured_skills > 0) {
     // The window can empty out while runs are still retained, so "unmeasured"
-    // must not be reported as "never recorded" (#2463). Three distinct states,
-    // because "no recent runs" alone does not say which one applies.
+    // must not be reported as "never recorded" (#2463).
     const recentRuns = health.filterRecordsWithinDays(records, nowMs, 30).length;
-    const coverageNote = records.length === 0
+    const emptyNote = retainedCount === 0
       ? 'Nothing has ever been recorded, so the panels below are not a signal about skill health.'
+      : 'No runs recorded by the evaluation time. Later runs are excluded.';
+    const coverageNote = records.length === 0
+      ? emptyNote
       : recentRuns === 0
         ? `All ${records.length} retained run${records.length === 1 ? '' : 's'} are older than the 30-day window: coverage aged out rather than never existing. The panels below still show that history.`
         : `Coverage is partial: ${recentRuns} recent run${recentRuns === 1 ? '' : 's'} inside the window, ${records.length - recentRuns} older one${records.length - recentRuns === 1 ? '' : 's'} retained outside it. Only the measured skills can be judged.`;

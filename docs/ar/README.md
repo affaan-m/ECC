@@ -1,8 +1,8 @@
-**اللغة:** [English](../../README.md) | **العربية** | [বাংলা](../bn/README.md) | [Deutsch](../de-DE/README.md) | [Español](../es/README.md) | [Português (Brasil)](../pt-BR/README.md) | [简体中文](../../README.zh-CN.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md) | [Türkçe](../tr/README.md) | [Русский](../ru/README.md) | [Tiếng Việt](../vi-VN/README.md) | [ไทย](../th/README.md) | [Українська](../uk-UA/README.md) | [Polski](../pl/README.md)
+**اللغة:** [English](../../README.md) | **العربية** | [বাংলা](../bn/README.md) | [Deutsch](../de-DE/README.md) | [Español](../es/README.md) | [Português (Brasil)](../pt-BR/README.md) | [简体中文](../../README.zh-CN.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md) | [Türkçe](../tr/README.md) | [Русский](../ru/README.md) | [Tiếng Việt](../vi-VN/README.md) | [ไทย](../th/README.md) | [Українська](../uk-UA/README.md) | [Polski](../pl/README.md) | [Italiano](../it-IT/README.md)
 
 # ECC
 
-![ECC — نظام تشغيل مهام الوكلاء الأصلي لبيئات العمل](../../assets/hero.png)
+![ECC: نظام تشغيل مهام الوكلاء الأصلي لبيئات العمل](../../assets/hero.png)
 
 > يغطي هذا التوثيق دليل البدء السريع والواجهات والمفاهيم الأساسية لنظام ECC.
 > مصدر المحتوى الإنجليزي المعتمد هو الفرع main في المستودع الرسمي.
@@ -61,6 +61,7 @@ bunx ecc-universal@2.2.3 setup
 ```
 
 بعد ذلك، ابدأ بـ `rules/common` بالإضافة إلى حزم اللغات وأطر العمل التي تستخدمها بالفعل في مشروعك.
+
 تحذير مهم: بعد إتمام تثبيت الإضافة عبر `/plugin install`، لا تقم بتشغيل أمر التثبيت الكامل `./install.sh --profile full` إطلاقاً لتجنب تكرار الوكلاء والمهارات.
 
 ### Codex
@@ -72,7 +73,7 @@ codex plugin add ecc@ecc
 
 في Codex، استخدم `$configure-ecc` لإجراء التكوين المخصص المناسب لمزود الخدمة في بيئتك.
 
-### البيئات الأخرى (Other Harnesses)
+### بيئات العمل الأخرى (Other Harnesses)
 
 شغّل الأوامر التالية من المجلد الرئيسي للمستودع المحلي بعد تنزيله. يختار سطر OpenCode الملف التعريفي الكامل ويفعّل الخطافات التلقائية صراحة.
 
@@ -114,7 +115,7 @@ node scripts/install-apply.js --target claude --locale ar
 | `skills/` | إجراءات ومعارف نمطية متخصصة تُحمّل عند الحاجة إليها في المهمة |
 | `hooks/` | أتمتة ومعالجات أحداث تُنفّذ عند وقوع أحداث محددة في بيئة العمل |
 | `rules/` | قواعد توجيهية دائمة ومعايير خاصة باللغات وأطر العمل |
-| `commands/` | طبقة توافق مع الأوامر السابقة للأوامر المسبوقة بشرطة مائلة |
+| `commands/` | طبقة توافق مع الأوامر القديمة المسبوقة بشرطة مائلة |
 | `mcp-configs/` | تكوينات خوادم بروتوكول سياق النموذج (Model Context Protocol) |
 | `manifests/` | بيانات تعريفية معيارية للوحدات والمكونات وملفات التثبيت |
 
@@ -154,7 +155,7 @@ node scripts/install-apply.js --target claude --locale ar
 
 تتم صيانة التوثيق المترجم وفق أفضل الممارسات المستمرة. يُستحسن في كل طلب سحب (PR) توضيح ما يلي:
 
-1. رقم إيداع المصدر الإنجليزي (Commit SHA) المعتمد.
+1. معرّف الإيداع (Commit SHA) للمصدر الإنجليزي المعتمد.
 2. النطاق الدقيق للمحتوى المترجم أو المحدّث.
 3. أي تعديلات أو إضافات على [مسرد المصطلحات](GLOSSARY.md).
 4. نتائج فحوصات الروابط وسلامة التنسيق ومخططات التثبيت (Manifests).
@@ -167,7 +168,7 @@ node scripts/install-apply.js --target claude --locale ar
 
 ## الترخيص
 
-مرخص بموجب رخصة MIT — يمنحك ذلك حرية الاستخدام والتعديل ومشاركة التحسينات مع مجتمع المطورين.
+مرخص بموجب رخصة MIT؛ يمنحك ذلك حرية الاستخدام والتعديل ومشاركة التحسينات مع مجتمع المطورين.
 
 ---
 

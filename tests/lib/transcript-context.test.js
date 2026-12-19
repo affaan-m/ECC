@@ -80,6 +80,27 @@ function tracked(filePath) {
   return filePath;
 }
 
+test('main-session filtering is opt-in and preserves the default reader', () => {
+  const file = writeTranscript([
+    JSON.stringify({ type: 'assistant', message: { model: 'main', usage: { input_tokens: 170000 } } }),
+    JSON.stringify({ type: 'assistant', isSidechain: true, message: { model: 'child', usage: { input_tokens: 12000 } } }),
+  ]);
+  assert.deepStrictEqual(readLatestContextTokens(file), { tokens: 12000, model: 'child' });
+  assert.deepStrictEqual(readLatestContextTokens(file, { ignoreSidechain: true }), { tokens: 170000, model: 'main' });
+});
+
+test('previous distinct usage is optional, bounded, and ignores sidechains when requested', () => {
+  const record = (tokens, side = false) => JSON.stringify({ type: 'assistant', isSidechain: side,
+    message: { model: 'example', usage: { input_tokens: tokens } } });
+  const file = writeTranscript([record(320000), record(220000), record(12000, true), record(220000)]);
+  assert.deepStrictEqual(readLatestContextTokens(file), { tokens: 220000, model: 'example' });
+  assert.deepStrictEqual(readLatestContextTokens(file, { ignoreSidechain: true, includePreviousUsage: true }),
+    { tokens: 220000, model: 'example', previousTokens: 320000 });
+  const one = writeTranscript([record(220000)]);
+  assert.deepStrictEqual(readLatestContextTokens(one, { includePreviousUsage: true }),
+    { tokens: 220000, model: 'example', previousTokens: null });
+});
+
 // ── readLatestContextTokens ──
 console.log('readLatestContextTokens:');
 

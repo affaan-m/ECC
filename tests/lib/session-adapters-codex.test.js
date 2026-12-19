@@ -177,6 +177,35 @@ test('findRolloutById + direct file target + isCodexRolloutFileTarget', () => {
   assert.strictEqual(byFile.session.id, '019eUNIQUEID0001');
 });
 
+for (const objective of [
+  '## Fix the parser',
+  '# Update AGENTS.md instructions',
+  '## Document the <cwd> element',
+  '<cwd> should be shown in the help text'
+]) {
+  test(`parseCodexRollout preserves the task after injected context: ${objective}`, () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-heading-'));
+    try {
+      const fp = path.join(dir, 'rollout-heading.jsonl');
+      const messages = [
+        '# AGENTS.md instructions for /repo',
+        '<environment_context>\n<cwd>/repo</cwd>\n</environment_context>',
+        '<user_instructions>Use the project style</user_instructions>',
+        '<cwd>/repo</cwd>',
+        objective,
+        'continue'
+      ];
+      const rows = messages.map(text => JSON.stringify({
+        type: 'response_item', payload: { type: 'message', role: 'user', content: text }
+      }));
+      fs.writeFileSync(fp, rows.join('\n'), 'utf8');
+      assert.strictEqual(parseCodexRollout(fp).objective, objective);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
 test('parseCodexRollout: model fallbacks, objective truncation, corrupt-line skip, mtime fallback', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-parse-'));
   const longObjective = 'x'.repeat(400);
