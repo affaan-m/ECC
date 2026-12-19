@@ -228,12 +228,32 @@ function readBoundedRegularFile(filePath, maximumBytes) {
     if (!stats.isFile() || stats.size <= 0 || stats.size > maximumBytes) return null;
     if (!noFollow) {
       const pathStats = fs.lstatSync(filePath);
-      if (pathStats.isSymbolicLink()
-        || !sameFileIdentity(pathStats, stats)
-        || pathStats.birthtimeMs !== stats.birthtimeMs) {
+      const rejectLink = () => {
         const error = new Error('Nasiko managed files must not be symbolic links or reparse points.');
         error.code = 'ELOOP';
         throw error;
+      };
+      if (pathStats.isSymbolicLink()
+        || !sameFileIdentity(pathStats, stats)
+        || pathStats.birthtimeMs !== stats.birthtimeMs) {
+        rejectLink();
+      }
+      // On Windows runtimes where lstat() omits the volume serial (dev === 0),
+      // confirm identity through a second descriptor so a cross-volume swap
+      // with a matching inode and birth time is still rejected.
+      if (process.platform === 'win32' && pathStats.dev === 0 && stats.dev !== 0) {
+        const recheckFd = fs.openSync(filePath, fs.constants.O_RDONLY);
+        try {
+          const recheckStats = fs.fstatSync(recheckFd);
+          if (!recheckStats.isFile()
+            || recheckStats.dev !== stats.dev
+            || recheckStats.ino !== stats.ino
+            || recheckStats.birthtimeMs !== stats.birthtimeMs) {
+            rejectLink();
+          }
+        } finally {
+          fs.closeSync(recheckFd);
+        }
       }
     }
     const bytes = Buffer.allocUnsafe(stats.size);

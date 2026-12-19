@@ -124,8 +124,12 @@ function hashFileNoFollow(filePath) {
     const finalPathStat = fs.lstatSync(filePath, { bigint: true });
     const unchanged = sameFileIdentity(before, after)
       && before.size === after.size
+      && before.mtimeNs === after.mtimeNs
+      && before.ctimeNs === after.ctimeNs
       && sameFileIdentity(after, finalPathStat)
-      && after.size === finalPathStat.size;
+      && after.size === finalPathStat.size
+      && after.mtimeNs === finalPathStat.mtimeNs
+      && after.ctimeNs === finalPathStat.ctimeNs;
     if (finalPathStat.isSymbolicLink() || !finalPathStat.isFile() || !unchanged) {
       throw new Error(`Refusing to read a file that changed during validation: ${filePath}`);
     }

@@ -195,11 +195,19 @@ try {
       assert.strictEqual(sameFileIdentity({ dev: 42, ino: 10 }, { dev: 99, ino: 10 }), false);
       assert.strictEqual(sameFileIdentity({ dev: 42, ino: 10 }, { dev: undefined, ino: 10 }), false);
       assert.strictEqual(sameFileIdentity({ dev: 42n, ino: 10n }, { dev: null, ino: 10n }), false);
+      assert.strictEqual(sameFileIdentity({ dev: undefined, ino: 10 }, { dev: undefined, ino: 10 }), false);
+      assert.strictEqual(sameFileIdentity({ dev: null, ino: 10 }, { dev: null, ino: 10 }), false);
+      assert.strictEqual(sameFileIdentity({ dev: 0, ino: 10 }, { dev: undefined, ino: 10 }), false);
+      assert.strictEqual(sameFileIdentity({ dev: 0n, ino: 10n }, { dev: null, ino: 10n }), false);
+      assert.strictEqual(sameFileIdentity({ dev: NaN, ino: 10 }, { dev: NaN, ino: 10 }), false);
+      assert.strictEqual(sameFileIdentity({ dev: 1, ino: undefined }, { dev: 1, ino: undefined }), false);
 
       setPlatform('linux');
       assert.strictEqual(sameFileIdentity({ dev: 42, ino: 10 }, { dev: 0, ino: 10 }), false);
       assert.strictEqual(sameFileIdentity({ dev: 0n, ino: 10n }, { dev: 42n, ino: 10n }), false);
       assert.strictEqual(sameFileIdentity({ dev: 42, ino: 10 }, { dev: 99, ino: 10 }), false);
+      assert.strictEqual(sameFileIdentity({ dev: undefined, ino: 10 }, { dev: undefined, ino: 10 }), false);
+      assert.strictEqual(sameFileIdentity({ dev: null, ino: 10 }, { dev: null, ino: 10 }), false);
     } finally {
       Object.defineProperty(process, 'platform', originalPlatform);
     }

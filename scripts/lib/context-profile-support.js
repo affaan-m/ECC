@@ -203,7 +203,8 @@ function validateTarget(target = 'codex') {
 function compilerDigest() {
   const sources = [
     'scripts/lib/context-profile-support.js', 'scripts/lib/context-pack-registry.js',
-    'scripts/lib/context-profiles.js', 'schemas/context-pack-registry.schema.json',
+    'scripts/lib/context-profiles.js', 'scripts/lib/path-safety.js',
+    'schemas/context-pack-registry.schema.json',
     'schemas/context-profile.schema.json', 'scripts/lib/install-manifests.js',
   ];
   const reader = createSourceReader(DEFAULT_REPO_ROOT);
