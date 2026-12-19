@@ -108,9 +108,25 @@ function formatToolLine(tools) {
   return `tools: ${tools.join(', ')}`;
 }
 
+// A quote opens a YAML scalar only where a scalar may begin: at the start of
+// the value or directly after a flow indicator or block sequence entry. Any
+// other quote character belongs to a plain scalar. Without that boundary rule
+// the apostrophe in `tools: [Read, custom'tool]` reads as an opening quote and
+// swallows every field after it, while the conversion still reports success.
+function isYamlQuoteBoundary(previousCharacter) {
+  return previousCharacter === null
+    || previousCharacter === '['
+    || previousCharacter === '{'
+    || previousCharacter === ','
+    || previousCharacter === ':'
+    || previousCharacter === '?'
+    || previousCharacter === '-';
+}
+
 function stripUnquotedYamlComment(value) {
   let quote = null;
   let escaped = false;
+  let previous = null;
 
   for (let index = 0; index < value.length; index += 1) {
     const character = value[index];
@@ -125,13 +141,14 @@ function stripUnquotedYamlComment(value) {
       else if (character === "'") quote = null;
       continue;
     }
-    if (character === '"' || character === "'") {
+    if ((character === '"' || character === "'") && isYamlQuoteBoundary(previous)) {
       quote = character;
       continue;
     }
     if (character === '#' && (index === 0 || /\s/.test(value[index - 1]))) {
       return value.slice(0, index).trim();
     }
+    if (!/\s/.test(character)) previous = character;
   }
 
   return value.trim();
@@ -196,9 +213,13 @@ function advanceFlowBracketState(rawLine, state) {
       else if (ch === "'") state.quote = null;
       continue;
     }
-    if (ch === '"' || ch === "'") state.quote = ch;
-    else if (ch === '#' && (index === 0 || /\s/.test(rawLine[index - 1]))) break;
-    else if (ch === '[') state.depth += 1;
+    if ((ch === '"' || ch === "'") && isYamlQuoteBoundary(state.previous)) {
+      state.quote = ch;
+      continue;
+    }
+    if (ch === '#' && (index === 0 || /\s/.test(rawLine[index - 1]))) break;
+    if (!/\s/.test(ch)) state.previous = ch;
+    if (ch === '[') state.depth += 1;
     else if (ch === ']') state.depth -= 1;
   }
 }
@@ -209,7 +230,7 @@ function findToolsBlockEnd(lines, startIndex) {
   const valuePart = afterColon.replace(/^(?:(?:&|!)[^\s]+\s*)+/, '');
 
   if (valuePart.startsWith('[')) {
-    const state = { depth: 0, quote: null, escaped: false };
+    const state = { depth: 0, quote: null, escaped: false, previous: null };
     advanceFlowBracketState(valuePart, state);
     let end = startIndex;
     while ((state.depth > 0 || state.quote !== null) && end + 1 < lines.length) {

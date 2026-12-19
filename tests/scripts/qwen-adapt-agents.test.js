@@ -537,6 +537,76 @@ function runTests() {
     } finally { cleanupTempDir(tempDir); }
   })) passed++; else failed++;
 
+  if (test('keeps neighboring metadata when a plain tool name contains a quote character', () => {
+    const tempDir = createTempDir();
+    const yaml = require('js-yaml');
+    try {
+      const cases = ["'", '"'].map(quote => {
+        const tool = `custom${quote}tool`;
+        const description = quote === "'" ? "Uses the custom'tool helper" : 'Says "hi" once';
+        const body = '\nFirst line\nKeeps "quotes" and apostrophes\n';
+        const lines = [
+          '---', 'name: quoted-tool', `tools: [Read, ${tool}]`, `description: ${description}`,
+          'model: sonnet', 'color: teal', 'metadata:', '  owner: operator', '---',
+        ];
+        return { name: `quoted-${quote === "'" ? 'apostrophe' : 'double'}.md`, tool, description, body, lines };
+      });
+      for (const item of cases) {
+        writeAgent(tempDir, item.name, item.lines.join('\n') + item.body);
+      }
+      const first = run([tempDir]);
+      assert.strictEqual(first.code, 0, first.stderr);
+      assert.ok(first.stdout.includes('Updated 2 agent file(s)'), first.stdout);
+      for (const item of cases) {
+        const expected = item.lines
+          .map(line => line
+            .replace(`tools: [Read, ${item.tool}]`, `tools: read_file, ${item.tool}`)
+            .replace('model: sonnet', 'model: inherit')
+            .replace('color: teal', 'color: cyan'))
+          .join('\n') + item.body;
+        // The apostrophe in `custom'tool` used to read as an opening quote and
+        // swallow the description, model and color lines below it.
+        assert.strictEqual(readAgent(tempDir, item.name), expected);
+        const parsed = yaml.load(expected.match(/^---\n([\s\S]*?)\n---/)[1]);
+        assert.strictEqual(parsed.tools, `read_file, ${item.tool}`);
+        assert.strictEqual(parsed.description, item.description);
+        assert.strictEqual(parsed.model, 'inherit');
+        assert.strictEqual(parsed.color, 'cyan');
+        assert.deepStrictEqual(parsed.metadata, { owner: 'operator' });
+      }
+      const second = run([tempDir]);
+      assert.strictEqual(second.code, 0, second.stderr);
+      assert.ok(second.stdout.includes('Updated 0 agent file(s)'), second.stdout);
+      for (const item of cases) {
+        const expected = item.lines
+          .map(line => line
+            .replace(`tools: [Read, ${item.tool}]`, `tools: read_file, ${item.tool}`)
+            .replace('model: sonnet', 'model: inherit')
+            .replace('color: teal', 'color: cyan'))
+          .join('\n') + item.body;
+        assert.strictEqual(readAgent(tempDir, item.name), expected);
+      }
+    } finally { cleanupTempDir(tempDir); }
+  })) passed++; else failed++;
+
+  if (test('still converts genuinely quoted multiline flow items', () => {
+    const { adaptFrontmatter } = require(SCRIPT);
+    const yaml = require('js-yaml');
+    const source = [
+      '---', 'name: quoted-multiline', 'description: Quoted items spread over lines',
+      'tools: [Read,', "  'multi", "  line',", '  "double', '  line",', '  Grep]',
+      'model: sonnet', 'color: teal', '---', 'BODY_SENTINEL',
+    ].join('\n');
+    const result = adaptFrontmatter(source);
+    const parsed = yaml.load(result.text.match(/^---\n([\s\S]*?)\n---/)[1]);
+    assert.strictEqual(parsed.tools, 'read_file, multi line, double line, grep_search');
+    assert.strictEqual(parsed.description, 'Quoted items spread over lines');
+    assert.strictEqual(parsed.model, 'inherit');
+    assert.strictEqual(parsed.color, 'cyan');
+    assert.ok(result.text.endsWith('BODY_SENTINEL'));
+    assert.strictEqual(adaptFrontmatter(result.text).changed, false);
+  })) passed++; else failed++;
+
   if (test('a real managed plan installs parseable indentless tool sequences', () => {
     const { createManifestInstallPlan, previewInstallPlan, applyInstallPlan } = require('../../scripts/lib/install-executor');
     const yaml = require('js-yaml');
@@ -560,6 +630,44 @@ function runTests() {
       assert.strictEqual(parsed.tools, 'read_file, grep_search');
       assert.strictEqual(parsed.model, 'inherit');
       assert.ok(installed.endsWith('MANAGED_BODY'));
+      assert.ok(fs.existsSync(plan.installStatePath));
+    } finally { cleanupTempDir(tempDir); }
+  })) passed++; else failed++;
+
+  if (test('a real managed plan preserves metadata around a quoted plain tool name', () => {
+    const { createManifestInstallPlan, previewInstallPlan, applyInstallPlan } = require('../../scripts/lib/install-executor');
+    const { adaptFrontmatter } = require(SCRIPT);
+    const yaml = require('js-yaml');
+    const tempDir = createTempDir();
+    try {
+      const plan = createManifestInstallPlan({
+        sourceRoot: path.join(__dirname, '..', '..'), target: 'qwen',
+        homeDir: path.join(tempDir, 'home'), projectRoot: tempDir,
+        moduleIds: ['agents-core'], env: { HOME: path.join(tempDir, 'home') },
+      });
+      const operation = plan.operations.find(item => item.contentTransform === 'qwen-agent-frontmatter');
+      assert.ok(operation);
+      const source = path.join(tempDir, 'source.md');
+      fs.writeFileSync(source, [
+        '---', 'name: quoted-tool', "tools: [Read, custom'tool]",
+        "description: Uses the custom'tool helper", 'model: sonnet', 'color: teal',
+        'metadata:', '  owner: operator', '---', 'MANAGED_BODY',
+      ].join('\n'));
+      operation.sourcePath = source;
+      previewInstallPlan(plan);
+      applyInstallPlan(plan);
+      const installed = fs.readFileSync(operation.destinationPath, 'utf8');
+      const parsed = yaml.load(installed.match(/^---\n([\s\S]*?)\n---/)[1]);
+      assert.strictEqual(parsed.tools, "read_file, custom'tool");
+      assert.strictEqual(parsed.description, "Uses the custom'tool helper");
+      assert.strictEqual(parsed.model, 'inherit');
+      assert.strictEqual(parsed.color, 'cyan');
+      assert.deepStrictEqual(parsed.metadata, { owner: 'operator' });
+      assert.ok(installed.endsWith('MANAGED_BODY'));
+      // The installed file is already adapted, so a second conversion is a no-op.
+      const second = adaptFrontmatter(installed);
+      assert.strictEqual(second.changed, false);
+      assert.strictEqual(second.text, installed);
       assert.ok(fs.existsSync(plan.installStatePath));
     } finally { cleanupTempDir(tempDir); }
   })) passed++; else failed++;
