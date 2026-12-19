@@ -9266,9 +9266,11 @@ process.on('exit', () => write(process.env.GATEGUARD_TEST_COUNTER, String(count)
       assert.ok(elapsed < 10000, `hook must return promptly (took ${elapsed}ms)`);
       assert.strictEqual(result.status, 0, result.stderr || 'driver failed');
       const parsed = JSON.parse(result.stdout);
-      const output = parseOutput(parsed.out);
-      assert.ok(output && output.hookSpecificOutput, 'hook must produce JSON output');
-      assert.strictEqual(output.hookSpecificOutput.permissionDecision, 'deny', 'first touch must be denied');
+      // The swapped-in lock is live and never publishes a key, so the
+      // save cannot persist: the hook warns and allows instead of
+      // denying (a denial it cannot record would loop forever).
+      assert.strictEqual(parsed.out, null, 'no denial can be recorded while the live lock is held');
+      assert.ok(parsed.err && parsed.err.includes('could not be persisted'), 'persistence warning must surface');
       assert.ok(fs.existsSync(lockPath), 'the live lock swapped in during cleanup must not be deleted');
       assert.ok(/^\d+$/.test(fs.readFileSync(lockPath, 'utf8').trim()), 'the surviving lock must be the live regular lock');
     })
