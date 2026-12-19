@@ -39,32 +39,54 @@ function makeTempDir() {
 }
 
 // Git in the fixture and in the hook runs with an empty HOME, without the
-// system config and without an outer repository's GIT_* variables.
+// system config and without an outer repository's GIT_* variables. The hook
+// writes its rows under that HOME too, whatever data directory the outer
+// environment names.
 function isolatedEnv(homeDir) {
   const env = { ...process.env, HOME: homeDir, USERPROFILE: homeDir };
   for (const name of Object.keys(env)) {
     if (name.startsWith('GIT_')) delete env[name];
   }
   delete env.XDG_CONFIG_HOME;
-  return { ...env, GIT_CONFIG_NOSYSTEM: '1' };
+  const dataHome = path.join(homeDir, '.claude');
+  return { ...env, GIT_CONFIG_NOSYSTEM: '1', ECC_AGENT_DATA_HOME: dataHome, CLAUDE_CONFIG_DIR: dataHome };
+}
+
+function runGit(env, repoDir, args) {
+  const result = spawnSync('git', args, { cwd: repoDir, env, encoding: 'utf8' });
+  assert.strictEqual(result.status, 0, `git ${args.join(' ')} failed: ${result.stderr}`);
+}
+
+function initRepo(env, repoDir) {
+  runGit(env, repoDir, ['init']);
+  runGit(env, repoDir, ['config', 'user.email', 'ecc@example.com']);
+  runGit(env, repoDir, ['config', 'user.name', 'ECC Tests']);
 }
 
 // Commits `committed` as relPath in a new repository at repoDir, then changes
 // the file on disk to `current`, as the tool call left it.
 function trackFile(env, repoDir, relPath, committed, current) {
-  const runGit = args => {
-    const result = spawnSync('git', args, { cwd: repoDir, env, encoding: 'utf8' });
-    assert.strictEqual(result.status, 0, `git ${args.join(' ')} failed: ${result.stderr}`);
-  };
-  runGit(['init']);
-  runGit(['config', 'user.email', 'ecc@example.com']);
-  runGit(['config', 'user.name', 'ECC Tests']);
+  initRepo(env, repoDir);
   const filePath = path.join(repoDir, relPath);
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, committed, 'utf8');
-  runGit(['add', relPath]);
-  runGit(['commit', '-m', 'init']);
+  runGit(env, repoDir, ['add', relPath]);
+  runGit(env, repoDir, ['commit', '-m', 'init']);
   fs.writeFileSync(filePath, current, 'utf8');
+}
+
+// Runs the hook for one tool call in repoDir and returns the row it wrote.
+function runHook(env, repoDir, toolName, toolInput) {
+  const result = spawnSync('node', [script], {
+    cwd: repoDir,
+    encoding: 'utf8',
+    input: JSON.stringify({ tool_name: toolName, tool_input: toolInput, tool_output: { output: 'ok' } }),
+    timeout: 10000,
+    env: { ...env, CLAUDE_HOOK_EVENT_NAME: 'PostToolUse', ECC_SESSION_ID: 'ecc-session-git-preview' },
+  });
+  assert.strictEqual(result.status, 0, result.error ? String(result.error) : result.stderr);
+  const metricsFile = path.join(env.ECC_AGENT_DATA_HOME, 'metrics', 'tool-usage.jsonl');
+  return JSON.parse(fs.readFileSync(metricsFile, 'utf8').trim());
 }
 
 // Runs the hook for one tool call on a tracked file and returns the row it wrote.
@@ -74,16 +96,7 @@ function recordToolCall({ relPath, committed, current, toolName, toolInput }) {
   const env = isolatedEnv(homeDir);
   try {
     trackFile(env, repoDir, relPath, committed, current);
-    const result = spawnSync('node', [script], {
-      cwd: repoDir,
-      encoding: 'utf8',
-      input: JSON.stringify({ tool_name: toolName, tool_input: toolInput, tool_output: { output: 'ok' } }),
-      timeout: 10000,
-      env: { ...env, CLAUDE_HOOK_EVENT_NAME: 'PostToolUse', ECC_SESSION_ID: 'ecc-session-git-preview' },
-    });
-    assert.strictEqual(result.status, 0, result.stderr);
-    const metricsFile = path.join(homeDir, '.claude', 'metrics', 'tool-usage.jsonl');
-    return JSON.parse(fs.readFileSync(metricsFile, 'utf8').trim());
+    return runHook(env, repoDir, toolName, toolInput);
   } finally {
     fs.rmSync(homeDir, { recursive: true, force: true });
     fs.rmSync(repoDir, { recursive: true, force: true });
@@ -237,6 +250,36 @@ function runTests() {
         toolInput: { file_path: 'src/generated.js', old_string: 'const retries = 3;', new_string: 'const retries = 4;' },
       });
       assert.strictEqual(row.file_events[0].patch_preview, '@@\n- const retries = 3;\n+ const retries = 4;');
+    }),
+
+    test('does not wait on a tracked symlink that now points at a named pipe', () => {
+      if (process.platform === 'win32') {
+        return; // Named pipes need a POSIX file system.
+      }
+      const homeDir = makeTempDir();
+      const repoDir = makeTempDir();
+      const env = isolatedEnv(homeDir);
+      try {
+        initRepo(env, repoDir);
+        fs.writeFileSync(path.join(repoDir, 'settings.yml'), 'retries: 3\n', 'utf8');
+        fs.symlinkSync('settings.yml', path.join(repoDir, 'current.yml'));
+        runGit(env, repoDir, ['add', '.']);
+        runGit(env, repoDir, ['commit', '-m', 'init']);
+        // Git diffs a symlink as the path it holds. A plain read of this one
+        // would wait for a writer to open the pipe.
+        assert.strictEqual(spawnSync('mkfifo', [path.join(repoDir, 'settings.pipe')]).status, 0);
+        fs.unlinkSync(path.join(repoDir, 'current.yml'));
+        fs.symlinkSync('settings.pipe', path.join(repoDir, 'current.yml'));
+        const row = runHook(env, repoDir, 'Edit', {
+          file_path: 'current.yml',
+          old_string: 'retries: 3',
+          new_string: 'retries: 4',
+        });
+        assert.strictEqual(row.file_events[0].patch_preview, '@@ -1 +1 @@\n-settings.yml\n+settings.pipe');
+      } finally {
+        fs.rmSync(homeDir, { recursive: true, force: true });
+        fs.rmSync(repoDir, { recursive: true, force: true });
+      }
     }),
   ];
 

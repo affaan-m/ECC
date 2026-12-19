@@ -9,9 +9,9 @@
 'use strict';
 
 const crypto = require('crypto');
-const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { readFileTail } = require('../lib/file-tail');
 const { sanitizeSessionId } = require('../lib/session-bridge');
 const {
   appendFile,
@@ -440,19 +440,17 @@ function candidateGitPaths(repoRoot, filePath) {
 }
 
 // A change inside a long key can leave the key's BEGIN line out of the diff,
-// so look for it in the file itself. A file too large to read here counts as
-// holding a key.
+// so look for it in the file itself. readFileTail reads regular files only, so
+// a symlink to a named pipe can't hold the hook up. A file too large to read
+// whole here counts as holding a key.
 function fileHasPrivateKey(filePath) {
-  try {
-    if (fs.statSync(filePath).size > MAX_KEY_SCAN_BYTES) {
-      return true;
-    }
-    return /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    // Nothing to read, as for a deleted file. Its old content is in the diff,
-    // which has already been checked.
+  const tail = readFileTail(filePath, MAX_KEY_SCAN_BYTES);
+  if (!tail) {
+    // Nothing to read, as for a deleted file or a pipe. What Git shows of it
+    // is in the diff, which has already been checked.
     return false;
   }
+  return tail.truncated || /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(tail.text);
 }
 
 function patchPreviewFromGitDiff(repoRoot, pathCandidates) {
