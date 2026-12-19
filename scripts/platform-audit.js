@@ -17,6 +17,9 @@ const DEFAULT_REPOS = Object.freeze([
   'ECC-Tools/ECC-Tools',
   'ECC-Tools/ECC-website',
 ]);
+// A Git hook sets these for its own repository. Inherited, they would point the
+// git check at that repository instead of the one at --root.
+const INHERITED_GIT_ENV = Object.freeze(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX']);
 const DEFAULT_THRESHOLDS = Object.freeze({
   maxOpenPrs: 20,
   maxOpenIssues: 20,
@@ -40,7 +43,7 @@ function usage() {
     '  --max-open-prs <n>         Fail when open PR count is above n (default: 20)',
     '  --max-open-issues <n>      Fail when open issue count is above n (default: 20)',
     '  --max-dirty-files <n>      Fail when blocking dirty file count is above n (default: 0)',
-    '  --allow-untracked <path>   Ignore untracked files under path; repeatable',
+    '  --allow-untracked <path>   Ignore an untracked file or folder, relative to the repository root; repeatable',
     '  --use-env-github-token     Keep GITHUB_TOKEN when invoking gh',
     '  --exit-code                Return 2 when the audit is not ready',
     '  --help, -h                 Show this help',
@@ -227,7 +230,7 @@ function runCommand(command, args, options = {}) {
     cwd: options.cwd,
     env: options.env || process.env,
     encoding: 'utf8',
-    maxBuffer: 10 * 1024 * 1024,
+    maxBuffer: options.maxBuffer ?? 10 * 1024 * 1024,
   });
 
   if (result.error) {
@@ -301,18 +304,51 @@ function parseGitStatus(output) {
   };
 }
 
+// The escapes Git writes in a quoted path, besides three-digit octal bytes.
+const GIT_PATH_ESCAPES = Object.freeze({ a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r', '"': '"', '\\': '\\' });
+
+// git status prints a path that has a space, a double quote, a backslash, a
+// control character or (by default) a non-ASCII byte as a C-style string, such
+// as "docs/drafts/caf\303\251.md". Read it back as the file's name.
+function unquoteGitPath(value) {
+  if (!/^".*"$/s.test(value)) {
+    return value;
+  }
+
+  const chunks = Array.from(value.slice(1, -1).matchAll(/\\(?:[0-3][0-7]{2}|.)|[^\\]+/gs), ([token]) => {
+    if (!token.startsWith('\\')) {
+      return Buffer.from(token);
+    }
+    if (/^\\[0-3][0-7]{2}$/.test(token)) {
+      return Buffer.from([Number.parseInt(token.slice(1), 8)]);
+    }
+    return Buffer.from(GIT_PATH_ESCAPES[token[1]] ?? token[1]);
+  });
+  // Concatenate before decoding, so the octal bytes of one character join up.
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 function isAllowedUntracked(statusLine, allowUntracked) {
   if (!statusLine.startsWith('?? ')) {
     return false;
   }
 
-  const relativePath = statusLine.slice(3).replace(/\\/g, '/');
-  return allowUntracked.some(prefix => relativePath === prefix || relativePath.startsWith(prefix));
+  const relativePath = unquoteGitPath(statusLine.slice(3));
+  // An allowance is a file or a folder: "docs/drafts" covers docs/drafts/plan.md
+  // but not docs/drafts-old/plan.md, and "notes.md" does not cover notes.md.bak.
+  return allowUntracked.some(prefix => relativePath === prefix
+    || relativePath.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`));
 }
 
 function inspectGit(rootDir, options) {
   try {
-    const parsed = parseGitStatus(runCommand('git', ['status', '--short', '--branch'], { cwd: rootDir }));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !INHERITED_GIT_ENV.includes(key)));
+    // --porcelain output is never colored and gives paths from the repository
+    // root. --untracked-files=all lists each untracked file whatever
+    // status.showUntrackedFiles says, so an allowance can name one file in a
+    // new folder. That list has no size limit: a cut-off read would leave the
+    // check unavailable, which only warns.
+    const parsed = parseGitStatus(runCommand('git', ['status', '--porcelain', '--branch', '--untracked-files=all'], { cwd: rootDir, env, maxBuffer: Infinity }));
     const ignoredDirty = parsed.dirtyLines.filter(line => isAllowedUntracked(line, options.allowUntracked));
     const blockingDirty = parsed.dirtyLines.filter(line => !isAllowedUntracked(line, options.allowUntracked));
 
