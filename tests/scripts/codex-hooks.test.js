@@ -295,7 +295,7 @@ function runHermeticPreCommit({ content = 'safe text\n', filename = 'sample.txt'
     assert.strictEqual(initialized.status, 0, initialized.stderr?.toString());
     if (content !== null) {
       fs.writeFileSync(path.join(tempDir, filename), content);
-      const staged = spawnSync('git', ['add', '--', filename], { cwd: tempDir, env: hookEnv });
+      const staged = spawnSync('git', ['--literal-pathspecs', 'add', '--', filename], { cwd: tempDir, env: hookEnv });
       assert.strictEqual(staged.status, 0, staged.stderr?.toString());
     }
     // Synthetic scanners drain staged input before returning so pipefail sees their intended status.
@@ -347,9 +347,20 @@ const skipRealScanner = !hasRipgrep && !process.env.CI;
 for (const [name, options, status, diagnostic] of [
   ['blocks safe staged text when ripgrep is missing', {}, 1, /ripgrep.*required/i],
   ['blocks a staged token when ripgrep is missing', { content: `token = "ghp_${'a'.repeat(36)}"\n` }, 1, /ripgrep.*required/i],
+  ['blocks a non-ASCII file name when ripgrep is missing', { filename: 'café.txt' }, 1, /ripgrep.*required/i],
   ['allows a successful scan with no findings', { scanner: true }, 0, null],
   ['blocks a finding reported by an invoked scanner', { scanner: 'finding' }, 1, /Potential secret detected/],
   ['blocks an invoked scanner error', { scanner: 'error' }, 1, /scanner failed.*exit 2/i],
+  ['blocks a finding in a non-ASCII file name', { scanner: 'finding', filename: 'café.txt' }, 1, /Potential secret detected \(.+\) in café\.txt/],
+  ['blocks a finding on an added line that starts with "++ "', { scanner: 'finding', content: '++ token\n' }, 1, /Potential secret detected/],
+  // Git config from the environment, as if the user had set it globally.
+  ['blocks a finding when Git always colors its output', { scanner: 'finding', env: { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'color.ui', GIT_CONFIG_VALUE_0: 'always' } }, 1, /Potential secret detected/],
+  ['blocks a finding when Git uses an external diff tool', { scanner: 'finding', env: { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'diff.external', GIT_CONFIG_VALUE_0: 'echo external diff' } }, 1, /Potential secret detected/],
+  // Windows file names cannot contain '"' or ':'.
+  ...(process.platform === 'win32' ? [] : [
+    ['blocks a finding in a file name with a double quote', { scanner: 'finding', filename: 'say "hi".txt' }, 1, /Potential secret detected \(.+\) in say "hi"\.txt/],
+    ['blocks a finding in a file name that looks like pathspec magic', { scanner: 'finding', filename: ':notes.txt' }, 1, /Potential secret detected \(.+\) in :notes\.txt/],
+  ]),
   ['allows safe text through the real scanner', { scanner: 'real' }, 0, null],
   ['blocks a token through the real scanner', { scanner: 'real', content: `token = "ghp_${'a'.repeat(36)}"\n` }, 1, /Potential secret detected/],
   ['blocks a private key through the real scanner', { scanner: 'real', content: '-----BEGIN PRIVATE KEY-----\n' }, 1, /private key block/],
