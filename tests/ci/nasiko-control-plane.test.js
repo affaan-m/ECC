@@ -6,7 +6,9 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const vm = require('vm');
 const { spawnSync } = require('child_process');
+const { createRequire } = require('module');
 
 const REPO_ROOT = path.join(__dirname, '..', '..');
 
@@ -16,6 +18,29 @@ function read(relativePath) {
 
 function readJson(relativePath) {
   return JSON.parse(read(relativePath));
+}
+
+function loadWindowsModule(relativePath, fileSystem) {
+  const filename = path.join(REPO_ROOT, relativePath);
+  const localRequire = createRequire(filename);
+  const module = { exports: {} };
+  vm.runInNewContext(read(relativePath), {
+    module,
+    exports: module.exports,
+    __filename: filename,
+    __dirname: path.dirname(filename),
+    Buffer,
+    URL,
+    process: { platform: 'win32', arch: 'x64' },
+    require(name) {
+      if (name === 'fs') return fileSystem;
+      if (name === './path-safety') {
+        return loadWindowsModule('scripts/lib/path-safety.js', fileSystem);
+      }
+      return localRequire(name);
+    },
+  }, { filename, timeout: 1000 });
+  return module.exports;
 }
 
 async function runTest(name, testFunction) {
@@ -231,91 +256,60 @@ async function main() {
       } finally { fs.rmSync(installRoot, { recursive: true, force: true }); }
     }],
     ['rechecks file identity via a second descriptor when Windows lstat omits dev', () => {
-      const { inspectInstalledNasiko } = require('../../scripts/lib/nasiko-release');
       const installRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-nasiko-windows-recheck-'));
       const executable = path.join(installRoot, 'nasiko.exe');
       fs.writeFileSync(executable, 'placeholder binary', { mode: 0o700 });
-
-      const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
-      const originalNoFollow = Object.getOwnPropertyDescriptor(fs.constants, 'O_NOFOLLOW');
-      const originalOpenSync = fs.openSync;
-      const originalCloseSync = fs.closeSync;
-      const originalFstatSync = fs.fstatSync;
-      const originalLstatSync = fs.lstatSync;
-      const sentinelFirstFd = 900001;
-      const sentinelRecheckFd = 900002;
-      let recheckDev = 99;
-      let openCount = 0;
-
+      const nativeNoFollow = Object.getOwnPropertyDescriptor(fs.constants, 'O_NOFOLLOW');
       try {
-        Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-        Object.defineProperty(fs.constants, 'O_NOFOLLOW', { value: 0, configurable: true });
-
-        const realStats = originalLstatSync.call(fs, executable);
-        const makeStats = dev => Object.assign(Object.create(Object.getPrototypeOf(realStats)), realStats, { dev });
-
-        fs.lstatSync = (target, options) => {
-          if (target === executable) return makeStats(0);
-          return originalLstatSync.call(fs, target, options);
-        };
-        fs.openSync = (target, flags, mode) => {
-          if (target === executable) {
-            openCount += 1;
-            if (openCount % 2 === 1) return sentinelFirstFd;
-            return sentinelRecheckFd;
-          }
-          return originalOpenSync.call(fs, target, flags, mode);
-        };
-        fs.fstatSync = (fd, options) => {
-          if (fd === sentinelFirstFd) return makeStats(42);
-          if (fd === sentinelRecheckFd) return makeStats(recheckDev);
-          return originalFstatSync.call(fs, fd, options);
-        };
-        fs.closeSync = fd => {
-          if (fd === sentinelFirstFd || fd === sentinelRecheckFd) return undefined;
-          return originalCloseSync.call(fs, fd);
-        };
-
-        assert.throws(
-          () => inspectInstalledNasiko(executable, () => null),
-          /regular file, not a symlink/i
-        );
-        assert.strictEqual(openCount, 2);
-
-        recheckDev = 42;
-        const realFd = originalOpenSync.call(fs, executable, fs.constants.O_RDONLY);
-        try {
-          fs.openSync = (target, flags, mode) => {
-            if (target === executable) {
-              openCount += 1;
-              if (openCount % 2 === 1) return realFd;
-              return sentinelRecheckFd;
+        for (const recheckDev of [99, 42]) {
+          const active = new Map();
+          const opened = [];
+          const closed = [];
+          const makeStats = (stats, dev) => Object.assign(
+            Object.create(Object.getPrototypeOf(stats)), stats, { dev }
+          );
+          const fileSystem = {
+            ...fs,
+            constants: { ...fs.constants, O_NOFOLLOW: 0 },
+            lstatSync(target, options) {
+              const stats = fs.lstatSync(target, options);
+              return target === executable ? makeStats(stats, 0) : stats;
+            },
+            openSync(target, flags, mode) {
+              const descriptor = fs.openSync(target, flags, mode);
+              if (target === executable) {
+                active.set(descriptor, opened.length === 0 ? 42 : recheckDev);
+                opened.push(descriptor);
+              }
+              return descriptor;
+            },
+            fstatSync(descriptor, options) {
+              const stats = fs.fstatSync(descriptor, options);
+              return active.has(descriptor) ? makeStats(stats, active.get(descriptor)) : stats;
+            },
+            closeSync(descriptor) {
+              fs.closeSync(descriptor);
+              if (active.delete(descriptor)) closed.push(descriptor);
+            },
+          };
+          try {
+            const { inspectInstalledNasiko } = loadWindowsModule('scripts/lib/nasiko-release.js', fileSystem);
+            if (recheckDev !== 42) {
+              assert.throws(() => inspectInstalledNasiko(executable, () => null), /regular file, not a symlink/i);
+            } else {
+              const result = inspectInstalledNasiko(executable, () => null);
+              assert.strictEqual(result.installed, true);
+              assert.strictEqual(result.qualified, false);
             }
-            return originalOpenSync.call(fs, target, flags, mode);
-          };
-          fs.fstatSync = (fd, options) => {
-            if (fd === realFd) return makeStats(42);
-            if (fd === sentinelRecheckFd) return makeStats(recheckDev);
-            return originalFstatSync.call(fs, fd, options);
-          };
-          fs.closeSync = fd => {
-            if (fd === realFd || fd === sentinelRecheckFd) return undefined;
-            return originalCloseSync.call(fs, fd);
-          };
-          const result = inspectInstalledNasiko(executable, () => null);
-          assert.strictEqual(result.installed, true);
-          assert.strictEqual(result.qualified, false);
-          assert.strictEqual(openCount, 4);
-        } finally {
-          originalCloseSync.call(fs, realFd);
+            assert.strictEqual(opened.length, 2);
+            assert.deepStrictEqual(closed, [...opened].reverse());
+            assert.strictEqual(active.size, 0);
+          } finally {
+            for (const descriptor of active.keys()) fs.closeSync(descriptor);
+          }
         }
+        assert.deepStrictEqual(Object.getOwnPropertyDescriptor(fs.constants, 'O_NOFOLLOW'), nativeNoFollow);
       } finally {
-        fs.openSync = originalOpenSync;
-        fs.closeSync = originalCloseSync;
-        fs.fstatSync = originalFstatSync;
-        fs.lstatSync = originalLstatSync;
-        if (originalNoFollow) Object.defineProperty(fs.constants, 'O_NOFOLLOW', originalNoFollow);
-        if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
         fs.rmSync(installRoot, { recursive: true, force: true });
       }
     }],
