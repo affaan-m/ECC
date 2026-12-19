@@ -1801,7 +1801,9 @@ function runTests() {
   clearState();
   if (
     test('distinct session ids that sanitize alike get distinct state files', () => {
-      for (const sessionId of ['work.1', 'work_1']) {
+      // The third ID is already valid but shaped like the generated key for
+      // work.1, so it must not land on that key either.
+      for (const sessionId of ['work.1', 'work_1', 'work_1-30eb91d06d9e212049a590c1']) {
         const result = runBashHook(
           { session_id: sessionId, tool_name: 'Bash', tool_input: { command: 'npm test' } },
           { CLAUDE_SESSION_ID: '', ECC_SESSION_ID: '' }
@@ -1810,8 +1812,9 @@ function runTests() {
       }
 
       const stateFiles = fs.readdirSync(stateDir).filter(entry => entry.startsWith('state-') && entry.endsWith('.json'));
-      assert.strictEqual(stateFiles.length, 2, `work.1 and work_1 must not share a state file, got ${stateFiles.join(', ')}`);
+      assert.strictEqual(stateFiles.length, 3, `distinct ids must not share a state file, got ${stateFiles.join(', ')}`);
       assert.ok(stateFiles.includes('state-work_1.json'), 'unchanged ids keep their existing state file name');
+      assert.ok(stateFiles.includes('state-work_1-30eb91d06d9e212049a590c1.json'), 'the generated key stays with the id that generated it');
     })
   )
     passed++;

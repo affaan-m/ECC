@@ -1621,7 +1621,10 @@ function sanitizeSessionKey(value) {
   }
 
   const sanitized = raw.replace(/[^a-zA-Z0-9_-]/g, '_');
-  if (sanitized === raw && sanitized.length <= 64) {
+  // Generated keys end in -<24 hex>. A plain ID already shaped like one
+  // (work_1-<digest of work.1>) would land on the generated key, so plain
+  // IDs in that shape are not returned unchanged either.
+  if (sanitized === raw && sanitized.length <= 64 && !/^[a-zA-Z0-9_-]{1,39}-[0-9a-f]{24}$/.test(sanitized)) {
     return sanitized;
   }
 
