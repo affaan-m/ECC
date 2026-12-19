@@ -394,10 +394,11 @@ function getLinterInvocation(command, args, platform = process.platform) {
 
   if (useCmd) {
     const systemRoot = process.env.SystemRoot || 'C:\\Windows';
-    if (!/^[A-Za-z]:\\(?:[^\\/:*?"<>|\0\r\n]+\\?)*$/.test(systemRoot)) {
+    const normalizedRoot = systemRoot.replace(/\\+$/, '');
+    if (systemRoot.length > 248 || !/^[A-Za-z]:\\[^\\/:*?"<>|\0\r\n]+(?:\\[^\\/:*?"<>|\0\r\n]+)*$/.test(normalizedRoot)) {
       throw new Error('Invalid SystemRoot for Windows linter invocation');
     }
-    const commandInterpreter = path.win32.resolve(systemRoot, 'System32', 'cmd.exe');
+    const commandInterpreter = path.win32.resolve(normalizedRoot, 'System32', 'cmd.exe');
     const environment = { ...process.env };
     for (const name of Object.keys(environment)) {
       if (name.toUpperCase().startsWith(CMD_TOKEN_ENV_PREFIX)) {

@@ -336,6 +336,8 @@ if (test('uses the system interpreter instead of environment or project paths', 
     assert.notStrictEqual(invocation.command, 'D:\\project\\cmd.exe');
     process.env.SystemRoot = '\\\\server\\share';
     assert.throws(() => hook.getLinterInvocation('C:\\tools\\eslint.cmd', [], 'win32'), /SystemRoot/);
+    process.env.SystemRoot = `C:\\${'!'.repeat(10000)}"`;
+    assert.throws(() => hook.getLinterInvocation('C:\\tools\\eslint.cmd', [], 'win32'), /SystemRoot/);
   } finally {
     for (const [name, value] of Object.entries(original)) {
       if (value === undefined) delete process.env[name];
