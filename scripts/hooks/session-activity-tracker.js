@@ -440,6 +440,15 @@ function patchPreviewFromGitDiff(repoRoot, pathCandidates) {
       continue;
     }
 
+    // A key's body lines carry no marker of their own, so line-by-line
+    // redaction can't catch them. Fall back to the tool-input preview, which
+    // already redacts from the BEGIN line to the end of the text.
+    if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(patch)) {
+      return undefined;
+    }
+
+    // These lines come from the working tree, not the redacted tool input,
+    // so redact them the same way before they are stored.
     const relevant = patch
       .split(/\r?\n/)
       .filter(line =>
@@ -447,7 +456,8 @@ function patchPreviewFromGitDiff(repoRoot, pathCandidates) {
           || (line.startsWith('+') && !line.startsWith('+++'))
           || (line.startsWith('-') && !line.startsWith('---'))
       )
-      .slice(0, MAX_RELEVANT_PATCH_LINES);
+      .slice(0, MAX_RELEVANT_PATCH_LINES)
+      .map(line => redactSecrets(line));
 
     if (relevant.length > 0) {
       return relevant.join('\n');
