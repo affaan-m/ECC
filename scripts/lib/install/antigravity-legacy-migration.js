@@ -373,6 +373,9 @@ function cleanupLegacyAntigravityInstall(plan) {
         currentStat.isSymbolicLink()
         || !currentStat.isFile()
         || !sameFileIdentity(currentStat, fileStat)
+        || currentStat.size !== fileStat.size
+        || currentStat.mtimeMs !== fileStat.mtimeMs
+        || currentStat.ctimeMs !== fileStat.ctimeMs
       ) {
         continue;
       }
