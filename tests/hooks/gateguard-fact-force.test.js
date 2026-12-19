@@ -1797,6 +1797,26 @@ function runTests() {
     passed++;
   else failed++;
 
+  // --- Test 19b: session IDs that sanitize to the same key stay distinct ---
+  clearState();
+  if (
+    test('distinct session ids that sanitize alike get distinct state files', () => {
+      for (const sessionId of ['work.1', 'work_1']) {
+        const result = runBashHook(
+          { session_id: sessionId, tool_name: 'Bash', tool_input: { command: 'npm test' } },
+          { CLAUDE_SESSION_ID: '', ECC_SESSION_ID: '' }
+        );
+        assert.strictEqual(parseOutput(result.stdout).hookSpecificOutput.permissionDecision, 'deny');
+      }
+
+      const stateFiles = fs.readdirSync(stateDir).filter(entry => entry.startsWith('state-') && entry.endsWith('.json'));
+      assert.strictEqual(stateFiles.length, 2, `work.1 and work_1 must not share a state file, got ${stateFiles.join(', ')}`);
+      assert.ok(stateFiles.includes('state-work_1.json'), 'unchanged ids keep their existing state file name');
+    })
+  )
+    passed++;
+  else failed++;
+
   // --- Test 20: malformed JSON passes through unchanged ---
   clearState();
   if (

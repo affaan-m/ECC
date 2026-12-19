@@ -1621,8 +1621,15 @@ function sanitizeSessionKey(value) {
   }
 
   const sanitized = raw.replace(/[^a-zA-Z0-9_-]/g, '_');
-  if (sanitized && sanitized.length <= 64) {
+  if (sanitized === raw && sanitized.length <= 64) {
     return sanitized;
+  }
+
+  if (sanitized && sanitized.length <= 64) {
+    // Sanitization changed the ID, so distinct raw IDs (work.1 vs work_1)
+    // would collide on one state file. Suffix a digest of the raw value.
+    const digest = crypto.createHash('sha256').update(raw).digest('hex').slice(0, 24);
+    return `${sanitized.slice(0, 39)}-${digest}`;
   }
 
   return hashSessionKey('sid', raw);
