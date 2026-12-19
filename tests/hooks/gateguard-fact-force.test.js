@@ -9222,6 +9222,62 @@ process.on('exit', () => write(process.env.GATEGUARD_TEST_COUNTER, String(count)
 
   clearState();
   if (
+    test('non-regular lock cleanup never deletes a live lock swapped in concurrently (#4140)', () => {
+      if (process.platform === 'win32') return;
+      fs.mkdirSync(stateDir, { recursive: true });
+      const keyPath = path.join(stateDir, HMAC_KEY_FILE);
+      const lockPath = `${keyPath}.lock`;
+      // A malformed key sends the save path into recoverExistingKey,
+      // which acquires the publication lock; a FIFO sits at the lock
+      // path. The driver swaps the FIFO for a live regular lock (its
+      // own pid) right after the cleanup's first lstat — exactly what
+      // a concurrent hook that cleaned up first and acquired the lock
+      // would leave behind. Cleanup must re-check the file's identity
+      // and leave that live lock alone instead of unlinking it.
+      fs.writeFileSync(keyPath, 'not-a-key', 'utf8');
+      const made = spawnSync('mkfifo', [lockPath]);
+      assert.strictEqual(made.status, 0, 'mkfifo must succeed for the fixture');
+      const driver = [
+        'const fs = require("fs");',
+        'const path = require("path");',
+        'process.env.GATEGUARD_STATE_DIR = ' + JSON.stringify(stateDir) + ';',
+        'process.env.CLAUDE_SESSION_ID = ' + JSON.stringify(TEST_SESSION_ID) + ';',
+        "process.env.ECC_HOOK_PROFILE = 'standard';",
+        "process.env.GATEGUARD_EXTERNAL_CONTRACT_QUESTION = '';",
+        'fs.linkSync = () => { const e = new Error("link unavailable"); e.code = "EPERM"; throw e; };',
+        'const origLstat = fs.lstatSync;',
+        'let swapped = false;',
+        'fs.lstatSync = function (target, ...rest) {',
+        '  const stat = origLstat.apply(fs, [target, ...rest]);',
+        '  if (!swapped && path.resolve(String(target)) === ' + JSON.stringify(lockPath) + ') {',
+        '    swapped = true;',
+        '    fs.unlinkSync(target);',
+        '    fs.writeFileSync(target, String(process.pid), "utf8");',
+        '  }',
+        '  return stat;',
+        '};',
+        'const hook = require(' + JSON.stringify(hookScript) + ');',
+        'const res = hook.run({ tool_name: "Edit", tool_input: { file_path: "/src/pipe-lock-swap.js", old_string: "a", new_string: "b" } });',
+        'process.stdout.write(JSON.stringify({ out: res.stdout || null, err: res.stderr || null }));'
+      ].join('\n');
+      const started = Date.now();
+      const result = spawnSync('node', ['-e', driver], { encoding: 'utf8', timeout: 15000 });
+      const elapsed = Date.now() - started;
+      assert.ok(elapsed < 10000, `hook must return promptly (took ${elapsed}ms)`);
+      assert.strictEqual(result.status, 0, result.stderr || 'driver failed');
+      const parsed = JSON.parse(result.stdout);
+      const output = parseOutput(parsed.out);
+      assert.ok(output && output.hookSpecificOutput, 'hook must produce JSON output');
+      assert.strictEqual(output.hookSpecificOutput.permissionDecision, 'deny', 'first touch must be denied');
+      assert.ok(fs.existsSync(lockPath), 'the live lock swapped in during cleanup must not be deleted');
+      assert.ok(/^\d+$/.test(fs.readFileSync(lockPath, 'utf8').trim()), 'the surviving lock must be the live regular lock');
+    })
+  )
+    passed++;
+  else failed++;
+
+  clearState();
+  if (
     test('an abandoned empty key file is repaired instead of disabling denials (#4140)', () => {
       fs.mkdirSync(stateDir, { recursive: true });
       const keyPath = path.join(stateDir, HMAC_KEY_FILE);

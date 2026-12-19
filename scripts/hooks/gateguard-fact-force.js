@@ -2092,7 +2092,17 @@ function stealStaleKeyLock(lockPath) {
     // path cannot be a holder. Reading it could block forever (a FIFO
     // with no writer), stalling the hook past its deadline; remove it
     // instead and let the acquisition retry. A directory cannot be
-    // unlinked and falls through as not stolen.
+    // unlinked and falls through as not stolen. Re-check the file's
+    // identity first, as the regular-file cleanup below does: another
+    // hook may have already removed the same pipe and acquired a live
+    // regular lock at this path, and unlinking by pathname would
+    // delete that holder's lock and let two repairs interleave.
+    try {
+      const after = fs.lstatSync(lockPath);
+      if (after.isFile() || after.mtimeMs !== before.mtimeMs || (before.ino !== 0 && after.ino !== before.ino)) return false;
+    } catch (_) {
+      return true; // lock vanished; retry the acquisition
+    }
     try {
       fs.unlinkSync(lockPath);
       return true;
