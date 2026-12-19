@@ -443,6 +443,28 @@ if (test('Stop leaves the last tsc error unmarked when tsc ends it without a lin
   assert.ok(reason.endsWith(EDITED_FILE_ERROR.replace('src/index.ts', editedFile)), reason);
 })) passed++; else failed++;
 
+if (test('Stop keeps the first 10 errors of an edited file in tsc order, by either path', () => {
+  // Twelve errors for the edited file, every third one named by its full path,
+  // each followed by an error from another file.
+  const fakeTsc = [
+    "const full = require('path').join(process.cwd(), 'src', 'index.ts');",
+    'let out = "";',
+    'for (let i = 1; i <= 12; i++) {',
+    "  out += `${i % 3 === 0 ? full : 'src/index.ts'}(${i},1): error TS2322: Error ${i}.\\n`;",
+    `  out += ${JSON.stringify(OTHER_FILE_ERROR)};`,
+    '}',
+    'process.stdout.write(out);',
+    'process.exitCode = 2;',
+    '',
+  ].join('\n');
+  const { result, editedFile } = runStopWithFakeTsc(fakeTsc);
+  const { reason } = JSON.parse(result.stdout);
+  const expected = Array.from({ length: 10 }, (_, i) => `${editedFile}(${i + 1},1): error TS2322: Error ${i + 1}.`);
+  assert.deepStrictEqual(reason.split('\n').slice(-10), expected, reason);
+  assert.ok(!reason.includes('Error 11.') && !reason.includes('Error 12.'), reason);
+  assert.ok(result.stderr.includes('Error 10.') && !result.stderr.includes('Error 11.'), result.stderr);
+})) passed++; else failed++;
+
 if (test('Stop ignores the errors of a tsc run that timed out', () => {
   // The budget is split across the formatter and tsc batches, so tsc gets
   // about a second: time to print the error, not to finish.

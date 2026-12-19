@@ -140,10 +140,14 @@ function findTsConfigDir(filePath) {
 // `src/a.ts(1,14): error TS2322: ...`. Compare that path instead of looking for
 // the edited path anywhere in the line, which let a root `index.ts` claim the
 // errors of `src/index.ts`, and `src/utils.ts` those of `web/src/utils.ts`.
-function diagnosticMatchesFile(line, paths) {
+function diagnosticFile(line) {
   const location = /^(.+?)\(\d+,\d+\): /.exec(line);
-  if (!location) return false;
-  const file = location[1].replace(/\\/g, '/');
+  return location ? location[1].replace(/\\/g, '/') : null;
+}
+
+function diagnosticMatchesFile(line, paths) {
+  const file = diagnosticFile(line);
+  if (file === null) return false;
   for (const candidate of paths) {
     if (file === candidate.replace(/\\/g, '/')) return true;
   }
@@ -184,19 +188,32 @@ function typecheckBatch(tsConfigDir, editedFiles, timeoutMs) {
       const streamLines = stream.split(/\r\n?|[\n\u2028\u2029]/);
       // After an overflow, the text past the last line break is the line tsc
       // was printing when Node stopped it, so an error there is cut short.
-      const cutOff = overflowed ? streamLines.pop() : '';
-      const errors = streamLines.filter(isTscError);
-      if (isTscError(cutOff)) errors.push(cutOff + TRUNCATED_MARK);
-      return errors;
+      const complete = overflowed ? streamLines.slice(0, -1) : streamLines;
+      const cutOff = overflowed ? streamLines[streamLines.length - 1] : '';
+      const errors = complete.filter(isTscError);
+      return isTscError(cutOff) ? [...errors, cutOff + TRUNCATED_MARK] : errors;
     });
+
+  // Read the file each diagnostic names once, keeping the positions of the
+  // first MAX_DIAGNOSTICS per file. Matching every line against every edited
+  // file instead takes seconds once the output can run to 64 MiB.
+  const firstLinesByFile = new Map();
+  lines.forEach((line, index) => {
+    const file = diagnosticFile(line);
+    const found = firstLinesByFile.get(file) || [];
+    if (file !== null && found.length < MAX_DIAGNOSTICS) firstLinesByFile.set(file, [...found, index]);
+  });
 
   let diagnostics = [];
   for (const filePath of editedFiles) {
     const relPath = path.relative(tsConfigDir, filePath);
-    const candidates = new Set([filePath, relPath]);
-    const relevantLines = lines
-      .filter(line => diagnosticMatchesFile(line, candidates))
-      .slice(0, MAX_DIAGNOSTICS);
+    const names = new Set([filePath, relPath].map(name => name.replace(/\\/g, '/')));
+    // A diagnostic can name the file by either path; keep the output's order.
+    const relevantLines = [...names]
+      .flatMap(name => firstLinesByFile.get(name) || [])
+      .sort((a, b) => a - b)
+      .slice(0, MAX_DIAGNOSTICS)
+      .map(index => lines[index]);
     if (relevantLines.length > 0) {
       process.stderr.write(`[Hook] TypeScript errors in ${path.basename(filePath)}:\n`);
       relevantLines.forEach(line => process.stderr.write(line + '\n'));
