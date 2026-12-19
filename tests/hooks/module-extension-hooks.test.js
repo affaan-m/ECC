@@ -33,7 +33,7 @@ function invokeHook(name, root, input, options = {}) {
   let output = '';
   let diagnostics = '';
   const execute = (bin, args, spawnOptions) => {
-    calls.push({ bin, args: Array.from(args), cwd: spawnOptions.cwd });
+    calls.push({ bin, args: Array.from(args), cwd: spawnOptions.cwd, options: spawnOptions });
     if (args[0] === 'tsc') {
       if (options.compilerResult) return options.compilerResult;
       const stdout = extensions.map(extension => `source.${extension}(1,1): error TS2322: Module diagnostic`).join('\n');
@@ -107,14 +107,23 @@ function test(name, run) {
   }
 }
 
-function assertBatchCalls({ calls, diagnostics }, files, platform = process.platform) {
-  // Windows Stop intentionally skips a formatter batch if any path contains
-  // shell-sensitive characters, including spaces in the host's temp directory.
-  const skipsFormatting = platform === 'win32' && files.some(file => /[&|<>^%!\s()]/.test(file));
-  const expected = skipsFormatting ? [] : [['--write', ...files]];
-  expected.push(['tsc', '--noEmit', '--pretty', 'false']);
-  assert.deepStrictEqual(calls.map(call => call.args), expected);
-  if (skipsFormatting) assert.ok(diagnostics.includes('unsafe path chars'));
+// A Windows .cmd shim runs through cmd.exe, which reads each argument from an
+// ECC_LINTER_TOKEN_<n> environment value. Return the argv the shim receives.
+function shimArgv(call) {
+  if (!call.options.windowsVerbatimArguments) return [call.bin, ...call.args];
+  const env = call.options.env || {};
+  const argv = [];
+  for (let index = 0; `ECC_LINTER_TOKEN_${index}` in env; index++) argv.push(env[`ECC_LINTER_TOKEN_${index}`]);
+  return argv;
+}
+
+function assertBatchCalls({ calls }, files) {
+  // The batch is formatted on every platform, including Windows hosts whose
+  // temp directory has a space in it: the .cmd shim gets each path literally.
+  assert.deepStrictEqual(calls.map(call => shimArgv(call).slice(1)), [
+    ['--write', ...files],
+    ['tsc', '--noEmit', '--pretty', 'false'],
+  ]);
 }
 
 test('Edit and MultiEdit accumulate all JS and TS module extensions', ({ root, files }) => {
@@ -132,7 +141,7 @@ test('the direct formatter receives each module file', ({ root, files }) => {
   for (const file of files) {
     const { calls } = invokeHook('post-edit-format', root, JSON.stringify({ tool_input: { file_path: file } }));
     assert.strictEqual(calls.length, 1, `formatter invocation for ${path.basename(file)}`);
-    assert.deepStrictEqual(calls[0].args, ['--write', file]);
+    assert.deepStrictEqual(shimArgv(calls[0]).slice(1), ['--write', file]);
     assert.strictEqual(calls[0].cwd, root);
   }
 });
@@ -163,30 +172,34 @@ test('the accumulator-to-Stop pipeline formats one batch and typechecks module f
   assert.ok(!fs.existsSync(path.join(root, 'ecc-edited-batch.txt')), 'Stop consumes the session accumulator');
 });
 
-test('module extensions retain Windows formatter guards and batch diagnostic handling', ({ root, files }) => {
+test('Windows formatter shims receive module paths literally, with batch diagnostics intact', ({ root, files }) => {
   const moduleFile = files.find(file => file.endsWith('.mjs'));
   const input = JSON.stringify({ tool_input: { file_path: moduleFile } });
   const formatted = invokeHook('post-edit-format', root, input, { platform: 'win32' });
-  assert.strictEqual(formatted.calls.length, 1);
-  assert.strictEqual(formatted.calls[0].bin, 'prettier.cmd');
+  assert.deepStrictEqual(formatted.calls.map(shimArgv), [['prettier.cmd', '--write', moduleFile]]);
   const failedFormatter = invokeHook('post-edit-format', root, input, { platform: 'win32', formatterFails: true });
   assert.strictEqual(failedFormatter.calls.length, 1, 'formatter failure remains non-blocking');
 
-  const unsafe = path.join(root, 'unsafe&module.mjs');
-  fs.writeFileSync(unsafe, 'export const value = 1;\n');
-  assert.strictEqual(invokeHook('post-edit-format', root,
-    JSON.stringify({ tool_input: { file_path: unsafe } }), { platform: 'win32' }).calls.length, 0);
-  fs.writeFileSync(path.join(root, 'ecc-edited-unsafe.txt'), `${unsafe}\n`);
-  const guarded = invokeHook('stop-format-typecheck', root,
-    JSON.stringify({ session_id: 'unsafe' }), { platform: 'win32' });
-  assert.strictEqual(guarded.calls.length, 0);
-  assert.ok(guarded.diagnostics.includes('unsafe path chars'));
+  const routeGroup = path.join(root, 'app', '(marketing) & more', 'page.mjs');
+  fs.mkdirSync(path.dirname(routeGroup), { recursive: true });
+  fs.writeFileSync(routeGroup, 'export const value = 1;\n');
+  const direct = invokeHook('post-edit-format', root,
+    JSON.stringify({ tool_input: { file_path: routeGroup } }), { platform: 'win32' });
+  assert.deepStrictEqual(direct.calls.map(shimArgv), [['prettier.cmd', '--write', routeGroup]]);
+  fs.writeFileSync(path.join(root, 'ecc-edited-route.txt'), `${routeGroup}\n`);
+  const batch = invokeHook('stop-format-typecheck', root,
+    JSON.stringify({ session_id: 'route' }), { platform: 'win32' });
+  assert.deepStrictEqual(batch.calls.map(shimArgv), [['prettier.cmd', '--write', routeGroup]]);
+  for (const { bin, args, options } of [...direct.calls, ...batch.calls]) {
+    assert.strictEqual(options.shell, false);
+    assert.ok([bin, ...args].every(part => !part.includes('marketing')), 'the path stays out of cmd.exe source');
+  }
 
   const typed = files.filter(file => file.endsWith('.mts') || file.endsWith('.cts'));
   fs.writeFileSync(path.join(root, 'ecc-edited-typed.txt'), typed.join('\n'));
   const checked = invokeHook('stop-format-typecheck', root,
     JSON.stringify({ session_id: 'typed' }), { platform: 'win32' });
-  assertBatchCalls(checked, typed, 'win32');
+  assertBatchCalls(checked, typed);
   assert.ok(checked.diagnostics.includes('TypeScript errors in source.mts:'));
   assert.ok(checked.diagnostics.includes('TypeScript errors in source.cts:'));
 });
