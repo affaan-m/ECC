@@ -82,7 +82,18 @@ function normalizeWorktreePath(targetPath) {
   return tryRealpath(path.resolve(targetPath));
 }
 
-function isMainWorktree(worktree, baseBranch, repoRoot) {
+// `git worktree list` prints the main worktree first, whatever directory the
+// command runs from. It is the reference when a record carries no isMain marker.
+function primaryWorktreePath(git) {
+  try {
+    const worktrees = git.listWorktrees();
+    return worktrees.length > 0 ? worktrees[0].path : null;
+  } catch {
+    return null;
+  }
+}
+
+function isMainWorktree(worktree, baseBranch, git) {
   if (worktree.branch === baseBranch) {
     return true;
   }
@@ -90,14 +101,18 @@ function isMainWorktree(worktree, baseBranch, repoRoot) {
     return worktree.isMain;
   }
   const candidate = worktree.canonicalRepoRoot || worktree.path;
-  return Boolean(candidate && repoRoot && (
-    candidate === repoRoot || normalizeWorktreePath(candidate) === normalizeWorktreePath(repoRoot)
-  ));
+  if (!candidate) {
+    return false;
+  }
+  // The caller's repoRoot can be a subdirectory or a linked checkout, so an
+  // unmarked record is compared with the primary worktree itself.
+  const primary = primaryWorktreePath(git) || git.repoRoot;
+  return Boolean(primary) && normalizeWorktreePath(candidate) === normalizeWorktreePath(primary);
 }
 
 function analyzeWorktree(worktree, options, git) {
   const { baseBranch, staleThresholdMs, nowMs } = options;
-  const isMain = isMainWorktree(worktree, baseBranch, git.repoRoot);
+  const isMain = isMainWorktree(worktree, baseBranch, git);
 
   const branch = worktree.branch;
   const dirty = git.isDirty(worktree.path);

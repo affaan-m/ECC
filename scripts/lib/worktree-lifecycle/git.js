@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('fs');
 const { spawnSync } = require('child_process');
 
 // Thin, injectable git command layer. All git interaction in the lifecycle
@@ -29,20 +30,30 @@ function defaultRunImpl(args, options = {}) {
   return {
     status: typeof result.status === 'number' ? result.status : 1,
     stdout: result.stdout || '',
-    stderr: result.stderr || ''
+    stderr: result.stderr || (result.error ? result.error.message : '')
   };
 }
 
+function isDirectory(targetPath) {
+  try {
+    return Boolean(targetPath) && fs.statSync(targetPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// `git merge-tree --write-tree --name-only -z` writes the tree OID, then each
+// conflicted path, then an empty record before its messages. Records are kept
+// verbatim: a path is a filename, not a pattern, so 40- and 64-character hex
+// names and names holding tabs or newlines come back exactly as git wrote them.
 function parseModernConflictFiles(stdout) {
-  const lines = String(stdout || '').replace(/\r\n/g, '\n').split('\n');
+  const records = String(stdout || '').split('\0');
   const files = [];
-  for (let i = 1; i < lines.length; i += 1) {
-    if (lines[i] === '') {
+  for (let i = 1; i < records.length; i += 1) {
+    if (records[i] === '') {
       break;
     }
-    if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(lines[i])) {
-      files.push(lines[i]);
-    }
+    files.push(records[i]);
   }
   return files;
 }
@@ -144,7 +155,11 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
     // `git merge-tree`. Prefers the modern --write-tree form (Git 2.38+),
     // which exits non-zero and lists conflicted paths on conflict.
     predictMergeConflicts(branch, baseBranch, cwd = repoRoot) {
-      const modern = runImpl(['merge-tree', '--write-tree', '--name-only', baseBranch, branch], { cwd });
+      // merge-tree reads only refs, so an unavailable linked worktree
+      // directory falls back to the repository root instead of failing the
+      // probe. A probe that cannot run is reported, never read as a clean merge.
+      const probeCwd = isDirectory(cwd) ? cwd : repoRoot;
+      const modern = runImpl(['merge-tree', '--write-tree', '--name-only', '-z', baseBranch, branch], { cwd: probeCwd });
       if (modern.status === 0) {
         return { conflicted: false, files: [], method: 'merge-tree' };
       }
@@ -159,7 +174,10 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
       }
 
       // Fallback to the legacy form (older Git): conflict markers in output.
-      const legacy = runImpl(['merge-tree', baseBranch, baseBranch, branch], { cwd });
+      const legacy = runImpl(['merge-tree', baseBranch, baseBranch, branch], { cwd: probeCwd });
+      if (legacy.status !== 0) {
+        return { conflicted: true, files: [], method: 'merge-tree-error' };
+      }
       const hasMarkers = /^<{7}|^={7}|^>{7}/m.test(legacy.stdout || '')
         || /\+<{7}|changed in both/m.test(legacy.stdout || '');
       return { conflicted: hasMarkers, files: [], method: 'merge-tree-legacy' };

@@ -100,14 +100,14 @@ test('git.listWorktrees parses porcelain output', () => {
 
 test('git.predictMergeConflicts: clean merge (exit 0) and conflict (exit !=0)', () => {
   const clean = fakeGit('/repo', {
-    'merge-tree --write-tree --name-only main feature': { status: 0, stdout: 'treeoid\n' }
+    'merge-tree --write-tree --name-only -z main feature': { status: 0, stdout: 'treeoid\0' }
   });
   assert.strictEqual(clean.predictMergeConflicts('feature', 'main').conflicted, false);
 
   const conflicted = fakeGit('/repo', {
-    'merge-tree --write-tree --name-only main feature': {
+    'merge-tree --write-tree --name-only -z main feature': {
       status: 1,
-      stdout: '0123456789012345678901234567890123456789\nsrc/app.js\nsrc/util.js\n'
+      stdout: '0123456789012345678901234567890123456789\0src/app.js\0src/util.js\0'
     }
   });
   const result = conflicted.predictMergeConflicts('feature', 'main');
@@ -154,18 +154,18 @@ function fullRepoGit() {
     // ready: 2 ahead, clean merge
     'rev-list --left-right --count main...ready': { stdout: '0\t2\n' },
     'log -1 --format=%ct ready': { stdout: `${recent}\n` },
-    'merge-tree --write-tree --name-only main ready': { status: 0, stdout: 'tree\n' },
+    'merge-tree --write-tree --name-only -z main ready': { status: 0, stdout: 'tree\0' },
     // conflict: 2 ahead, conflicts
     'rev-list --left-right --count main...conflict': { stdout: '1\t2\n' },
     'log -1 --format=%ct conflict': { stdout: `${recent}\n` },
-    'merge-tree --write-tree --name-only main conflict': { status: 1, stdout: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nsrc/x.js\n' },
+    'merge-tree --write-tree --name-only -z main conflict': { status: 1, stdout: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\0src/x.js\0' },
     // merged: 0 ahead
     'rev-list --left-right --count main...merged': { stdout: '4\t0\n' },
     'log -1 --format=%ct merged': { stdout: `${recent}\n` },
     // stale: unmerged (2 ahead), clean merge, but old/inactive => salvage candidate
     'rev-list --left-right --count main...stale': { stdout: '0\t2\n' },
     'log -1 --format=%ct stale': { stdout: `${old}\n` },
-    'merge-tree --write-tree --name-only main stale': { status: 0, stdout: 'tree\n' },
+    'merge-tree --write-tree --name-only -z main stale': { status: 0, stdout: 'tree\0' },
     // dirty: ahead but dirty (no merge-tree should run)
     'rev-list --left-right --count main...dirty': { stdout: '0\t1\n' },
     'log -1 --format=%ct dirty': { stdout: `${recent}\n` }
@@ -307,8 +307,11 @@ test('real git: createGitRunner drives an actual repo (covers default spawn path
     git(['add', '-A']);
     git(['commit', '-q', '-m', 'init']);
   } catch (e) {
-    // git not available in this environment; skip without failing the suite.
-    console.log('  (skipped real-git: ' + (e && e.message ? e.message.split('\n')[0] : 'git unavailable') + ')');
+    // Only a missing git binary skips the test; a broken fixture must fail it.
+    if (!gitUnavailable(e)) {
+      throw e;
+    }
+    console.log('  (skipped real-git: git unavailable)');
     return;
   }
 
@@ -333,17 +336,19 @@ test('real git: createGitRunner drives an actual repo (covers default spawn path
 
 test('git.predictMergeConflicts excludes merge-tree informational messages after the blank line', () => {
   const withMessages = fakeGit('/repo', {
-    'merge-tree --write-tree --name-only main feature': {
+    'merge-tree --write-tree --name-only -z main feature': {
       status: 1,
       stdout: [
         '0123456789abcdef0123456789abcdef01234567',
         'src/app.js',
         'src/with spaces.js',
         '',
+        '1',
+        '0123456789abcdef0123456789abcdef01234567',
         'Auto-merging src/app.js',
         'CONFLICT (content): Merge conflict in src/app.js',
         ''
-      ].join('\n')
+      ].join('\0')
     }
   });
   assert.deepStrictEqual(withMessages.predictMergeConflicts('feature', 'main'), {
@@ -353,9 +358,9 @@ test('git.predictMergeConflicts excludes merge-tree informational messages after
   });
 
   const sha256MessageOnly = fakeGit('/repo', {
-    'merge-tree --write-tree --name-only main feature': {
+    'merge-tree --write-tree --name-only -z main feature': {
       status: 1,
-      stdout: `${'a'.repeat(64)}\n\nCONFLICT (submodule): Merge conflict in sub\n`
+      stdout: `${'a'.repeat(64)}\0\0CONFLICT (submodule): Merge conflict in sub\0`
     }
   });
   assert.deepStrictEqual(sha256MessageOnly.predictMergeConflicts('feature', 'main'), {
@@ -378,7 +383,7 @@ test('primary worktree stays main across non-base branches, Windows paths, and l
     'log -1 --format=%ct topic-on-root': { stdout: `${recent}\n` },
     'rev-list --left-right --count main...ready': { stdout: '0\t1\n' },
     'log -1 --format=%ct ready': { stdout: `${recent}\n` },
-    'merge-tree --write-tree --name-only main ready': { status: 0, stdout: 'tree\n' }
+    'merge-tree --write-tree --name-only -z main ready': { status: 0, stdout: 'tree\0' }
   });
   const report = buildLifecycleReport('C:\\Users\\dev\\repo-wt', { baseBranch: 'main', nowMs: NOW }, { git });
   assert.strictEqual(report.worktrees[0].state, STATES.MAIN);
@@ -393,6 +398,21 @@ test('primary worktree stays main across non-base branches, Windows paths, and l
   assert.strictEqual(direct.state, STATES.MAIN);
 });
 
+function fixtureEnv(emptyConfig) {
+  const inheritedGitKeys = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX']);
+  return {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !inheritedGitKeys.has(key))),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: emptyConfig
+  };
+}
+
+// Only a missing git binary is a reason to skip a real-git test; any other
+// setup failure is a broken fixture and fails the test.
+function gitUnavailable(error) {
+  return Boolean(error) && (error.code === 'ENOENT' || error.code === 'EACCES');
+}
+
 function createRealWorktreeFixture(base) {
   const mainDir = path.join(base, 'main-repo');
   const conflictDir = path.join(base, 'wt-conflict');
@@ -400,12 +420,7 @@ function createRealWorktreeFixture(base) {
   const emptyConfig = path.join(base, 'empty.gitconfig');
   fs.mkdirSync(path.join(mainDir, 'sub'), { recursive: true });
   fs.writeFileSync(emptyConfig, '');
-  const inheritedGitKeys = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX']);
-  const env = {
-    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !inheritedGitKeys.has(key))),
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: emptyConfig
-  };
+  const env = fixtureEnv(emptyConfig);
   const git = (args, cwd = mainDir) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   git(['init', '-q', '-b', 'main']);
   git(['config', 'user.email', 't@e.st']);
@@ -422,7 +437,7 @@ function createRealWorktreeFixture(base) {
   git(['commit', '-q', '-m', 'main']);
   git(['worktree', 'add', '-q', '-b', 'feat-merged', mergedDir]);
   git(['checkout', '-q', '-b', 'topic-on-root']);
-  return { mainDir, mergedDir };
+  return { mainDir, mergedDir, conflictDir, env };
 }
 
 test('real git: primary worktree on a non-base branch stays protected and conflictFiles omits prose', () => {
@@ -432,7 +447,10 @@ test('real git: primary worktree on a non-base branch stays protected and confli
     try {
       dirs = createRealWorktreeFixture(base);
     } catch (error) {
-      console.log('  (skipped real-git fixture: ' + (error && error.message ? error.message.split('\n')[0] : 'git unavailable') + ')');
+      if (!gitUnavailable(error)) {
+        throw error;
+      }
+      console.log('  (skipped real-git fixture: git unavailable)');
       return;
     }
     for (const cwd of [path.join(dirs.mainDir, 'sub'), dirs.mergedDir]) {
@@ -449,6 +467,139 @@ test('real git: primary worktree on a non-base branch stays protected and confli
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
+});
+
+test('real git: a missing linked worktree directory never reports a conflicting branch as merge-ready', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-wl-missing-dir-'));
+  try {
+    let dirs;
+    try {
+      dirs = createRealWorktreeFixture(base);
+    } catch (error) {
+      if (!gitUnavailable(error)) {
+        throw error;
+      }
+      console.log('  (skipped real-git fixture: git unavailable)');
+      return;
+    }
+    fs.rmSync(dirs.conflictDir, { recursive: true, force: true });
+
+    const report = JSON.parse(execFileSync(process.execPath, [
+      path.join(__dirname, '..', '..', 'scripts', 'worktree-lifecycle.js'), '--repo', dirs.mainDir, '--json'
+    ], { env: dirs.env, encoding: 'utf8' }));
+    const conflict = report.worktrees.find(entry => entry.branch === 'feat-conflict');
+    assert.ok(conflict, 'the missing worktree is still listed');
+    assert.strictEqual(conflict.state, STATES.CONFLICT);
+    assert.deepStrictEqual(conflict.conflictFiles, ['app.js']);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('real git: conflict file names come back whole, including hex, tab and newline names', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-wl-filenames-'));
+  try {
+    const repo = path.join(base, 'repo');
+    const emptyConfig = path.join(base, 'empty.gitconfig');
+    fs.mkdirSync(repo, { recursive: true });
+    fs.writeFileSync(emptyConfig, '');
+    const env = fixtureEnv(emptyConfig);
+    const git = (args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const names = [
+      '0123456789abcdef0123456789abcdef01234567',
+      'f'.repeat(64),
+      'tab\tname.txt',
+      'line\nbreak.txt',
+      'plain name.txt'
+    ];
+    try {
+      git(['init', '-q', '-b', 'main']);
+    } catch (error) {
+      if (!gitUnavailable(error)) {
+        throw error;
+      }
+      console.log('  (skipped real-git fixture: git unavailable)');
+      return;
+    }
+    git(['config', 'user.email', 't@e.st']);
+    git(['config', 'user.name', 'Test']);
+    for (const name of names) {
+      fs.writeFileSync(path.join(repo, name), 'base\n');
+    }
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'init']);
+    git(['checkout', '-q', '-b', 'feat']);
+    for (const name of names) {
+      fs.writeFileSync(path.join(repo, name), 'feature side\n');
+    }
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'feat']);
+    git(['checkout', '-q', 'main']);
+    for (const name of names) {
+      fs.writeFileSync(path.join(repo, name), 'main side\n');
+    }
+    git(['add', '-A']);
+    git(['commit', '-q', '-m', 'main']);
+
+    const result = createGitRunner(repo).predictMergeConflicts('feat', 'main');
+    assert.strictEqual(result.conflicted, true);
+    assert.strictEqual(result.method, 'merge-tree');
+    assert.deepStrictEqual([...result.files].sort(), [...names].sort());
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('direct analysis resolves the primary worktree when a record has no isMain marker', () => {
+  const recent = Math.floor((NOW - DAY) / 1000);
+  const list = {
+    'worktree list --porcelain -z': {
+      stdout: [
+        'worktree /repo', 'HEAD aaa', 'branch refs/heads/topic-on-root', '',
+        'worktree /repo/.wt/linked', 'HEAD bbb', 'branch refs/heads/ready', ''
+      ].join('\0')
+    },
+    'rev-list --left-right --count main...ready': { stdout: '0\t1\n' },
+    'log -1 --format=%ct ready': { stdout: `${recent}\n` },
+    'merge-tree --write-tree --name-only -z main ready': { status: 0, stdout: 'tree\0' }
+  };
+  for (const caller of ['/repo/packages/app', '/repo/.wt/linked', '/repo']) {
+    const git = fakeGit(caller, list);
+    const primary = analyzeWorktree(
+      { path: '/repo', branch: 'topic-on-root', head: 'aaa', detached: false },
+      { baseBranch: 'main', staleThresholdMs: 7 * DAY, nowMs: NOW },
+      git
+    );
+    assert.strictEqual(primary.state, STATES.MAIN, `caller ${caller}`);
+    assert.deepStrictEqual(planCleanup({ worktrees: [primary] }), { remove: [], salvage: [], keep: [] });
+  }
+});
+
+test('git.predictMergeConflicts reports a probe that could not run instead of a clean merge', () => {
+  const git = createGitRunner('/repo', (args) => {
+    if (args[0] === 'merge-tree') {
+      return { status: 128, stdout: '', stderr: 'fatal: not a git repository' };
+    }
+    return { status: 1, stdout: '', stderr: 'unscripted' };
+  });
+  const result = git.predictMergeConflicts('feature', 'main');
+  assert.strictEqual(result.conflicted, true);
+  assert.strictEqual(result.method, 'merge-tree-error');
+});
+
+test('git.predictMergeConflicts probes from the repository root when the linked directory is gone', () => {
+  const calls = [];
+  const git = createGitRunner('/repo', (args, opts = {}) => {
+    calls.push({ args, cwd: opts.cwd });
+    if (args[0] === 'merge-tree' && args.includes('-z')) {
+      return { status: 1, stdout: '0123456789abcdef0123456789abcdef01234567\0app.js\0', stderr: '' };
+    }
+    return { status: 1, stdout: '', stderr: 'unexpected' };
+  });
+  const result = git.predictMergeConflicts('feature', 'main', '/repo/.wt/gone');
+  assert.strictEqual(result.conflicted, true);
+  assert.deepStrictEqual(result.files, ['app.js']);
+  assert.strictEqual(calls[0].cwd, '/repo');
 });
 
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
