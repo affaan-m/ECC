@@ -188,6 +188,27 @@ function runTests() {
     fs.rmSync(homeDir, { recursive: true, force: true });
   })) passed += 1; else failed += 1;
 
+  if (test('pre-manifest cleanup keeps user text that has a line separator or a lone carriage return', () => {
+    // `.` does not match U+2028, U+2029 or a lone CR, and a CRLF file rewritten
+    // in text mode on Windows gets CR CR LF. The user's text must stay whole,
+    // and the cut must still land on the block.
+    const homeDir = tempDir('legacy-codex-home-');
+    const codexHome = path.join(homeDir, '.codex');
+    const agentsPath = path.join(codexHome, 'AGENTS.md');
+    fs.mkdirSync(codexHome, { recursive: true });
+    for (const [name, lineBreak] of [['U+2028', '\u2028'], ['U+2029', '\u2029'], ['CR', '\r'], ['CR CR LF', '\r\r\n']]) {
+      const user = `# User${lineBreak}Use pnpm.\n\n`;
+      fs.writeFileSync(agentsPath, `${user}<!-- BEGIN ECC -->\n# Old${lineBreak}ECC\n<!-- END ECC -->\n# More user\n`);
+      uninstallLegacyCodexSync({ codexHome });
+      assert.strictEqual(fs.readFileSync(agentsPath, 'utf8'), `${user}# More user\n`, name);
+    }
+
+    fs.writeFileSync(agentsPath, '# User\r\n\r\n<!-- BEGIN ECC -->\r\n# Old ECC\r\n<!-- END ECC -->\r\n# More user\r\n');
+    uninstallLegacyCodexSync({ codexHome });
+    assert.strictEqual(fs.readFileSync(agentsPath, 'utf8'), '# User\r\n\r\n# More user\r\n', 'CRLF');
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  })) passed += 1; else failed += 1;
+
   if (test('interrupted sync rollback restores overwritten files and removes newly created files', () => {
     const homeDir = tempDir('legacy-codex-home-');
     const codexHome = path.join(homeDir, '.codex');
