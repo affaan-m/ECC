@@ -103,6 +103,22 @@ function recordToolCall({ relPath, committed, current, toolName, toolInput }) {
   }
 }
 
+// A synthetic key, not a real one, with five body lines. Changing the third,
+// line 4 of the file, gives a hunk of lines 3 to 5, without the BEGIN or END
+// line. The markers are split so secret scanners don't flag this file.
+function fiveLineKey(third) {
+  return [
+    `-----BEGIN ${'PRIVATE'} KEY-----`,
+    'KEYBODYLINE1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    'KEYBODYLINE2AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    `KEYBODYLINE3${third}`,
+    'KEYBODYLINE4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    'KEYBODYLINE5AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+    `-----END ${'PRIVATE'} KEY-----`,
+    '',
+  ].join('\n');
+}
+
 function assertLeavesOut(row, ...values) {
   const serialized = JSON.stringify(row);
   for (const value of values) {
@@ -197,22 +213,10 @@ function runTests() {
     }),
 
     test('leaves out a private key when a Write changes a line the diff shows without BEGIN', () => {
-      // Five synthetic body lines. Changing the middle one, line 4 of the
-      // file, gives a hunk of lines 3 to 5, without the BEGIN or END line.
-      const pem = third => [
-        `-----BEGIN ${'PRIVATE'} KEY-----`,
-        'KEYBODYLINE1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-        'KEYBODYLINE2AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-        `KEYBODYLINE3${third}`,
-        'KEYBODYLINE4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-        'KEYBODYLINE5AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-        `-----END ${'PRIVATE'} KEY-----`,
-        '',
-      ].join('\n');
-      const content = pem('BBBBBBBBBBBBBBBBBBBBBBBBBBBBBB');
+      const content = fiveLineKey('BBBBBBBBBBBBBBBBBBBBBBBBBBBBBB');
       const row = recordToolCall({
         relPath: 'deploy/service.pem',
-        committed: pem('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'),
+        committed: fiveLineKey('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'),
         current: content,
         toolName: 'Write',
         toolInput: { file_path: 'deploy/service.pem', content },
@@ -276,6 +280,25 @@ function runTests() {
           new_string: 'retries: 4',
         });
         assert.strictEqual(row.file_events[0].patch_preview, '@@ -1 +1 @@\n-settings.yml\n+settings.pipe');
+      } finally {
+        fs.rmSync(homeDir, { recursive: true, force: true });
+        fs.rmSync(repoDir, { recursive: true, force: true });
+      }
+    }),
+
+    test('reads a file name with pattern characters as that one file', () => {
+      // As a pattern, `[ab].pem` also matches a.pem, which has an uncommitted
+      // change inside a key.
+      const homeDir = makeTempDir();
+      const repoDir = makeTempDir();
+      const env = isolatedEnv(homeDir);
+      try {
+        trackFile(env, repoDir, 'a.pem', fiveLineKey('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'), fiveLineKey('BBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'));
+        fs.writeFileSync(path.join(repoDir, '[ab].pem'), 'retries: 4\n', 'utf8');
+        const row = runHook(env, repoDir, 'Write', { file_path: '[ab].pem', content: 'retries: 4\n' });
+        assertLeavesOut(row, 'KEYBODY');
+        assert.strictEqual(row.file_events[0].action, 'create');
+        assert.strictEqual(row.file_events[0].patch_preview, '+ retries: 4');
       } finally {
         fs.rmSync(homeDir, { recursive: true, force: true });
         fs.rmSync(repoDir, { recursive: true, force: true });

@@ -455,8 +455,10 @@ function fileHasPrivateKey(filePath) {
 
 function patchPreviewFromGitDiff(repoRoot, pathCandidates) {
   for (const candidate of pathCandidates) {
+    // Git reads a path as a pattern unless told otherwise, so `[ab].pem` would
+    // also bring in a.pem's diff, a file the key check below never reads.
     const patch = runGit(
-      ['diff', '--no-ext-diff', '--no-color', '--unified=1', '--', candidate],
+      ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '--unified=1', '--', candidate],
       repoRoot
     );
     if (!patch) {
@@ -491,7 +493,7 @@ function patchPreviewFromGitDiff(repoRoot, pathCandidates) {
 
 function trackedInGit(repoRoot, pathCandidates) {
   return pathCandidates.some(candidate =>
-    runGit(['ls-files', '--error-unmatch', '--', candidate], repoRoot) !== null
+    runGit(['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', candidate], repoRoot) !== null
   );
 }
 
