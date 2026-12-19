@@ -97,9 +97,10 @@ const {
 const STATE_DIR = process.env.GATEGUARD_STATE_DIR || path.join(process.env.HOME || process.env.USERPROFILE || '/tmp', '.gateguard');
 let activeStateFile = null;
 let activeSessionKey = '';
+let legacySessionKey = '';
 
 const SESSION_TIMEOUT_MS = 30 * 60 * 1000;
-const SESSION_ID_TIMEOUT_MS = 8 * 60 * 60 * 1000;
+const SESSION_ID_TIMEOUT_MS = 30 * 24 * 60 * 60 * 1000;
 const PROJECT_KEY_PREFIX = 'proj-';
 let activeIdleWindowMs = SESSION_TIMEOUT_MS;
 const READ_HEARTBEAT_MS = 60 * 1000;
@@ -1632,6 +1633,12 @@ function hashSessionKey(prefix, value) {
   return `${prefix}-${crypto.createHash('sha256').update(String(value)).digest('hex').slice(0, 24)}`;
 }
 
+function canonicalTranscriptKey(transcriptPath) {
+  const isWin = /^[a-z]:[\\/]|^\\\\/i.test(transcriptPath) || process.platform === 'win32';
+  const resolved = (isWin ? path.win32 : path.posix).resolve(transcriptPath);
+  return isWin ? resolved.replace(/\\/g, '/').toLowerCase() : resolved;
+}
+
 function resolveSessionKey(data) {
   const directCandidates = [data && data.session_id, data && data.sessionId, data && data.session && data.session.id, process.env.CLAUDE_SESSION_ID, process.env.ECC_SESSION_ID];
 
@@ -1644,7 +1651,10 @@ function resolveSessionKey(data) {
 
   const transcriptPath = (data && (data.transcript_path || data.transcriptPath)) || process.env.CLAUDE_TRANSCRIPT_PATH;
   if (transcriptPath && String(transcriptPath).trim()) {
-    return hashSessionKey('tx', path.resolve(String(transcriptPath).trim()));
+    const trimmed = String(transcriptPath).trim();
+    // Before the canonical key, state was keyed by path.resolve(); getStateFile() migrates that file once.
+    legacySessionKey = hashSessionKey('tx', path.resolve(trimmed));
+    return hashSessionKey('tx', canonicalTranscriptKey(trimmed));
   }
 
   const projectFingerprint = process.env.CLAUDE_PROJECT_DIR || process.cwd();
@@ -1656,11 +1666,33 @@ function idleWindowForKey(sessionKey) {
   return sessionKey.startsWith(PROJECT_KEY_PREFIX) ? SESSION_TIMEOUT_MS : SESSION_ID_TIMEOUT_MS;
 }
 
+// Moves a pre-upgrade state file to its canonical name without ever replacing a canonical file that
+// another invocation has already written: link and COPYFILE_EXCL both fail when the target exists.
+// When the canonical file exists, or the move fails, the legacy checks are simply asked again.
+function migrateLegacyStateFile(legacyFile, canonicalFile) {
+  if (fs.existsSync(canonicalFile) || !fs.existsSync(legacyFile)) return;
+  try {
+    try {
+      fs.linkSync(legacyFile, canonicalFile);
+    } catch (error) {
+      if (!error || error.code === 'EEXIST' || error.code === 'ENOENT') return;
+      fs.copyFileSync(legacyFile, canonicalFile, fs.constants.COPYFILE_EXCL);
+    }
+    fs.unlinkSync(legacyFile);
+  } catch (_) {
+    /* a failed migration only means the checks are asked again */
+  }
+}
+
 function getStateFile(data) {
   if (!activeStateFile) {
+    legacySessionKey = '';
     const sessionKey = resolveSessionKey(data);
     activeSessionKey = sessionKey;
     activeStateFile = path.join(STATE_DIR, `state-${sessionKey}.json`);
+    if (legacySessionKey && legacySessionKey !== sessionKey) {
+      migrateLegacyStateFile(path.join(STATE_DIR, `state-${legacySessionKey}.json`), activeStateFile);
+    }
     activeIdleWindowMs = idleWindowForKey(sessionKey);
   }
   return activeStateFile;
@@ -2822,13 +2854,13 @@ function firstTouchMultiEdit(ctx, edits, filePath, fileKey, batch) {
 
 function gateShell(ctx) {
   const { toolName, toolInput, rawInput } = ctx;
-  const command = toolInput.command || '';
+  const command = typeof toolInput.command === 'string' ? toolInput.command : '';
   if (isReadOnlyGitIntrospection(command)) {
     recordDecision('pass', 'readonly-git');
     return rawInput;
   }
 
-  if (classifyDestructiveCommand(toolName, command).length > 0) return gateDestructiveShell(command, rawInput);
+  if (classifyDestructiveCommand(toolName, command).length > 0) return gateDestructiveShell(command, rawInput, toolName);
 
   // Operator opt-out: skip the routine shell gate entirely. The destructive
   // gate above still fires. This is the documented escape hatch for hosts
@@ -2845,9 +2877,22 @@ function gateShell(ctx) {
   return rawInput; // allow
 }
 
+// A destructive check is keyed by the exact command text. Folding line endings or trimming whitespace
+// would let two different commands share a check: a quoted CR is part of an argument in both shells,
+// and a PowerShell command, or any script it calls, can read its own source text, offsets and line
+// numbers. The shell is named outside the digest, and the digest covers the UTF-16 code units, so
+// isolated surrogates that a host may pass on as distinct bytes never collapse into one key. These keys
+// never equal the unversioned `__destructive__<hash>` keys of earlier releases, which record no shell
+// and are not honored: a check pending across the upgrade is asked once more.
+function destructiveCommandKey(command, toolName) {
+  const shell = toolName === 'PowerShell' ? 'powershell' : 'bash';
+  const digest = crypto.createHash('sha256').update(Buffer.from(String(command || ''), 'utf16le')).digest('hex');
+  return `__destructive__${shell}:${digest.slice(0, 16)}`;
+}
+
 // Gate destructive commands on first attempt; allow retry after facts presented
-function gateDestructiveShell(command, rawInput) {
-  const key = '__destructive__' + crypto.createHash('sha256').update(command).digest('hex').slice(0, 16);
+function gateDestructiveShell(command, rawInput, toolName) {
+  const key = destructiveCommandKey(command, toolName);
   if (isChecked(key)) {
     recordDecision('pass-checked', 'destructive-retry');
     return rawInput; // allow retry after facts presented
