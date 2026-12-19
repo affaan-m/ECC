@@ -287,7 +287,7 @@ mod tests {
 
         let output_store = SessionOutputStore::default();
         let mut rx = output_store.subscribe();
-        let mut command = Command::new("/bin/sh");
+        let mut command = Command::new(crate::test_support::posix_shell());
         command
             .arg("-c")
             .arg("printf 'alpha\\n'; printf 'beta\\n' >&2");
@@ -353,7 +353,7 @@ mod tests {
             metrics: SessionMetrics::default(),
         })?;
 
-        let mut command = Command::new("/bin/sh");
+        let mut command = Command::new(crate::test_support::posix_shell());
         command.arg("-c").arg("sleep 0.05");
 
         let _ = capture_command_output(
