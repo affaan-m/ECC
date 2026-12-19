@@ -268,13 +268,13 @@ Use the verification-loop skill, or /verify where the host provides that command
 
 ### Repeated local checks
 
-When a developer requests cached verification between edits, first check whether the project already provides it. For a trusted checkout with a reviewed test command and local test resources, offer this optional Throng check if mise is available. Get approval for the first download and for running project code. Run from the repository root:
+When a developer requests cached verification between edits, first check whether the project already provides it. For a trusted checkout with a reviewed test command and local test resources, offer this optional Throng check if mise is available. Get approval for the first download and for running project code. Before running, confirm Throng's environment, project configuration, and user configuration do not enable a remote cache; remote cache uploads can include test output. Run from the repository root:
 
 ```sh
 mise --no-config x aqua:Mattbusel/throng@0.5.20 -- throng check --repo .
 ```
 
-Record the exit status and the counts of cached and executed units. A cached failure still blocks readiness. A cache hit provides no fresh evidence about external services or changes outside the cache inputs. If the detected units differ from the intended suite, no tests ran, or setup failed, report the gap and use the project's normal check. Keep the full Phase 4 tests and coverage gate before handoff.
+Record the exit status and the counts of cached and executed units. A cached failure blocks readiness until a fresh successful run of the affected suite supersedes it. A cache hit provides no fresh evidence about external services or changes outside the cache inputs. If the detected units differ from the intended suite, no tests ran, or setup failed, report the gap and use the project's normal check. Keep the full Phase 4 tests and coverage gate before handoff.
 
 ## Integration with Hooks
 
