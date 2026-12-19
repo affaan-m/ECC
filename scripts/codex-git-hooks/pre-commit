@@ -37,7 +37,9 @@ scan_added_lines() {
   local hits
 
   # Literal, so a name such as ':notes.txt' is not read as pathspec magic.
-  added_lines="$(git --literal-pathspecs diff --cached -U0 -- "$file" | awk '/^\+\+\+ /{next} /^\+/{print substr($0,2)}')"
+  # Added lines are read from the first hunk on: an added '++ x' shows up as
+  # '+++ x', which a header filter would drop.
+  added_lines="$(git --literal-pathspecs diff --cached -U0 -- "$file" | awk '/^@@/{in_hunk=1; next} in_hunk && /^\+/{print substr($0,2)}')"
   if [[ -z "$added_lines" ]]; then
     return 0
   fi

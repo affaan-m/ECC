@@ -352,6 +352,7 @@ for (const [name, options, status, diagnostic] of [
   ['blocks a finding reported by an invoked scanner', { scanner: 'finding' }, 1, /Potential secret detected/],
   ['blocks an invoked scanner error', { scanner: 'error' }, 1, /scanner failed.*exit 2/i],
   ['blocks a finding in a non-ASCII file name', { scanner: 'finding', filename: 'café.txt' }, 1, /Potential secret detected \(.+\) in café\.txt/],
+  ['blocks a finding on an added line that starts with "++ "', { scanner: 'finding', content: '++ token\n' }, 1, /Potential secret detected/],
   // Windows file names cannot contain '"' or ':'.
   ...(process.platform === 'win32' ? [] : [
     ['blocks a finding in a file name with a double quote', { scanner: 'finding', filename: 'say "hi".txt' }, 1, /Potential secret detected \(.+\) in say "hi"\.txt/],
