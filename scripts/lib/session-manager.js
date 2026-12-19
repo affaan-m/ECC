@@ -242,6 +242,193 @@ function getSessionContent(sessionPath) {
 }
 
 /**
+ * Advance fenced-code-block state for one line using CommonMark fence rules
+ * (up to 3 leading spaces, 3+ backticks or tildes; closing fence uses the same
+ * marker char, at least opening length, and only trailing whitespace).
+ * When `allowIndented` is true, fences indented 4+ spaces (e.g. nested under
+ * checklist items) are also recognized.
+ * @param {{char: string, length: number, indent: number}|null} fence
+ * @param {string} line
+ * @param {{allowIndented?: boolean}} [options]
+ * @returns {{char: string, length: number, indent: number}|null}
+ */
+function updateFenceState(fence, line, options = {}) {
+  const pattern = options.allowIndented
+    ? /^([ \t]*)(`{3,}|~{3,})(.*)$/
+    : /^( {0,3})(`{3,}|~{3,})(.*)$/;
+  const match = line.match(pattern);
+  if (!match) return fence;
+  const [, leading, marker, rest] = match;
+  if (!fence) {
+    if (marker[0] === '`' && rest.includes('`')) return null;
+    return { char: marker[0], length: marker.length, indent: leading.length };
+  }
+  if (
+    marker[0] === fence.char &&
+    marker.length >= fence.length &&
+    leading.length <= fence.indent + 3 &&
+    rest.trim() === ''
+  ) {
+    return null;
+  }
+  return fence;
+}
+
+/**
+ * Identify line indices belonging to properly closed fenced code blocks.
+ * Unclosed fences do not swallow the rest of the document, so an unfinished
+ * snippet in an earlier section cannot hide later session headings.
+ */
+function collectClosedFenceLines(lineCount, getLine) {
+  const maxCloseBacktick = new Array(lineCount + 1).fill(0);
+  const maxCloseTilde = new Array(lineCount + 1).fill(0);
+  for (let idx = lineCount - 1; idx >= 0; idx -= 1) {
+    maxCloseBacktick[idx] = maxCloseBacktick[idx + 1];
+    maxCloseTilde[idx] = maxCloseTilde[idx + 1];
+    const match = getLine(idx).match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+    if (!match) continue;
+    const marker = match[1];
+    if (marker[0] === '`') {
+      maxCloseBacktick[idx] = Math.max(maxCloseBacktick[idx], marker.length);
+    } else {
+      maxCloseTilde[idx] = Math.max(maxCloseTilde[idx], marker.length);
+    }
+  }
+
+  const closed = new Set();
+  let index = 0;
+
+  while (index < lineCount) {
+    const opener = updateFenceState(null, getLine(index));
+    if (!opener) {
+      index += 1;
+      continue;
+    }
+
+    const maxClose = opener.char === '`'
+      ? maxCloseBacktick[index + 1]
+      : maxCloseTilde[index + 1];
+    if (maxClose < opener.length) {
+      index += 1;
+      continue;
+    }
+
+    let fence = opener;
+    let closeIndex = -1;
+    for (let cursor = index + 1; cursor < lineCount; cursor += 1) {
+      fence = updateFenceState(fence, getLine(cursor));
+      if (!fence) {
+        closeIndex = cursor;
+        break;
+      }
+    }
+
+    if (closeIndex === -1) {
+      index += 1;
+      continue;
+    }
+    for (let cursor = index; cursor <= closeIndex; cursor += 1) {
+      closed.add(cursor);
+    }
+    index = closeIndex + 1;
+  }
+
+  return closed;
+}
+
+function isSessionHeading(line, heading) {
+  const match = line.match(/^ {0,3}### (.*)$/);
+  return Boolean(match && match[1].replace(/[ \t]+$/, '') === heading);
+}
+
+/**
+ * Extract the raw body of a level-3 session section (`### <heading>`),
+ * preserving original line endings and ignoring headings inside closed fences.
+ */
+function extractSessionSection(content, heading) {
+  const lines = content.split(/(\r?\n)/);
+  const lineCount = Math.ceil(lines.length / 2);
+  const closedFenceLines = collectClosedFenceLines(lineCount, idx => lines[idx * 2]);
+  const boundaryPattern = /^ {0,3}#{1,3}[ \t]+/;
+  let capturing = false;
+  let body = '';
+
+  for (let idx = 0; idx < lineCount; idx += 1) {
+    const line = lines[idx * 2];
+    const ending = lines[idx * 2 + 1] || '';
+    const inFence = closedFenceLines.has(idx);
+
+    if (!capturing) {
+      if (!inFence && isSessionHeading(line, heading)) {
+        capturing = true;
+      }
+      continue;
+    }
+
+    if (!inFence && boundaryPattern.test(line)) {
+      break;
+    }
+    body += line + ending;
+  }
+
+  return capturing ? body : null;
+}
+
+/**
+ * Extract Markdown checklist items from a section body while skipping lines
+ * inside fenced code blocks (including fences nested under list items).
+ * Keeps lowercase `[x]` to match existing behavior.
+ */
+function extractChecklistItems(sectionBody, checked) {
+  if (!sectionBody) return [];
+  const itemPattern = checked ? /- \[x\]\s*(.+)/ : /- \[ \]\s*(.+)/;
+  const fenceOptions = { allowIndented: true };
+  const items = [];
+  let fence = null;
+
+  for (const line of sectionBody.split(/\r?\n/)) {
+    const nextFence = updateFenceState(fence, line, fenceOptions);
+    if (fence || nextFence) {
+      fence = nextFence;
+      continue;
+    }
+    fence = nextFence;
+    const match = line.match(itemPattern);
+    const text = match ? match[1].trim() : '';
+    if (text) items.push(text);
+  }
+
+  return items;
+}
+
+/**
+ * Extract the body of the first closed fenced code block in a section,
+ * supporting optional info strings (e.g. ```text, ```bash) and tilde fences.
+ */
+function extractContextCodeBlock(sectionBody) {
+  if (!sectionBody) return '';
+  const lines = sectionBody.split(/(\r?\n)/);
+  let fence = null;
+  let body = '';
+
+  for (let i = 0; i < lines.length; i += 2) {
+    const line = lines[i];
+    const ending = lines[i + 1] || '';
+    const nextFence = updateFenceState(fence, line);
+    if (!fence) {
+      if (nextFence) fence = nextFence;
+      continue;
+    }
+    if (!nextFence) {
+      return body.trim();
+    }
+    body += line + ending;
+  }
+
+  return '';
+}
+
+/**
  * Parse session metadata from markdown content
  * @param {string} content - Session markdown content
  * @returns {object} Parsed metadata
@@ -303,37 +490,23 @@ function parseSessionMetadata(content) {
     metadata.worktree = worktreeMatch[1].trim();
   }
 
-  // Extract completed items
-  // Keep the header newline available to delimit an immediately following
-  // heading, including when the section has no body.
-  const completedSection = content.match(/(?:^|\n) {0,3}### Completed[ \t]*(?=\r?\n)([\s\S]*?)(?=\r?\n {0,3}#{1,3}[ \t]+|$)/);
-  if (completedSection) {
-    const items = completedSection[1].match(/- \[x\]\s*(.+)/g);
-    if (items) {
-      metadata.completed = items.map(item => item.replace(/- \[x\]\s*/, '').trim());
-    }
+  metadata.completed = extractChecklistItems(
+    extractSessionSection(content, 'Completed'),
+    true
+  );
+  metadata.inProgress = extractChecklistItems(
+    extractSessionSection(content, 'In Progress'),
+    false
+  );
+
+  const notesSection = extractSessionSection(content, 'Notes for Next Session');
+  if (notesSection !== null) {
+    metadata.notes = notesSection.trim();
   }
 
-  // Extract in-progress items
-  const progressSection = content.match(/(?:^|\n) {0,3}### In Progress[ \t]*(?=\r?\n)([\s\S]*?)(?=\r?\n {0,3}#{1,3}[ \t]+|$)/);
-  if (progressSection) {
-    const items = progressSection[1].match(/- \[ \]\s*(.+)/g);
-    if (items) {
-      metadata.inProgress = items.map(item => item.replace(/- \[ \]\s*/, '').trim());
-    }
-  }
-
-  // Extract notes
-  const notesSection = content.match(/(?:^|\n) {0,3}### Notes for Next Session[ \t]*(?=\r?\n)([\s\S]*?)(?=\r?\n {0,3}#{1,3}[ \t]+|$)/);
-  if (notesSection) {
-    metadata.notes = notesSection[1].trim();
-  }
-
-  // Extract context to load
-  const contextSection = content.match(/### Context to Load\s*\n```\r?\n([\s\S]*?)```/);
-  if (contextSection) {
-    metadata.context = contextSection[1].trim();
-  }
+  metadata.context = extractContextCodeBlock(
+    extractSessionSection(content, 'Context to Load')
+  );
 
   return metadata;
 }
