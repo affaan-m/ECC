@@ -148,6 +148,11 @@
       "url": "https://npmscan.com/api/mcp",
       "description": "Optional. npm supply-chain checks before install: known malware and vulnerabilities per version, maintainer and publisher changes, publish provenance against the source repo, and install-script analysis; also audits package.json and lockfiles. Free and read-only, no API key. Lookups send package names and versions; the audit tools also receive any package.json, lockfile, SBOM, or npm audit JSON report text, and any repository URL, you pass them."
     },
+    "health-vietnam": {
+      "type": "http",
+      "url": "https://healthvietnam.com/mcp",
+      "description": "Optional. Health Vietnam read-only clinical and nutrition reference MCP server (not enabled by default): 12 read-only tools covering 16 WHO Asia-Pacific clinical/nutrition calculators, clinical/quiz methodology lookups, medical directory search, and multilingual health topic indexes (also see https://github.com/healthvietnam/healthvietnam.com for 5 CC-BY-4.0 SKILL.md modules). Zero-auth and free. Lookups and calculator calls send only the query terms or numeric parameters you pass to healthvietnam.com/mcp; educational reference only (not medical advice or diagnosis) — do not send identifiable PHI."
+    },
     "magic": {
       "command": "npx",
       "args": ["-y", "@magicuidesign/mcp@latest"],
