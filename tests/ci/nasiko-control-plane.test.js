@@ -261,10 +261,16 @@ async function main() {
       fs.writeFileSync(executable, 'placeholder binary', { mode: 0o700 });
       const nativeNoFollow = Object.getOwnPropertyDescriptor(fs.constants, 'O_NOFOLLOW');
       try {
-        for (const recheckDev of [99, 42]) {
+        for (const { recheckDev, replaceWithLink } of [
+          { recheckDev: 42, replaceWithLink: true },
+          { recheckDev: 99, replaceWithLink: false },
+          { recheckDev: 42, replaceWithLink: false },
+        ]) {
           const active = new Map();
           const opened = [];
           const closed = [];
+          const events = [];
+          let pathIsLink = false;
           const makeStats = (stats, dev) => Object.assign(
             Object.create(Object.getPrototypeOf(stats)), stats, { dev }
           );
@@ -273,11 +279,17 @@ async function main() {
             constants: { ...fs.constants, O_NOFOLLOW: 0 },
             lstatSync(target, options) {
               const stats = fs.lstatSync(target, options);
-              return target === executable ? makeStats(stats, 0) : stats;
+              if (target !== executable) return stats;
+              events.push('lstat');
+              return Object.assign(makeStats(stats, 0), {
+                isSymbolicLink: () => pathIsLink,
+              });
             },
             openSync(target, flags, mode) {
               const descriptor = fs.openSync(target, flags, mode);
               if (target === executable) {
+                events.push('open');
+                if (opened.length === 1 && replaceWithLink) pathIsLink = true;
                 active.set(descriptor, opened.length === 0 ? 42 : recheckDev);
                 opened.push(descriptor);
               }
@@ -294,7 +306,7 @@ async function main() {
           };
           try {
             const { inspectInstalledNasiko } = loadWindowsModule('scripts/lib/nasiko-release.js', fileSystem);
-            if (recheckDev !== 42) {
+            if (replaceWithLink || recheckDev !== 42) {
               assert.throws(() => inspectInstalledNasiko(executable, () => null), /regular file, not a symlink/i);
             } else {
               const result = inspectInstalledNasiko(executable, () => null);
@@ -302,6 +314,7 @@ async function main() {
               assert.strictEqual(result.qualified, false);
             }
             assert.strictEqual(opened.length, 2);
+            assert.deepStrictEqual(events, ['open', 'open', 'lstat']);
             assert.deepStrictEqual(closed, [...opened].reverse());
             assert.strictEqual(active.size, 0);
           } finally {
