@@ -390,20 +390,25 @@ if (test('Stop reports edited-file errors tsc printed before its output passed 6
   assert.ok(decision.reason.endsWith(EDITED_FILE_ERROR.replace('src/index.ts', editedFile)), decision.reason);
 })) passed++; else failed++;
 
+// A fake tsc that prints the edited file's error, then errors from another
+// file, then `lateError` with no line break, and fails. Its output passes
+// 64 MiB `kept` characters into `lateError`.
+function tscOverflowingInside(lateError, kept) {
+  const head = `${EDITED_FILE_ERROR}\n`;
+  const fill = 64 * 1024 * 1024 - kept - head.length;
+  const count = Math.floor((fill - 1) / OTHER_FILE_ERROR.length);
+  const pad = `${'x'.repeat(fill - count * OTHER_FILE_ERROR.length - 1)}\n`;
+  return `process.stdout.write(${JSON.stringify(head)} + ${JSON.stringify(OTHER_FILE_ERROR)}.repeat(${count}) + ` +
+    `${JSON.stringify(pad + lateError)});\nprocess.exitCode = 2;\n`;
+}
+
 if (test('Stop marks the edited-file error that tsc was printing when its output passed 64 MiB', () => {
   // The output passes 64 MiB inside the last error, after its message has
   // begun. Node keeps the read that crossed the limit, so wherever that read
   // ended, the kept part of the error reaches its message.
   const lateError = "src/index.ts(2,7): error TS2322: Type 'boolean' is not assignable to type 'number'.";
   const keptOfLateError = lateError.indexOf(': Type') + ': Type'.length;
-  const head = `${EDITED_FILE_ERROR}\n`;
-  const fill = 64 * 1024 * 1024 - keptOfLateError - head.length;
-  const count = Math.floor((fill - 1) / OTHER_FILE_ERROR.length);
-  const pad = `${'x'.repeat(fill - count * OTHER_FILE_ERROR.length - 1)}\n`;
-  const { result, editedFile } = runStopWithFakeTsc(
-    `process.stdout.write(${JSON.stringify(head)} + ${JSON.stringify(OTHER_FILE_ERROR)}.repeat(${count}) + ` +
-      `${JSON.stringify(pad + lateError)});\nprocess.exitCode = 2;\n`
-  );
+  const { result, editedFile } = runStopWithFakeTsc(tscOverflowingInside(lateError, keptOfLateError));
   assert.ok(result.stderr.includes('ENOBUFS'), result.stderr);
   const decision = JSON.parse(result.stdout);
   assert.strictEqual(decision.decision, 'block');
@@ -412,6 +417,22 @@ if (test('Stop marks the edited-file error that tsc was printing when its output
   assert.strictEqual(reasonLines.pop(), EDITED_FILE_ERROR.replace('src/index.ts', editedFile));
   assert.ok(last.startsWith(lateError.slice(0, keptOfLateError).replace('src/index.ts', editedFile)), last);
   assert.ok(last.endsWith(' [truncated]'), last);
+})) passed++; else failed++;
+
+if (test('Stop keeps the mark when the Stop reason limit cuts a cut-off tsc error', () => {
+  // With noErrorTruncation set, tsc prints types in full, so one error can run
+  // to thousands of characters. Here the output passes 64 MiB 4,500
+  // characters into such an error, past the 4,000 the Stop reason holds.
+  const lateError = `src/index.ts(2,7): error TS2322: Type '{ ${'a: string; '.repeat(500)}}' is not assignable to type 'number'.`;
+  const { result, editedFile } = runStopWithFakeTsc(tscOverflowingInside(lateError, 4500));
+  assert.ok(result.stderr.includes('ENOBUFS'), result.stderr);
+  const { reason } = JSON.parse(result.stdout);
+  assert.strictEqual(reason.length, 4000);
+  const reasonLines = reason.split('\n');
+  const last = reasonLines.pop();
+  assert.strictEqual(reasonLines.pop(), EDITED_FILE_ERROR.replace('src/index.ts', editedFile));
+  assert.ok(last.startsWith(`${editedFile}(2,7): error TS2322: Type '{ a: string; `), last.slice(0, 200));
+  assert.ok(last.endsWith(' [truncated]'), last.slice(-40));
 })) passed++; else failed++;
 
 if (test('Stop leaves the last tsc error unmarked when tsc ends it without a line break', () => {

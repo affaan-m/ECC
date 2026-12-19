@@ -29,6 +29,8 @@ const { getLinterInvocation } = require('./pre-bash-commit-quality');
 const MAX_STDIN = 1024 * 1024;
 const MAX_DIAGNOSTICS = 10;
 const MAX_STOP_REASON_LENGTH = 4_000;
+// Ends text the hook had to cut, so the agent does not take it for the whole.
+const TRUNCATED_MARK = ' [truncated]';
 // tsc prints every error in the project, not only the edited files'. Past
 // Node's 1 MiB default the compiler is killed with ENOBUFS and the edited
 // files' errors are lost with the rest.
@@ -184,7 +186,7 @@ function typecheckBatch(tsConfigDir, editedFiles, timeoutMs) {
       // was printing when Node stopped it, so an error there is cut short.
       const cutOff = overflowed ? streamLines.pop() : '';
       const errors = streamLines.filter(isTscError);
-      if (isTscError(cutOff)) errors.push(`${cutOff} [truncated]`);
+      if (isTscError(cutOff)) errors.push(cutOff + TRUNCATED_MARK);
       return errors;
     });
 
@@ -275,7 +277,10 @@ function run(rawInput) {
           ? 'Use the /build-fix workflow for one repair attempt limited to the reported edited files. ' +
             'Re-run the project typecheck. Report remaining errors if the fix fails or requires broader changes.\n\n'
           : '';
-        const reason = (guidance + diagnostics.join('\n')).slice(0, MAX_STOP_REASON_LENGTH);
+        let reason = guidance + diagnostics.join('\n');
+        if (reason.length > MAX_STOP_REASON_LENGTH) {
+          reason = reason.slice(0, MAX_STOP_REASON_LENGTH - TRUNCATED_MARK.length) + TRUNCATED_MARK;
+        }
         return JSON.stringify({ decision: 'block', reason });
       }
     }
