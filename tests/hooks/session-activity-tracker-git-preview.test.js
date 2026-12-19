@@ -106,18 +106,20 @@ function recordToolCall({ relPath, committed, current, toolName, toolInput }) {
 // A synthetic key, not a real one, with five body lines. Changing the third,
 // line 4 of the file, gives a hunk of lines 3 to 5, without the BEGIN or END
 // line. The markers are split so secret scanners don't flag this file.
-function fiveLineKey(third) {
+function fiveLineKey(third, label = `${'PRIVATE'} KEY`) {
   return [
-    `-----BEGIN ${'PRIVATE'} KEY-----`,
+    `-----BEGIN ${label}-----`,
     'KEYBODYLINE1AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
     'KEYBODYLINE2AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
     `KEYBODYLINE3${third}`,
     'KEYBODYLINE4AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
     'KEYBODYLINE5AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-    `-----END ${'PRIVATE'} KEY-----`,
+    `-----END ${label}-----`,
     '',
   ].join('\n');
 }
+
+const PGP_KEY = `PGP ${'PRIVATE'} KEY BLOCK`;
 
 function assertLeavesOut(row, ...values) {
   const serialized = JSON.stringify(row);
@@ -246,6 +248,23 @@ function runTests() {
       });
     }),
 
+    test('omits body-only Edit input and previews for a tracked PGP private key file', () => {
+      const row = recordToolCall({
+        relPath: 'deploy/signing.asc',
+        committed: fiveLineKey('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', PGP_KEY),
+        current: fiveLineKey('BBBBBBBBBBBBBBBBBBBBBBBBBBBBBB', PGP_KEY),
+        toolName: 'Edit',
+        toolInput: {
+          file_path: 'deploy/signing.asc',
+          old_string: 'KEYBODYLINE3AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+          new_string: 'KEYBODYLINE3BBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+        },
+      });
+      assertLeavesOut(row, 'KEYBODY');
+      assert.strictEqual(row.file_events[0].patch_preview, '<REDACTED>');
+      assert.strictEqual(JSON.parse(row.input_params_json).redacted, 'private key file');
+    }),
+
     test('preserves Read actions while redacting a tracked private key file', () => {
       const row = recordToolCall({
         relPath: 'deploy/service.pem',
@@ -273,6 +292,33 @@ function runTests() {
       assertLeavesOut(row, 'KEYBODY');
       assert.strictEqual(row.file_events[0].patch_preview, '<REDACTED>');
       assert.strictEqual(JSON.parse(row.input_params_json).redacted, 'private key file');
+    }),
+
+    test('redacts an Edit that removes the BEGIN line of a PGP private key', () => {
+      const begin = `-----BEGIN ${PGP_KEY}-----\n`;
+      const key = fiveLineKey('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA', PGP_KEY);
+      const row = recordToolCall({
+        relPath: 'deploy/signing.asc',
+        committed: key,
+        current: key.replace(begin, ''),
+        toolName: 'Edit',
+        toolInput: { file_path: 'deploy/signing.asc', old_string: begin, new_string: '' },
+      });
+      assertLeavesOut(row, 'KEYBODY');
+      assert.strictEqual(row.file_events[0].patch_preview, '<REDACTED>');
+      assert.strictEqual(JSON.parse(row.input_params_json).redacted, 'private key file');
+    }),
+
+    test('keeps the git preview of a tracked file with Windows line endings', () => {
+      // redactSecrets reads \r\n as a space, so the check on the diff has to as well.
+      const row = recordToolCall({
+        relPath: 'src/app.ts',
+        committed: 'const retries = 3;\r\n',
+        current: 'const retries = 4;\r\n',
+        toolName: 'Edit',
+        toolInput: { file_path: 'src/app.ts', old_string: 'const retries = 3;', new_string: 'const retries = 4;' },
+      });
+      assert.strictEqual(row.file_events[0].patch_preview, '@@ -1 +1 @@\n-const retries = 3;\n+const retries = 4;');
     }),
 
     test('leaves out a quoted credential value that continues on the next line', () => {
