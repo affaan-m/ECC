@@ -417,7 +417,7 @@ function getLinterInvocation(command, args, platform = process.platform) {
     }
     const commandLine = tokenReferences.join(' ');
     return {
-      command: process.env.ComSpec || process.env.COMSPEC || 'cmd.exe',
+      command: 'cmd.exe',
       args: ['/d', '/v:off', '/s', '/c', `"${commandLine}"`],
       options: {
         encoding: 'utf8',
