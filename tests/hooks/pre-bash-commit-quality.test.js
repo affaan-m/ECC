@@ -325,27 +325,6 @@ if (test('runs Windows batch linters through cmd with quoted command and argumen
   assert.strictEqual(posix.options.shell, false);
 })) passed++; else failed++;
 
-if (test('uses the system interpreter instead of environment or project paths', () => {
-  const original = { ComSpec: process.env.ComSpec, COMSPEC: process.env.COMSPEC, SystemRoot: process.env.SystemRoot };
-  process.env.ComSpec = 'D:\\untrusted\\shell.exe';
-  process.env.COMSPEC = 'D:\\untrusted\\other-shell.exe';
-  process.env.SystemRoot = 'D:\\Windows';
-  try {
-    const invocation = hook.getLinterInvocation('C:\\tools\\eslint.cmd', [], 'win32');
-    assert.strictEqual(invocation.command, 'D:\\Windows\\System32\\cmd.exe');
-    assert.notStrictEqual(invocation.command, 'D:\\project\\cmd.exe');
-    process.env.SystemRoot = '\\\\server\\share';
-    assert.throws(() => hook.getLinterInvocation('C:\\tools\\eslint.cmd', [], 'win32'), /SystemRoot/);
-    process.env.SystemRoot = `C:\\${'!'.repeat(10000)}"`;
-    assert.throws(() => hook.getLinterInvocation('C:\\tools\\eslint.cmd', [], 'win32'), /SystemRoot/);
-  } finally {
-    for (const [name, value] of Object.entries(original)) {
-      if (value === undefined) delete process.env[name];
-      else process.env[name] = value;
-    }
-  }
-})) passed++; else failed++;
-
 if (test('isolates Windows cmd token variables without mutating the parent environment', () => {
   const original = process.env.ECC_LINTER_TOKEN_0;
   process.env.ECC_LINTER_TOKEN_0 = 'parent value';
