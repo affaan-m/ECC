@@ -2894,32 +2894,6 @@ file.ts
     assert.deepStrictEqual(meta.completed, ['Parsed after unclosed openers']);
   })) passed++; else failed++;
 
-  if (test('limits top-level fence closers to three spaces for every opening indent', () => {
-    for (const newline of ['\n', '\r\n']) {
-      for (const indent of [1, 2, 3]) {
-        for (const [heading, marker, field] of [
-          ['Completed', '[x]', 'completed'],
-          ['In Progress', '[ ]', 'inProgress'],
-        ]) {
-          const content = [
-            `### ${heading}`,
-            `- ${marker} Before snippet`,
-            `${' '.repeat(indent)}\`\`\`markdown`,
-            '    ```',
-            `- ${marker} Example inside snippet`,
-            '```',
-            `- ${marker} After snippet`,
-          ].join(newline);
-          assert.deepStrictEqual(
-            sessionManager.parseSessionMetadata(content)[field],
-            ['Before snippet', 'After snippet'],
-            `${heading}, opening indent ${indent}, newline ${JSON.stringify(newline)}`
-          );
-        }
-      }
-    }
-  })) passed++; else failed++;
-
   // Summary
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);

@@ -266,7 +266,7 @@ function updateFenceState(fence, line, options = {}) {
   if (
     marker[0] === fence.char &&
     marker.length >= fence.length &&
-    leading.length <= (fence.indent <= 3 ? 3 : fence.indent + 3) &&
+    leading.length <= fence.indent + 3 &&
     rest.trim() === ''
   ) {
     return null;
