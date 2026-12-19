@@ -325,13 +325,14 @@ if (test('runs Windows batch linters through cmd with quoted command and argumen
   assert.strictEqual(posix.options.shell, false);
 })) passed++; else failed++;
 
-if (test('does not select the Windows command interpreter from environment paths', () => {
+if (test('uses the system interpreter instead of environment or project paths', () => {
   const original = { ComSpec: process.env.ComSpec, COMSPEC: process.env.COMSPEC };
   process.env.ComSpec = 'D:\\untrusted\\shell.exe';
   process.env.COMSPEC = 'D:\\untrusted\\other-shell.exe';
   try {
     const invocation = hook.getLinterInvocation('C:\\tools\\eslint.cmd', [], 'win32');
-    assert.strictEqual(invocation.command, 'cmd.exe');
+    assert.strictEqual(invocation.command, 'C:\\Windows\\System32\\cmd.exe');
+    assert.notStrictEqual(invocation.command, 'D:\\project\\cmd.exe');
   } finally {
     for (const [name, value] of Object.entries(original)) {
       if (value === undefined) delete process.env[name];

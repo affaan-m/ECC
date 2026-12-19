@@ -417,7 +417,7 @@ function getLinterInvocation(command, args, platform = process.platform) {
     }
     const commandLine = tokenReferences.join(' ');
     return {
-      command: 'cmd.exe',
+      command: 'C:\\Windows\\System32\\cmd.exe',
       args: ['/d', '/v:off', '/s', '/c', `"${commandLine}"`],
       options: {
         encoding: 'utf8',
