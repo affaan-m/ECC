@@ -153,7 +153,7 @@ function runProcess(args = [], options = {}) {
 // A Git repository for the git check. Git's repository variables (set when this
 // runs from a Git hook), the developer's global and system config, and their
 // global ignore file stay out of it.
-function gitFixture(rootDir) {
+function createGitFixture(rootDir) {
   const absent = path.join(rootDir, 'absent');
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_'))),
@@ -161,11 +161,11 @@ function gitFixture(rootDir) {
     GIT_CONFIG_GLOBAL: absent,
     XDG_CONFIG_HOME: absent
   };
-  const git = args => execFileSync('git', args, { cwd: rootDir, env, stdio: 'pipe' });
-  git(['init', '-q', '-b', 'main']);
-  git(['add', '-A']);
-  git(['-c', 'user.name=ECC Test', '-c', 'user.email=ecc@example.com', 'commit', '-q', '-m', 'fixture']);
-  const audit = (args, extraEnv = {}) => JSON.parse(execFileSync('node', [SCRIPT, '--format=json', `--root=${rootDir}`, '--skip-github', ...args], {
+  const runGit = args => execFileSync('git', args, { cwd: rootDir, env, stdio: 'pipe' });
+  runGit(['init', '-q', '-b', 'main']);
+  runGit(['add', '-A']);
+  runGit(['-c', 'user.name=ECC Test', '-c', 'user.email=ecc@example.com', 'commit', '-q', '-m', 'fixture']);
+  const runAudit = (args, extraEnv = {}) => JSON.parse(execFileSync('node', [SCRIPT, '--format=json', `--root=${rootDir}`, '--skip-github', ...args], {
     cwd: rootDir,
     env: { ...env, ...extraEnv },
     encoding: 'utf8',
@@ -173,7 +173,7 @@ function gitFixture(rootDir) {
     stdio: ['pipe', 'pipe', 'pipe'],
     timeout: 10000
   }));
-  return { git, audit };
+  return { runGit, runAudit };
 }
 
 function test(name, fn) {
@@ -469,12 +469,12 @@ function runTests() {
 
     try {
       seedRepo(projectRoot);
-      const { git, audit } = gitFixture(projectRoot);
+      const { runGit, runAudit } = createGitFixture(projectRoot);
       // "always" colors output that goes to a pipe, not only to a terminal.
-      git(['config', 'color.ui', 'always']);
+      runGit(['config', 'color.ui', 'always']);
       writeFile(projectRoot, 'docs/drafts/notes.md', 'draft\n');
 
-      const parsed = audit(['--allow-untracked', 'docs/drafts/']);
+      const parsed = runAudit(['--allow-untracked', 'docs/drafts/']);
       const check = parsed.checks.find(item => item.id === 'git-worktree-blockers');
 
       assert.strictEqual(parsed.git.branch, 'main');
@@ -492,12 +492,12 @@ function runTests() {
 
     try {
       seedRepo(projectRoot);
-      const { git, audit } = gitFixture(projectRoot);
-      git(['config', 'status.showUntrackedFiles', 'no']);
+      const { runGit, runAudit } = createGitFixture(projectRoot);
+      runGit(['config', 'status.showUntrackedFiles', 'no']);
       writeFile(projectRoot, 'notes.txt', 'scratch\n');
       fs.appendFileSync(path.join(projectRoot, 'docs', 'architecture', 'progress-sync-contract.md'), '\nlocal edit\n');
 
-      const parsed = audit([]);
+      const parsed = runAudit([]);
       const check = parsed.checks.find(item => item.id === 'git-worktree-blockers');
 
       assert.deepStrictEqual(parsed.git.blockingDirty, [' M docs/architecture/progress-sync-contract.md', '?? notes.txt']);
@@ -513,11 +513,11 @@ function runTests() {
 
     try {
       seedRepo(projectRoot);
-      const { audit } = gitFixture(projectRoot);
+      const { runAudit } = createGitFixture(projectRoot);
       writeFile(projectRoot, 'scratch/notes.md', 'notes\n');
       writeFile(projectRoot, 'scratch/todo.md', 'todo\n');
 
-      const parsed = audit(['--allow-untracked', 'scratch/notes.md']);
+      const parsed = runAudit(['--allow-untracked', 'scratch/notes.md']);
 
       assert.deepStrictEqual(parsed.git.ignoredDirty, ['?? scratch/notes.md']);
       assert.deepStrictEqual(parsed.git.blockingDirty, ['?? scratch/todo.md']);
@@ -531,13 +531,13 @@ function runTests() {
 
     try {
       seedRepo(projectRoot);
-      const { audit } = gitFixture(projectRoot);
+      const { runAudit } = createGitFixture(projectRoot);
       writeFile(projectRoot, 'docs/drafts/plan.md', 'plan\n');
       writeFile(projectRoot, 'docs/drafts-old/plan.md', 'old plan\n');
       writeFile(projectRoot, 'notes.md', 'notes\n');
       writeFile(projectRoot, 'notes.md.bak', 'old notes\n');
 
-      const parsed = audit(['--allow-untracked', 'docs/drafts', '--allow-untracked', 'notes.md']);
+      const parsed = runAudit(['--allow-untracked', 'docs/drafts', '--allow-untracked', 'notes.md']);
 
       assert.deepStrictEqual(parsed.git.ignoredDirty, ['?? docs/drafts/plan.md', '?? notes.md']);
       assert.deepStrictEqual(parsed.git.blockingDirty, ['?? docs/drafts-old/plan.md', '?? notes.md.bak']);
@@ -551,7 +551,7 @@ function runTests() {
 
     try {
       seedRepo(projectRoot);
-      const { audit } = gitFixture(projectRoot);
+      const { runAudit } = createGitFixture(projectRoot);
       writeFile(projectRoot, 'docs/drafts/caf\u00e9.md', 'draft\n');
       writeFile(projectRoot, 'docs/drafts/meeting notes.md', 'notes\n');
       writeFile(projectRoot, 'docs/drafts/plan.md', 'plan\n');
@@ -559,7 +559,7 @@ function runTests() {
       writeFile(projectRoot, 'caf\u00e9.md.bak', 'old menu\n');
       writeFile(projectRoot, 'todo list.md', 'todo\n');
 
-      const parsed = audit(['--allow-untracked', 'docs/drafts/', '--allow-untracked', 'caf\u00e9.md']);
+      const parsed = runAudit(['--allow-untracked', 'docs/drafts/', '--allow-untracked', 'caf\u00e9.md']);
 
       assert.deepStrictEqual(parsed.git.ignoredDirty, [
         String.raw`?? "caf\303\251.md"`,
@@ -583,14 +583,14 @@ function runTests() {
 
     try {
       seedRepo(projectRoot);
-      const { audit } = gitFixture(projectRoot);
+      const { runAudit } = createGitFixture(projectRoot);
       writeFile(projectRoot, 'docs/drafts/back\\slash.md', 'backslash\n');
       writeFile(projectRoot, 'say "hi".md', 'quote\n');
       writeFile(projectRoot, 'tab\there.md', 'tab\n');
       // On Linux and macOS a backslash is part of a file name, not a folder separator.
       writeFile(projectRoot, 'docs\\drafts\\notes.md', 'not in docs/drafts\n');
 
-      const parsed = audit([
+      const parsed = runAudit([
         '--allow-untracked', 'docs/drafts/',
         '--allow-untracked', 'say "hi".md',
         '--allow-untracked', 'tab\there.md'
@@ -613,11 +613,11 @@ function runTests() {
 
     try {
       seedRepo(projectRoot);
-      const { audit } = gitFixture(projectRoot);
+      const { runAudit } = createGitFixture(projectRoot);
       writeFile(otherRoot, 'README.md', 'another repository\n');
-      gitFixture(otherRoot);
+      createGitFixture(otherRoot);
 
-      const parsed = audit([], { GIT_DIR: path.join(otherRoot, '.git') });
+      const parsed = runAudit([], { GIT_DIR: path.join(otherRoot, '.git') });
       const check = parsed.checks.find(item => item.id === 'git-worktree-blockers');
 
       assert.strictEqual(parsed.git.available, true);
@@ -639,7 +639,7 @@ function runTests() {
 
     try {
       seedRepo(projectRoot);
-      const { audit } = gitFixture(projectRoot);
+      const { runAudit } = createGitFixture(projectRoot);
       // Git prints each byte of an accented letter as a three-digit escape, so
       // each of these lines is about 2.4 KB and the 5,000 come to about 12 MB.
       const word = '\u00e9'.repeat(100);
@@ -649,7 +649,7 @@ function runTests() {
         fs.writeFileSync(path.join(folder, `${word}-${index}.md`), '');
       }
 
-      const check = audit([]).checks.find(item => item.id === 'git-worktree-blockers');
+      const check = runAudit([]).checks.find(item => item.id === 'git-worktree-blockers');
 
       assert.strictEqual(check.summary, 'blocking dirty files: 5000');
       assert.strictEqual(check.status, 'fail');

@@ -315,16 +315,16 @@ function unquoteGitPath(value) {
     return value;
   }
 
-  const chunks = [];
-  for (const [token] of value.slice(1, -1).matchAll(/\\(?:[0-3][0-7]{2}|.)|[^\\]+/gs)) {
+  const chunks = Array.from(value.slice(1, -1).matchAll(/\\(?:[0-3][0-7]{2}|.)|[^\\]+/gs), ([token]) => {
     if (!token.startsWith('\\')) {
-      chunks.push(Buffer.from(token));
-    } else if (/^\\[0-3][0-7]{2}$/.test(token)) {
-      chunks.push(Buffer.from([Number.parseInt(token.slice(1), 8)]));
-    } else {
-      chunks.push(Buffer.from(GIT_PATH_ESCAPES[token[1]] ?? token[1]));
+      return Buffer.from(token);
     }
-  }
+    if (/^\\[0-3][0-7]{2}$/.test(token)) {
+      return Buffer.from([Number.parseInt(token.slice(1), 8)]);
+    }
+    return Buffer.from(GIT_PATH_ESCAPES[token[1]] ?? token[1]);
+  });
+  // Concatenate before decoding, so the octal bytes of one character join up.
   return Buffer.concat(chunks).toString('utf8');
 }
 
