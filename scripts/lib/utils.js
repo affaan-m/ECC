@@ -554,11 +554,12 @@ function isGitRepo(options = {}) {
 function getGitModifiedFiles(patterns = [], options = {}) {
   if (!isGitRepo(options)) return [];
 
-  // Paths from the repository root even when diff.relative is set.
-  const result = runCommand('git -c diff.relative=false diff --name-only HEAD', options);
+  // Paths from the repository root even when diff.relative is set, and
+  // NUL-separated, because Git quotes non-ASCII and special names otherwise.
+  const result = runCommand('git -c diff.relative=false diff --name-only -z HEAD', options);
   if (!result.success) return [];
 
-  let files = result.output.split('\n').filter(Boolean);
+  let files = result.output.split('\0').filter(Boolean);
 
   if (patterns.length > 0) {
     // Pre-compile patterns, skipping invalid ones

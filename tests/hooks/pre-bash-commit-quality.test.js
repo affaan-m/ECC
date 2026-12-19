@@ -243,6 +243,23 @@ if (test('blocks commits with staged secret patterns across checkable files', ()
   });
 })) passed++; else failed++;
 
+if (test('blocks a staged secret in a file whose name Git would quote', () => {
+  inTempRepo(repoDir => {
+    // Windows file names cannot contain '"'.
+    const names = process.platform === 'win32' ? ['café.js'] : ['café.js', 'say "hi".js'];
+    for (const name of names) writeAndStage(repoDir, name, "const token = 'ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ';\n");
+
+    const input = JSON.stringify({ tool_input: { command: 'git commit -m "fix: quoted file names"' } });
+    const { result, stderr } = captureConsoleError(() => hook.evaluate(input));
+
+    assert.strictEqual(result.exitCode, 2, `expected the commit to be blocked, got: ${stderr}`);
+    for (const name of names) {
+      assert.ok(stderr.includes(`[FILE] ${name}`), `expected ${name} named as written, got: ${stderr}`);
+    }
+    assert.ok(stderr.includes('Potential GitHub PAT'), `expected GitHub PAT warning, got: ${stderr}`);
+  });
+})) passed++; else failed++;
+
 if (test('blocks commits with an unquoted API key assignment', () => {
   inTempRepo(repoDir => {
     writeAndStage(repoDir, 'config.py', [
