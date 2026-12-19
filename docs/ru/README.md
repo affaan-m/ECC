@@ -349,7 +349,7 @@ ECC удаляет только файлы, записанные в его insta
 /plugin list ecc@ecc
 ```
 
-**Готово.** Теперь у вас есть доступ к 72 агентам, 329 навыкам и 99 устаревшим совместимым заглушкам команд.
+**Готово.** Теперь у вас есть доступ к 72 агентам, 330 навыкам и 100 устаревшим совместимым заглушкам команд.
 
 ### Dashboard GUI
 
@@ -1338,8 +1338,8 @@ opencode
 | Возможность | Claude Code | OpenCode | Статус |
 |-------------|-------------|----------|--------|
 | Agents | PASS: 72 agents | PASS: 12 agents | **Claude Code впереди** |
-| Commands | PASS: 99 commands | PASS: 31 commands | **Claude Code впереди** |
-| Skills | PASS: 329 skills | PASS: 37 skills | **Claude Code впереди** |
+| Commands | PASS: 100 commands | PASS: 31 commands | **Claude Code впереди** |
+| Skills | PASS: 330 skills | PASS: 37 skills | **Claude Code впереди** |
 | Hooks | PASS: 8 event types | PASS: 11 events | **В OpenCode больше** |
 | Rules | PASS: 29 rules | PASS: 13 instructions | **Claude Code впереди** |
 | MCP Servers | PASS: 14 servers | PASS: Full | **Полный паритет** |
@@ -1443,8 +1443,8 @@ ECC — **первый плагин, который помогает макси�
 | Возможность | Claude Code | Cursor IDE | Codex CLI | OpenCode |
 |-------------|-------------|------------|-----------|----------|
 | **Agents** | 72 | Shared (AGENTS.md) | Shared (AGENTS.md) | 12 |
-| **Commands** | 99 | Shared | Instruction-based | 31 |
-| **Skills** | 329 | Shared | 10 (native format) | 37 |
+| **Commands** | 100 | Shared | Instruction-based | 31 |
+| **Skills** | 330 | Shared | 10 (native format) | 37 |
 | **Hook Events** | 8 типов | 15 типов | Пока нет | 11 типов |
 | **Hook Scripts** | 20+ scripts | 16 scripts (DRY adapter) | N/A | Plugin hooks |
 | **Rules** | 34 (common + lang) | 34 (YAML frontmatter) | Instruction-based | 13 instructions |

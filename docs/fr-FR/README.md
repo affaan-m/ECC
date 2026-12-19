@@ -145,13 +145,13 @@ Au lieu de reconstruire ce processus dans chaque prompt, vous l'installez une fo
 
 ECC est un projet open source sous licence MIT. Il fonctionne aujourd'hui au mieux avec Claude Code, dispose de voies natives pour les plugins Codex et Qoder, et fournit des adaptateurs aux capacités limitées pour Cursor, OpenCode, Gemini, Zed, GitHub Copilot, Antigravity, Qwen et d'autres harnesses. Consultez la [matrice de compatibilité](#compatibilité-des-plateformes) avant de supposer une parité complète des fonctionnalités.
 
-Accès à 72 agents, 329 skills et 99 raccourcis de commandes hérités, ainsi qu'à des hooks, des règles, de la mémoire, de l'apprentissage continu et l'analyse de sécurité AgentShield. Les agents sont spécialisés dans la planification, la revue, la réparation de builds, la sécurité, l'architecture et les travaux propres à un domaine.
+Accès à 72 agents, 330 skills et 100 raccourcis de commandes hérités, ainsi qu'à des hooks, des règles, de la mémoire, de l'apprentissage continu et l'analyse de sécurité AgentShield. Les agents sont spécialisés dans la planification, la revue, la réparation de builds, la sécurité, l'architecture et les travaux propres à un domaine.
 
 | Inclus                | Quantité    | Ce que cela vous apporte                                                                          |
 | --------------------- | ----------: | ------------------------------------------------------------------------------------------------- |
 | Agents                |   72 agents | Planification, revue, réparation de builds, sécurité, architecture et travaux propres à un domaine |
-| Skills                |  329 skills | TDD, recherche, sécurité, documentation, frontend, données, ML, exploitation, et plus encore      |
-| Commandes             | 99 commandes | Points d'entrée pratiques pendant la transition d'ECC vers une surface centrée sur les skills    |
+| Skills                |  330 skills | TDD, recherche, sécurité, documentation, frontend, données, ML, exploitation, et plus encore      |
+| Commandes             | 100 commandes | Points d'entrée pratiques pendant la transition d'ECC vers une surface centrée sur les skills    |
 | Hooks et mémoire      |       Runtime | Application des règles, résumés de session, apprentissage continu, instincts et contrôle du contexte |
 | Règles                |   Sélectif  | Standards toujours chargés, choisis par langage ou par projet                                     |
 | AgentShield           |      Inclus | Analyse des prompts, hooks, configuration MCP, permissions, secrets et fichiers d'agents          |
@@ -885,8 +885,8 @@ Passage en version stable de la ligne 2.0 : substrat du panneau de contrôle, se
 ```text
 ECC/
 |-- agents/           # 72 sous-agents spécialisés pour la délégation
-|-- skills/           # 329 workflows réutilisables chargés à la demande
-|-- commands/         # 99 raccourcis de slash-commands maintenus
+|-- skills/           # 330 workflows réutilisables chargés à la demande
+|-- commands/         # 100 raccourcis de slash-commands maintenus
 |-- rules/            # standards communs et par langage, à activer explicitement
 |-- hooks/            # automatisation et application des règles à l'exécution
 |-- scripts/          # installation, réparation, synchronisation, orchestration et vérifications
