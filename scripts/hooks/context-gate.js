@@ -73,6 +73,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { readLatestContextTokens, resolveContextWindow, formatWindowLabel } = require('../lib/transcript-context');
 const { resolvePct, resolveGateMode, resolveGatePct, resolveEmergencyPct, DEFAULT_GATE_PCT, DEFAULT_EMERGENCY_PCT } = require('../lib/context-gate-state');
+const { sameFileIdentity } = require('../lib/path-safety');
 const { getSessionsDir, sanitizeSessionId } = require('../lib/utils');
 
 /** Max disambiguation attempts before declining rather than guess a path. */
@@ -89,7 +90,7 @@ function matchesOwner(candidate, observed, identity) {
     fd = fs.openSync(candidate, fs.constants.O_RDONLY |
       (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
     const opened = fs.fstatSync(fd);
-    if (!opened.isFile() || opened.dev !== observed.dev || opened.ino !== observed.ino) return false;
+    if (!opened.isFile() || !sameFileIdentity(opened, observed)) return false;
     const buf = Buffer.alloc(512);
     const bytes = fs.readSync(fd, buf, 0, buf.length, 0);
     const firstLine = buf.toString('utf8', 0, bytes).split(/\r?\n/, 1)[0];
