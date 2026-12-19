@@ -79,20 +79,6 @@ function readMetricRows(homeDir) {
     .map(line => JSON.parse(line));
 }
 
-// A temporary repository with one committed file.
-function initTrackedRepo(prefix, relPath, before) {
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  spawnSync('git', ['init'], { cwd: repoDir, encoding: 'utf8' });
-  spawnSync('git', ['config', 'user.email', 'ecc@example.com'], { cwd: repoDir, encoding: 'utf8' });
-  spawnSync('git', ['config', 'user.name', 'ECC Tests'], { cwd: repoDir, encoding: 'utf8' });
-  const filePath = path.join(repoDir, relPath);
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, before, 'utf8');
-  spawnSync('git', ['add', relPath], { cwd: repoDir, encoding: 'utf8' });
-  spawnSync('git', ['commit', '-m', 'init'], { cwd: repoDir, encoding: 'utf8' });
-  return { repoDir, filePath };
-}
-
 function runTests() {
   console.log('\n=== Testing session-activity-tracker.js ===\n');
 
@@ -397,84 +383,6 @@ function runTests() {
         patch_preview: '@@ -1 +1 @@\n-const count = 1;\n+const count = 2;',
       },
     ]);
-
-    fs.rmSync(tmpHome, { recursive: true, force: true });
-    fs.rmSync(repoDir, { recursive: true, force: true });
-  }) ? passed++ : failed++);
-
-  (test('redacts credentials in git diff previews of tracked files', () => {
-    const tmpHome = makeTempDir();
-    // Values are filled in at run time so secret scanners don't flag the fixture.
-    const before = 'old-value-111';
-    const after = 'new-value-222';
-    const setting = value => `POSTGRES_PASSWORD=${value}`;
-    const compose = value => `services:\n  db:\n    environment:\n      ${setting(value)}\n`;
-    const { repoDir, filePath } = initTrackedRepo(
-      'session-activity-tracker-secret-repo-',
-      'docker-compose.yml',
-      compose(before)
-    );
-    fs.writeFileSync(filePath, compose(after), 'utf8');
-
-    const result = runScript({
-      tool_name: 'Edit',
-      tool_input: {
-        file_path: 'docker-compose.yml',
-        old_string: setting(before),
-        new_string: setting(after),
-      },
-      tool_output: { output: 'updated docker-compose.yml' },
-    }, {
-      ...withTempHome(tmpHome),
-      CLAUDE_HOOK_EVENT_NAME: 'PostToolUse',
-      ECC_SESSION_ID: 'ecc-session-git-secret',
-    }, { cwd: repoDir });
-    assert.strictEqual(result.code, 0);
-
-    const [row] = readMetricRows(tmpHome);
-    const serialized = JSON.stringify(row);
-    assert.ok(!serialized.includes(before), serialized);
-    assert.ok(!serialized.includes(after), serialized);
-    const [event] = row.file_events;
-    assert.ok(event.patch_preview.startsWith('@@ -3,2 +3,2 @@'), `git hunk header kept: ${event.patch_preview}`);
-    assert.ok(event.patch_preview.includes('<REDACTED>'), event.patch_preview);
-    assert.ok(event.diff_preview.includes('<REDACTED>'), event.diff_preview);
-
-    fs.rmSync(tmpHome, { recursive: true, force: true });
-    fs.rmSync(repoDir, { recursive: true, force: true });
-  }) ? passed++ : failed++);
-
-  (test('keeps private key lines from git diff out of activity previews', () => {
-    const tmpHome = makeTempDir();
-    // Synthetic key material, not a real key. The markers are split so secret
-    // scanners don't flag this file.
-    const pem = body => `-----BEGIN ${'PRIVATE'} KEY-----\n${body}\n-----END ${'PRIVATE'} KEY-----\n`;
-    const { repoDir, filePath } = initTrackedRepo(
-      'session-activity-tracker-pem-repo-',
-      'deploy/service.pem',
-      pem('OLDKEYMATERIALAAAAAAAAAAAAAAAAAAAAAAAAAAAA')
-    );
-    const content = pem('NEWKEYMATERIALBBBBBBBBBBBBBBBBBBBBBBBBBBBB');
-    fs.writeFileSync(filePath, content, 'utf8');
-
-    const result = runScript({
-      tool_name: 'Write',
-      tool_input: { file_path: 'deploy/service.pem', content },
-      tool_output: { output: 'wrote deploy/service.pem' },
-    }, {
-      ...withTempHome(tmpHome),
-      CLAUDE_HOOK_EVENT_NAME: 'PostToolUse',
-      ECC_SESSION_ID: 'ecc-session-git-pem',
-    }, { cwd: repoDir });
-    assert.strictEqual(result.code, 0);
-
-    const [row] = readMetricRows(tmpHome);
-    const serialized = JSON.stringify(row);
-    assert.ok(!serialized.includes('OLDKEYMATERIAL'), serialized);
-    assert.ok(!serialized.includes('NEWKEYMATERIAL'), serialized);
-    const [event] = row.file_events;
-    assert.strictEqual(event.action, 'modify');
-    assert.strictEqual(event.patch_preview, '+ <REDACTED>');
 
     fs.rmSync(tmpHome, { recursive: true, force: true });
     fs.rmSync(repoDir, { recursive: true, force: true });

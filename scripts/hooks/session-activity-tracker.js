@@ -9,6 +9,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { sanitizeSessionId } = require('../lib/session-bridge');
@@ -76,6 +77,13 @@ function redactSecrets(value) {
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----.*/g, '<REDACTED>')
     .replace(/\bgh[pousr]_[A-Za-z0-9_]+\b/g, '<REDACTED>')
     .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>');
+}
+
+// True when redactSecrets would hide any part of the text. Newlines are
+// compared as spaces, since redactSecrets turns them into spaces first.
+function containsSecrets(value) {
+  const text = String(value || '').replace(/\n/g, ' ');
+  return redactSecrets(text) !== text;
 }
 
 function truncateSummary(value, maxLength = 220) {
@@ -396,6 +404,7 @@ function gitRepoRoot(cwd) {
 }
 
 const MAX_RELEVANT_PATCH_LINES = 6;
+const MAX_KEY_SCAN_BYTES = 1024 * 1024;
 
 function candidateGitPaths(repoRoot, filePath) {
   const resolvedRepoRoot = path.resolve(repoRoot);
@@ -430,6 +439,22 @@ function candidateGitPaths(repoRoot, filePath) {
   return candidates;
 }
 
+// A change inside a long key can leave the key's BEGIN line out of the diff,
+// so look for it in the file itself. A file too large to read here counts as
+// holding a key.
+function fileHasPrivateKey(filePath) {
+  try {
+    if (fs.statSync(filePath).size > MAX_KEY_SCAN_BYTES) {
+      return true;
+    }
+    return /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    // Nothing to read, as for a deleted file. Its old content is in the diff,
+    // which has already been checked.
+    return false;
+  }
+}
+
 function patchPreviewFromGitDiff(repoRoot, pathCandidates) {
   for (const candidate of pathCandidates) {
     const patch = runGit(
@@ -440,15 +465,15 @@ function patchPreviewFromGitDiff(repoRoot, pathCandidates) {
       continue;
     }
 
-    // A key's body lines carry no marker of their own, so line-by-line
-    // redaction can't catch them. Fall back to the tool-input preview, which
-    // already redacts from the BEGIN line to the end of the text.
-    if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(patch)) {
+    // The tool-input preview is redacted as one text. Read the diff the same
+    // way, context lines and hunk headers included: a credential name on an
+    // unchanged line, a key's BEGIN line or a header Git filled in from a
+    // nearby line still counts. If redaction would hide anything, or the file
+    // holds a private key, keep the tool-input preview rather than these lines.
+    if (containsSecrets(patch) || fileHasPrivateKey(path.resolve(repoRoot, candidate))) {
       return undefined;
     }
 
-    // These lines come from the working tree, not the redacted tool input,
-    // so redact them the same way before they are stored.
     const relevant = patch
       .split(/\r?\n/)
       .filter(line =>
@@ -456,8 +481,7 @@ function patchPreviewFromGitDiff(repoRoot, pathCandidates) {
           || (line.startsWith('+') && !line.startsWith('+++'))
           || (line.startsWith('-') && !line.startsWith('---'))
       )
-      .slice(0, MAX_RELEVANT_PATCH_LINES)
-      .map(line => redactSecrets(line));
+      .slice(0, MAX_RELEVANT_PATCH_LINES);
 
     if (relevant.length > 0) {
       return relevant.join('\n');
