@@ -334,7 +334,10 @@ function isAllowedUntracked(statusLine, allowUntracked) {
   }
 
   const relativePath = unquoteGitPath(statusLine.slice(3));
-  return allowUntracked.some(prefix => relativePath === prefix || relativePath.startsWith(prefix));
+  // An allowance is a file or a folder: "docs/drafts" covers docs/drafts/plan.md
+  // but not docs/drafts-old/plan.md, and "notes.md" does not cover notes.md.bak.
+  return allowUntracked.some(prefix => relativePath === prefix
+    || relativePath.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`));
 }
 
 function inspectGit(rootDir, options) {

@@ -525,6 +525,26 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('git check treats an allowance as a file or a folder, not as the start of a name', () => {
+    const projectRoot = createTempDir('platform-audit-git-boundary-');
+
+    try {
+      seedRepo(projectRoot);
+      const { audit } = gitFixture(projectRoot);
+      writeFile(projectRoot, 'docs/drafts/plan.md', 'plan\n');
+      writeFile(projectRoot, 'docs/drafts-old/plan.md', 'old plan\n');
+      writeFile(projectRoot, 'notes.md', 'notes\n');
+      writeFile(projectRoot, 'notes.md.bak', 'old notes\n');
+
+      const parsed = audit(['--allow-untracked', 'docs/drafts', '--allow-untracked', 'notes.md']);
+
+      assert.deepStrictEqual(parsed.git.ignoredDirty, ['?? docs/drafts/plan.md', '?? notes.md']);
+      assert.deepStrictEqual(parsed.git.blockingDirty, ['?? docs/drafts-old/plan.md', '?? notes.md.bak']);
+    } finally {
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
   if (test('git check honors allowances for names Git prints in quotes', () => {
     const projectRoot = createTempDir('platform-audit-git-quoted-');
 
@@ -535,6 +555,7 @@ function runTests() {
       writeFile(projectRoot, 'docs/drafts/meeting notes.md', 'notes\n');
       writeFile(projectRoot, 'docs/drafts/plan.md', 'plan\n');
       writeFile(projectRoot, 'caf\u00e9.md', 'menu\n');
+      writeFile(projectRoot, 'caf\u00e9.md.bak', 'old menu\n');
       writeFile(projectRoot, 'todo list.md', 'todo\n');
 
       const parsed = audit(['--allow-untracked', 'docs/drafts/', '--allow-untracked', 'caf\u00e9.md']);
@@ -545,7 +566,7 @@ function runTests() {
         '?? "docs/drafts/meeting notes.md"',
         '?? docs/drafts/plan.md'
       ]);
-      assert.deepStrictEqual(parsed.git.blockingDirty, ['?? "todo list.md"']);
+      assert.deepStrictEqual(parsed.git.blockingDirty, [String.raw`?? "caf\303\251.md.bak"`, '?? "todo list.md"']);
     } finally {
       cleanup(projectRoot);
     }
