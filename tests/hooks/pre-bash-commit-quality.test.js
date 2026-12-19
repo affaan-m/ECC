@@ -12,6 +12,11 @@ const { spawnSync } = require('child_process');
 
 const hook = require('../../scripts/hooks/pre-bash-commit-quality');
 
+// A Git hook sets these for its own repository. Left in place, they would send
+// the fixture repositories' Git calls, and the hook's own, there instead.
+// tests/run-all.js drops them too.
+for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX']) delete process.env[key];
+
 function test(name, fn) {
   try {
     fn();
@@ -240,6 +245,23 @@ if (test('blocks commits with staged secret patterns across checkable files', ()
     assert.ok(stderr.includes('Potential GitHub PAT'), `expected GitHub PAT warning, got: ${stderr}`);
     assert.ok(stderr.includes('Potential AWS Access Key'), `expected AWS key warning, got: ${stderr}`);
     assert.ok(stderr.includes('Potential API key'), `expected generic API key warning, got: ${stderr}`);
+  });
+})) passed++; else failed++;
+
+if (test('blocks a staged secret in a file whose name Git would quote', () => {
+  inTempRepo(repoDir => {
+    // Windows file names cannot contain '"'.
+    const names = process.platform === 'win32' ? ['café.js'] : ['café.js', 'say "hi".js'];
+    for (const name of names) writeAndStage(repoDir, name, "const token = 'ghp_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ';\n");
+
+    const input = JSON.stringify({ tool_input: { command: 'git commit -m "fix: quoted file names"' } });
+    const { result, stderr } = captureConsoleError(() => hook.evaluate(input));
+
+    assert.strictEqual(result.exitCode, 2, `expected the commit to be blocked, got: ${stderr}`);
+    for (const name of names) {
+      assert.ok(stderr.includes(`[FILE] ${name}`), `expected ${name} named as written, got: ${stderr}`);
+    }
+    assert.ok(stderr.includes('Potential GitHub PAT'), `expected GitHub PAT warning, got: ${stderr}`);
   });
 })) passed++; else failed++;
 
