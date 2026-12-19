@@ -233,6 +233,14 @@
       "args": ["-y", "-p", "@mnemosyne_os/mcp@2.4.0", "mnemosyne-mcp"],
       "env": { "MNEMO_VAULTS": "YOUR_APPROVED_VAULT_NAMES", "MNEMO_DEFAULT_VAULT": "" },
       "description": "Opt-in Mnemosyne OS desktop-app memory and dashboard. Replace MNEMO_VAULTS with approved vault names before enabling; the app ingests selected folders into persistent vaults, and memory_ingest can save content for later agents. Vault scope does not restrict session tools, which read local coding-agent transcripts. Review folder and transcript access before enabling. Memory tools use the app at ws://127.0.0.1:7799. Tool results, including private memory and session data, go to the MCP client and its model provider. Version 2.4.0 adds mnemosyne_telegram_send, which uploads a local media or PDF file to the Telegram chat configured in the app, and on macOS mnemosyne_mac_update_install, which downloads the latest GitHub release and replaces the installed app; require client approval for both, or deny them if unused. Not enabled by default."
+    },
+    "logbrew": {
+      "type": "http",
+      "url": "https://logbrew.co/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_LOGBREW_READ_KEY_HERE"
+      },
+      "description": "Opt-in hosted LogBrew MCP server for error tracking, log management, distributed tracing, and product analytics. Requires a LogBrew account with at least one project. LogBrew has a generous free tier, no card needed, with 100,000 errors, 50 GB of logs and actions, 50 GB of app metrics, and 50 million trace spans a month, 30-day retention, and unlimited team members and projects. Paid plans add higher usage and longer retention, with every feature on every plan at https://logbrew.co/en/pricing. Connects to https://logbrew.co/mcp over Streamable HTTP. Outbound tool calls send query filters, search terms, IDs, and write arguments to https://logbrew.co/mcp. Tool results, including production error messages, stack traces, logs, traces, metrics, releases, and product analytics from approved projects, go to the MCP client and its model provider. A project read key in the Authorization header reads one project and cannot make changes. On MCP clients that support OAuth 2.1, remove the headers block to sign in with per-project consent. OAuth connections are read-only by default. A separate write scope, unchecked unless you select it, allows triaging issues, managing projects and keys, and running three destructive tools: issues_archive, projects_keys_revoke, and projects_sample_data_remove. Write access cannot change billing, members, or account settings. Docs live at https://docs.logbrew.co/guides/mcp. Not enabled by default."
     }
   },
   "_comments": {
