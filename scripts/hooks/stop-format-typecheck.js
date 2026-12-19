@@ -29,6 +29,10 @@ const { getLinterInvocation } = require('./pre-bash-commit-quality');
 const MAX_STDIN = 1024 * 1024;
 const MAX_DIAGNOSTICS = 10;
 const MAX_STOP_REASON_LENGTH = 4_000;
+// tsc prints every error in the project, not only the edited files'. Past
+// Node's 1 MiB default the compiler is killed with ENOBUFS and the edited
+// files' errors are lost with the rest.
+const TSC_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 // Total ms budget reserved for all batches (leaves headroom below the 300s Stop timeout)
 const DEFAULT_TOTAL_BUDGET_MS = 270_000;
 const MAX_TOTAL_BUDGET_MS = 270_000;
@@ -153,6 +157,7 @@ function typecheckBatch(tsConfigDir, editedFiles, timeoutMs) {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe'],
     timeout: timeoutMs,
+    maxBuffer: TSC_MAX_BUFFER_BYTES,
     shell: isWin,
   });
 
