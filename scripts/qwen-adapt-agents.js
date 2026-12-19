@@ -123,13 +123,17 @@ function createYamlScanState() {
     previous: null,
     precededBySpace: true,
     scalarStart: true,
-    nodeProperty: false
+    nodeProperty: false,
+    nodePropertySeparated: false,
+    verbatimTag: false
   };
 }
 
 function isYamlQuoteBoundary(state) {
   if (state.nodeProperty) {
-    return true;
+    // `&a'b` is a single anchor token whose name may contain a quote, so the
+    // property's scalar quote may open only once that token is separated.
+    return state.nodePropertySeparated;
   }
   if (state.previous === null
     || state.previous === '['
@@ -144,6 +148,7 @@ function closeYamlScalar(state) {
   state.quote = null;
   state.scalarStart = false;
   state.nodeProperty = false;
+  state.nodePropertySeparated = false;
 }
 
 // Advances the state for one character inside a quoted scalar. Returns true
@@ -170,31 +175,44 @@ function advanceQuotedYamlCharacter(character, nextCharacter, state) {
 
 // Advances the state for one unquoted non-space character. Returns true when
 // the character opened a quoted scalar.
-function advanceUnquotedYamlCharacter(character, state) {
+function advanceUnquotedYamlCharacter(character, nextCharacter, state) {
   if ((character === '"' || character === "'") && isYamlQuoteBoundary(state)) {
     state.quote = character;
     return true;
+  }
+  if (character === '!' && state.scalarStart && nextCharacter === '<') {
+    // `!<tag:yaml.org,2002:str> ` is one tag token: the URI may hold commas
+    // and brackets, and none of them are flow syntax.
+    state.verbatimTag = true;
+    state.nodeProperty = true;
+    state.nodePropertySeparated = false;
+    return false;
   }
   if (character === '[' || character === '{') {
     state.depth += 1;
     state.scalarStart = true;
     state.nodeProperty = false;
+    state.nodePropertySeparated = false;
   } else if (character === ']' || character === '}') {
     state.depth -= 1;
     state.scalarStart = false;
     state.nodeProperty = false;
+    state.nodePropertySeparated = false;
   } else if (character === ',') {
     state.scalarStart = true;
     state.nodeProperty = false;
+    state.nodePropertySeparated = false;
   } else if ((character === '!' || character === '&') && state.scalarStart) {
     // `!!str`, `!tag`, `&anchor`: the quoted scalar after it still starts a
     // scalar, but a `!`/`&` inside an existing plain scalar does not.
     state.nodeProperty = true;
-  } else if (!state.nodeProperty || state.precededBySpace) {
+    state.nodePropertySeparated = false;
+  } else if (!state.nodeProperty || state.nodePropertySeparated) {
     // The rest of a node property token leaves `nodeProperty` set; any other
     // character belongs to a plain scalar.
     state.scalarStart = false;
     state.nodeProperty = false;
+    state.nodePropertySeparated = false;
   }
   return false;
 }
@@ -208,6 +226,9 @@ function scanYamlLine(line, state) {
   // character.
   state.precededBySpace = true;
   state.escaped = false;
+  if (state.nodeProperty) {
+    state.nodePropertySeparated = true;
+  }
 
   for (let index = 0; index < line.length; index += 1) {
     const character = line[index];
@@ -217,14 +238,24 @@ function scanYamlLine(line, state) {
       }
       continue;
     }
+    if (state.verbatimTag) {
+      if (character === '>') {
+        state.verbatimTag = false;
+        state.previous = '>';
+      }
+      continue;
+    }
     if (character === '#' && (index === 0 || /\s/.test(line[index - 1]))) {
       return index;
     }
     if (/\s/.test(character)) {
       state.precededBySpace = true;
+      if (state.nodeProperty) {
+        state.nodePropertySeparated = true;
+      }
       continue;
     }
-    if (advanceUnquotedYamlCharacter(character, state)) {
+    if (advanceUnquotedYamlCharacter(character, line[index + 1], state)) {
       continue;
     }
     state.precededBySpace = false;
@@ -357,6 +388,14 @@ function parseSourceTools(rawFrontmatter) {
   return { hasTools, sourceTools };
 }
 
+// Everything after a single-line tools value: trailing spacing plus any inline
+// comment, so a compatible line stays byte for byte.
+function trailingYamlLineTail(line) {
+  const commentIndex = scanYamlLine(line, createYamlScanState());
+  const codePart = commentIndex >= 0 ? line.slice(0, commentIndex) : line;
+  return line.slice(codePart.replace(/\s+$/, '').length);
+}
+
 function rewriteFrontmatterLines(lines, hasTools, sourceTools) {
   let changed = false;
   const updatedLines = [];
@@ -377,11 +416,13 @@ function rewriteFrontmatterLines(lines, hasTools, sourceTools) {
     }
     if (/^tools\s*:/.test(line) && hasTools) {
       const endIndex = findToolsBlockEnd(lines, index);
-      if (endIndex > index) {
+      const singleLine = endIndex === index;
+      if (!singleLine) {
         index = endIndex;
         changed = true;
       }
-      const updatedLine = buildAdaptedToolsLine(sourceTools);
+      const updatedLine = buildAdaptedToolsLine(sourceTools)
+        + (singleLine ? trailingYamlLineTail(line) : '');
       if (updatedLine !== line) changed = true;
       updatedLines.push(updatedLine);
       continue;

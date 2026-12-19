@@ -266,6 +266,56 @@ function runTests() {
     assert.strictEqual(adaptFrontmatter(result.text).changed, false);
   })) passed++; else failed++;
 
+  if (test('keeps metadata when an anchor name or verbatim tag holds punctuation', () => {
+    const { adaptFrontmatter } = require(SCRIPT);
+    const yaml = require('js-yaml');
+    const cases = [
+      { tools: "tools: [Read, &a'b Grep]", expected: 'read_file, grep_search' },
+      { tools: 'tools: [Read, &anchor "quoted[tool"]', expected: 'read_file, quoted[tool' },
+      { tools: 'tools: [Read, !<tag:yaml.org,2002:str> "custom[tool"]', expected: 'read_file, custom[tool' },
+    ];
+    for (const item of cases) {
+      const result = adaptFrontmatter([
+        '---', 'name: property-punctuation', item.tools, 'description: Preserve me',
+        'model: sonnet', 'color: teal', '---', 'BODY_SENTINEL',
+      ].join('\n'));
+      const parsed = yaml.load(result.text.match(/^---\n([\s\S]*?)\n---/)[1]);
+      assert.strictEqual(parsed.tools, item.expected, item.tools);
+      assert.strictEqual(parsed.description, 'Preserve me', item.tools);
+      assert.strictEqual(parsed.model, 'inherit', item.tools);
+      assert.strictEqual(parsed.color, 'cyan', item.tools);
+      assert.ok(result.text.endsWith('BODY_SENTINEL'), item.tools);
+      assert.strictEqual(adaptFrontmatter(result.text).changed, false, item.tools);
+    }
+  })) passed++; else failed++;
+
+  if (test('keeps a compatible tools line byte for byte including its inline comment', () => {
+    const { adaptFrontmatter } = require(SCRIPT);
+    const tempDir = createTempDir();
+    const agentsDir = path.join(tempDir, '.qwen', 'agents');
+    try {
+      const commented = ['---', 'name: commented-tools', 'tools: read_file # note', 'color: cyan', '---', 'BODY'].join('\n');
+      const padded = ['---', 'name: padded-tools', 'tools: read_file  # note', 'color: cyan', '---', 'BODY'].join('\n');
+      const spaced = ['---', 'name: spaced-tools', 'tools: read_file   ', 'color: cyan', '---', 'BODY'].join('\n');
+      for (const source of [commented, padded, spaced]) {
+        const result = adaptFrontmatter(source);
+        assert.strictEqual(result.changed, false, source);
+        assert.strictEqual(result.text, source);
+      }
+
+      writeAgent(agentsDir, 'commented-tools.md', commented);
+      const cli = run([agentsDir]);
+      assert.strictEqual(cli.code, 0, cli.stderr);
+      assert.ok(cli.stdout.includes('Updated 0 agent file(s); 1 already compatible'), cli.stdout);
+      assert.strictEqual(readAgent(agentsDir, 'commented-tools.md'), commented);
+
+      // A tools line that does change still carries its comment over.
+      const remapped = adaptFrontmatter(['---', 'name: remapped-tools', 'tools: Read # note', '---', 'BODY'].join('\n'));
+      assert.strictEqual(remapped.changed, true);
+      assert.ok(remapped.text.includes('tools: read_file # note'), remapped.text);
+    } finally { cleanupTempDir(tempDir); }
+  })) passed++; else failed++;
+
   if (test('a real managed plan preserves metadata around a quoted plain tool name', () => {
     const { createManifestInstallPlan, previewInstallPlan, applyInstallPlan } = require('../../scripts/lib/install-executor');
     const { adaptFrontmatter } = require(SCRIPT);
