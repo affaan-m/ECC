@@ -393,6 +393,12 @@ function getLinterInvocation(command, args, platform = process.platform) {
   const useCmd = platform === 'win32' && /\.(?:cmd|bat)$/i.test(command);
 
   if (useCmd) {
+    const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+    const normalizedRoot = systemRoot.replace(/\\+$/, '');
+    if (systemRoot.length > 248 || !/^[A-Za-z]:\\[^\\/:*?"<>|\0\r\n]+(?:\\[^\\/:*?"<>|\0\r\n]+)*$/.test(normalizedRoot)) {
+      throw new Error('Invalid SystemRoot for Windows linter invocation');
+    }
+    const commandInterpreter = path.win32.resolve(normalizedRoot, 'System32', 'cmd.exe');
     const environment = { ...process.env };
     for (const name of Object.keys(environment)) {
       if (name.toUpperCase().startsWith(CMD_TOKEN_ENV_PREFIX)) {
@@ -417,7 +423,7 @@ function getLinterInvocation(command, args, platform = process.platform) {
     }
     const commandLine = tokenReferences.join(' ');
     return {
-      command: process.env.ComSpec || process.env.COMSPEC || 'cmd.exe',
+      command: commandInterpreter,
       args: ['/d', '/v:off', '/s', '/c', `"${commandLine}"`],
       options: {
         encoding: 'utf8',
@@ -442,11 +448,10 @@ function getLinterInvocation(command, args, platform = process.platform) {
   };
 }
 
-function runLinterCommand(command, args, options = {}) {
+function runLinterCommand(command, args) {
   try {
-    const { platform = process.platform, ...overrides } = options;
-    const invocation = getLinterInvocation(command, args, platform);
-    return spawnSync(invocation.command, invocation.args, { ...invocation.options, ...overrides, shell: false });
+    const invocation = getLinterInvocation(command, args);
+    return spawnSync(invocation.command, invocation.args, { ...invocation.options, shell: false });
   } catch (error) {
     return { status: null, stdout: '', stderr: '', error };
   }
@@ -686,7 +691,6 @@ module.exports = {
   findFileIssues,
   isPlaceholderSecret,
   getLinterInvocation,
-  runLinterCommand,
   golintSucceeded,
   runLinter
 };

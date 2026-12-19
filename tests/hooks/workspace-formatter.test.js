@@ -33,24 +33,9 @@ function loadHook(name, calls) {
   };
   const mod = { exports: {} };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
-    require: id => {
-      if (id === 'child_process') return { execFileSync: record, spawnSync: record };
-      if (id === './pre-bash-commit-quality') {
-        const helper = nativeRequire(id);
-        return {
-          ...helper,
-          runLinterCommand: (command, args, options = {}) => {
-            const invocation = helper.getLinterInvocation(command, args, options.platform);
-            const overrides = { ...options };
-          delete overrides.platform;
-            return record(invocation.command, invocation.args, {
-              ...invocation.options, ...overrides, shell: false
-            });
-          }
-        };
-      }
-      return nativeRequire(id);
-    },
+    require: id => id === 'child_process'
+      ? { execFileSync: record, spawnSync: record }
+      : nativeRequire(id),
     module: mod, exports: mod.exports, process, Buffer,
     __dirname: path.dirname(filename), __filename: filename,
   }, { filename });

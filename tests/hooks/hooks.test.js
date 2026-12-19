@@ -3545,7 +3545,7 @@ async function runTests() {
       const codeOnly = formatSource.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
       assert.ok(!/execFileSync\([^)]*shell\s*:/.test(codeOnly), 'post-edit-format.js should not pass shell option to execFileSync');
       assert.ok(codeOnly.includes("process.platform === 'win32' && resolved.bin.endsWith('.cmd')"), 'cmd.exe execution must stay gated to Windows .cmd shims');
-      assert.ok(codeOnly.includes('runLinterCommand('), '.cmd shims must run through the shared literal-argument runner');
+      assert.ok(codeOnly.includes('getLinterInvocation('), '.cmd shims must run through the shared literal-argument runner');
       assert.ok(!/shell\s*:\s*true/.test(codeOnly), 'post-edit-format.js must not hand arguments to a shell');
       // npx.cmd handling in shared resolve-formatter.js
       const resolverSource = fs.readFileSync(path.join(scriptsDir, '..', 'lib', 'resolve-formatter.js'), 'utf8');
@@ -3560,8 +3560,6 @@ async function runTests() {
     await asyncTest('hands Windows .cmd formatter shims each path as a literal argument', async () => {
       const hookPath = path.join(scriptsDir, 'post-edit-format.js');
       const resolverPath = path.join(scriptsDir, '..', 'lib', 'resolve-formatter.js');
-      const helper = require(path.join(scriptsDir, 'pre-bash-commit-quality.js'));
-      const originalRunLinterCommand = helper.runLinterCommand;
       const childProcess = require('child_process');
       const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
       const originalSpawnSync = childProcess.spawnSync;
@@ -3571,6 +3569,10 @@ async function runTests() {
       const originalResolverCache = require.cache[resolvedResolverPath];
       const originalHookCache = require.cache[resolvedHookPath];
       const shellLikePaths = ['semicolon;test.js', 'backtick`test.js', 'subshell$(test).js', 'group(test).js', 'two words & more.js'];
+      // The hook loads the shared cmd runner, which keeps its own spawnSync: load it
+      // before stubbing child_process so the stub cannot stay cached in it.
+      require(path.join(scriptsDir, 'pre-bash-commit-quality.js'));
+
       try {
         Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
 
@@ -3581,14 +3583,6 @@ async function runTests() {
         };
         childProcess.execFileSync = () => {
           throw new Error('execFileSync should not run for Windows .cmd formatter shims');
-        };
-        helper.runLinterCommand = (command, args, options) => {
-          const invocation = helper.getLinterInvocation(command, args, options.platform);
-          const overrides = { ...options };
-          delete overrides.platform;
-          return childProcess.spawnSync(invocation.command, invocation.args, {
-            ...invocation.options, ...overrides, shell: false
-          });
         };
 
         require.cache[resolvedResolverPath] = {
@@ -3623,7 +3617,6 @@ async function runTests() {
         }
         childProcess.spawnSync = originalSpawnSync;
         childProcess.execFileSync = originalExecFileSync;
-        helper.runLinterCommand = originalRunLinterCommand;
         if (originalResolverCache) require.cache[resolvedResolverPath] = originalResolverCache;
         else delete require.cache[resolvedResolverPath];
         if (originalHookCache) require.cache[resolvedHookPath] = originalHookCache;
