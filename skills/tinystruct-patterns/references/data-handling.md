@@ -58,3 +58,14 @@ for (int i = 0; i < parsedArray.size(); i++) {
     System.out.println(item.get("name"));
 }
 ```
+
+### Parse Untrusted JSON Strictly
+`parse(String)` is lenient: it accepts some text that is not JSON, such as `[1,,2]`, `{"a":1,}`, `[tru]` (read as the string `"tru"`) or content after the document. For request bodies and other untrusted input, use `parseStrict`, which follows RFC 8259 and throws `ApplicationException` (with the character index) for anything else. Valid JSON parses the same either way, and a rejected input leaves the target unchanged.
+```java
+Builder body = new Builder();
+body.parseStrict(request.body());          // root must be an object; default limit 1000 levels
+
+Builders items = new Builders();
+items.parseStrict(jsonArrayString, 32);    // root must be an array; at most 32 levels deep (1 to 1000)
+```
+`parseStrict` checks text, not bytes: decode the body as UTF-8 yourself if invalid byte sequences must be rejected too.

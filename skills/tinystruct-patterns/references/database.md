@@ -88,6 +88,36 @@ Table filtered = user.find(
 );
 ```
 
+### SQL Injection Rules
+JDBC can bind values but not identifiers, so the framework allow-lists identifiers (`SQLIdentifier`) and you bind every value:
+
+- **Values** always go in `?` placeholders with a parameter array: `findWith("email = ?", new Object[]{email})`, `condition.and("status = ?")`. Never concatenate input into SQL. `and`, `or`, `with` and `findWith` take raw SQL, so this is on you.
+- **Tables** (`select`, mapping files): `name` or `schema.name`; each part may be quoted as `` `name` ``, `"name"` or `[name]`.
+- **`orderBy`**: comma-separated `column [ASC|DESC]` terms only.
+- **`setRequestFields`**: `*`, or comma-separated columns and simple projections: `COUNT(*)`, `COUNT`/`MAX`/`MIN`/`SUM`/`AVG` over a column with optional `DISTINCT`, each with an optional `AS alias`. Anything else (other functions, arithmetic, sub-queries, quotes, comments) is rejected.
+- **`findOneByKey`** accepts only columns of the mapped class.
+- A rejected identifier throws `IllegalArgumentException` (`Invalid SQL identifier`, `Unknown column`, `Invalid SQL projection`, ...). If you take a sort column from the request, check it against your own list first and return 400.
+- `SQLInjectionDetector` still screens the final SQL as a second line of defense; it does not replace parameters.
+
+```java
+Condition c = new Condition();
+c.setRequestFields("book_id, MAX(chapter_id) AS max_chapter");
+Table t = book.find(c.select("bible").and("book_id = ?").orderBy("book_id"), new Object[]{bookId});
+```
+
+### Running SQL from the CLI
+```bash
+bin/dispatcher sql-query   --sql "SELECT id, name FROM users"
+bin/dispatcher sql-execute --sql "UPDATE users SET active = 1 WHERE id = 3"
+bin/dispatcher sql-execute --sql-file db/seed.sql
+```
+
+- `sql-execute` runs one statement (`--sql`) or a script (`--sql-file`, UTF-8). Statements that return rows print them, like `sql-query`.
+- A script stops at the first failing statement with `Statement N failed: ...` and exit status 1. There is no transaction around the script: statements that already ran stay committed.
+- Scripts are split at `;` outside quotes and comments. `'...'`, `"..."`, `` `...` ``, `/* ... */`, trailing `-- ...` comments and PostgreSQL `$$`/`$tag$` bodies are handled. For MySQL procedures and triggers use `DELIMITER //` ... `DELIMITER ;`.
+- Save scripts without a UTF-8 byte-order mark; a BOM makes statement 1 fail.
+- Both commands are CLI-only and use the database configured in `application.properties`.
+
 ### Mapping XML Structure
 `User.map.xml`:
 ```xml
