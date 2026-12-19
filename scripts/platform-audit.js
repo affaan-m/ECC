@@ -17,6 +17,9 @@ const DEFAULT_REPOS = Object.freeze([
   'ECC-Tools/ECC-Tools',
   'ECC-Tools/ECC-website',
 ]);
+// A Git hook sets these for its own repository. Inherited, they would point the
+// git check at that repository instead of the one at --root.
+const INHERITED_GIT_ENV = Object.freeze(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX']);
 const DEFAULT_THRESHOLDS = Object.freeze({
   maxOpenPrs: 20,
   maxOpenIssues: 20,
@@ -40,7 +43,7 @@ function usage() {
     '  --max-open-prs <n>         Fail when open PR count is above n (default: 20)',
     '  --max-open-issues <n>      Fail when open issue count is above n (default: 20)',
     '  --max-dirty-files <n>      Fail when blocking dirty file count is above n (default: 0)',
-    '  --allow-untracked <path>   Ignore untracked files under path; repeatable',
+    '  --allow-untracked <path>   Ignore untracked files under path, relative to the repository root; repeatable',
     '  --use-env-github-token     Keep GITHUB_TOKEN when invoking gh',
     '  --exit-code                Return 2 when the audit is not ready',
     '  --help, -h                 Show this help',
@@ -312,9 +315,12 @@ function isAllowedUntracked(statusLine, allowUntracked) {
 
 function inspectGit(rootDir, options) {
   try {
-    // --porcelain output is never colored, and --untracked-files=normal keeps
-    // status.showUntrackedFiles from changing which untracked files are listed.
-    const parsed = parseGitStatus(runCommand('git', ['status', '--porcelain', '--branch', '--untracked-files=normal'], { cwd: rootDir }));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !INHERITED_GIT_ENV.includes(key)));
+    // --porcelain output is never colored and gives paths from the repository
+    // root. --untracked-files=all lists each untracked file whatever
+    // status.showUntrackedFiles says, so an allowance can name one file in a
+    // new folder.
+    const parsed = parseGitStatus(runCommand('git', ['status', '--porcelain', '--branch', '--untracked-files=all'], { cwd: rootDir, env }));
     const ignoredDirty = parsed.dirtyLines.filter(line => isAllowedUntracked(line, options.allowUntracked));
     const blockingDirty = parsed.dirtyLines.filter(line => !isAllowedUntracked(line, options.allowUntracked));
 

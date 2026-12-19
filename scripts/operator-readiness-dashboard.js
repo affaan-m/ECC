@@ -31,7 +31,7 @@ function usage() {
     '  --max-open-prs <n>         PR budget passed through to platform:audit',
     '  --max-open-issues <n>      Issue budget passed through to platform:audit',
     '  --max-dirty-files <n>      Dirty-file budget passed through to platform:audit',
-    '  --allow-untracked <path>   Ignore untracked files under path; repeatable',
+    '  --allow-untracked <path>   Ignore untracked files under path, relative to the repository root; repeatable',
     '  --use-env-github-token     Keep GITHUB_TOKEN when invoking gh',
     '  --generated-at <iso>       Override generatedAt for deterministic tests',
     '  --exit-code                Return 2 when the objective is not ready',

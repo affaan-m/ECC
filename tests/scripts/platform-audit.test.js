@@ -165,9 +165,9 @@ function gitFixture(rootDir) {
   git(['init', '-q', '-b', 'main']);
   git(['add', '-A']);
   git(['-c', 'user.name=ECC Test', '-c', 'user.email=ecc@example.com', 'commit', '-q', '-m', 'fixture']);
-  const audit = args => JSON.parse(execFileSync('node', [SCRIPT, '--format=json', `--root=${rootDir}`, '--skip-github', ...args], {
+  const audit = (args, extraEnv = {}) => JSON.parse(execFileSync('node', [SCRIPT, '--format=json', `--root=${rootDir}`, '--skip-github', ...args], {
     cwd: rootDir,
-    env,
+    env: { ...env, ...extraEnv },
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe'],
     timeout: 10000
@@ -477,7 +477,7 @@ function runTests() {
       const check = parsed.checks.find(item => item.id === 'git-worktree-blockers');
 
       assert.strictEqual(parsed.git.branch, 'main');
-      assert.deepStrictEqual(parsed.git.ignoredDirty, ['?? docs/drafts/']);
+      assert.deepStrictEqual(parsed.git.ignoredDirty, ['?? docs/drafts/notes.md']);
       assert.deepStrictEqual(parsed.git.blockingDirty, []);
       assert.strictEqual(check.status, 'pass');
       assert.strictEqual(parsed.ready, true);
@@ -504,6 +504,46 @@ function runTests() {
       assert.strictEqual(parsed.ready, false);
     } finally {
       cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('git check honors an allowance for one file in a new folder', () => {
+    const projectRoot = createTempDir('platform-audit-git-file-');
+
+    try {
+      seedRepo(projectRoot);
+      const { audit } = gitFixture(projectRoot);
+      writeFile(projectRoot, 'scratch/notes.md', 'notes\n');
+      writeFile(projectRoot, 'scratch/todo.md', 'todo\n');
+
+      const parsed = audit(['--allow-untracked', 'scratch/notes.md']);
+
+      assert.deepStrictEqual(parsed.git.ignoredDirty, ['?? scratch/notes.md']);
+      assert.deepStrictEqual(parsed.git.blockingDirty, ['?? scratch/todo.md']);
+    } finally {
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('git check reads the --root repository when a Git hook\'s GIT_DIR points elsewhere', () => {
+    const projectRoot = createTempDir('platform-audit-git-root-');
+    const otherRoot = createTempDir('platform-audit-git-other-');
+
+    try {
+      seedRepo(projectRoot);
+      const { audit } = gitFixture(projectRoot);
+      writeFile(otherRoot, 'README.md', 'another repository\n');
+      gitFixture(otherRoot);
+
+      const parsed = audit([], { GIT_DIR: path.join(otherRoot, '.git') });
+      const check = parsed.checks.find(item => item.id === 'git-worktree-blockers');
+
+      assert.strictEqual(parsed.git.available, true);
+      assert.deepStrictEqual(parsed.git.blockingDirty, []);
+      assert.strictEqual(check.status, 'pass');
+    } finally {
+      cleanup(projectRoot);
+      cleanup(otherRoot);
     }
   })) passed++; else failed++;
 
