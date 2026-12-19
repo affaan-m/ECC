@@ -93,6 +93,8 @@ function buildExpectedPublishPaths(repoRoot) {
     "scripts/list-installed.js",
     "scripts/loop-status.js",
     "scripts/memory.js",
+    "scripts/msg.js",
+    "scripts/agent.js",
     "scripts/memory-mcp.mjs",
     "scripts/nasiko.js",
     "scripts/observability-readiness.js",
