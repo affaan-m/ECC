@@ -651,6 +651,27 @@ test('git.predictMergeConflicts falls back to the legacy probe only when --write
   assert.ok(!calls.includes('merge-tree main main feature'), calls.join(' | '));
 });
 
+test('git.predictMergeConflicts treats a clean same-file legacy merge as clean', () => {
+  const git = createGitRunner('/repo', (args) => {
+    if (args[0] === 'merge-base') {
+      return { status: 0, stdout: 'abc1234\n', stderr: '' };
+    }
+    if (args.includes('--write-tree')) {
+      return { status: 129, stdout: '', stderr: 'usage: git merge-tree <base-tree> <branch1> <branch2>\n' };
+    }
+    return {
+      status: 0,
+      stdout: 'changed in both\n  base   app.js\n  our    app.js\n  their  app.js\n@@ -1 +1 @@\n-base\n+shared result\n',
+      stderr: ''
+    };
+  });
+  assert.deepStrictEqual(git.predictMergeConflicts('feature', 'main'), {
+    conflicted: false,
+    files: [],
+    method: 'merge-tree-legacy'
+  });
+});
+
 test('git.predictMergeConflicts reports a failed legacy merge-base lookup instead of a clean merge', () => {
   const git = createGitRunner('/repo', (args) => {
     if (args[0] === 'merge-base') {
