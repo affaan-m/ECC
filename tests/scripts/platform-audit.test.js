@@ -471,6 +471,33 @@ function runTests() {
     assert.strictEqual(isAllowedUntracked(String.raw`?? "note-\357\277\275.md"`, [exactAllowance]), true);
     assert.strictEqual(isAllowedUntracked(String.raw`?? "folder-\377/file.md"`, ['folder-\uFFFD/']), false);
     assert.strictEqual(isAllowedUntracked(String.raw`?? "folder-\357\277\275/file.md"`, ['folder-\uFFFD/']), true);
+    assert.strictEqual(isAllowedUntracked('?? nested/', ['nested']), true);
+    assert.strictEqual(isAllowedUntracked('?? nested/', ['nested/']), true);
+  })) passed++; else failed++;
+
+  if (test('git check preserves invalid-byte identity when user config disables quoting', () => {
+    if (process.platform === 'win32' || process.platform === 'darwin') {
+      console.log('    (skipped on this host: the filesystem rejects invalid-byte filenames)');
+      return;
+    }
+    const projectRoot = createTempDir('platform-audit-git-raw-bytes-');
+    try {
+      seedRepo(projectRoot);
+      const { runGit, runAudit } = createGitFixture(projectRoot);
+      runGit(['config', 'core.quotePath', 'false']);
+      const rawFile = Buffer.concat([
+        Buffer.from(projectRoot + path.sep + 'note-'),
+        Buffer.from([0xff]),
+        Buffer.from('.md'),
+      ]);
+      fs.writeFileSync(rawFile, '');
+      writeFile(projectRoot, 'note-\uFFFD.md', 'literal replacement character\n');
+      const parsed = runAudit(['--allow-untracked', 'note-\uFFFD.md']);
+      assert.deepStrictEqual(parsed.git.ignoredDirty, [String.raw`?? "note-\357\277\275.md"`]);
+      assert.deepStrictEqual(parsed.git.blockingDirty, [String.raw`?? "note-\377.md"`]);
+    } finally {
+      cleanup(projectRoot);
+    }
   })) passed++; else failed++;
 
   if (test('git check reads untracked files when color.ui is always', () => {

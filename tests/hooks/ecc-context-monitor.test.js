@@ -50,7 +50,9 @@ const HOST_CONTEXT_WINDOW_ENV = [
 ];
 
 function withoutHostContextWindowEnv(fn) {
-  return HOST_CONTEXT_WINDOW_ENV.reduceRight((next, name) => () => withEnv(name, undefined, next), fn)();
+  return withEnv('ECC_HOOKS_ENABLED', 'true', () => withEnv('ECC_HOOK_PROFILE', 'standard', () =>
+    HOST_CONTEXT_WINDOW_ENV.reduceRight((next, name) => () => withEnv(name, undefined, next), fn)()
+  ));
 }
 
 function runTests() {

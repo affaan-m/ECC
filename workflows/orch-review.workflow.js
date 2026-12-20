@@ -180,6 +180,7 @@ const haystack = `${diff}\n${(input.changedFiles || []).join('\n')}`;
 // security are conditional, spread in rather than pushed onto a shared array.
 const EXT_TO_LANG = {
   '.jsx': 'react', '.tsx': 'react', '.js': 'javascript', '.ts': 'typescript',
+  '.mjs': 'javascript', '.cjs': 'javascript', '.mts': 'typescript', '.cts': 'typescript',
   '.py': 'python', '.go': 'go', '.rs': 'rust', '.java': 'java',
   '.kt': 'kotlin', '.swift': 'swift', '.php': 'php', '.rb': 'ruby',
   '.cs': 'csharp', '.fs': 'fsharp', '.vue': 'vue', '.dart': 'dart',

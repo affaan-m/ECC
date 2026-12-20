@@ -246,8 +246,21 @@ run('stays silent for excluded directories when the path uses native separators'
       tool_input: { path: target },
     });
     assert.strictEqual(stdout.trim(), '', 'no stdout');
-    assert.ok(!stderr.includes('console.log() present'), `${target} must not warn`);
+    assert.strictEqual(stderr, '', 'no skip or read diagnostics');
   }
+});
+
+run('normalizes parent components before matching excluded directories', () => {
+  const target = path.join(tmp, 'src', 'app.js');
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, 'console.log("must warn");\n');
+  const aliased = `${tmp}${path.sep}scripts${path.sep}..${path.sep}src${path.sep}app.js`;
+  const { stderr } = runHook(LOGGER, {
+    hook_event_name: 'post_tool_call',
+    tool_name: 'write_file',
+    tool_input: { path: aliased },
+  });
+  assert.ok(stderr.includes('console.log() present'), stderr);
 });
 
 run('unreadable file: skips AND reports on stderr', () => {

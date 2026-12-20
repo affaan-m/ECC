@@ -336,7 +336,7 @@ function isAllowedUntracked(statusLine, allowUntracked) {
   return allowUntracked.some(prefix => {
     const exact = Buffer.from(prefix);
     const directory = Buffer.from(prefix.endsWith('/') ? prefix : `${prefix}/`);
-    return relativePath.equals(exact)
+    return relativePath.equals(exact) || relativePath.equals(directory)
       || (relativePath.length > directory.length && relativePath.subarray(0, directory.length).equals(directory));
   });
 }
@@ -349,7 +349,7 @@ function inspectGit(rootDir, options) {
     // status.showUntrackedFiles says, so an allowance can name one file in a
     // new folder. That list has no size limit: a cut-off read would leave the
     // check unavailable, which only warns.
-    const parsed = parseGitStatus(runCommand('git', ['status', '--porcelain', '--branch', '--untracked-files=all'], { cwd: rootDir, env, maxBuffer: Infinity }));
+    const parsed = parseGitStatus(runCommand('git', ['-c', 'core.quotePath=true', 'status', '--porcelain', '--branch', '--untracked-files=all'], { cwd: rootDir, env, maxBuffer: Infinity }));
     const ignoredDirty = parsed.dirtyLines.filter(line => isAllowedUntracked(line, options.allowUntracked));
     const blockingDirty = parsed.dirtyLines.filter(line => !isAllowedUntracked(line, options.allowUntracked));
 

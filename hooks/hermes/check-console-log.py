@@ -57,7 +57,8 @@ def main() -> int:
         return 0
     # EXCLUDE is written with "/" separators. Only the native separator is
     # converted: on POSIX a backslash is an ordinary filename character.
-    if not re.search(r"\.[tj]sx?$", path) or EXCLUDE.search(path.replace(os.sep, "/")):
+    normalized_path = os.path.normpath(path).replace(os.sep, "/")
+    if not re.search(r"\.[tj]sx?$", path) or EXCLUDE.search(normalized_path):
         return 0
     if not os.path.isfile(path):
         _warn(f"{path} is not a regular file on disk — skipping")
