@@ -58,6 +58,18 @@ function parseModernConflictFiles(stdout) {
   return files;
 }
 
+function legacyDeletionConflict(output) {
+  for (const match of String(output || '').matchAll(/^removed in (?:local|remote)\n((?: {2}.+\n?)+)/gm)) {
+    const entries = new Map(
+      [...match[1].matchAll(/^ {2}(base|our|their)\s+(.+)$/gm)].map(([, stage, entry]) => [stage, entry])
+    );
+    const base = entries.get('base');
+    const surviving = entries.get('our') || entries.get('their');
+    if (!base || !surviving || base !== surviving) return true;
+  }
+  return false;
+}
+
 function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
   function run(args) {
     return runImpl(args, { cwd: repoRoot });
@@ -197,7 +209,7 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
       }
       const hasMarkers = /^<{7}|^={7}|^>{7}/m.test(legacy.stdout || '')
         || /\+<{7}/m.test(legacy.stdout || '')
-        || /^removed in (?:local|remote)$/m.test(legacy.stdout || '')
+        || legacyDeletionConflict(legacy.stdout)
         || /Cannot merge binary files:/m.test(legacy.stderr || '');
       return { conflicted: hasMarkers, files: [], method: 'merge-tree-legacy' };
     }
