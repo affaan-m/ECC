@@ -266,7 +266,9 @@ function readSkillSummary(directory, eccCopies) {
     return { kind: 'skipped' };
   }
   if (eccCopies.has(`${comparable(name)}\n${description}`)) return { kind: 'ecc' };
-  return { kind: 'neighbor', skill: { name, description: description.slice(0, DISCOVERED_DESCRIPTION_CHARS) } };
+  // Keep the existing UTF-16 budget, backing up when the cut bisects a pair.
+  const preview = description.slice(0, DISCOVERED_DESCRIPTION_CHARS).replace(/[\uD800-\uDBFF]$/, '');
+  return { kind: 'neighbor', skill: { name, description: preview } };
 }
 
 // Skill roots to read for one target, in source order.

@@ -689,3 +689,13 @@ test('invalid UTF-8 cannot silently rewrite discovery metadata', () => withFixtu
   assert.deepEqual(snapshot.neighbors.map(item => item.name), ['good']);
   assert.equal(snapshot.skipped, 1);
 }));
+
+test('description previews never split a supplementary character at the size boundary', () => withFixture(repoRoot => {
+  const home = path.join(repoRoot, '.codex');
+  const prefix = 'x'.repeat(1023);
+  skill(home, 'skills/boundary', 'boundary', prefix + '🚀tail');
+  skill(home, 'skills/fits', 'fits', prefix.slice(1) + '🚀tail');
+  const snapshot = discoverNeighborSkills({ repoRoot, home: repoRoot, env: {} });
+  assert.deepEqual(snapshot.neighbors.map(item => item.description), [prefix, prefix.slice(1) + '🚀']);
+  for (const { description } of snapshot.neighbors) assert.equal(Buffer.from(description).toString(), description);
+}));
