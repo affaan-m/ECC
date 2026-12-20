@@ -52,9 +52,9 @@ function toRepoRel(repoRoot, absPath) {
 // Consume import whitespace once; a word boundary before `from` avoids
 // overlapping whitespace quantifiers on incomplete import statements.
 const SPEC_PATTERNS = [
-  /require\(\s*['"](\.[^'"]+)['"]\s*\)/g,
+  /\brequire\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g,
   /\bimport\b\s*(?![\s(.])(?:[^;'"]*?\bfrom\s*)?['"](\.[^'"]+)['"]/g,
-  /import\(\s*['"](\.[^'"]+)['"]\s*\)/g,
+  /\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*[,)]/g,
   /export\s+(?:\*|\{[^}]*\})\s+from\s+['"](\.[^'"]+)['"]/g
 ];
 

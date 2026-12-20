@@ -242,6 +242,16 @@ test('fix(proximity): capture compact static module imports without crossing sta
   assert.strictEqual(graphDistance(graph, 'main.ts', 'lib.ts'), 2);
   assert.deepStrictEqual(extractRelativeSpecifiers("import.meta.url; const from = './skip';"), []);
 });
+test('fix(proximity): recognize literal dynamic imports with options and spaced calls', () => {
+  const specs = extractRelativeSpecifiers([
+    "const settings = await import ('./config.json', { with: { type: 'json' } });",
+    "const data = require ('./data');",
+    "const lazy = import('./lazy',);",
+    "const runtime = import('./prefix/' + name);",
+    "preload_import('./fake'); customrequire('./fake');",
+  ].join('\n'));
+  assert.deepStrictEqual(specs, ['./data', './config.json', './lazy']);
+});
 test('graphDistance: direct edge is 1, two hops is 2, unreachable is Infinity', () => {
   const g = { adjacency: { 'a.js': ['b.js'], 'b.js': ['c.js'], 'c.js': [], 'z.js': [] } };
   assert.strictEqual(graphDistance(g, 'a.js', 'b.js'), 1);
