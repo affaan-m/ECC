@@ -25,6 +25,7 @@ const fs = require('fs');
 const path = require('path');
 const yaml = require('js-yaml');
 const { normalizeAgentTools } = require('./lib/agent-tools');
+const { rewriteRepositoryDocLinks } = require('./lib/repository-doc-links');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const BUNDLE_REL = path.join('plugins', 'devin');
@@ -174,7 +175,12 @@ function buildBundle(root) {
       ? canonical
       : path.join(root, '.agents', 'skills', name);
     for (const file of listFiles(sourceDir)) {
-      put(path.join('skills', name, path.relative(sourceDir, file)), fs.readFileSync(file));
+      const relative = path.relative(sourceDir, file);
+      const destination = path.join(root, BUNDLE_REL, 'skills', name, relative);
+      const content = name === 'mcp-server-patterns' && relative === 'SKILL.md'
+        ? rewriteRepositoryDocLinks(fs.readFileSync(file, 'utf8'), file, destination, root)
+        : fs.readFileSync(file);
+      put(path.join('skills', name, relative), content);
     }
   }
 
