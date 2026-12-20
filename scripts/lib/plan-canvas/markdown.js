@@ -114,7 +114,8 @@ function renderInline(rawText) {
     return stash('<a href="' + url.trim() + '"' + extra + '>' + text + '</a>');
   });
 
-  s = applyEmphasis(s);
+  // Code, images and links are stashed so a break cannot alter their markup.
+  s = applyEmphasis(s).replace(/ {2}\n/g, '<br>\n');
 
   // Stashed anchors may hold code-span tokens, so resolve until none remain.
   while (s.includes(TOKEN_OPEN)) {
@@ -314,13 +315,17 @@ function renderBlocks(text, ids) {
     }
 
     // Paragraph: run of plain lines up to a blank line or block start
-    const para = [line.trim()];
+    const para = [line];
     i += 1;
     while (i < lines.length && lines[i].trim() && !startsBlock(lines[i], lines[i + 1])) {
-      para.push(lines[i].trim());
+      para.push(lines[i]);
       i += 1;
     }
-    out.push('<p>' + renderInline(para.join('\n')) + '</p>');
+    const paragraph = para.map((part, index) => {
+      const hardBreak = index < para.length - 1 && part.endsWith('  ');
+      return part.trim() + (hardBreak ? '  ' : '');
+    });
+    out.push('<p>' + renderInline(paragraph.join('\n')) + '</p>');
   }
 
   return out.join('\n');

@@ -126,6 +126,14 @@ function runTests() {
     assert.strictEqual(renderMarkdown('See [``a`b``](#step)'), '<p>See <a href="#step"><code>a`b</code></a></p>');
   })) passed++; else failed++;
 
+  if (test('two trailing spaces force a break without changing soft wraps or code spans', () => {
+    assert.strictEqual(renderMarkdown('Build  \n**Test**\nDeploy  '),
+      '<p>Build<br>\n<strong>Test</strong>\nDeploy</p>');
+    assert.strictEqual(renderMarkdown('> A  \r\n> B'), '<blockquote>\n<p>A<br>\nB</p>\n</blockquote>');
+    assert.strictEqual(renderMarkdown('Run `a  \nb`'), '<p>Run <code>a   b</code></p>');
+    assert.strictEqual(renderMarkdown('Intro  \n## Next'), '<p>Intro</p>\n<h2 id="next">Next</h2>');
+  })) passed++; else failed++;
+
   // Paragraph and inline tests
   console.log('\nParagraphs and Inline:');
 
