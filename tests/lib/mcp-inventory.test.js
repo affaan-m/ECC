@@ -108,6 +108,14 @@ test('redacts query params named like a secret, in url fields and URL args', () 
   assert.strictEqual(redactUrl(`https://git.example.com/mcp?scope=read&private_token=${value}`),
     'https://git.example.com/mcp?scope=read&private_token=***');
   assert.strictEqual(redactUrl('https://mcp.example.com/sse?region=eu'), 'https://mcp.example.com/sse?region=eu');
+  // A URL in another param's value, a fragment and a percent-encoded name.
+  assert.strictEqual(redactUrl(`https://gw.example/mcp?upstream=https://svc.example/mcp?token=${value}`),
+    'https://gw.example/mcp?upstream=https://svc.example/mcp?token=***');
+  assert.strictEqual(redactUrl(`https://h.example/mcp?token=${value}#tools`), 'https://h.example/mcp?token=***#tools');
+  assert.strictEqual(redactUrl(`https://h.example/mcp?%74oken=${value}`), 'https://h.example/mcp?%74oken=***');
+  for (const url of ['https://h.example/mcp?%E0%A4%A=1', 'https://h.example/mcp?token=&region=eu']) {
+    assert.strictEqual(redactUrl(url), url);
+  }
   assert.deepStrictEqual(redactArgs(['-y', 'mcp-remote', `https://mcp.exa.ai/mcp?api_key=${value}`]),
     ['-y', 'mcp-remote', 'https://mcp.exa.ai/mcp?api_key=***']);
   const record = normalizeServerEntry({ name: 'exa', type: 'http', url: `https://mcp.exa.ai/mcp?exaApiKey=${value}` });
