@@ -554,11 +554,18 @@ function isGitRepo(options = {}) {
 function getGitModifiedFiles(patterns = [], options = {}) {
   if (!isGitRepo(options)) return [];
 
-  // Paths from the repository root even when diff.relative is set.
-  const result = runCommand('git -c diff.relative=false diff --name-only HEAD', options);
-  if (!result.success) return [];
+  // Paths from the repository root even when diff.relative is set, and
+  // NUL-separated, because Git quotes non-ASCII and special names otherwise.
+  // Not through runCommand, whose trim() would cut a space or tab from the
+  // start of the first name.
+  const result = spawnSync('git', ['-c', 'diff.relative=false', 'diff', '--name-only', '-z', 'HEAD'], {
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe'],
+    ...options
+  });
+  if (result.error || result.status !== 0) return [];
 
-  let files = result.output.split('\n').filter(Boolean);
+  let files = result.stdout.split('\0').filter(Boolean);
 
   if (patterns.length > 0) {
     // Pre-compile patterns, skipping invalid ones

@@ -44,7 +44,8 @@ fail() {
 detect_pm() {
   if [[ -f "pnpm-lock.yaml" ]]; then
     echo "pnpm"
-  elif [[ -f "bun.lockb" ]]; then
+  elif [[ -f "bun.lock" || -f "bun.lockb" ]]; then
+    # Bun 1.2 and later write the text bun.lock; older releases wrote bun.lockb.
     echo "bun"
   elif [[ -f "yarn.lock" ]]; then
     echo "yarn"

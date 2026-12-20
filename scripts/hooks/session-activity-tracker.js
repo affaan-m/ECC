@@ -11,6 +11,7 @@
 const crypto = require('crypto');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { readFileTail } = require('../lib/file-tail');
 const { sanitizeSessionId } = require('../lib/session-bridge');
 const {
   appendFile,
@@ -76,6 +77,13 @@ function redactSecrets(value) {
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----.*/g, '<REDACTED>')
     .replace(/\bgh[pousr]_[A-Za-z0-9_]+\b/g, '<REDACTED>')
     .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>');
+}
+
+// True when redactSecrets would hide any part of the text. Newlines are
+// compared as spaces, since redactSecrets turns them into spaces first.
+function containsSecrets(value) {
+  const text = String(value || '').replace(/\n/g, ' ');
+  return redactSecrets(text) !== text;
 }
 
 function truncateSummary(value, maxLength = 220) {
@@ -396,6 +404,7 @@ function gitRepoRoot(cwd) {
 }
 
 const MAX_RELEVANT_PATCH_LINES = 6;
+const MAX_KEY_SCAN_BYTES = 1024 * 1024;
 
 function candidateGitPaths(repoRoot, filePath) {
   const resolvedRepoRoot = path.resolve(repoRoot);
@@ -430,14 +439,37 @@ function candidateGitPaths(repoRoot, filePath) {
   return candidates;
 }
 
+// A change inside a long key can leave the key's BEGIN line out of the diff,
+// so look for it in the file itself. readFileTail reads regular files only, so
+// a symlink to a named pipe can't hold the hook up. A file too large to read
+// A file too large to read whole here requires fail-closed redaction with a
+// distinct scan-limit reason.
+function filePrivateKeyRisk(filePath) {
+  const tail = readFileTail(filePath, MAX_KEY_SCAN_BYTES);
+  if (!tail) return null;
+  if (tail.truncated) return 'scan-limit';
+  return /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(tail.text) ? 'private-key' : null;
+}
+
 function patchPreviewFromGitDiff(repoRoot, pathCandidates) {
   for (const candidate of pathCandidates) {
+    // Git reads a path as a pattern unless told otherwise, so `[ab].pem` would
+    // also bring in a.pem's diff, a file the key check below never reads.
     const patch = runGit(
-      ['diff', '--no-ext-diff', '--no-color', '--unified=1', '--', candidate],
+      ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '--unified=1', '--', candidate],
       repoRoot
     );
     if (!patch) {
       continue;
+    }
+
+    // The tool-input preview is redacted as one text. Read the diff the same
+    // way, context lines and hunk headers included: a credential name on an
+    // unchanged line, a key's BEGIN line or a header Git filled in from a
+    // nearby line still counts. If redaction would hide anything, keep the
+    // separately redacted tool-input preview rather than these lines.
+    if (containsSecrets(patch)) {
+      return undefined;
     }
 
     const relevant = patch
@@ -459,7 +491,7 @@ function patchPreviewFromGitDiff(repoRoot, pathCandidates) {
 
 function trackedInGit(repoRoot, pathCandidates) {
   return pathCandidates.some(candidate =>
-    runGit(['ls-files', '--error-unmatch', '--', candidate], repoRoot) !== null
+    runGit(['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', candidate], repoRoot) !== null
   );
 }
 
@@ -480,6 +512,17 @@ function enrichFileEventFromWorkingTree(toolName, event) {
 
   const tool = String(toolName || '').trim().toLowerCase();
   const tracked = trackedInGit(repoRoot, pathCandidates);
+  const redactionReason = pathCandidates.map(candidate => filePrivateKeyRisk(path.resolve(repoRoot, candidate))).find(Boolean);
+  if (redactionReason) {
+    return {
+      path: event.path,
+      action: tool.includes('write') && tracked ? 'modify' : event.action,
+      diff_preview: '<REDACTED>',
+      patch_preview: '<REDACTED>',
+      content_redacted: true,
+      redaction_reason: redactionReason,
+    };
+  }
   const patchPreview = patchPreviewFromGitDiff(repoRoot, pathCandidates) || event.patch_preview;
   const diffPreview = buildDiffPreviewFromPatchPreview(patchPreview) || event.diff_preview;
 
@@ -636,12 +679,28 @@ function buildActivityRow(input, env = process.env) {
   }
 
   const toolInput = input?.tool_input || {};
-  const fileEvents = extractFileEvents(toolName, toolInput).map(event =>
-    enrichFileEventFromWorkingTree(toolName, event)
-  );
+  const inputHasPrivateKey = /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(JSON.stringify(toolInput));
+  const fileEvents = extractFileEvents(toolName, toolInput).map(event => {
+    const enriched = enrichFileEventFromWorkingTree(toolName, event);
+    if (!inputHasPrivateKey) return enriched;
+    return {
+      ...enriched,
+      diff_preview: '<REDACTED>',
+      patch_preview: '<REDACTED>',
+      content_redacted: true,
+      redaction_reason: 'private-key',
+    };
+  });
   const filePaths = fileEvents.length > 0
     ? [...new Set(fileEvents.map(event => event.path))]
     : extractFilePaths(toolInput);
+  const redactSensitiveInput = fileEvents.some(event => event.content_redacted === true);
+  const inputRedactionReason = fileEvents.some(event => event.redaction_reason === 'private-key')
+    ? 'private key file'
+    : 'content scan limit';
+  const persistedFileEvents = fileEvents.map(event => Object.fromEntries(
+    Object.entries(event).filter(([key]) => key !== 'content_redacted' && key !== 'redaction_reason')
+  ));
 
   return {
     id: `tool-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`,
@@ -649,13 +708,15 @@ function buildActivityRow(input, env = process.env) {
     session_id: sessionId,
     tool_name: toolName,
     input_summary: summarizeInput(toolName, toolInput, filePaths),
-    input_params_json: sanitizeInputParams(toolInput),
+    input_params_json: redactSensitiveInput
+      ? JSON.stringify({ redacted: inputRedactionReason, file_paths: filePaths })
+      : sanitizeInputParams(toolInput),
     output_summary: input?.tool_response === undefined
       ? summarizeOutput(input?.tool_output)
       : summarizeToolResponse(input.tool_response),
     duration_ms: 0,
     file_paths: filePaths,
-    file_events: fileEvents,
+    file_events: persistedFileEvents,
   };
 }
 
