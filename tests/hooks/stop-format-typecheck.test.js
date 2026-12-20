@@ -321,9 +321,10 @@ if (test('Stop reports a diagnostic only for its edited file and forwards it thr
 
 // Runs the Stop hook for an edited src/index.ts in a project whose tsc is the
 // script `fakeTscSource`. Returns the hook's result and the edited file's path.
-function runStopWithFakeTsc(fakeTscSource, extraEnv = {}) {
+function runStopWithFakeTsc(fakeTscSource, extraEnv = {}, waitForExit = false) {
   const { spawnSync } = require('child_process');
   const projectDir = fs.mkdtempSync(path.join(accumulatorTempRoot, 'ts-fake-tsc-'));
+  const exitMarker = path.join(projectDir, 'tsc-exited');
   const binDir = path.join(projectDir, 'bin');
   fs.mkdirSync(path.join(projectDir, 'src'));
   fs.mkdirSync(binDir);
@@ -331,7 +332,11 @@ function runStopWithFakeTsc(fakeTscSource, extraEnv = {}) {
   const editedFile = path.join(projectDir, 'src', 'index.ts');
   fs.writeFileSync(editedFile, 'export const bad: number = "x";\n');
   const fakeTsc = path.join(binDir, 'fake-tsc.js');
-  fs.writeFileSync(fakeTsc, fakeTscSource);
+  const exitHook = waitForExit
+    ? `const markTscExit = () => require('fs').writeFileSync(${JSON.stringify(exitMarker)}, 'done');\n` +
+      `process.on('SIGTERM', () => { markTscExit(); process.exit(0); });\nprocess.on('exit', markTscExit);\n`
+    : '';
+  fs.writeFileSync(fakeTsc, exitHook + fakeTscSource);
   if (process.platform === 'win32') {
     fs.writeFileSync(path.join(binDir, 'npx.cmd'), `@echo off\r\nnode "${fakeTsc}" %*\r\n`);
   } else {
@@ -357,6 +362,12 @@ function runStopWithFakeTsc(fakeTscSource, extraEnv = {}) {
     cleanAccumFile();
     // On Windows a timed-out tsc can outlive its cmd.exe shim for a moment,
     // still holding the project as its working directory.
+    if (waitForExit) {
+      const deadline = Date.now() + 15000;
+      const pause = new Int32Array(new SharedArrayBuffer(4));
+      while (!fs.existsSync(exitMarker) && Date.now() < deadline) Atomics.wait(pause, 0, 0, 50);
+      assert.ok(fs.existsSync(exitMarker), 'fake tsc must exit before fixture cleanup');
+    }
     fs.rmSync(projectDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
 }
@@ -469,7 +480,7 @@ if (test('Stop ignores the errors of a tsc run that timed out', () => {
   // The budget is split across the formatter and tsc batches, so tsc gets
   // about a second: time to print the error, not to finish.
   const hangingTsc = `process.stdout.write(${JSON.stringify(`${EDITED_FILE_ERROR}\n`)});\nsetTimeout(() => { process.exitCode = 2; }, 2500);\n`;
-  const { result } = runStopWithFakeTsc(hangingTsc, { ECC_STOP_FORMAT_TYPECHECK_BUDGET_MS: '2000' });
+  const { result } = runStopWithFakeTsc(hangingTsc, { ECC_STOP_FORMAT_TYPECHECK_BUDGET_MS: '2000' }, true);
   assert.ok(result.stderr.includes('could not complete') && result.stderr.includes('ETIMEDOUT'), result.stderr);
   assert.strictEqual(JSON.parse(result.stdout).decision, undefined, result.stdout);
 })) passed++; else failed++;
