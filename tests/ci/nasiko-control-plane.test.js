@@ -255,30 +255,38 @@ async function main() {
         assert.strictEqual(fs.existsSync(lockPath), false);
       } finally { fs.rmSync(installRoot, { recursive: true, force: true }); }
     }],
-    ['rechecks file identity via a second descriptor when Windows lstat omits dev', () => {
+    ['fails closed without reopening when Windows lstat omits dev or stats disagree', () => {
       const installRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-nasiko-windows-recheck-'));
       const executable = path.join(installRoot, 'nasiko.exe');
       fs.writeFileSync(executable, 'placeholder binary', { mode: 0o700 });
       const nativeNoFollow = Object.getOwnPropertyDescriptor(fs.constants, 'O_NOFOLLOW');
       try {
-        for (const recheckDev of [99, 42]) {
+        for (const { lstatDev, fstatDev, isLink, expectedError } of [
+          { lstatDev: 0, fstatDev: 42, isLink: false, expectedError: /volume identity could not be verified/i },
+          { lstatDev: 42, fstatDev: 0, isLink: false, expectedError: /volume identity could not be verified/i },
+          { lstatDev: 99, fstatDev: 42, isLink: false, expectedError: /regular file, not a symlink/i },
+          { lstatDev: 42, fstatDev: 42, isLink: true, expectedError: /regular file, not a symlink/i },
+          { lstatDev: 42, fstatDev: 42, isLink: false, expectedError: null },
+        ]) {
           const active = new Map();
           const opened = [];
           const closed = [];
-          const makeStats = (stats, dev) => Object.assign(
-            Object.create(Object.getPrototypeOf(stats)), stats, { dev }
+          const makeStats = (stats, dev, symlink = false) => Object.assign(
+            Object.create(Object.getPrototypeOf(stats)),
+            stats,
+            { dev, isSymbolicLink: () => symlink }
           );
           const fileSystem = {
             ...fs,
             constants: { ...fs.constants, O_NOFOLLOW: 0 },
             lstatSync(target, options) {
               const stats = fs.lstatSync(target, options);
-              return target === executable ? makeStats(stats, 0) : stats;
+              return target === executable ? makeStats(stats, lstatDev, isLink) : stats;
             },
             openSync(target, flags, mode) {
               const descriptor = fs.openSync(target, flags, mode);
               if (target === executable) {
-                active.set(descriptor, opened.length === 0 ? 42 : recheckDev);
+                active.set(descriptor, fstatDev);
                 opened.push(descriptor);
               }
               return descriptor;
@@ -294,14 +302,14 @@ async function main() {
           };
           try {
             const { inspectInstalledNasiko } = loadWindowsModule('scripts/lib/nasiko-release.js', fileSystem);
-            if (recheckDev !== 42) {
-              assert.throws(() => inspectInstalledNasiko(executable, () => null), /regular file, not a symlink/i);
+            if (expectedError) {
+              assert.throws(() => inspectInstalledNasiko(executable, () => null), expectedError);
             } else {
               const result = inspectInstalledNasiko(executable, () => null);
               assert.strictEqual(result.installed, true);
               assert.strictEqual(result.qualified, false);
             }
-            assert.strictEqual(opened.length, 2);
+            assert.strictEqual(opened.length, 1);
             assert.deepStrictEqual(closed, [...opened].reverse());
             assert.strictEqual(active.size, 0);
           } finally {
