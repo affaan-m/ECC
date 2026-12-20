@@ -138,66 +138,34 @@ function configDiffers(existing, recommended) {
 }
 
 /**
- * Remove a TOML section and its key-value pairs from raw text.
- * Matches the section header even if followed by inline comments or whitespace
- * (e.g. `[mcp_servers.github] # comment`).
- * Returns the text with the section removed.
+ * Remove a server and its subtables without reformatting unrelated settings.
+ * Let the TOML parser resolve quoted keys, indentation and dotted names.
  */
-function removeSectionFromText(text, sectionHeader) {
-  const escaped = sectionHeader.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const headerPattern = new RegExp(`^${escaped}(\\s*(#.*)?)?$`);
-  const lines = text.split('\n');
+function removeServerFromText(raw, serverName) {
+  // Keep each line ending with its text so removal cannot split a CRLF pair.
+  const lines = raw.split(/(?<=\n)/);
   const result = [];
   let skipping = false;
-  for (const line of lines) {
-    const trimmed = line.replace(/\r$/, '');
-    if (headerPattern.test(trimmed)) {
-      skipping = true;
-      continue;
-    }
-    if (skipping && /^\[/.test(trimmed)) {
-      skipping = false;
+  for (const [index, line] of lines.entries()) {
+    if (/^[ \t]*\[/.test(line)) {
+      try {
+        const { mcp_servers: servers } = TOML.parse(line);
+        const isTarget = Object.hasOwn(servers || {}, serverName);
+        if (isTarget !== skipping) {
+          // A header inside a multiline string or array has an incomplete prefix.
+          TOML.parse(lines.slice(0, index).join(''));
+          skipping = isTarget;
+        }
+      } catch (err) {
+        // The whole file already parsed. Ignore fragments of multiline values.
+        if (err.name !== 'TomlError') throw err;
+      }
     }
     if (!skipping) {
       result.push(line);
     }
   }
-  return result.join('\n');
-}
-
-/**
- * Collect all TOML sub-section headers for a given server name.
- * @iarna/toml nests subtables, so `[mcp_servers.supabase.env]` appears as
- * `parsed.mcp_servers.supabase.env` (nested), NOT as a flat dotted key.
- * Walk the nested object to find sub-objects that represent TOML sub-tables.
- */
-function findSubSections(serverObj, prefix) {
-  const sections = [];
-  if (!serverObj || typeof serverObj !== 'object') return sections;
-  for (const key of Object.keys(serverObj)) {
-    const val = serverObj[key];
-    if (val && typeof val === 'object' && !Array.isArray(val)) {
-      const subPath = `${prefix}.${key}`;
-      sections.push(subPath);
-      sections.push(...findSubSections(val, subPath));
-    }
-  }
-  return sections;
-}
-
-/**
- * Remove a server and all its sub-sections from raw TOML text.
- * Uses findSubSections to walk the parsed nested object (not flat keys).
- */
-function removeServerFromText(raw, serverName, existing) {
-  let result = removeSectionFromText(raw, `[mcp_servers.${serverName}]`);
-  const serverObj = existing[serverName];
-  if (serverObj) {
-    for (const sub of findSubSections(serverObj, serverName)) {
-      result = removeSectionFromText(result, `[mcp_servers.${sub}]`);
-    }
-  }
-  return result;
+  return result.join('');
 }
 
 // ---------------------------------------------------------------------------
@@ -216,28 +184,35 @@ function main() {
     process.exit(1);
   }
 
-  if (!fs.existsSync(configPath)) {
-    console.error(`[ecc-mcp] Config file not found: ${configPath}`);
+  let raw;
+  try {
+    raw = fs.readFileSync(configPath, 'utf8');
+  } catch (err) {
+    console.error(`[ecc-mcp] Could not read ${configPath}: ${err.message}`);
     process.exit(1);
   }
-
   log(`Package manager: ${PM_NAME} (exec: ${PM_EXEC})`);
   if (disabledServers.size > 0) {
     log(`Disabled via ECC_DISABLED_MCPS: ${[...disabledServers].join(', ')}`);
   }
 
-  let raw = fs.readFileSync(configPath, 'utf8');
   let parsed;
   try {
     parsed = TOML.parse(raw);
-  } catch (err) {
-    console.error(`[ecc-mcp] Failed to parse ${configPath}: ${err.message}`);
+  } catch {
+    console.error(`[ecc-mcp] Failed to parse ${configPath}; no changes were written.`);
     process.exit(1);
   }
 
   const existing = parsed.mcp_servers || {};
   const toAppend = [];
   const toRemoveLog = [];
+  const removedServerNames = new Set();
+  const replacementServerNames = new Set();
+  const removeServer = name => {
+    removedServerNames.add(name);
+    raw = removeServerFromText(raw, name);
+  };
 
   // Repair schema-invalid entries emitted by earlier ECC versions (#2224).
   for (const [name, invalidUrl] of Object.entries(RETIRED_INVALID_URL_SERVERS)) {
@@ -249,7 +224,7 @@ function main() {
       typeof entry.command !== 'string';
     if (isBrokenEccForm) {
       toRemoveLog.push(`mcp_servers.${name} (invalid url entry from earlier ECC versions)`);
-      raw = removeServerFromText(raw, name, existing);
+      removeServer(name);
       log(`  [repair] mcp_servers.${name} — url is not valid for Codex stdio servers, removing`);
     }
   }
@@ -272,9 +247,9 @@ function main() {
     if (disabledServers.has(name)) {
       if (finalEntry) {
         toRemoveLog.push(`mcp_servers.${resolvedLabel} (disabled)`);
-        raw = removeServerFromText(raw, resolvedLabel, existing);
+        removeServer(resolvedLabel);
         if (resolvedLabel !== name) {
-          raw = removeServerFromText(raw, name, existing);
+          removeServer(name);
         }
       }
       log(`  [skip] mcp_servers.${name} (disabled)`);
@@ -285,14 +260,15 @@ function main() {
       if (updateMcp) {
         // --update-mcp: remove existing section (and legacy alias), will re-add below
         toRemoveLog.push(`mcp_servers.${resolvedLabel}`);
-        raw = removeServerFromText(raw, resolvedLabel, existing);
+        removeServer(resolvedLabel);
         if (resolvedLabel !== name) {
-          raw = removeServerFromText(raw, name, existing);
+          removeServer(name);
         }
         if (legacyName && hasCanonical) {
           toRemoveLog.push(`mcp_servers.${legacyName}`);
-          raw = removeServerFromText(raw, legacyName, existing);
+          removeServer(legacyName);
         }
+        replacementServerNames.add(name);
         toAppend.push(spec.toml);
       } else {
         // Add-only mode: skip, but warn about drift
@@ -336,7 +312,24 @@ function main() {
   if (updateMcp || hasRemovals) {
     for (const label of toRemoveLog) log(`  [update] ${label}`);
     const cleaned = raw.replace(/\n+$/, '\n');
-    fs.writeFileSync(configPath, cleaned + (toAppend.length > 0 ? appendText : ''), 'utf8');
+    const candidate = cleaned + (toAppend.length > 0 ? appendText : '');
+    let parsedCandidate;
+    try {
+      parsedCandidate = TOML.parse(candidate);
+    } catch {
+      console.error('[ecc-mcp] Refusing to write invalid TOML; original file is unchanged.');
+      process.exitCode = 1;
+      return;
+    }
+    const remainingServers = parsedCandidate.mcp_servers || {};
+    for (const name of removedServerNames) {
+      if (!replacementServerNames.has(name) && Object.hasOwn(remainingServers, name)) {
+        console.error(`[ecc-mcp] Refusing to write partial server removal: ${name}`);
+        process.exitCode = 1;
+        return;
+      }
+    }
+    fs.writeFileSync(configPath, candidate, 'utf8');
   } else {
     fs.appendFileSync(configPath, appendText, 'utf8');
   }

@@ -9,6 +9,7 @@ const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 
 const SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'platform-audit.js');
+const { isAllowedUntracked } = require(SCRIPT);
 const {
   DISCUSSION_ENABLED_QUERY,
   DISCUSSION_QUERY
@@ -148,6 +149,32 @@ function runProcess(args = [], options = {}) {
     stdio: ['pipe', 'pipe', 'pipe'],
     timeout: 10000
   });
+}
+
+// A Git repository for the git check. Git's repository variables (set when this
+// runs from a Git hook), the developer's global and system config, and their
+// global ignore file stay out of it.
+function createGitFixture(rootDir) {
+  const absent = path.join(rootDir, 'absent');
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_'))),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: absent,
+    XDG_CONFIG_HOME: absent
+  };
+  const runGit = args => execFileSync('git', args, { cwd: rootDir, env, stdio: 'pipe' });
+  runGit(['init', '-q', '-b', 'main']);
+  runGit(['add', '-A']);
+  runGit(['-c', 'user.name=ECC Test', '-c', 'user.email=ecc@example.com', 'commit', '-q', '-m', 'fixture']);
+  const runAudit = (args, extraEnv = {}) => JSON.parse(execFileSync('node', [SCRIPT, '--format=json', `--root=${rootDir}`, '--skip-github', ...args], {
+    cwd: rootDir,
+    env: { ...env, ...extraEnv },
+    encoding: 'utf8',
+    maxBuffer: 256 * 1024 * 1024,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    timeout: 10000
+  }));
+  return { runGit, runAudit };
 }
 
 function test(name, fn) {
@@ -433,6 +460,235 @@ function runTests() {
       assert.strictEqual(parsed.github.repos[0].discussions.enabled, false);
       assert.strictEqual(parsed.github.repos[0].discussions.totalCount, 0);
       assert.strictEqual(parsed.github.totals.errors, 0);
+    } finally {
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('git allowances keep invalid pathname bytes distinct from literal replacement characters', () => {
+    const exactAllowance = 'note-\uFFFD.md';
+    assert.strictEqual(isAllowedUntracked(String.raw`?? "note-\377.md"`, [exactAllowance]), false);
+    assert.strictEqual(isAllowedUntracked(String.raw`?? "note-\357\277\275.md"`, [exactAllowance]), true);
+    assert.strictEqual(isAllowedUntracked(String.raw`?? "folder-\377/file.md"`, ['folder-\uFFFD/']), false);
+    assert.strictEqual(isAllowedUntracked(String.raw`?? "folder-\357\277\275/file.md"`, ['folder-\uFFFD/']), true);
+    assert.strictEqual(isAllowedUntracked('?? nested/', ['nested']), true);
+    assert.strictEqual(isAllowedUntracked('?? nested/', ['nested/']), true);
+  })) passed++; else failed++;
+
+  if (test('git check preserves invalid-byte identity when user config disables quoting', () => {
+    if (process.platform === 'win32' || process.platform === 'darwin') {
+      console.log('    (skipped on this host: the filesystem rejects invalid-byte filenames)');
+      return;
+    }
+    const projectRoot = createTempDir('platform-audit-git-raw-bytes-');
+    try {
+      seedRepo(projectRoot);
+      const { runGit, runAudit } = createGitFixture(projectRoot);
+      runGit(['config', 'core.quotePath', 'false']);
+      const rawFile = Buffer.concat([
+        Buffer.from(projectRoot + path.sep + 'note-'),
+        Buffer.from([0xff]),
+        Buffer.from('.md'),
+      ]);
+      fs.writeFileSync(rawFile, '');
+      writeFile(projectRoot, 'note-\uFFFD.md', 'literal replacement character\n');
+      const parsed = runAudit(['--allow-untracked', 'note-\uFFFD.md']);
+      assert.deepStrictEqual(parsed.git.ignoredDirty, [String.raw`?? "note-\357\277\275.md"`]);
+      assert.deepStrictEqual(parsed.git.blockingDirty, [String.raw`?? "note-\377.md"`]);
+    } finally {
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('git check reads untracked files when color.ui is always', () => {
+    const projectRoot = createTempDir('platform-audit-git-color-');
+
+    try {
+      seedRepo(projectRoot);
+      const { runGit, runAudit } = createGitFixture(projectRoot);
+      // "always" colors output that goes to a pipe, not only to a terminal.
+      runGit(['config', 'color.ui', 'always']);
+      writeFile(projectRoot, 'docs/drafts/notes.md', 'draft\n');
+
+      const parsed = runAudit(['--allow-untracked', 'docs/drafts/']);
+      const check = parsed.checks.find(item => item.id === 'git-worktree-blockers');
+
+      assert.strictEqual(parsed.git.branch, 'main');
+      assert.deepStrictEqual(parsed.git.ignoredDirty, ['?? docs/drafts/notes.md']);
+      assert.deepStrictEqual(parsed.git.blockingDirty, []);
+      assert.strictEqual(check.status, 'pass');
+      assert.strictEqual(parsed.ready, true);
+    } finally {
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('git check lists untracked files when status.showUntrackedFiles is no', () => {
+    const projectRoot = createTempDir('platform-audit-git-untracked-');
+
+    try {
+      seedRepo(projectRoot);
+      const { runGit, runAudit } = createGitFixture(projectRoot);
+      runGit(['config', 'status.showUntrackedFiles', 'no']);
+      writeFile(projectRoot, 'notes.txt', 'scratch\n');
+      fs.appendFileSync(path.join(projectRoot, 'docs', 'architecture', 'progress-sync-contract.md'), '\nlocal edit\n');
+
+      const parsed = runAudit([]);
+      const check = parsed.checks.find(item => item.id === 'git-worktree-blockers');
+
+      assert.deepStrictEqual(parsed.git.blockingDirty, [' M docs/architecture/progress-sync-contract.md', '?? notes.txt']);
+      assert.strictEqual(check.status, 'fail');
+      assert.strictEqual(parsed.ready, false);
+    } finally {
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('git check honors an allowance for one file in a new folder', () => {
+    const projectRoot = createTempDir('platform-audit-git-file-');
+
+    try {
+      seedRepo(projectRoot);
+      const { runAudit } = createGitFixture(projectRoot);
+      writeFile(projectRoot, 'scratch/notes.md', 'notes\n');
+      writeFile(projectRoot, 'scratch/todo.md', 'todo\n');
+
+      const parsed = runAudit(['--allow-untracked', 'scratch/notes.md']);
+
+      assert.deepStrictEqual(parsed.git.ignoredDirty, ['?? scratch/notes.md']);
+      assert.deepStrictEqual(parsed.git.blockingDirty, ['?? scratch/todo.md']);
+    } finally {
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('git check treats an allowance as a file or a folder, not as the start of a name', () => {
+    const projectRoot = createTempDir('platform-audit-git-boundary-');
+
+    try {
+      seedRepo(projectRoot);
+      const { runAudit } = createGitFixture(projectRoot);
+      writeFile(projectRoot, 'docs/drafts/plan.md', 'plan\n');
+      writeFile(projectRoot, 'docs/drafts-old/plan.md', 'old plan\n');
+      writeFile(projectRoot, 'notes.md', 'notes\n');
+      writeFile(projectRoot, 'notes.md.bak', 'old notes\n');
+
+      const parsed = runAudit(['--allow-untracked', 'docs/drafts', '--allow-untracked', 'notes.md']);
+
+      assert.deepStrictEqual(parsed.git.ignoredDirty, ['?? docs/drafts/plan.md', '?? notes.md']);
+      assert.deepStrictEqual(parsed.git.blockingDirty, ['?? docs/drafts-old/plan.md', '?? notes.md.bak']);
+    } finally {
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('git check honors allowances for names Git prints in quotes', () => {
+    const projectRoot = createTempDir('platform-audit-git-quoted-');
+
+    try {
+      seedRepo(projectRoot);
+      const { runAudit } = createGitFixture(projectRoot);
+      writeFile(projectRoot, 'docs/drafts/caf\u00e9.md', 'draft\n');
+      writeFile(projectRoot, 'docs/drafts/meeting notes.md', 'notes\n');
+      writeFile(projectRoot, 'docs/drafts/plan.md', 'plan\n');
+      writeFile(projectRoot, 'caf\u00e9.md', 'menu\n');
+      writeFile(projectRoot, 'caf\u00e9.md.bak', 'old menu\n');
+      writeFile(projectRoot, 'todo list.md', 'todo\n');
+
+      const parsed = runAudit(['--allow-untracked', 'docs/drafts/', '--allow-untracked', 'caf\u00e9.md']);
+
+      assert.deepStrictEqual(parsed.git.ignoredDirty, [
+        String.raw`?? "caf\303\251.md"`,
+        String.raw`?? "docs/drafts/caf\303\251.md"`,
+        '?? "docs/drafts/meeting notes.md"',
+        '?? docs/drafts/plan.md'
+      ]);
+      assert.deepStrictEqual(parsed.git.blockingDirty, [String.raw`?? "caf\303\251.md.bak"`, '?? "todo list.md"']);
+    } finally {
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('git check decodes quoted names with a tab, a double quote or a backslash', () => {
+    if (process.platform === 'win32') {
+      console.log('    (skipped on Windows: file names there cannot hold a double quote, a backslash or a tab)');
+      return;
+    }
+
+    const projectRoot = createTempDir('platform-audit-git-escapes-');
+
+    try {
+      seedRepo(projectRoot);
+      const { runAudit } = createGitFixture(projectRoot);
+      writeFile(projectRoot, 'docs/drafts/back\\slash.md', 'backslash\n');
+      writeFile(projectRoot, 'say "hi".md', 'quote\n');
+      writeFile(projectRoot, 'tab\there.md', 'tab\n');
+      // On Linux and macOS a backslash is part of a file name, not a folder separator.
+      writeFile(projectRoot, 'docs\\drafts\\notes.md', 'not in docs/drafts\n');
+
+      const parsed = runAudit([
+        '--allow-untracked', 'docs/drafts/',
+        '--allow-untracked', 'say "hi".md',
+        '--allow-untracked', 'tab\there.md'
+      ]);
+
+      assert.deepStrictEqual(parsed.git.ignoredDirty, [
+        String.raw`?? "docs/drafts/back\\slash.md"`,
+        String.raw`?? "say \"hi\".md"`,
+        String.raw`?? "tab\there.md"`
+      ]);
+      assert.deepStrictEqual(parsed.git.blockingDirty, [String.raw`?? "docs\\drafts\\notes.md"`]);
+    } finally {
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('git check reads the --root repository when a Git hook\'s GIT_DIR points elsewhere', () => {
+    const projectRoot = createTempDir('platform-audit-git-root-');
+    const otherRoot = createTempDir('platform-audit-git-other-');
+
+    try {
+      seedRepo(projectRoot);
+      const { runAudit } = createGitFixture(projectRoot);
+      writeFile(otherRoot, 'README.md', 'another repository\n');
+      createGitFixture(otherRoot);
+
+      const parsed = runAudit([], { GIT_DIR: path.join(otherRoot, '.git') });
+      const check = parsed.checks.find(item => item.id === 'git-worktree-blockers');
+
+      assert.strictEqual(parsed.git.available, true);
+      assert.deepStrictEqual(parsed.git.blockingDirty, []);
+      assert.strictEqual(check.status, 'pass');
+    } finally {
+      cleanup(projectRoot);
+      cleanup(otherRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('git check reads a status listing longer than 10 MB', () => {
+    if (process.platform === 'win32') {
+      console.log('    (skipped on Windows: these paths are longer than Git for Windows reads by default)');
+      return;
+    }
+
+    const projectRoot = createTempDir('platform-audit-git-large-');
+
+    try {
+      seedRepo(projectRoot);
+      const { runAudit } = createGitFixture(projectRoot);
+      // Git prints each byte of an accented letter as a three-digit escape, so
+      // each of these lines is about 2.4 KB and the 5,000 come to about 12 MB.
+      const word = '\u00e9'.repeat(100);
+      const folder = path.join(projectRoot, word, word);
+      fs.mkdirSync(folder, { recursive: true });
+      for (let index = 0; index < 5000; index += 1) {
+        fs.writeFileSync(path.join(folder, `${word}-${index}.md`), '');
+      }
+
+      const check = runAudit([]).checks.find(item => item.id === 'git-worktree-blockers');
+
+      assert.strictEqual(check.summary, 'blocking dirty files: 5000');
+      assert.strictEqual(check.status, 'fail');
     } finally {
       cleanup(projectRoot);
     }

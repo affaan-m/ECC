@@ -178,11 +178,49 @@ const haystack = `${diff}\n${(input.changedFiles || []).join('\n')}`;
 
 // Build the review dimensions immutably. Quality always runs; language +
 // security are conditional, spread in rather than pushed onto a shared array.
-const langReviewer = input.language && LANGUAGE_REVIEWER[String(input.language).toLowerCase()];
+const EXT_TO_LANG = {
+  '.jsx': 'react', '.tsx': 'react', '.js': 'javascript', '.ts': 'typescript',
+  '.mjs': 'javascript', '.cjs': 'javascript', '.mts': 'typescript', '.cts': 'typescript',
+  '.py': 'python', '.go': 'go', '.rs': 'rust', '.java': 'java',
+  '.kt': 'kotlin', '.swift': 'swift', '.php': 'php', '.rb': 'ruby',
+  '.cs': 'csharp', '.fs': 'fsharp', '.vue': 'vue', '.dart': 'dart',
+  '.cpp': 'cpp', '.cc': 'cpp', '.cxx': 'cpp', '.hpp': 'cpp'
+};
+
+const matchedLangs = new Map();
+if (input.language) {
+  const rawLang = String(input.language).toLowerCase();
+  if (LANGUAGE_REVIEWER[rawLang]) {
+    matchedLangs.set(LANGUAGE_REVIEWER[rawLang], rawLang);
+  } else {
+    for (const [key, agentType] of Object.entries(LANGUAGE_REVIEWER)) {
+      if (new RegExp(`\\b${key}\\b`, 'i').test(rawLang)) {
+        matchedLangs.set(agentType, key);
+      }
+    }
+  }
+}
+for (const filePath of input.changedFiles || []) {
+  const extMatch = filePath.toLowerCase().match(/\.[a-z0-9]+$/);
+  const extLang = extMatch && EXT_TO_LANG[extMatch[0]];
+  if (extLang && LANGUAGE_REVIEWER[extLang] && !matchedLangs.has(LANGUAGE_REVIEWER[extLang])) {
+    matchedLangs.set(LANGUAGE_REVIEWER[extLang], extLang);
+  }
+}
+if (input.language && matchedLangs.size === 0) {
+  log(`Warning: language "${input.language}" did not match any configured language reviewer.`);
+}
+
+const langDimensions = Array.from(matchedLangs.entries()).map(([agentType, key]) => ({
+  key: `lang:${key}`,
+  label: `${key} idioms & pitfalls`,
+  agentType
+}));
+
 const securityNeeded = SECURITY_TRIGGER.test(haystack);
 const dimensions = [
   { key: 'quality', label: 'correctness & quality', agentType: 'ecc:code-reviewer' },
-  ...(langReviewer ? [{ key: `lang:${input.language}`, label: `${input.language} idioms & pitfalls`, agentType: langReviewer }] : []),
+  ...langDimensions,
   ...(securityNeeded ? [{ key: 'security', label: 'security (OWASP, secrets, injection)', agentType: 'ecc:security-reviewer' }] : [])
 ];
 if (securityNeeded) {

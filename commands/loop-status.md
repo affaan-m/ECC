@@ -15,7 +15,8 @@ npx --package ecc-universal ecc loop-status --json
 ```
 
 The CLI scans local Claude transcript JSONL files under
-`~/.claude/projects/**` and reports stale `ScheduleWakeup` calls or `Bash`
+`$CLAUDE_CONFIG_DIR/projects/**` when set (otherwise `~/.claude/projects/**`)
+and reports stale `ScheduleWakeup` calls or `Bash`
 tool calls that have no matching `tool_result`.
 
 ## Usage
@@ -35,7 +36,8 @@ tool calls that have no matching `tool_result`.
 - `ecc loop-status --json` emits machine-readable status for recent local
   Claude transcripts.
 - `ecc loop-status --home <dir>` scans a different home directory when
-  inspecting another local profile or mounted workspace.
+  inspecting another local home or mounted workspace. This explicit override
+  takes precedence over `CLAUDE_CONFIG_DIR`.
 - `ecc loop-status --transcript <session.jsonl>` inspects one transcript
   directly.
 - `ecc loop-status --bash-timeout-seconds 1800` adjusts the stale Bash
@@ -55,7 +57,9 @@ tool calls that have no matching `tool_result`.
 
 ## Watch Mode
 
-When `--watch` is present, refresh status periodically. With `--json`, each
+When `--watch` is present, refresh status periodically, discovering newly created
+transcripts in the selected profile on every refresh (up to `--limit`, default 10).
+With `--json`, each
 refresh is emitted as one JSON object per line so another terminal or script can
 consume the stream.
 

@@ -307,8 +307,35 @@ test('Stop caps the complete reason with and without repair guidance', ({ root, 
   for (const buildFix of ['', 'true', '1']) {
     fs.writeFileSync(path.join(root, 'ecc-edited-length.txt'), file);
     const { output } = invokeHook('stop-format-typecheck', root, input, { compilerResult, buildFix, expectBlock: true });
-    assert.strictEqual(JSON.parse(output).reason.length, 4_000);
+    const { reason } = JSON.parse(output);
+    assert.strictEqual(reason.length, 4_000);
+    assert.ok(reason.endsWith('x [truncated]'), reason.slice(-40));
   }
+  // A reason of exactly 4,000 characters is left whole; one more is cut.
+  const prefix = `${file}(1,1): error TS2322: `;
+  for (const length of [4_000, 4_001]) {
+    const message = 'x'.repeat(length - prefix.length);
+    fs.writeFileSync(path.join(root, 'ecc-edited-length.txt'), file);
+    const { output } = invokeHook('stop-format-typecheck', root, input, {
+      compilerResult: { status: 2, stdout: 'source.mts(1,1): error TS2322: ' + message }, expectBlock: true,
+    });
+    const whole = prefix + message;
+    const cut = `${whole.slice(0, 4_000 - ' [truncated]'.length)} [truncated]`;
+    assert.strictEqual(JSON.parse(output).reason, length === 4_000 ? whole : cut);
+  }
+});
+
+test('Stop does not split a surrogate pair where it caps the reason', ({ root, files }) => {
+  const file = files.find(candidate => candidate.endsWith('.mts'));
+  const prefix = `${file}(1,1): error TS2322: `;
+  // The emoji's two UTF-16 units sit at 3,987 and 3,988, either side of the cut.
+  const message = 'x'.repeat(3_987 - prefix.length) + '\u{1F600}' + 'y'.repeat(20);
+  const input = JSON.stringify({ session_id: 'pair', hook_event_name: 'Stop', stop_hook_active: false });
+  fs.writeFileSync(path.join(root, 'ecc-edited-pair.txt'), file);
+  const { output } = invokeHook('stop-format-typecheck', root, input, {
+    compilerResult: { status: 2, stdout: 'source.mts(1,1): error TS2322: ' + message }, expectBlock: true,
+  });
+  assert.strictEqual(JSON.parse(output).reason, `${(prefix + message).slice(0, 3_987)} [truncated]`);
 });
 
 test('Stop identifies same-named edited files in different TypeScript projects', ({ root }) => {

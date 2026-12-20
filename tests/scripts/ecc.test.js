@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const { createInstallState, writeInstallState } = require('../../scripts/lib/install-state');
 
 const SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'ecc.js');
@@ -29,7 +29,7 @@ function runCli(args, options = {}) {
   return spawnSync('node', [SCRIPT, ...args], {
     encoding: 'utf8',
     cwd: options.cwd || process.cwd(),
-    maxBuffer: 10 * 1024 * 1024,
+    maxBuffer: options.maxBuffer || 10 * 1024 * 1024,
     env,
   });
 }
@@ -321,6 +321,41 @@ function main() {
       const result = runCli(['help', 'platform-audit']);
       assert.strictEqual(result.status, 0, result.stderr);
       assert.match(result.stdout, /Usage: node scripts\/platform-audit\.js/);
+    }],
+    ['passes a platform-audit report larger than 10 MB through', () => {
+      if (process.platform === 'win32') {
+        console.log('    (skipped on Windows: these paths are longer than Git for Windows reads by default)');
+        return;
+      }
+
+      const projectRoot = createTempDir('ecc-cli-platform-audit-');
+      const absent = path.join(projectRoot, 'absent');
+      const env = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: absent, XDG_CONFIG_HOME: absent };
+      const gitEnv = {
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_'))),
+        ...env
+      };
+      try {
+        execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: projectRoot, env: gitEnv, stdio: 'pipe' });
+        // The JSON report lists each blocking file three times, and Git prints
+        // each byte of an accented letter as a three-digit escape, so these
+        // 1,500 files make a report of over 13 MB.
+        const word = '\u00e9'.repeat(100);
+        const folder = path.join(projectRoot, word, word);
+        fs.mkdirSync(folder, { recursive: true });
+        for (let index = 0; index < 1500; index += 1) {
+          fs.writeFileSync(path.join(folder, `${word}-${index}.md`), '');
+        }
+
+        const result = runCli(['platform-audit', `--root=${projectRoot}`, '--skip-github', '--json'], {
+          env,
+          maxBuffer: 256 * 1024 * 1024
+        });
+        assert.strictEqual(result.status, 0, result.stderr);
+        assert.strictEqual(parseJson(result.stdout).git.blockingDirtyCount, 1500);
+      } finally {
+        fs.rmSync(projectRoot, { recursive: true, force: true });
+      }
     }],
     ['supports help for the security-ioc-scan subcommand', () => {
       const result = runCli(['help', 'security-ioc-scan']);
