@@ -137,6 +137,7 @@ function runTests() {
     assert.strictEqual(renderMarkdown('> A  \r\n> B'), '<blockquote>\n<p>A<br>\nB</p>\n</blockquote>');
     assert.strictEqual(renderMarkdown('Run `a  \nb`'), '<p>Run <code>a   b</code></p>');
     assert.strictEqual(renderMarkdown('Intro  \n## Next'), '<p>Intro</p>\n<h2 id="next">Next</h2>');
+    assert.strictEqual(renderMarkdown('[Build  \nstatus](#step)'), '<p><a href="#step">Build<br>\nstatus</a></p>');
   })) passed++; else failed++;
 
   // Paragraph and inline tests
