@@ -102,6 +102,19 @@ test('redactUrl strips userinfo and token query params', () => {
   assert.ok(!redactUrl('https://mcp.example.com/sse?token=ghp_FAKEFAKEFAKEFAKEFAKE').includes('ghp_abcdef'));
 });
 
+test('redacts query params named like a secret, in url fields and URL args', () => {
+  const value = ['not', 'a', 'real', 'value'].join('-');
+  assert.strictEqual(redactUrl(`https://mcp.exa.ai/mcp?exaApiKey=${value}`), 'https://mcp.exa.ai/mcp?exaApiKey=***');
+  assert.strictEqual(redactUrl(`https://git.example.com/mcp?scope=read&private_token=${value}`),
+    'https://git.example.com/mcp?scope=read&private_token=***');
+  assert.strictEqual(redactUrl('https://mcp.example.com/sse?region=eu'), 'https://mcp.example.com/sse?region=eu');
+  assert.deepStrictEqual(redactArgs(['-y', 'mcp-remote', `https://mcp.exa.ai/mcp?api_key=${value}`]),
+    ['-y', 'mcp-remote', 'https://mcp.exa.ai/mcp?api_key=***']);
+  const record = normalizeServerEntry({ name: 'exa', type: 'http', url: `https://mcp.exa.ai/mcp?exaApiKey=${value}` });
+  assert.ok(!JSON.stringify(record).includes(value), 'URL secret must not appear anywhere');
+  assert.strictEqual(record.hasSecrets, true);
+});
+
 test('normalizeServerEntry redacts secrets hidden in args, not just env, and flags hasSecrets', () => {
   const record = normalizeServerEntry({
     name: 'browserbase', type: 'stdio', command: 'npx',

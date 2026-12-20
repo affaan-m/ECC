@@ -72,7 +72,8 @@ function redactArgs(args) {
       continue;
     }
 
-    result.push(current);
+    // A URL argument, as mcp-remote takes, can carry the same secrets as a url.
+    result.push(current.includes('://') ? redactUrl(current) : current);
   }
 
   return result;
@@ -84,9 +85,11 @@ function redactUrl(url) {
     return url;
   }
 
-  let safe = url.replace(/\/\/[^/@]+@/, `//${REDACTED}@`);
-  safe = safe.replace(/([?&](?:token|key|api[_-]?key|access[_-]?token|secret)=)[^&]+/gi, `$1${REDACTED}`);
-  return safe;
+  const safe = url.replace(/\/\/[^/@]+@/, `//${REDACTED}@`);
+  // A query param named like a secret env key: token, api_key, exaApiKey,
+  // private_token.
+  return safe.replace(/([?&])([^=&#]+)=[^&]+/g, (param, separator, name) =>
+    (SECRET_KEY_PATTERN.test(name) ? `${separator}${name}=${REDACTED}` : param));
 }
 
 function isObject(value) {
