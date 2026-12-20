@@ -31,7 +31,7 @@ function escapeHtml(value) {
 function slugify(text) {
   return String(text ?? '')
     .toLowerCase()
-    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/[^\p{L}\p{M}\p{N}\s-]/gu, '')
     .trim()
     .replace(/[\s-]+/g, '-')
     .replace(/^-+|-+$/g, '');
@@ -183,7 +183,21 @@ function startsBlock(line, nextLine) {
     (line.includes('|') && isAlignmentRow(nextLine || ''));
 }
 
+function headingId(text, ids) {
+  const base = slugify(text) || 'section';
+  let suffix = ids.get(base) || 0;
+  let id = base;
+  while (ids.has(id)) id = base + '-' + (++suffix);
+  ids.set(base, suffix);
+  ids.set(id, 0);
+  return id;
+}
+
 function renderMarkdown(text) {
+  return renderBlocks(text, new Map());
+}
+
+function renderBlocks(text, ids) {
   if (!text) return '';
   const lines = String(text)
     .replace(STRIP_RE, '')
@@ -225,7 +239,7 @@ function renderMarkdown(text) {
     const heading = line.match(/^(#{1,6})\s+(.+?)\s*$/);
     if (heading) {
       const level = heading[1].length;
-      out.push('<h' + level + ' id="' + slugify(heading[2]) + '">' +
+      out.push('<h' + level + ' id="' + headingId(heading[2], ids) + '">' +
         renderInline(heading[2]) + '</h' + level + '>');
       i += 1;
       continue;
@@ -245,7 +259,7 @@ function renderMarkdown(text) {
         inner.push(lines[i].replace(/^ {0,3}> ?/, ''));
         i += 1;
       }
-      out.push('<blockquote>\n' + renderMarkdown(inner.join('\n')) + '\n</blockquote>');
+      out.push('<blockquote>\n' + renderBlocks(inner.join('\n'), ids) + '\n</blockquote>');
       continue;
     }
 

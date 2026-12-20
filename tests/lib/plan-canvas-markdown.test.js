@@ -87,6 +87,13 @@ function runTests() {
     );
   })) passed++; else failed++;
 
+  if (test('heading anchors are unique across quotes and respect existing suffixes', () => {
+    const md = '# 计划 版本\n> ## 计划 版本\n# 计划 版本-2\n## 计划 版本\n# ***\n# ***';
+    const ids = Array.from(renderMarkdown(md).matchAll(/id="([^"]+)"/g), match => match[1]);
+    assert.deepStrictEqual(ids, ['计划-版本', '计划-版本-1', '计划-版本-2', '计划-版本-3', 'section', 'section-1']);
+    assert.strictEqual(renderMarkdown('# 计划'), '<h1 id="计划">计划</h1>');
+  })) passed++; else failed++;
+
   // Paragraph and inline tests
   console.log('\nParagraphs and Inline:');
 
