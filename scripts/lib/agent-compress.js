@@ -98,8 +98,16 @@ function extractSummary(body, maxSentences = 1) {
   const firstParagraph = paragraphs.find(p => p.length > 0);
   if (!firstParagraph) return '';
 
-  const sentences = firstParagraph.match(/[^.!?]+[.!?]+/g) || [firstParagraph];
-  return sentences.slice(0, maxSentences).map(s => s.trim()).join(' ').trim();
+  // Only break at token boundaries so .NET, Vue.js and URLs stay intact.
+  const sentences = [];
+  let start = 0;
+  for (const match of firstParagraph.matchAll(/[.!?]["'’”)\]]*(?=\s|$)/gu)) {
+    const end = match.index + match[0].length;
+    sentences.push(firstParagraph.slice(start, end).trim());
+    start = end;
+  }
+  if (!sentences.length) sentences.push(firstParagraph);
+  return sentences.slice(0, maxSentences).join(' ');
 }
 
 /**

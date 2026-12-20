@@ -174,6 +174,16 @@ function runTests() {
     passed++;
   else failed++;
 
+  if (
+    test('summary keeps dotted identifiers and query strings intact', () => {
+      const intro = 'Review .NET 8.0, Vue.js and https://example.org/path?q=1.';
+      assert.strictEqual(extractSummary(intro + ' Continue.'), intro);
+      assert.strictEqual(extractSummary('Check "done!" Then stop.'), 'Check "done!"');
+    })
+  )
+    passed++;
+  else failed++;
+
   // --- loadAgent / loadAgents ---
 
   // Create a temp directory with test agent files
