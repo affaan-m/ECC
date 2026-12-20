@@ -25,6 +25,8 @@ function usage() {
     '  skills:health        Inspect skill failure/success patterns from observations',
     '  skills:amendify      Propose a SKILL.md patch from failure evidence',
     '  skills:evaluate      Compare baseline vs amended skill outcomes',
+    '                       --min-runs <n> requires n runs per variant (default 2)',
+    '                       --amendment-id <id> selects one of multiple amendments',
     '',
     'Examples:',
     '  node scripts/session-inspect.js .claude/plan/workflow.json',
@@ -32,6 +34,7 @@ function usage() {
     '  node scripts/session-inspect.js claude:latest',
     '  node scripts/session-inspect.js latest --target-type claude-history',
     '  node scripts/session-inspect.js skills:health',
+    '  node scripts/session-inspect.js skills:evaluate --skill api-design --amendment-id amend-1 --min-runs 3',
     '  node scripts/session-inspect.js skills:amendify --skill api-design',
     '  node scripts/session-inspect.js claude:a1b2c3d4 --write /tmp/session.json'
   ].join('\n'));
@@ -39,7 +42,7 @@ function usage() {
 
 function parseArgs(argv) {
   const args = argv.slice(2);
-  const valueOptions = ['--adapter', '--target-type', '--skill', '--amendment-id', '--observations', '--write'];
+  const valueOptions = ['--adapter', '--target-type', '--skill', '--amendment-id', '--min-runs', '--observations', '--write'];
   for (const [index, argument] of args.entries()) {
     if (valueOptions.includes(argument) && (!args[index + 1] || args[index + 1].startsWith('--'))) {
       throw new Error(`Missing value for ${argument}`);
@@ -60,13 +63,16 @@ function parseArgs(argv) {
   const amendmentIndex = args.indexOf('--amendment-id');
   const amendmentId = amendmentIndex >= 0 ? args[amendmentIndex + 1] : null;
 
+  const minimumIndex = args.indexOf('--min-runs');
+  const minimumRunsPerVariant = minimumIndex >= 0 ? Number(args[minimumIndex + 1]) : undefined;
+
   const observationsIndex = args.indexOf('--observations');
   const observationsPath = observationsIndex >= 0 ? args[observationsIndex + 1] : null;
 
   const writeIndex = args.indexOf('--write');
   const writePath = writeIndex >= 0 ? args[writeIndex + 1] : null;
 
-  return { target, adapterId, targetType, writePath, listAdapters, skillId, amendmentId, observationsPath };
+  return { target, adapterId, targetType, writePath, listAdapters, skillId, amendmentId, minimumRunsPerVariant, observationsPath };
 }
 
 function inspectSkillLoopTarget(target, options = {}) {
@@ -96,6 +102,7 @@ function inspectSkillLoopTarget(target, options = {}) {
     }
 
     return buildSkillEvaluationScaffold(options.skillId, observations, {
+      minimumRunsPerVariant: options.minimumRunsPerVariant,
       amendmentId: options.amendmentId || null
     });
   }
@@ -104,7 +111,7 @@ function inspectSkillLoopTarget(target, options = {}) {
 }
 
 function main() {
-  const { target, adapterId, targetType, writePath, listAdapters, skillId, amendmentId, observationsPath } = parseArgs(process.argv);
+  const { target, adapterId, targetType, writePath, listAdapters, skillId, amendmentId, minimumRunsPerVariant, observationsPath } = parseArgs(process.argv);
 
   if (listAdapters) {
     const registry = createAdapterRegistry();
@@ -121,6 +128,7 @@ function main() {
     cwd: process.cwd(),
     skillId,
     amendmentId,
+    minimumRunsPerVariant,
     observationsPath
   });
   const payloadObject = skillLoopPayload || inspectSessionTarget(
