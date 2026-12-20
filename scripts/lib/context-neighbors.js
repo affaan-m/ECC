@@ -205,7 +205,7 @@ function readBoundedJson(file) {
 
 function frontmatter(file) {
   const text = readBoundedText(file, MAX_SKILL_FILE_BYTES);
-  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+  const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
   // Only name and description are needed; a frontmatter block this large is
   // not a skill header, so it is skipped before YAML parsing.
   if (!match || match[1].length > MAX_FRONTMATTER_CHARS) return null;

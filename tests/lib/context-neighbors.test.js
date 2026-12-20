@@ -712,3 +712,12 @@ test('discovery validates raw fields before whitespace folding just like snapsho
     assert.throws(() => normalizeNeighbors([{ name: 'bad', description }]), /description/);
   }
 }));
+
+test('frontmatter accepts padded delimiter lines without consuming body text', () => withFixture(repoRoot => {
+  const home = path.join(repoRoot, '.codex');
+  write(home, 'skills/valid/SKILL.md', '--- \t\r\nname: valid\r\ndescription: Correct.\r\n---  \r\ndescription: Wrong.\r\n---\r\n');
+  write(home, 'skills/invalid/SKILL.md', '---\nname: invalid\ndescription: Invalid.\n--- body\n');
+  const snapshot = discoverNeighborSkills({ repoRoot, home: repoRoot, env: {} });
+  assert.deepEqual(snapshot.neighbors, [{ source: 'codex:user', name: 'valid', description: 'Correct.' }]);
+  assert.equal(snapshot.skipped, 1);
+}));
