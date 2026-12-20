@@ -166,6 +166,92 @@ test('TypeScript source fallback preserves literal files and unrelated extension
   });
   assert.deepStrictEqual(graph.adjacency['main.ts'], ['ready.js', 'types.d.ts']);
 });
+test('fix(proximity): retain source bodies when normalizing Windows graph keys', () => {
+  const graph = buildDependencyGraphFromSources({
+    'src\\main.js': "require('./lib');",
+    'src\\lib.js': "require('../config');",
+    'config.js': '',
+  });
+  assert.deepStrictEqual(graph.files, ['src/main.js', 'src/lib.js', 'config.js']);
+  assert.strictEqual(graphDistance(graph, 'src/main.js', 'config.js'), 2);
+});
+test('fix(proximity): resolve dependency edges with the injected filesystem', () => {
+  const root = path.resolve('virtual-graph');
+  const file = path.join(root, 'lib', 'index.ts');
+  const deps = {
+    readFileSync: () => "import './lib';",
+    existsSync: candidate => candidate === file,
+    statSync: candidate => ({ isFile: () => candidate === file }),
+  };
+  const graph = buildDependencyGraph(root, ['entry.ts'], deps);
+  assert.deepStrictEqual(graph.adjacency['entry.ts'], ['lib/index.ts']);
+});
+test('perf(proximity): reuse shared and missing module resolutions within a graph scan', () => {
+  const root = path.resolve('shared-target');
+  const shared = path.join(root, 'shared.js');
+  const probes = [];
+  let available = true;
+  const deps = {
+    readFileSync: () => "require('../shared'); require('../missing');",
+    existsSync(candidate) {
+      probes.push(candidate);
+      return available && candidate === shared;
+    },
+    statSync: () => ({ isFile: () => true }),
+  };
+  const entries = ['a/main.js', 'b/main.js'];
+  const graph = buildDependencyGraph(root, entries, deps);
+  for (const entry of entries) assert.deepStrictEqual(graph.adjacency[entry], ['shared.js']);
+  assert.strictEqual(probes.length, new Set(probes).size);
+  available = false;
+  assert.deepStrictEqual(buildDependencyGraph(root, entries, deps).adjacency[entries[0]], []);
+});
+test('fix(proximity): exclude paths outside the repository from dependency scans', () => {
+  const root = path.resolve('repo');
+  const reads = [];
+  const probes = [];
+  const graph = buildDependencyGraph(root, ['../other.js', 'src/main.js'], {
+    readFileSync(file) {
+      reads.push(file);
+      return "import '../../outside.js'; import '../inside.js';";
+    },
+    existsSync(file) {
+      probes.push(file);
+      return true;
+    },
+    statSync: () => ({ isFile: () => true }),
+  });
+  assert.deepStrictEqual(reads, [path.join(root, 'src/main.js')]);
+  assert.deepStrictEqual(probes, [path.join(root, 'inside.js')]);
+  assert.deepStrictEqual(graph.adjacency['src/main.js'], ['inside.js']);
+  const memory = buildDependencyGraphFromSources({
+    'src/main.js': "import '../../outside.js';",
+    '../outside.js': '',
+  });
+  assert.deepStrictEqual(memory.files, ['src/main.js']);
+  assert.deepStrictEqual(memory.adjacency['src/main.js'], []);
+});
+test('fix(proximity): capture compact static module imports without crossing statements', () => {
+  const graph = buildDependencyGraphFromSources({
+    'main.ts': "import{api}from'./api'; import'./setup';",
+    'api.ts': "import*as lib from'./lib';",
+    'setup.ts': '',
+    'lib.ts': '',
+  });
+  assert.deepStrictEqual(graph.adjacency['main.ts'], ['api.ts', 'setup.ts']);
+  assert.strictEqual(graphDistance(graph, 'main.ts', 'lib.ts'), 2);
+  assert.deepStrictEqual(extractRelativeSpecifiers("import.meta.url; const from = './skip';"), []);
+});
+test('fix(proximity): recognize literal dynamic imports with options and spaced calls', () => {
+  const specs = extractRelativeSpecifiers([
+    "const settings = await import ('./config.json', { with: { type: 'json' } });",
+    "const data = require ('./data');",
+    "const lazy = import('./lazy',);",
+    "const runtime = import('./prefix/' + name);",
+    "preload_import('./fake'); customrequire('./fake');",
+  ].join('\n'));
+  assert.deepStrictEqual(specs, ['./data', './config.json', './lazy']);
+});
 test('graphDistance: direct edge is 1, two hops is 2, unreachable is Infinity', () => {
   const g = { adjacency: { 'a.js': ['b.js'], 'b.js': ['c.js'], 'c.js': [], 'z.js': [] } };
   assert.strictEqual(graphDistance(g, 'a.js', 'b.js'), 1);

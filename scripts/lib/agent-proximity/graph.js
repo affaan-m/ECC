@@ -38,6 +38,11 @@ function resolutionCandidates(target, pathApi) {
   ];
 }
 
+// Lexical scope only. A graph scan does not sandbox filesystem symlinks.
+function isRepoPath(file) {
+  return file !== '..' && !file.startsWith('../') && !path.isAbsolute(file);
+}
+
 function toRepoRel(repoRoot, absPath) {
   return path.relative(repoRoot, absPath).split(path.sep).join('/');
 }
@@ -47,9 +52,9 @@ function toRepoRel(repoRoot, absPath) {
 // Consume import whitespace once; a word boundary before `from` avoids
 // overlapping whitespace quantifiers on incomplete import statements.
 const SPEC_PATTERNS = [
-  /require\(\s*['"](\.[^'"]+)['"]\s*\)/g,
-  /import\s+(?!\s)(?:[^'"]*?\bfrom\s+)?['"](\.[^'"]+)['"]/g,
-  /import\(\s*['"](\.[^'"]+)['"]\s*\)/g,
+  /\brequire\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g,
+  /\bimport\b\s*(?![\s(.])(?:[^;'"]*?\bfrom\s*)?['"](\.[^'"]+)['"]/g,
+  /\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*[,)]/g,
   /export\s+(?:\*|\{[^}]*\})\s+from\s+['"](\.[^'"]+)['"]/g
 ];
 
@@ -69,14 +74,21 @@ function extractRelativeSpecifiers(source) {
  * Resolve a relative specifier from `fromFile` to a repo-relative path, trying
  * extension and /index resolution like Node/TS would.
  */
-function resolveSpecifier(repoRoot, fromFile, spec) {
+function resolveSpecifier(repoRoot, fromFile, spec, deps = {}) {
   const baseDir = path.dirname(path.join(repoRoot, fromFile));
-  const target = path.resolve(baseDir, spec);
+  return resolveTarget(repoRoot, path.resolve(baseDir, spec), deps);
+}
+
+function resolveTarget(repoRoot, target, deps) {
+  const exists = deps.existsSync || fs.existsSync;
+  const stat = deps.statSync || fs.statSync;
   const candidates = resolutionCandidates(target, path);
   for (const cand of candidates) {
+    const relative = toRepoRel(repoRoot, cand);
+    if (!isRepoPath(relative)) continue;
     try {
-      if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
-        return toRepoRel(repoRoot, cand);
+      if (exists(cand) && stat(cand).isFile()) {
+        return relative;
       }
     } catch {
       /* ignore unreadable candidate */
@@ -101,9 +113,11 @@ function buildDependencyGraph(repoRoot, files, deps = {}) {
   const read = deps.readFileSync || fs.readFileSync;
   const adjacency = {};
   const scanned = [];
+  // Keep misses local to this scan so new files are visible on the next tick.
+  const resolutions = new Map();
   for (const rel of files || []) {
-    const normalized = String(rel).replace(/\\/g, '/');
-    if (!isSourceFile(normalized)) continue;
+    const normalized = path.posix.normalize(String(rel).replace(/\\/g, '/'));
+    if (!isRepoPath(normalized) || !isSourceFile(normalized)) continue;
     scanned.push(normalized);
     let source = '';
     try {
@@ -113,8 +127,11 @@ function buildDependencyGraph(repoRoot, files, deps = {}) {
       continue;
     }
     const edges = new Set(adjacency[normalized] || []);
+    const baseDir = path.dirname(path.join(repoRoot, normalized));
     for (const spec of extractRelativeSpecifiers(source)) {
-      const resolved = resolveSpecifier(repoRoot, normalized, spec);
+      const target = path.resolve(baseDir, spec);
+      if (!resolutions.has(target)) resolutions.set(target, resolveTarget(repoRoot, target, deps));
+      const resolved = resolutions.get(target);
       if (resolved && resolved !== normalized) edges.add(resolved);
     }
     adjacency[normalized] = [...edges];
@@ -129,17 +146,19 @@ function buildDependencyGraph(repoRoot, files, deps = {}) {
  */
 function buildDependencyGraphFromSources(sources = {}) {
   const adjacency = {};
-  const fileList = Object.keys(sources).map(f => f.replace(/\\/g, '/'));
-  const fileSet = new Set(fileList);
+  const files = new Map(Object.entries(sources).map(([file, source]) => [
+    path.posix.normalize(file.replace(/\\/g, '/')), source,
+  ]).filter(([file]) => isRepoPath(file)));
+  const fileList = [...files.keys()];
   const tryResolve = (fromFile, spec) => {
     const base = path.posix.dirname(fromFile);
     const target = path.posix.normalize(path.posix.join(base, spec));
     const candidates = resolutionCandidates(target, path.posix);
-    return candidates.find(c => fileSet.has(c)) || null;
+    return candidates.find(c => files.has(c)) || null;
   };
   for (const file of fileList) {
     const edges = new Set();
-    for (const spec of extractRelativeSpecifiers(String(sources[file] || ''))) {
+    for (const spec of extractRelativeSpecifiers(String(files.get(file) || ''))) {
       const resolved = tryResolve(file, spec);
       if (resolved && resolved !== file) edges.add(resolved);
     }
