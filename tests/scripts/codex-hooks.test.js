@@ -391,6 +391,8 @@ function runHermeticPrePush({
   failScript = null,
   includeCorepack = true,
   includePnpm = false,
+  recordedTools = [],
+  lockFile = 'pnpm-lock.yaml',
   audit = false,
   runChecks = true,
 } = {}) {
@@ -408,19 +410,24 @@ ${corepack ? 'shift' : ':'}
 shift
 test "$1" != "${failScript || '__never__'}"
 }`;
+  const recordingStub = name => `${name}() {
+printf '%s\\n' "${name} $*" >> "${toBashPath(callsPath)}"
+}`;
   fs.writeFileSync(
     bashEnv,
     `git() { return 0; }
 node() { "${toBashPath(process.execPath)}" "$@"; }
 ${includeCorepack ? functionStub('corepack', true) : ''}
 ${includePnpm ? functionStub('pnpm', false) : ''}
+${recordedTools.map(recordingStub).join('\n')}
 `,
   );
-  fs.writeFileSync(path.join(projectDir, 'pnpm-lock.yaml'), 'lockfileVersion: 9\n');
+  const pnpmProject = lockFile === 'pnpm-lock.yaml';
+  fs.writeFileSync(path.join(projectDir, lockFile), pnpmProject ? 'lockfileVersion: 9\n' : '');
   const initialized = spawnSync('git', ['init', '--quiet'], { cwd: projectDir });
   assert.strictEqual(initialized.status, 0, initialized.stderr?.toString());
   writeJson(path.join(projectDir, 'package.json'), {
-    packageManager: 'pnpm@11.9.0',
+    ...(pnpmProject ? { packageManager: 'pnpm@11.9.0' } : {}),
     scripts: { lint: 'x', typecheck: 'x', test: 'x', build: 'x' },
   });
   const result = runBash(prePushHook, {
@@ -541,6 +548,30 @@ if (
 )
   passed++;
 else failed++;
+
+// Bun 1.2 and later write the text lockfile bun.lock; older releases wrote bun.lockb.
+for (const lockFile of ['bun.lock', 'bun.lockb']) {
+  if (
+    test(`pre-push runs the checks and the audit with Bun when the project has ${lockFile}`, () => {
+      const { result, calls } = runHermeticPrePush({
+        includeCorepack: false,
+        recordedTools: ['bun', 'npm'],
+        lockFile,
+        audit: true,
+      });
+      assert.strictEqual(result.status, 0, `${result.stdout}\n${result.stderr}`);
+      assert.deepStrictEqual(calls, [
+        'bun run lint',
+        'bun run typecheck',
+        'bun run test',
+        'bun run build',
+        'bun audit',
+      ]);
+    })
+  )
+    passed++;
+  else failed++;
+}
 
 function writeExecutable(filePath, body) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
