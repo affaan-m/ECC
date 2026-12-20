@@ -26,14 +26,16 @@ const MAX_STDIN = 1024 * 1024; // 1MB limit
  * @returns {string[]} Array of staged file paths
  */
 function getStagedFiles() {
-  const result = spawnSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMR'], {
+  // -z: without it Git quotes non-ASCII and special names, and the quoted
+  // name matches no extension below.
+  const result = spawnSync('git', ['diff', '--cached', '--name-only', '-z', '--diff-filter=ACMR'], {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe']
   });
   if (result.status !== 0) {
     return [];
   }
-  return result.stdout.trim().split('\n').filter(f => f.length > 0);
+  return result.stdout.split('\0').filter(f => f.length > 0);
 }
 
 function getStagedFileContent(filePath) {
