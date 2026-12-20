@@ -1398,6 +1398,27 @@ for (const [label, original] of [
 }
 
 if (
+  test('merge-mcp-config keeps configuration contents out of refusal diagnostics', () => {
+    const tempDir = createTempDir('mcp-merge-redacted-diagnostic-');
+    const configPath = path.join(tempDir, 'config.toml');
+    const secret = 'synthetic-token-do-not-print';
+    const original = `[mcp_servers]\nchrome-devtools = { command = "npx", args = ["old"], env = { TOKEN = "${secret}" } }`;
+    try {
+      fs.writeFileSync(configPath, original);
+      const result = runNode(mergeMcpConfigScript, [configPath, '--update-mcp'], deterministicPackageEnv);
+      assert.strictEqual(result.status, 1);
+      assert.match(result.stderr, /Refusing to write invalid TOML/);
+      assert.ok(!result.stderr.includes(secret), result.stderr);
+      assert.strictEqual(fs.readFileSync(configPath, 'utf8'), original);
+    } finally {
+      cleanup(tempDir);
+    }
+  })
+)
+  passed++;
+else failed++;
+
+if (
   test('merge-mcp-config refuses a partial disabled-server removal without changing bytes', () => {
     const tempDir = createTempDir('mcp-merge-partial-removal-');
     const configPath = path.join(tempDir, 'config.toml');

@@ -199,8 +199,8 @@ function main() {
   let parsed;
   try {
     parsed = TOML.parse(raw);
-  } catch (err) {
-    console.error(`[ecc-mcp] Failed to parse ${configPath}: ${err.message}`);
+  } catch {
+    console.error(`[ecc-mcp] Failed to parse ${configPath}; no changes were written.`);
     process.exit(1);
   }
 
@@ -316,8 +316,8 @@ function main() {
     let parsedCandidate;
     try {
       parsedCandidate = TOML.parse(candidate);
-    } catch (err) {
-      console.error(`[ecc-mcp] Refusing to write invalid TOML: ${err.message}`);
+    } catch {
+      console.error('[ecc-mcp] Refusing to write invalid TOML; original file is unchanged.');
       process.exitCode = 1;
       return;
     }
