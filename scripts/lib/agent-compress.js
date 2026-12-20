@@ -65,8 +65,11 @@ function stripHtmlComments(line, inComment) {
       if (closing !== -1) {
         visible += line.slice(offset, closing + width);
         offset = closing + width;
-        continue;
+      } else {
+        visible += delimiter;
+        offset += width;
       }
+      continue;
     }
     if (line.startsWith('<!--', offset)) {
       offset += 4;
@@ -136,7 +139,10 @@ function extractSummary(body, maxSentences = 1) {
   // Only break at token boundaries so .NET, Vue.js and URLs stay intact.
   const sentences = [];
   let start = 0;
-  for (const match of firstParagraph.matchAll(/[.!?]["'’”)\]*_]*(?=\s|$)|[。！？]+[”’」』]*/gu)) {
+  for (const match of firstParagraph.matchAll(/[.!?]["'’”)\]]*(?:\*\*|__)?(?=\s|$)|[。！？]+[”’」』]*/gu)) {
+    const prefix = firstParagraph.slice(0, match.index);
+    if ((match[0].endsWith('**') && !prefix.includes('**'))
+      || (match[0].endsWith('__') && !prefix.includes('__'))) continue;
     const end = match.index + match[0].length;
     sentences.push(firstParagraph.slice(start, end).trim());
     if (sentences.length === maxSentences) return sentences.join(' ');

@@ -180,6 +180,7 @@ function runTests() {
       assert.strictEqual(extractSummary(intro + ' Continue.'), intro);
       assert.strictEqual(extractSummary('Check "done!" Then stop.'), 'Check "done!"');
       assert.strictEqual(extractSummary('**Review code.** Report findings.'), '**Review code.**');
+      assert.strictEqual(extractSummary('Review README.* files and report errors.'), 'Review README.* files and report errors.');
     })
   )
     passed++;
@@ -224,6 +225,7 @@ function runTests() {
       assert.strictEqual(extractSummary('~~~\n<!-- sample\n~~~\nRole.'), 'Role.');
       assert.strictEqual(extractSummary('Recognize `<!-- TODO -->` markers.'), 'Recognize `<!-- TODO -->` markers.');
       assert.strictEqual(extractSummary('Recognize `<!--` markers and report errors.'), 'Recognize `<!--` markers and report errors.');
+      assert.strictEqual(extractSummary('Review ``raw<!-- hidden -->` markers.'), 'Review ``raw` markers.');
     })
   )
     passed++;
