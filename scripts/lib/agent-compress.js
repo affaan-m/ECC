@@ -55,13 +55,37 @@ function extractSummary(body, maxSentences = 1) {
   const paragraphs = [];
   let current = [];
   let fence = '';
+  let inComment = false;
 
   for (const line of lines) {
-    const trimmed = line.trim();
+    let trimmed = line.trim();
 
     if (fence) {
       if (trimmed.startsWith(fence) && /^(`+|~+)$/.test(trimmed)) fence = '';
       continue;
+    }
+    if (inComment || trimmed.includes('<!--')) {
+      let visible = '';
+      let offset = 0;
+      while (offset < trimmed.length) {
+        if (inComment) {
+          const end = trimmed.indexOf('-->', offset);
+          if (end === -1) break;
+          offset = end + 3;
+          inComment = false;
+        } else {
+          const start = trimmed.indexOf('<!--', offset);
+          if (start === -1) {
+            visible += trimmed.slice(offset);
+            break;
+          }
+          visible += trimmed.slice(offset, start);
+          offset = start + 4;
+          inComment = true;
+        }
+      }
+      trimmed = visible.trim();
+      if (!trimmed) continue;
     }
     const opener = /^(`{3,}|~{3,})/.exec(trimmed);
     if (opener) {

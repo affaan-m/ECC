@@ -215,6 +215,17 @@ function runTests() {
     passed++;
   else failed++;
 
+  if (
+    test('summary omits hidden HTML comments and respects visible text around them', () => {
+      const intro = '<!-- Hidden.\nDo not display. --> Review <!-- marker -->code.';
+      assert.strictEqual(extractSummary(intro), 'Review code.');
+      assert.strictEqual(extractSummary('<!-- No closing marker.\nHidden.'), '');
+      assert.strictEqual(extractSummary('~~~\n<!-- sample\n~~~\nRole.'), 'Role.');
+    })
+  )
+    passed++;
+  else failed++;
+
   // --- loadAgent / loadAgents ---
 
   // Create a temp directory with test agent files
