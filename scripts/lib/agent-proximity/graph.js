@@ -129,17 +129,19 @@ function buildDependencyGraph(repoRoot, files, deps = {}) {
  */
 function buildDependencyGraphFromSources(sources = {}) {
   const adjacency = {};
-  const fileList = Object.keys(sources).map(f => f.replace(/\\/g, '/'));
-  const fileSet = new Set(fileList);
+  const files = new Map(Object.entries(sources).map(([file, source]) => [
+    file.replace(/\\/g, '/'), source,
+  ]));
+  const fileList = [...files.keys()];
   const tryResolve = (fromFile, spec) => {
     const base = path.posix.dirname(fromFile);
     const target = path.posix.normalize(path.posix.join(base, spec));
     const candidates = resolutionCandidates(target, path.posix);
-    return candidates.find(c => fileSet.has(c)) || null;
+    return candidates.find(c => files.has(c)) || null;
   };
   for (const file of fileList) {
     const edges = new Set();
-    for (const spec of extractRelativeSpecifiers(String(sources[file] || ''))) {
+    for (const spec of extractRelativeSpecifiers(String(files.get(file) || ''))) {
       const resolved = tryResolve(file, spec);
       if (resolved && resolved !== file) edges.add(resolved);
     }

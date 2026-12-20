@@ -166,6 +166,15 @@ test('TypeScript source fallback preserves literal files and unrelated extension
   });
   assert.deepStrictEqual(graph.adjacency['main.ts'], ['ready.js', 'types.d.ts']);
 });
+test('fix(proximity): retain source bodies when normalizing Windows graph keys', () => {
+  const graph = buildDependencyGraphFromSources({
+    'src\\main.js': "require('./lib');",
+    'src\\lib.js': "require('../config');",
+    'config.js': '',
+  });
+  assert.deepStrictEqual(graph.files, ['src/main.js', 'src/lib.js', 'config.js']);
+  assert.strictEqual(graphDistance(graph, 'src/main.js', 'config.js'), 2);
+});
 test('graphDistance: direct edge is 1, two hops is 2, unreachable is Infinity', () => {
   const g = { adjacency: { 'a.js': ['b.js'], 'b.js': ['c.js'], 'c.js': [], 'z.js': [] } };
   assert.strictEqual(graphDistance(g, 'a.js', 'b.js'), 1);
