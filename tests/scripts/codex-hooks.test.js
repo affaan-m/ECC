@@ -1295,10 +1295,10 @@ if (
       'command = "npx"',
       'args = ["chrome-devtools-mcp@latest", "--custom-browser-argument"]',
       'startup_timeout_sec = 75',
-      '[mcp_servers.chrome-devtools.env]',
+      '  [ mcp_servers."chrome-devtools".env ]',
       'CUSTOM_BROWSER_SETTING = "preserve-until-explicit-refresh"',
       '',
-      '[mcp_servers.user_tool]',
+      '  [mcp_servers.user_tool] # keep this server',
       'command = "custom-launcher"',
       'args = ["--user-setting"]',
       '',
@@ -1316,12 +1316,14 @@ if (
       const refreshed = runNode(mergeMcpConfigScript, [configPath, '--update-mcp'], deterministicPackageEnv);
       assert.strictEqual(refreshed.status, 0, `${refreshed.stdout}\n${refreshed.stderr}`);
       assert.match(refreshed.stdout, /\[update\] mcp_servers\.chrome-devtools/);
-      const updated = TOML.parse(fs.readFileSync(configPath, 'utf8'));
+      const updatedText = fs.readFileSync(configPath, 'utf8');
+      const updated = TOML.parse(updatedText);
       assert.deepStrictEqual(updated.mcp_servers['chrome-devtools'], {
         command: 'npx', args: ['chrome-devtools-mcp@1.15.0'], startup_timeout_sec: 30,
       }, 'explicit refresh replaces the whole recommended section, including custom subsettings');
       assert.deepStrictEqual(updated.mcp_servers.user_tool, TOML.parse(original).mcp_servers.user_tool,
         'unrelated user-managed server settings remain untouched');
+      assert.ok(updatedText.includes('  [mcp_servers.user_tool] # keep this server'));
     } finally {
       cleanup(tempDir);
     }
@@ -1439,11 +1441,14 @@ if (
     const tempDir = createTempDir('mcp-merge-disabled-');
     const configPath = path.join(tempDir, 'config.toml');
     const original = [
-      '[mcp_servers.chrome-devtools]',
+      'model = "demo"',
+      '\t[mcp_servers.chrome-devtools] # disabled',
       'command = "npx"',
-      'args = ["chrome-devtools-mcp@latest"]',
+      'args = ["chrome-devtools-mcp@latest", """first line',
+      '  [not_a_table]',
+      'last line"""]',
       '',
-    ].join('\n');
+    ].join('\r\n');
 
     try {
       fs.writeFileSync(configPath, original);
@@ -1460,6 +1465,7 @@ if (
 
       const updated = fs.readFileSync(configPath, 'utf8');
       assert.doesNotMatch(updated, /chrome-devtools/);
+      assert.strictEqual(updated, 'model = "demo"\r\n');
     } finally {
       cleanup(tempDir);
     }
