@@ -279,11 +279,12 @@ if (
       [`export STRIPE_SECRET_KEY="${FAKE_VALUE}"`, 'export STRIPE_SECRET_KEY=<REDACTED>'],
       [`NPM_TOKEN=${FAKE_VALUE} npm publish`, 'NPM_TOKEN=<REDACTED> npm publish'],
       [`ACCESS_TOKENS=${FAKE_VALUE} ./deploy.sh`, 'ACCESS_TOKENS=<REDACTED> ./deploy.sh'],
-      // Only a plain number after a `tokens` name is a count.
+      // Only a plain number after a limit such as `max_tokens` is a count.
       [`BOT_TOKENS=123456:${FAKE_VALUE} ./bot.sh`, 'BOT_TOKENS=<REDACTED> ./bot.sh'],
       ['GITLAB_TOKEN=12345678 glab ci list', 'GITLAB_TOKEN=<REDACTED> glab ci list'],
+      ['ACCESS_TOKENS=123456 ./deploy.sh', 'ACCESS_TOKENS=<REDACTED> ./deploy.sh'],
       ['TOKENS_SECRET=12345678 app', 'TOKENS_SECRET=<REDACTED> app'],
-      ['TOKENS_API_KEY=12345678 app', 'TOKENS_API_KEY=<REDACTED> app'],
+      ['MAX_TOKENS_SECRET=12345678 app', 'MAX_TOKENS_SECRET=<REDACTED> app'],
       ['client --api-key=12345678 run', 'client --api-key=<REDACTED> run'],
       [`app --access-token=${FAKE_VALUE} --verbose`, 'app --access-token=<REDACTED> --verbose'],
       [`curl -H "X-Auth-Token: ${FAKE_VALUE}" https://x.test`, 'curl -H "X-Auth-Token: <REDACTED>" https://x.test'],
@@ -297,7 +298,7 @@ if (
     for (const [command, expected] of cases) {
       assert.strictEqual(sanitizeCommand(command), expected);
     }
-    for (const command of ['llm --max_tokens=4096', 'MAX_THINKING_TOKENS=31999 app', 'train --tokenizer=bpe']) {
+    for (const command of ['llm --max_tokens=4096', 'generate --max-new-tokens=512', 'MAX_THINKING_TOKENS=31999 app', 'train --tokenizer=bpe']) {
       assert.strictEqual(sanitizeCommand(command), command);
     }
   })

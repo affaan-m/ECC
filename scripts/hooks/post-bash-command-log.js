@@ -94,10 +94,10 @@ function redactJwtsInChain(chain) {
 // A name that carries a credential word anywhere (`AWS_SECRET_ACCESS_KEY`,
 // `NPM_TOKEN`, `ACCESS_TOKENS`, `--access-token`). `tokenizer` is not one.
 const CREDENTIAL_WORD = /secret|token(?!iz)|api[_-]?key/i;
-// A plain number is a count when a plural `tokens` is the only credential
-// word in the name, as in `max_tokens=4096`.
+// A plain number after a limit such as `max_tokens` or `MAX_THINKING_TOKENS`
+// is a token count, not a credential.
 function isTokenCount(name, value) {
-  return /^\d+$/.test(value) && !/secret|token(?!s|iz)|api[_-]?key/i.test(name);
+  return /^\d+$/.test(value) && /max/i.test(name) && /tokens$/i.test(name);
 }
 // A whole name and its separator. A name starts only where a run of name
 // characters starts, so each run is scanned once and long commands stay linear.
