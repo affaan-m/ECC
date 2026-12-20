@@ -61,6 +61,8 @@ This document lists each slash command and the primary agent(s) or skills it inv
 | `ecc memory read` | unified-memory / `scripts/memory.js` | Read one memory plus derived backlinks |
 | `ecc memory doctor` | unified-memory / `scripts/memory.js` | Audit malformed files, duplicate IDs, broken links, and symlinks |
 | `ecc-memory-mcp` | unified-memory / `scripts/memory-mcp.mjs` | Optional stdio MCP adapter; exposes save/search/read/doctor only |
+| `ecc msg` | experimental / `scripts/msg.js` | Typed messages between agents on one repository; see `docs/AGENT-MESSAGES.md` |
+| `ecc agent` | experimental / `scripts/agent.js` | Agent identities, titles and activity for `ecc msg` |
 
 ## Direct-Use Agents
 
