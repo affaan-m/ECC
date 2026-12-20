@@ -226,6 +226,23 @@ function runTests() {
     passed++;
   else failed++;
 
+  if (
+    test('summary stops reading lines after the first paragraph', () => {
+      const body = {
+        *matchAll() {
+          yield ['First line\n'];
+          yield ['second line.\n'];
+          yield ['\n'];
+          throw new Error('Unexpected read after first paragraph');
+        },
+      };
+      assert.strictEqual(extractSummary(body), 'First line second line.');
+      assert.strictEqual(extractSummary('First line\r\nsecond line.\r\n\r\nIgnored.'), 'First line second line.');
+    })
+  )
+    passed++;
+  else failed++;
+
   // --- loadAgent / loadAgents ---
 
   // Create a temp directory with test agent files

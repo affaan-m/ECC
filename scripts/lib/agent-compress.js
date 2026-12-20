@@ -46,20 +46,13 @@ function parseFrontmatter(content) {
   return { frontmatter, body: match[2] || '' };
 }
 
-/**
- * Extract the first meaningful paragraph from agent body as a summary.
- * Skips headings, list items, code blocks, and table rows.
- */
-function extractSummary(body, maxSentences = 1) {
-  const lines = body.split('\n');
-  const paragraphs = [];
-  let current = [];
+// Iterate just the prefix needed for a summary, even for long agent manuals.
+function* visibleLines(body) {
   let fence = '';
   let inComment = false;
 
-  for (const line of lines) {
+  for (const [line] of body.matchAll(/[^\n]*(?:\n|$)/g)) {
     let trimmed = line.trim();
-
     if (fence) {
       if (trimmed.startsWith(fence) && /^(`+|~+)$/.test(trimmed)) fence = '';
       continue;
@@ -89,40 +82,39 @@ function extractSummary(body, maxSentences = 1) {
     }
     const opener = /^(`{3,}|~{3,})/.exec(trimmed);
     if (opener) {
-      if (current.length) break;
+      yield '';
       fence = opener[0];
       continue;
     }
 
-    if (trimmed === '') {
-      if (current.length > 0) {
-        paragraphs.push(current.join(' '));
-        current = [];
-      }
-      continue;
-    }
+    yield trimmed;
+  }
+}
 
-    // Skip headings, list items (bold, plain, asterisk), numbered lists, table rows
+function firstProse(body) {
+  const current = [];
+  for (const trimmed of visibleLines(body)) {
     if (
+      !trimmed ||
       trimmed.startsWith('#') ||
       /^(?:[-*+]|\d{1,9}[.)])(?:\s|$)/.test(trimmed) ||
       /^(?:-(?:\s*-){2,}|\*(?:\s*\*){2,}|_(?:\s*_){2,})$/.test(trimmed) ||
       trimmed.startsWith('|')
     ) {
-      if (current.length > 0) {
-        paragraphs.push(current.join(' '));
-        current = [];
-      }
+      if (current.length) break;
       continue;
     }
-
     current.push(trimmed);
   }
-  if (current.length > 0) {
-    paragraphs.push(current.join(' '));
-  }
+  return current.join(' ');
+}
 
-  const firstParagraph = paragraphs.find(p => p.length > 0);
+/**
+ * Extract the first meaningful paragraph from agent body as a summary.
+ * Skips headings, list items, code blocks, and table rows.
+ */
+function extractSummary(body, maxSentences = 1) {
+  const firstParagraph = firstProse(body);
   if (!firstParagraph) return '';
 
   // Only break at token boundaries so .NET, Vue.js and URLs stay intact.
@@ -131,6 +123,7 @@ function extractSummary(body, maxSentences = 1) {
   for (const match of firstParagraph.matchAll(/[.!?]["'’”)\]]*(?=\s|$)|[。！？]+[”’」』]*/gu)) {
     const end = match.index + match[0].length;
     sentences.push(firstParagraph.slice(start, end).trim());
+    if (sentences.length === maxSentences) return sentences.join(' ');
     start = end;
   }
   const tail = firstParagraph.slice(start).trim();
