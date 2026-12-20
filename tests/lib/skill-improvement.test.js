@@ -182,5 +182,23 @@ test('evaluation scaffold compares amended and baseline performance', () => {
   assert.strictEqual(evaluation.recommendation, 'promote-amendment');
 });
 
+function sample(variant, success, amendmentId = null) {
+  return { skill: { id: 'review' }, run: { variant, amendmentId }, outcome: { success } };
+}
+
+test('evaluation skips unscored and non-boolean observations instead of inferring outcomes', () => {
+  const result = buildSkillEvaluationScaffold('review', [
+    sample('baseline', false),
+    sample('amended', true),
+    sample('amended', 'false'),
+    { skill: { id: 'review' } },
+    sample('baseline', null)
+  ]);
+
+  assert.strictEqual(result.recommendation, 'insufficient-data');
+  assert.strictEqual(result.baseline.failures, 1);
+  assert.strictEqual(result.amended.successes, 1);
+});
+
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
 if (failed > 0) process.exit(1);
