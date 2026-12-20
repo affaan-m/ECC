@@ -11,6 +11,7 @@
 const crypto = require('crypto');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { readFileTail } = require('../lib/file-tail');
 const { sanitizeSessionId } = require('../lib/session-bridge');
 const {
   appendFile,
@@ -76,6 +77,13 @@ function redactSecrets(value) {
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----.*/g, '<REDACTED>')
     .replace(/\bgh[pousr]_[A-Za-z0-9_]+\b/g, '<REDACTED>')
     .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>');
+}
+
+// True when redactSecrets would hide any part of the text. Newlines are
+// compared as spaces, since redactSecrets turns them into spaces first.
+function containsSecrets(value) {
+  const text = String(value || '').replace(/\n/g, ' ');
+  return redactSecrets(text) !== text;
 }
 
 function truncateSummary(value, maxLength = 220) {
@@ -396,6 +404,7 @@ function gitRepoRoot(cwd) {
 }
 
 const MAX_RELEVANT_PATCH_LINES = 6;
+const MAX_KEY_SCAN_BYTES = 1024 * 1024;
 
 function candidateGitPaths(repoRoot, filePath) {
   const resolvedRepoRoot = path.resolve(repoRoot);
@@ -430,14 +439,39 @@ function candidateGitPaths(repoRoot, filePath) {
   return candidates;
 }
 
+// A change inside a long key can leave the key's BEGIN line out of the diff,
+// so look for it in the file itself. readFileTail reads regular files only, so
+// a symlink to a named pipe can't hold the hook up. A file too large to read
+// whole here counts as holding a key.
+function fileHasPrivateKey(filePath) {
+  const tail = readFileTail(filePath, MAX_KEY_SCAN_BYTES);
+  if (!tail) {
+    // Nothing to read, as for a deleted file or a pipe. What Git shows of it
+    // is in the diff, which has already been checked.
+    return false;
+  }
+  return tail.truncated || /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(tail.text);
+}
+
 function patchPreviewFromGitDiff(repoRoot, pathCandidates) {
   for (const candidate of pathCandidates) {
+    // Git reads a path as a pattern unless told otherwise, so `[ab].pem` would
+    // also bring in a.pem's diff, a file the key check below never reads.
     const patch = runGit(
-      ['diff', '--no-ext-diff', '--no-color', '--unified=1', '--', candidate],
+      ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '--unified=1', '--', candidate],
       repoRoot
     );
     if (!patch) {
       continue;
+    }
+
+    // The tool-input preview is redacted as one text. Read the diff the same
+    // way, context lines and hunk headers included: a credential name on an
+    // unchanged line, a key's BEGIN line or a header Git filled in from a
+    // nearby line still counts. If redaction would hide anything, or the file
+    // holds a private key, keep the tool-input preview rather than these lines.
+    if (containsSecrets(patch) || fileHasPrivateKey(path.resolve(repoRoot, candidate))) {
+      return undefined;
     }
 
     const relevant = patch
@@ -459,7 +493,7 @@ function patchPreviewFromGitDiff(repoRoot, pathCandidates) {
 
 function trackedInGit(repoRoot, pathCandidates) {
   return pathCandidates.some(candidate =>
-    runGit(['ls-files', '--error-unmatch', '--', candidate], repoRoot) !== null
+    runGit(['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', candidate], repoRoot) !== null
   );
 }
 
