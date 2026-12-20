@@ -184,6 +184,16 @@ function runTests() {
     passed++;
   else failed++;
 
+  if (
+    test('summary bounds translated prose and preserves unfinished final sentences', () => {
+      assert.strictEqual(extractSummary('检查代码。返回报告！'), '检查代码。');
+      assert.strictEqual(extractSummary('Review. Report findings', 2), 'Review. Report findings');
+      assert.strictEqual(extractSummary('Review. Report findings'), 'Review.');
+    })
+  )
+    passed++;
+  else failed++;
+
   // --- loadAgent / loadAgents ---
 
   // Create a temp directory with test agent files

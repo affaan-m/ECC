@@ -101,12 +101,13 @@ function extractSummary(body, maxSentences = 1) {
   // Only break at token boundaries so .NET, Vue.js and URLs stay intact.
   const sentences = [];
   let start = 0;
-  for (const match of firstParagraph.matchAll(/[.!?]["'’”)\]]*(?=\s|$)/gu)) {
+  for (const match of firstParagraph.matchAll(/[.!?]["'’”)\]]*(?=\s|$)|[。！？]+[”’」』]*/gu)) {
     const end = match.index + match[0].length;
     sentences.push(firstParagraph.slice(start, end).trim());
     start = end;
   }
-  if (!sentences.length) sentences.push(firstParagraph);
+  const tail = firstParagraph.slice(start).trim();
+  if (tail) sentences.push(tail);
   return sentences.slice(0, maxSentences).join(' ');
 }
 
