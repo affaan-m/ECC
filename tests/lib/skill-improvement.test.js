@@ -264,5 +264,12 @@ test('evaluation compares raw proportions and rounds only the reported delta', (
   assert.strictEqual(thirds.delta.successRate, 0.167);
 });
 
+test('evaluation rejects invalid minimum sample sizes instead of bypassing the gate', () => {
+  for (const minimumRunsPerVariant of [0, -1, 1.5, NaN, Infinity, '2', Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => buildSkillEvaluationScaffold('review', [], { minimumRunsPerVariant }),
+      /minimumRunsPerVariant/);
+  }
+});
+
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
 if (failed > 0) process.exit(1);

@@ -55,7 +55,10 @@ function inferAmendmentId(records) {
 }
 
 function buildSkillEvaluationScaffold(skillId, records, options = {}) {
-  const minimumRunsPerVariant = options.minimumRunsPerVariant || 2;
+  const { minimumRunsPerVariant = 2 } = options;
+  if (!Number.isSafeInteger(minimumRunsPerVariant) || minimumRunsPerVariant < 1) {
+    throw new Error('minimumRunsPerVariant (--min-runs) must be a positive safe integer');
+  }
   const filtered = uniqueScoredRuns(skillId, records);
   const amendmentId = options.amendmentId || inferAmendmentId(filtered);
   const baseline = filtered.filter(({ run }) =>
