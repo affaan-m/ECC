@@ -38,6 +38,11 @@ function resolutionCandidates(target, pathApi) {
   ];
 }
 
+// Lexical scope only. A graph scan does not sandbox filesystem symlinks.
+function isRepoPath(file) {
+  return file !== '..' && !file.startsWith('../') && !path.isAbsolute(file);
+}
+
 function toRepoRel(repoRoot, absPath) {
   return path.relative(repoRoot, absPath).split(path.sep).join('/');
 }
@@ -79,9 +84,11 @@ function resolveTarget(repoRoot, target, deps) {
   const stat = deps.statSync || fs.statSync;
   const candidates = resolutionCandidates(target, path);
   for (const cand of candidates) {
+    const relative = toRepoRel(repoRoot, cand);
+    if (!isRepoPath(relative)) continue;
     try {
       if (exists(cand) && stat(cand).isFile()) {
-        return toRepoRel(repoRoot, cand);
+        return relative;
       }
     } catch {
       /* ignore unreadable candidate */
@@ -109,8 +116,8 @@ function buildDependencyGraph(repoRoot, files, deps = {}) {
   // Keep misses local to this scan so new files are visible on the next tick.
   const resolutions = new Map();
   for (const rel of files || []) {
-    const normalized = String(rel).replace(/\\/g, '/');
-    if (!isSourceFile(normalized)) continue;
+    const normalized = path.posix.normalize(String(rel).replace(/\\/g, '/'));
+    if (!isRepoPath(normalized) || !isSourceFile(normalized)) continue;
     scanned.push(normalized);
     let source = '';
     try {
@@ -140,8 +147,8 @@ function buildDependencyGraph(repoRoot, files, deps = {}) {
 function buildDependencyGraphFromSources(sources = {}) {
   const adjacency = {};
   const files = new Map(Object.entries(sources).map(([file, source]) => [
-    file.replace(/\\/g, '/'), source,
-  ]));
+    path.posix.normalize(file.replace(/\\/g, '/')), source,
+  ]).filter(([file]) => isRepoPath(file)));
   const fileList = [...files.keys()];
   const tryResolve = (fromFile, spec) => {
     const base = path.posix.dirname(fromFile);

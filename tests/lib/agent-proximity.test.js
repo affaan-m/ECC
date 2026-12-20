@@ -206,6 +206,31 @@ test('perf(proximity): reuse shared and missing module resolutions within a grap
   available = false;
   assert.deepStrictEqual(buildDependencyGraph(root, entries, deps).adjacency[entries[0]], []);
 });
+test('fix(proximity): exclude paths outside the repository from dependency scans', () => {
+  const root = path.resolve('repo');
+  const reads = [];
+  const probes = [];
+  const graph = buildDependencyGraph(root, ['../other.js', 'src/main.js'], {
+    readFileSync(file) {
+      reads.push(file);
+      return "import '../../outside.js'; import '../inside.js';";
+    },
+    existsSync(file) {
+      probes.push(file);
+      return true;
+    },
+    statSync: () => ({ isFile: () => true }),
+  });
+  assert.deepStrictEqual(reads, [path.join(root, 'src/main.js')]);
+  assert.deepStrictEqual(probes, [path.join(root, 'inside.js')]);
+  assert.deepStrictEqual(graph.adjacency['src/main.js'], ['inside.js']);
+  const memory = buildDependencyGraphFromSources({
+    'src/main.js': "import '../../outside.js';",
+    '../outside.js': '',
+  });
+  assert.deepStrictEqual(memory.files, ['src/main.js']);
+  assert.deepStrictEqual(memory.adjacency['src/main.js'], []);
+});
 test('graphDistance: direct edge is 1, two hops is 2, unreachable is Infinity', () => {
   const g = { adjacency: { 'a.js': ['b.js'], 'b.js': ['c.js'], 'c.js': [], 'z.js': [] } };
   assert.strictEqual(graphDistance(g, 'a.js', 'b.js'), 1);
