@@ -148,7 +148,7 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
 
     // Uncommitted changes in a worktree (status --porcelain over its own path).
     isDirty(worktreePath) {
-      const result = runImpl(['status', '--porcelain'], { cwd: worktreePath });
+      const result = runImpl(['status', '--porcelain', '--untracked-files=normal'], { cwd: worktreePath });
       return result.status === 0 ? (result.stdout || '').trim().length > 0 : false;
     },
 
