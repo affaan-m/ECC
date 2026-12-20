@@ -393,9 +393,14 @@ test('primary worktree stays main across non-base branches, Windows paths, and l
   const direct = analyzeWorktree(
     { path: 'C:/Users/dev/repo', branch: 'topic-on-root', head: 'aaa', detached: false },
     { baseBranch: 'main', staleThresholdMs: 7 * DAY, nowMs: NOW },
-    fakeGit('c:\\Users\\dev\\repo', {})
+    git
   );
   assert.strictEqual(direct.state, STATES.MAIN);
+  assert.throws(() => analyzeWorktree(
+    { path: '/repo', branch: 'topic-on-root', head: 'aaa', detached: false },
+    { baseBranch: 'main', staleThresholdMs: 7 * DAY, nowMs: NOW },
+    fakeGit('/linked', {})
+  ), /Unable to list worktrees safely/);
 });
 
 function fixtureEnv(emptyConfig) {
@@ -623,6 +628,14 @@ test('git.predictMergeConflicts keeps modern probe failures when the legacy form
   const result = git.predictMergeConflicts('feature', 'main');
   assert.strictEqual(result.conflicted, true);
   assert.strictEqual(result.method, 'merge-tree-error');
+});
+
+test('legacy probe accepts non-overlapping edits in the same file', () => {
+  const git = createGitRunner('/repo', args => {
+    if (args.includes('--write-tree')) return { status: 129, stderr: 'usage: git merge-tree' };
+    return { status: 0, stdout: args[0] === 'merge-base' ? 'abc1234' : 'changed in both\n+clean edit\n' };
+  });
+  assert.strictEqual(git.predictMergeConflicts('feature', 'main').conflicted, false);
 });
 
 test('git.predictMergeConflicts falls back to the legacy probe only when --write-tree is unsupported', () => {

@@ -196,7 +196,7 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
         return { conflicted: true, files: [], method: 'merge-tree-error' };
       }
       const hasMarkers = /^<{7}|^={7}|^>{7}/m.test(legacy.stdout || '')
-        || /\+<{7}|changed in both/m.test(legacy.stdout || '');
+        || /^\+<{7}/m.test(legacy.stdout || '');
       return { conflicted: hasMarkers, files: [], method: 'merge-tree-legacy' };
     }
   };
