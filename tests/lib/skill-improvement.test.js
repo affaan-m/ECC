@@ -231,5 +231,22 @@ test('replayed observation IDs cannot satisfy the minimum evidence gate', () => 
   assert.strictEqual(result.recommendation, 'insufficient-data');
 });
 
+test('evaluation requires an amendment selection when candidates would be pooled', () => {
+  const records = [
+    sample('baseline', false),
+    sample('baseline', false, 'b'),
+    sample('amended', true, 'a')
+  ];
+  const single = buildSkillEvaluationScaffold('review', records);
+  assert.strictEqual(single.amendmentId, 'a');
+  assert.strictEqual(single.baseline.runs, 1);
+
+  records.push(sample('amended', true, 'b'));
+  assert.throws(() => buildSkillEvaluationScaffold('review', records), /--amendment-id/);
+  const scoped = buildSkillEvaluationScaffold('review', records, { amendmentId: 'b' });
+  assert.strictEqual(scoped.recommendation, 'insufficient-data');
+  assert.strictEqual(scoped.amended.runs, 1);
+});
+
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
 if (failed > 0) process.exit(1);

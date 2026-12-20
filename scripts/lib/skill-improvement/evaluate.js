@@ -37,10 +37,23 @@ function uniqueScoredRuns(skillId, records) {
   });
 }
 
+function inferAmendmentId(records) {
+  const candidates = new Set();
+  for (const { run } of records) {
+    if (run?.variant === 'amended') {
+      candidates.add(run.amendmentId ?? null);
+    }
+  }
+  if (candidates.size > 1) {
+    throw new Error('Multiple amendments found. Specify amendmentId (--amendment-id) to evaluate one.');
+  }
+  return candidates.values().next().value ?? null;
+}
+
 function buildSkillEvaluationScaffold(skillId, records, options = {}) {
   const minimumRunsPerVariant = options.minimumRunsPerVariant || 2;
-  const amendmentId = options.amendmentId || null;
   const filtered = uniqueScoredRuns(skillId, records);
+  const amendmentId = options.amendmentId || inferAmendmentId(filtered);
   const baseline = filtered.filter(({ run }) =>
     (run?.variant ?? 'baseline') === 'baseline' &&
     (!amendmentId || !run?.amendmentId || run.amendmentId === amendmentId)
