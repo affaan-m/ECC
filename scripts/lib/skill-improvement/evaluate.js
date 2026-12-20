@@ -6,6 +6,10 @@ function roundRate(value) {
   return Math.round(value * 1000) / 1000;
 }
 
+function rate(successes, runs) {
+  return runs > 0 ? successes / runs : 0;
+}
+
 function summarize(records) {
   const runs = records.length;
   const successes = records.filter(record => record.outcome.success).length;
@@ -14,7 +18,7 @@ function summarize(records) {
     runs,
     successes,
     failures,
-    successRate: runs > 0 ? roundRate(successes / runs) : 0
+    successRate: roundRate(rate(successes, runs))
   };
 }
 
@@ -63,14 +67,16 @@ function buildSkillEvaluationScaffold(skillId, records, options = {}) {
 
   const baselineSummary = summarize(baseline);
   const amendedSummary = summarize(amended);
+  const improvement = rate(amendedSummary.successes, amendedSummary.runs)
+    - rate(baselineSummary.successes, baselineSummary.runs);
   const delta = {
-    successRate: roundRate(amendedSummary.successRate - baselineSummary.successRate),
+    successRate: roundRate(improvement),
     failures: amendedSummary.failures - baselineSummary.failures
   };
 
   let recommendation = 'insufficient-data';
   if (baselineSummary.runs >= minimumRunsPerVariant && amendedSummary.runs >= minimumRunsPerVariant) {
-    recommendation = delta.successRate > 0 ? 'promote-amendment' : 'keep-baseline';
+    recommendation = improvement > 0 ? 'promote-amendment' : 'keep-baseline';
   }
 
   return {

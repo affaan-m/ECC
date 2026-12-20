@@ -248,5 +248,21 @@ test('evaluation requires an amendment selection when candidates would be pooled
   assert.strictEqual(scoped.amended.runs, 1);
 });
 
+test('evaluation compares raw proportions and rounds only the reported delta', () => {
+  const runs = (variant, total) => Array.from({ length: total }, (_, i) => sample(variant, i === 0));
+  const smallGain = buildSkillEvaluationScaffold('review', [
+    ...runs('baseline', 51),
+    ...runs('amended', 50)
+  ]);
+  assert.strictEqual(smallGain.baseline.successRate, smallGain.amended.successRate);
+  assert.strictEqual(smallGain.recommendation, 'promote-amendment');
+
+  const thirds = buildSkillEvaluationScaffold('review', [
+    ...runs('baseline', 6),
+    ...runs('amended', 3)
+  ]);
+  assert.strictEqual(thirds.delta.successRate, 0.167);
+});
+
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
 if (failed > 0) process.exit(1);
