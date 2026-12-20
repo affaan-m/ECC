@@ -46,6 +46,39 @@ function parseFrontmatter(content) {
   return { frontmatter, body: match[2] || '' };
 }
 
+function stripHtmlComments(line, inComment) {
+  let visible = '';
+  let offset = 0;
+  while (offset < line.length) {
+    if (inComment) {
+      const end = line.indexOf('-->', offset);
+      if (end === -1) return { text: visible, inComment: true };
+      offset = end + 3;
+      inComment = false;
+      continue;
+    }
+    if (line[offset] === '`') {
+      let width = 1;
+      while (line[offset + width] === '`') width += 1;
+      const delimiter = '`'.repeat(width);
+      const closing = line.indexOf(delimiter, offset + width);
+      if (closing !== -1) {
+        visible += line.slice(offset, closing + width);
+        offset = closing + width;
+        continue;
+      }
+    }
+    if (line.startsWith('<!--', offset)) {
+      offset += 4;
+      inComment = true;
+      continue;
+    }
+    visible += line[offset];
+    offset += 1;
+  }
+  return { text: visible, inComment };
+}
+
 // Iterate just the prefix needed for a summary, even for long agent manuals.
 function* visibleLines(body) {
   let fence = '';
@@ -58,26 +91,9 @@ function* visibleLines(body) {
       continue;
     }
     if (inComment || trimmed.includes('<!--')) {
-      let visible = '';
-      let offset = 0;
-      while (offset < trimmed.length) {
-        if (inComment) {
-          const end = trimmed.indexOf('-->', offset);
-          if (end === -1) break;
-          offset = end + 3;
-          inComment = false;
-        } else {
-          const start = trimmed.indexOf('<!--', offset);
-          if (start === -1) {
-            visible += trimmed.slice(offset);
-            break;
-          }
-          visible += trimmed.slice(offset, start);
-          offset = start + 4;
-          inComment = true;
-        }
-      }
-      trimmed = visible.trim();
+      const visible = stripHtmlComments(trimmed, inComment);
+      inComment = visible.inComment;
+      trimmed = visible.text.trim();
       if (!trimmed) continue;
     }
     const opener = /^(`{3,}|~{3,})/.exec(trimmed);
@@ -120,7 +136,7 @@ function extractSummary(body, maxSentences = 1) {
   // Only break at token boundaries so .NET, Vue.js and URLs stay intact.
   const sentences = [];
   let start = 0;
-  for (const match of firstParagraph.matchAll(/[.!?]["'’”)\]]*(?=\s|$)|[。！？]+[”’」』]*/gu)) {
+  for (const match of firstParagraph.matchAll(/[.!?]["'’”)\]*_]*(?=\s|$)|[。！？]+[”’」』]*/gu)) {
     const end = match.index + match[0].length;
     sentences.push(firstParagraph.slice(start, end).trim());
     if (sentences.length === maxSentences) return sentences.join(' ');
