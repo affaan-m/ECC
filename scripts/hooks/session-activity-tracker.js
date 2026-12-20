@@ -468,9 +468,9 @@ function patchPreviewFromGitDiff(repoRoot, pathCandidates) {
     // The tool-input preview is redacted as one text. Read the diff the same
     // way, context lines and hunk headers included: a credential name on an
     // unchanged line, a key's BEGIN line or a header Git filled in from a
-    // nearby line still counts. If redaction would hide anything, or the file
-    // holds a private key, keep the tool-input preview rather than these lines.
-    if (containsSecrets(patch) || fileHasPrivateKey(path.resolve(repoRoot, candidate))) {
+    // nearby line still counts. If redaction would hide anything, keep the
+    // separately redacted tool-input preview rather than these lines.
+    if (containsSecrets(patch)) {
       return undefined;
     }
 
@@ -514,6 +514,15 @@ function enrichFileEventFromWorkingTree(toolName, event) {
 
   const tool = String(toolName || '').trim().toLowerCase();
   const tracked = trackedInGit(repoRoot, pathCandidates);
+  if (pathCandidates.some(candidate => fileHasPrivateKey(path.resolve(repoRoot, candidate)))) {
+    return {
+      path: event.path,
+      action: tracked ? 'modify' : event.action,
+      diff_preview: '<REDACTED>',
+      patch_preview: '<REDACTED>',
+      content_redacted: true,
+    };
+  }
   const patchPreview = patchPreviewFromGitDiff(repoRoot, pathCandidates) || event.patch_preview;
   const diffPreview = buildDiffPreviewFromPatchPreview(patchPreview) || event.diff_preview;
 
@@ -676,6 +685,12 @@ function buildActivityRow(input, env = process.env) {
   const filePaths = fileEvents.length > 0
     ? [...new Set(fileEvents.map(event => event.path))]
     : extractFilePaths(toolInput);
+  const redactPrivateKeyInput = fileEvents.some(event => event.content_redacted === true);
+  const persistedFileEvents = fileEvents.map(event => {
+    if (!event.content_redacted) return event;
+    const { content_redacted, ...persisted } = event;
+    return persisted;
+  });
 
   return {
     id: `tool-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`,
@@ -683,13 +698,15 @@ function buildActivityRow(input, env = process.env) {
     session_id: sessionId,
     tool_name: toolName,
     input_summary: summarizeInput(toolName, toolInput, filePaths),
-    input_params_json: sanitizeInputParams(toolInput),
+    input_params_json: redactPrivateKeyInput
+      ? JSON.stringify({ redacted: 'private key file', file_paths: filePaths })
+      : sanitizeInputParams(toolInput),
     output_summary: input?.tool_response === undefined
       ? summarizeOutput(input?.tool_output)
       : summarizeToolResponse(input.tool_response),
     duration_ms: 0,
     file_paths: filePaths,
-    file_events: fileEvents,
+    file_events: persistedFileEvents,
   };
 }
 

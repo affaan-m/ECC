@@ -209,7 +209,7 @@ function runTests() {
       });
       assertLeavesOut(row, 'OLDKEYMATERIAL', 'NEWKEYMATERIAL');
       assert.strictEqual(row.file_events[0].action, 'modify');
-      assert.strictEqual(row.file_events[0].patch_preview, '+ <REDACTED>');
+      assert.strictEqual(row.file_events[0].patch_preview, '<REDACTED>');
     }),
 
     test('leaves out a private key when a Write changes a line the diff shows without BEGIN', () => {
@@ -222,7 +222,28 @@ function runTests() {
         toolInput: { file_path: 'deploy/service.pem', content },
       });
       assertLeavesOut(row, 'KEYBODY');
-      assert.strictEqual(row.file_events[0].patch_preview, '+ <REDACTED>');
+      assert.strictEqual(row.file_events[0].patch_preview, '<REDACTED>');
+    }),
+
+    test('omits body-only Edit input and previews for a tracked private key file', () => {
+      const row = recordToolCall({
+        relPath: 'deploy/service.pem',
+        committed: fiveLineKey('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'),
+        current: fiveLineKey('BBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'),
+        toolName: 'Edit',
+        toolInput: {
+          file_path: 'deploy/service.pem',
+          old_string: 'KEYBODYLINE3AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+          new_string: 'KEYBODYLINE3BBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+        },
+      });
+      assertLeavesOut(row, 'KEYBODY');
+      assert.strictEqual(row.file_events[0].patch_preview, '<REDACTED>');
+      assert.strictEqual(row.file_events[0].content_redacted, undefined);
+      assert.deepStrictEqual(JSON.parse(row.input_params_json), {
+        redacted: 'private key file',
+        file_paths: ['deploy/service.pem'],
+      });
     }),
 
     test('leaves out a quoted credential value that continues on the next line', () => {
@@ -253,7 +274,7 @@ function runTests() {
         toolName: 'Edit',
         toolInput: { file_path: 'src/generated.js', old_string: 'const retries = 3;', new_string: 'const retries = 4;' },
       });
-      assert.strictEqual(row.file_events[0].patch_preview, '@@\n- const retries = 3;\n+ const retries = 4;');
+      assert.strictEqual(row.file_events[0].patch_preview, '<REDACTED>');
     }),
 
     test('does not wait on a tracked symlink that now points at a named pipe', () => {

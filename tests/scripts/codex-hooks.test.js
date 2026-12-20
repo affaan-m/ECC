@@ -1246,7 +1246,7 @@ if (
       const missingPath = path.join(tempDir, 'missing-config.toml');
       const missing = runNode(mergeMcpConfigScript, [missingPath], deterministicPackageEnv);
       assert.strictEqual(missing.status, 1);
-      assert.match(missing.stderr, /Config file not found/);
+      assert.match(missing.stderr, /Could not read/);
 
       const invalidPath = path.join(tempDir, 'invalid-config.toml');
       fs.writeFileSync(invalidPath, '[mcp_servers.github\n');

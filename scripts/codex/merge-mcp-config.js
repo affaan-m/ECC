@@ -184,17 +184,18 @@ function main() {
     process.exit(1);
   }
 
-  if (!fs.existsSync(configPath)) {
-    console.error(`[ecc-mcp] Config file not found: ${configPath}`);
+  let raw;
+  try {
+    raw = fs.readFileSync(configPath, 'utf8');
+  } catch (err) {
+    console.error(`[ecc-mcp] Could not read ${configPath}: ${err.message}`);
     process.exit(1);
   }
-
   log(`Package manager: ${PM_NAME} (exec: ${PM_EXEC})`);
   if (disabledServers.size > 0) {
     log(`Disabled via ECC_DISABLED_MCPS: ${[...disabledServers].join(', ')}`);
   }
 
-  let raw = fs.readFileSync(configPath, 'utf8');
   let parsed;
   try {
     parsed = TOML.parse(raw);
