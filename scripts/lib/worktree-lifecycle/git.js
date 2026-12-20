@@ -197,6 +197,7 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
       }
       const hasMarkers = /^<{7}|^={7}|^>{7}/m.test(legacy.stdout || '')
         || /\+<{7}/m.test(legacy.stdout || '')
+        || /^removed in (?:local|remote)$/m.test(legacy.stdout || '')
         || /Cannot merge binary files:/m.test(legacy.stderr || '');
       return { conflicted: hasMarkers, files: [], method: 'merge-tree-legacy' };
     }

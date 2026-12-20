@@ -296,16 +296,21 @@ test('real git: whitespace in worktree paths cannot turn dirty work into cleanup
 
 test('real git: createGitRunner drives an actual repo (covers default spawn path)', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-wl-realgit-'));
-  const cleanEnv = { ...process.env };
+  const cleanEnv = {
+    ...process.env,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: path.join(dir, 'empty.gitconfig'),
+  };
   for (const k of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX']) delete cleanEnv[k];
   const git = (args) => execFileSync('git', ['-C', dir, ...args], { stdio: ['ignore', 'pipe', 'ignore'], env: cleanEnv });
   try {
+    fs.writeFileSync(path.join(dir, 'empty.gitconfig'), '');
     git(['init', '-q', '-b', 'main']);
     git(['config', 'user.email', 't@e.st']);
     git(['config', 'user.name', 'Test']);
     fs.writeFileSync(path.join(dir, 'a.txt'), 'hello\n');
     git(['add', '-A']);
-    git(['commit', '-q', '-m', 'init']);
+    git(['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'init']);
   } catch (e) {
     // Only a missing git binary skips the test; a broken fixture must fail it.
     if (!gitUnavailable(e)) {
@@ -691,6 +696,23 @@ test('git.predictMergeConflicts retains legacy binary conflict warnings without 
     files: [],
     method: 'merge-tree-legacy'
   });
+});
+
+test('git.predictMergeConflicts retains legacy delete-edit conflicts without text markers', () => {
+  for (const section of ['removed in local', 'removed in remote']) {
+    const git = createGitRunner('/repo', (args) => {
+      if (args[0] === 'merge-base') return { status: 0, stdout: 'abc1234\n', stderr: '' };
+      if (args.includes('--write-tree')) {
+        return { status: 129, stdout: '', stderr: 'usage: git merge-tree <base-tree> <branch1> <branch2>\n' };
+      }
+      return {
+        status: 0,
+        stdout: `${section}\n  base   100644 abc1234 app.js\n  our    100644 def5678 app.js\n`,
+        stderr: ''
+      };
+    });
+    assert.strictEqual(git.predictMergeConflicts('feature', 'main').conflicted, true, section);
+  }
 });
 
 test('git.predictMergeConflicts reports a failed legacy merge-base lookup instead of a clean merge', () => {
