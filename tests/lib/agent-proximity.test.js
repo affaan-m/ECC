@@ -175,6 +175,17 @@ test('fix(proximity): retain source bodies when normalizing Windows graph keys',
   assert.deepStrictEqual(graph.files, ['src/main.js', 'src/lib.js', 'config.js']);
   assert.strictEqual(graphDistance(graph, 'src/main.js', 'config.js'), 2);
 });
+test('fix(proximity): resolve dependency edges with the injected filesystem', () => {
+  const root = path.resolve('virtual-graph');
+  const file = path.join(root, 'lib', 'index.ts');
+  const deps = {
+    readFileSync: () => "import './lib';",
+    existsSync: candidate => candidate === file,
+    statSync: candidate => ({ isFile: () => candidate === file }),
+  };
+  const graph = buildDependencyGraph(root, ['entry.ts'], deps);
+  assert.deepStrictEqual(graph.adjacency['entry.ts'], ['lib/index.ts']);
+});
 test('graphDistance: direct edge is 1, two hops is 2, unreachable is Infinity', () => {
   const g = { adjacency: { 'a.js': ['b.js'], 'b.js': ['c.js'], 'c.js': [], 'z.js': [] } };
   assert.strictEqual(graphDistance(g, 'a.js', 'b.js'), 1);

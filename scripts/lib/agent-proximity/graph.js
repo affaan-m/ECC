@@ -69,13 +69,15 @@ function extractRelativeSpecifiers(source) {
  * Resolve a relative specifier from `fromFile` to a repo-relative path, trying
  * extension and /index resolution like Node/TS would.
  */
-function resolveSpecifier(repoRoot, fromFile, spec) {
+function resolveSpecifier(repoRoot, fromFile, spec, deps = {}) {
+  const exists = deps.existsSync || fs.existsSync;
+  const stat = deps.statSync || fs.statSync;
   const baseDir = path.dirname(path.join(repoRoot, fromFile));
   const target = path.resolve(baseDir, spec);
   const candidates = resolutionCandidates(target, path);
   for (const cand of candidates) {
     try {
-      if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+      if (exists(cand) && stat(cand).isFile()) {
         return toRepoRel(repoRoot, cand);
       }
     } catch {
@@ -114,7 +116,7 @@ function buildDependencyGraph(repoRoot, files, deps = {}) {
     }
     const edges = new Set(adjacency[normalized] || []);
     for (const spec of extractRelativeSpecifiers(source)) {
-      const resolved = resolveSpecifier(repoRoot, normalized, spec);
+      const resolved = resolveSpecifier(repoRoot, normalized, spec, deps);
       if (resolved && resolved !== normalized) edges.add(resolved);
     }
     adjacency[normalized] = [...edges];
