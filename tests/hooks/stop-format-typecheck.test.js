@@ -357,7 +357,7 @@ function runStopWithFakeTsc(fakeTscSource, extraEnv = {}) {
     cleanAccumFile();
     // On Windows a timed-out tsc can outlive its cmd.exe shim for a moment,
     // still holding the project as its working directory.
-    fs.rmSync(projectDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    fs.rmSync(projectDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
 }
 
