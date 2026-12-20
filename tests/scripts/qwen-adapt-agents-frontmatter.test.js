@@ -130,7 +130,7 @@ function runTests() {
       assert.strictEqual(run([agentsDir]).code, 0);
       const remapped = readAgent(agentsDir, 'remap-comment.md');
       assert.ok(remapped.includes('color: cyan'), remapped);
-      assert.ok(remapped.includes('model: inherit'), remapped);
+      assert.ok(remapped.includes('model: inherit # claude tier'), remapped);
       assert.ok(!readAgent(agentsDir, 'quoted-hash.md').includes('color:'));
     } finally { cleanupTempDir(tempDir); }
   })) passed++; else failed++;

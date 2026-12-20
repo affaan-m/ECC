@@ -309,7 +309,10 @@ function adaptModel(line) {
   }
   const value = unquoteYamlScalar(stripUnquotedYamlComment(match[1]));
   if (value === 'haiku' || value === 'sonnet' || value === 'opus') {
-    return { line: 'model: inherit', changed: true };
+    const commentIndex = scanYamlLine(match[1], createYamlScanState());
+    const codePart = commentIndex >= 0 ? match[1].slice(0, commentIndex) : match[1];
+    const tail = match[1].slice(codePart.replace(/\s+$/, '').length);
+    return { line: 'model: inherit' + tail, changed: true };
   }
   return null;
 }

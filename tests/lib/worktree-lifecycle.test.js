@@ -672,6 +672,27 @@ test('git.predictMergeConflicts treats a clean same-file legacy merge as clean',
   });
 });
 
+test('git.predictMergeConflicts retains legacy binary conflict warnings without text markers', () => {
+  const git = createGitRunner('/repo', (args) => {
+    if (args[0] === 'merge-base') {
+      return { status: 0, stdout: 'abc1234\n', stderr: '' };
+    }
+    if (args.includes('--write-tree')) {
+      return { status: 129, stdout: '', stderr: 'usage: git merge-tree <base-tree> <branch1> <branch2>\n' };
+    }
+    return {
+      status: 0,
+      stdout: 'changed in both\n  base   100644 abc1234 asset.bin\n  our    100644 def5678 asset.bin\n  their  100644 fedcba9 asset.bin\n',
+      stderr: 'warning: Cannot merge binary files: asset.bin (.our vs. .their)\n'
+    };
+  });
+  assert.deepStrictEqual(git.predictMergeConflicts('feature', 'main'), {
+    conflicted: true,
+    files: [],
+    method: 'merge-tree-legacy'
+  });
+});
+
 test('git.predictMergeConflicts reports a failed legacy merge-base lookup instead of a clean merge', () => {
   const git = createGitRunner('/repo', (args) => {
     if (args[0] === 'merge-base') {
