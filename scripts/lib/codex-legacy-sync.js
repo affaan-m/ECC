@@ -131,8 +131,15 @@ function removeOpenedRegularFile(filePath, opened) {
 function atomicWriteJson(filePath, value) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
   const tempPath = `${filePath}.tmp-${process.pid}-${Date.now()}`;
-  fs.writeFileSync(tempPath, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(tempPath, filePath);
+  try {
+    fs.writeFileSync(tempPath, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+    fs.renameSync(tempPath, filePath);
+  } catch (error) {
+    // A failed write/rename must not leave a .tmp-<pid>-<timestamp> file
+    // beside the canonical state file; repeated failures would accumulate them.
+    fs.rmSync(tempPath, { force: true });
+    throw error;
+  }
 }
 
 function readState(statePath) {
@@ -398,7 +405,10 @@ function stripMarkerBlock(content) {
   const markers = [];
   let fence = null;
   let offset = 0;
-  for (const lineWithEnding of content.match(/.*(?:\r?\n|$)/g) || []) {
+  // Split on \n alone, as the awk in sync-ecc-to-codex.sh does. `.` does not
+  // match \r, U+2028 or U+2029, so /.*(?:\r?\n|$)/ dropped the text up to
+  // one of those and left `offset` short.
+  for (const lineWithEnding of content.match(/[^\n]*(?:\n|$)/g) || []) {
     if (lineWithEnding === '') continue;
     const line = lineWithEnding.replace(/\r?\n$/, '');
     const fenceMatch = line.match(/^\s*(`{3,}|~{3,})(.*)$/);

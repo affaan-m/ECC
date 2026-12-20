@@ -176,12 +176,11 @@ function stripLeadingMessageId(text) {
 }
 
 function isPreambleText(text) {
-  // The first user record in a Codex rollout is the injected harness preamble
-  // (AGENTS.md / environment context), not the operator's actual objective.
-  return text.startsWith('#')
-    || text.startsWith('<')
-    || text.includes('<cwd>')
-    || text.includes('AGENTS.md instructions');
+  // Tasks can mention the same markers as injected Codex context.
+  return text.startsWith('# AGENTS.md instructions for ')
+    || text.startsWith('<environment_context>')
+    || text.startsWith('<user_instructions>')
+    || (text.startsWith('<cwd>') && text.endsWith('</cwd>'));
 }
 
 function deriveObjective(records) {
@@ -228,7 +227,8 @@ function deriveLastActivityMs(records, fallbackPath) {
 }
 
 function deriveModel(meta, records) {
-  for (const record of records) {
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    const record = records[index];
     if (record && record.type === 'turn_context' && record.payload) {
       if (typeof record.payload.model === 'string' && record.payload.model.length > 0) {
         return record.payload.model;

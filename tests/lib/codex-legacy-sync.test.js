@@ -4,6 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { trySymlink } = require('./helpers/symlink-support');
 
 const {
   beginLegacySyncState,
@@ -179,11 +180,32 @@ function runTests() {
 
     fs.writeFileSync(outsidePath, '<!-- BEGIN ECC -->\n# Outside\n<!-- END ECC -->\n');
     fs.rmSync(agentsPath);
-    fs.symlinkSync(outsidePath, agentsPath);
+    if (!trySymlink(outsidePath, agentsPath)) return;
     const symlinkResult = uninstallLegacyCodexSync({ codexHome });
     assert.strictEqual(symlinkResult.status, 'partial');
     assert.ok(symlinkResult.retainedPaths.includes(agentsPath));
     assert.strictEqual(fs.readFileSync(outsidePath, 'utf8'), '<!-- BEGIN ECC -->\n# Outside\n<!-- END ECC -->\n');
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  })) passed += 1; else failed += 1;
+
+  if (test('pre-manifest cleanup keeps user text that has a line separator or a lone carriage return', () => {
+    // `.` does not match U+2028, U+2029 or a lone CR, and a CRLF file rewritten
+    // in text mode on Windows gets CR CR LF. The user's text must stay whole,
+    // and the cut must still land on the block.
+    const homeDir = tempDir('legacy-codex-home-');
+    const codexHome = path.join(homeDir, '.codex');
+    const agentsPath = path.join(codexHome, 'AGENTS.md');
+    fs.mkdirSync(codexHome, { recursive: true });
+    for (const [name, lineBreak] of [['U+2028', '\u2028'], ['U+2029', '\u2029'], ['CR', '\r'], ['CR CR LF', '\r\r\n']]) {
+      const user = `# User${lineBreak}Use pnpm.\n\n`;
+      fs.writeFileSync(agentsPath, `${user}<!-- BEGIN ECC -->\n# Old${lineBreak}ECC\n<!-- END ECC -->\n# More user\n`);
+      uninstallLegacyCodexSync({ codexHome });
+      assert.strictEqual(fs.readFileSync(agentsPath, 'utf8'), `${user}# More user\n`, name);
+    }
+
+    fs.writeFileSync(agentsPath, '# User\r\n\r\n<!-- BEGIN ECC -->\r\n# Old ECC\r\n<!-- END ECC -->\r\n# More user\r\n');
+    uninstallLegacyCodexSync({ codexHome });
+    assert.strictEqual(fs.readFileSync(agentsPath, 'utf8'), '# User\r\n\r\n# More user\r\n', 'CRLF');
     fs.rmSync(homeDir, { recursive: true, force: true });
   })) passed += 1; else failed += 1;
 
@@ -237,7 +259,7 @@ function runTests() {
     const linkedPath = path.join(codexHome, 'prompts', 'ecc-plan.md');
     fs.mkdirSync(path.dirname(linkedPath), { recursive: true });
     fs.writeFileSync(outsidePath, '# Outside\n');
-    fs.symlinkSync(outsidePath, linkedPath);
+    if (!trySymlink(outsidePath, linkedPath)) return;
     const statePath = beginLegacySyncState({
       codexHome,
       backupDir: path.join(codexHome, 'backups', 'ecc-test'),
@@ -257,7 +279,7 @@ function runTests() {
     const outsideDir = path.join(homeDir, 'outside');
     fs.mkdirSync(codexHome, { recursive: true });
     fs.mkdirSync(outsideDir, { recursive: true });
-    fs.symlinkSync(outsideDir, path.join(codexHome, 'prompts'));
+    if (!trySymlink(outsideDir, path.join(codexHome, 'prompts'))) return;
     const statePath = beginLegacySyncState({
       codexHome,
       backupDir: path.join(codexHome, 'backups', 'ecc-test'),
@@ -272,6 +294,35 @@ function runTests() {
     );
     assert.deepStrictEqual(fs.readdirSync(outsideDir), []);
     fs.rmSync(homeDir, { recursive: true, force: true });
+  })) passed += 1; else failed += 1;
+
+  // Retain the native symlink case above; exercise directory junctions separately.
+  if (test('recording refuses a junction parent directory before any managed write', () => {
+    const homeDir = tempDir('legacy-codex-junction-');
+    const codexHome = path.join(homeDir, '.codex');
+    const outsideDir = path.join(homeDir, 'outside');
+    const linkedParent = path.join(codexHome, 'prompts');
+    try {
+      fs.mkdirSync(codexHome, { recursive: true });
+      fs.mkdirSync(outsideDir);
+      fs.symlinkSync(outsideDir, linkedParent, process.platform === 'win32' ? 'junction' : 'dir');
+      assert.ok(fs.lstatSync(linkedParent).isSymbolicLink());
+      assert.strictEqual(fs.realpathSync(linkedParent), fs.realpathSync(outsideDir));
+      const statePath = beginLegacySyncState({
+        codexHome,
+        backupDir: path.join(codexHome, 'backups', 'ecc-test'),
+      });
+      assert.throws(
+        () => recordLegacySyncPath({
+          statePath,
+          filePath: path.join(linkedParent, 'ecc-plan.md'),
+        }),
+        /Refusing to manage legacy sync path through symlinked ancestor/
+      );
+      assert.deepStrictEqual(fs.readdirSync(outsideDir), []);
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
   })) passed += 1; else failed += 1;
 
   if (test('uninstall preserves a managed path replaced by a symlink', () => {
@@ -289,7 +340,7 @@ function runTests() {
     fs.writeFileSync(promptPath, '# ECC generated prompt\n');
     finalizeLegacySyncState({ statePath });
     fs.rmSync(promptPath);
-    fs.symlinkSync(outsidePath, promptPath);
+    if (!trySymlink(outsidePath, promptPath)) return;
 
     const result = uninstallLegacyCodexSync({ codexHome });
     assert.strictEqual(result.status, 'partial');
@@ -481,7 +532,7 @@ function runTests() {
     });
     recordLegacySyncPath({ statePath, filePath: promptPath });
     fs.rmSync(promptPath);
-    fs.symlinkSync(outsidePath, promptPath);
+    if (!trySymlink(outsidePath, promptPath)) return;
 
     const result = rollbackLegacyCodexSync({ statePath });
     assert.strictEqual(result.status, 'partial');

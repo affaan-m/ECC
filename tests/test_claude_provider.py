@@ -1,10 +1,19 @@
+import json
 from types import SimpleNamespace
 from typing import Any
 
+import anthropic
+import httpx
+import httpx2
 import pytest
+from anthropic import Anthropic
 
 from llm.core.types import LLMInput, Message, Role
-from llm.providers.claude import ClaudeProvider
+from llm.providers.claude import ClaudeProvider, _needs_explicit_adaptive_thinking
+
+# The HTTP library the installed SDK builds on: 0.x uses httpx, 1.0 onward
+# httpx2. pyproject allows both generations, so the transport must match.
+http = httpx2 if int(anthropic.__version__.split(".")[0]) >= 1 else httpx
 
 
 class FakeMessages:
@@ -36,6 +45,155 @@ def make_response(content: list[SimpleNamespace], stop_reason: str = "tool_use")
         usage=SimpleNamespace(input_tokens=3, output_tokens=5),
         stop_reason=stop_reason,
     )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("default_model", "request_model", "expected_model"),
+    [
+        (None, None, "claude-sonnet-5-5"),
+        (None, "claude-haiku-5-5", "claude-haiku-5-5"),
+        ("claude-haiku-5-5", None, "claude-haiku-5-5"),
+        ("claude-opus-5-5", None, "claude-opus-5-5"),
+        ("claude-haiku-5-5", "claude-opus-5-5", "claude-opus-5-5"),
+        ("claude-sonnet-4-6", None, "claude-sonnet-4-6"),
+        (None, "claude-opus-4-8", "claude-opus-4-8"),
+    ],
+)
+def test_generate_respects_configured_default_and_request_model(
+    default_model: str | None, request_model: str | None, expected_model: str
+) -> None:
+    provider_options = {"api_key": "test-key"}
+    if default_model is not None:
+        provider_options["default_model"] = default_model
+    provider = ClaudeProvider(**provider_options)
+    client = FakeClient(make_response([SimpleNamespace(type="text", text="ok")]))
+    provider.client = client
+    expected_default = default_model or "claude-sonnet-5-5"
+
+    assert provider.get_default_model() == expected_default
+
+    provider.generate(
+        LLMInput(messages=[Message(role=Role.USER, content="Hi")], model=request_model)
+    )
+
+    assert client.messages.last_params["model"] == expected_model
+    assert provider.get_default_model() == expected_default
+
+
+def _message_json(model: str) -> dict[str, Any]:
+    return {
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "model": model,
+        "content": [{"type": "text", "text": "ok"}],
+        "stop_reason": "end_turn",
+        "stop_sequence": None,
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("model", "expected_thinking"),
+    [
+        (None, {"type": "adaptive"}),
+        ("claude-opus-5-5", {"type": "adaptive"}),
+        ("claude-sonnet-5-5", {"type": "adaptive"}),
+        ("claude-haiku-5-5", {"type": "adaptive"}),
+        ("claude-opus-4-8", {"type": "adaptive"}),
+        ("claude-sonnet-4-6", None),
+        ("claude-haiku-4-5", None),
+    ],
+)
+@pytest.mark.parametrize("temperature", [1.0, 0.2])
+def test_generate_sends_a_request_the_installed_sdk_accepts(
+    model: str | None, expected_thinking: dict[str, str] | None, temperature: float
+) -> None:
+    # The real SDK validates both keywords and request serialization. Its 1.x
+    # generation removes the keyword but retains the legacy API default.
+    requests: list[Any] = []
+
+    def handler(request: Any) -> Any:
+        requests.append(request)
+        return http.Response(200, json=_message_json(json.loads(request.content)["model"]))
+
+    http_client = http.Client(transport=http.MockTransport(handler))
+    provider = ClaudeProvider(api_key="test-key")
+    provider.client = Anthropic(api_key="test-key", max_retries=0, http_client=http_client)
+
+    legacy_sampling = int(anthropic.__version__.split(".")[0]) < 2 and expected_thinking is None
+    try:
+        if temperature != 1.0 and not legacy_sampling:
+            with pytest.raises(ValueError, match="does not support temperature"):
+                provider.generate(
+                    LLMInput(messages=[Message(role=Role.USER, content="hi")], model=model, temperature=temperature)
+                )
+            assert not requests, "unsupported controls must fail before sending a request"
+            return
+        output = provider.generate(
+            LLMInput(
+                messages=[Message(role=Role.USER, content="hi")],
+                model=model,
+                temperature=temperature,
+            )
+        )
+    finally:
+        http_client.close()
+
+    assert output.content == "ok"
+    assert len(requests) == 1
+    body = json.loads(requests[0].content)
+    assert body["model"] == (model or "claude-sonnet-5-5")
+    assert body.get("temperature") == (temperature if legacy_sampling else None)
+    assert not {"top_p", "top_k"} & body.keys()
+    assert body.get("thinking") == expected_thinking
+    assert "budget_tokens" not in json.dumps(body)
+
+
+@pytest.mark.unit
+def test_list_models_pins_the_current_lineup() -> None:
+    provider = ClaudeProvider(api_key="test-key")
+
+    catalog = {
+        model.name: (model.max_tokens, model.context_window, model.supports_tools, model.supports_vision)
+        for model in provider.list_models()
+    }
+
+    assert catalog == {
+        "claude-opus-5-5": (128_000, 1_000_000, True, True),
+        "claude-sonnet-5-5": (128_000, 1_000_000, True, True),
+        "claude-haiku-5-5": (128_000, 1_000_000, True, True),
+    }
+    assert provider.get_default_model() in catalog
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("claude-opus-5-5", True),
+        ("claude-sonnet-5-5", True),
+        ("claude-haiku-5-5", True),
+        ("claude-opus-5", True),
+        ("claude-sonnet-5", True),
+        ("claude-fable-5-1", True),
+        ("claude-opus-4-8", True),
+        ("claude-opus-4-7", True),
+        ("anthropic.claude-opus-5-5", True),
+        ("claude-opus-4-6", False),
+        ("claude-sonnet-4-6", False),
+        ("claude-haiku-4-5", False),
+        ("claude-haiku-4-5-20251001", False),
+        ("claude-opus-4-5-20251101", False),
+        ("claude-opus-4-20250514", False),
+        ("claude-3-5-sonnet-latest", False),
+        ("custom-model", False),
+    ],
+)
+def test_explicit_adaptive_thinking_follows_model_version(model: str, expected: bool) -> None:
+    assert _needs_explicit_adaptive_thinking(model) is expected
 
 
 @pytest.mark.unit
@@ -114,6 +272,23 @@ def test_generate_text_only_has_no_tool_calls() -> None:
 
 
 @pytest.mark.unit
+def test_generate_rejects_structured_system_content() -> None:
+    provider = make_provider(make_response([]))
+
+    with pytest.raises(TypeError, match="System messages must contain text"):
+        provider.generate(
+            LLMInput(
+                messages=[
+                    Message(
+                        role=Role.SYSTEM,
+                        content=[{"type": "text", "text": "Rules"}],
+                    )
+                ]
+            )
+        )
+
+
+@pytest.mark.unit
 def test_generate_does_not_pass_cache_control_as_top_level_param() -> None:
     # cache_control is a per-content-block field on the Anthropic Messages API,
     # not a top-level parameter. Passing it at the top level raises TypeError
@@ -149,3 +324,87 @@ def test_generate_without_system_does_not_set_system_or_cache_control() -> None:
     params = provider.client.messages.last_params
     assert "cache_control" not in params
     assert "system" not in params
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("header_name", ["anthropic-version", "Anthropic-Version"])
+@pytest.mark.parametrize("api_version", ["2023-06-01", "2026-10-21"])
+def test_temperature_follows_the_selected_api_version(api_version: str, header_name: str) -> None:
+    requests: list[Any] = []
+
+    def handler(request: Any) -> Any:
+        requests.append(request)
+        return http.Response(200, json=_message_json("claude-sonnet-4-6"))
+
+    http_client = http.Client(transport=http.MockTransport(handler))
+    provider = ClaudeProvider(api_key="test-key")
+    provider.client = Anthropic(
+        api_key="test-key", http_client=http_client,
+        default_headers={header_name: api_version},
+    )
+    request = LLMInput(
+        model="claude-sonnet-4-6", messages=[Message(role=Role.USER, content="hi")],
+        temperature=0.2,
+    )
+    try:
+        if api_version == "2026-10-21":
+            with pytest.raises(ValueError, match="does not support temperature"):
+                provider.generate(request)
+            assert not requests
+        else:
+            assert provider.generate(request).content == "ok"
+            assert len(requests) == 1
+            # SDK 0.x also sends its own default when the caller spells the name differently.
+            assert requests[0].headers.get_list("anthropic-version")[-1] == api_version
+            assert json.loads(requests[0].content)["temperature"] == 0.2
+    finally:
+        http_client.close()
+
+
+@pytest.mark.unit
+@pytest.mark.skipif(
+    int(anthropic.__version__.split(".")[0]) < 1,
+    reason="SDK 0.x preserves duplicate version headers",
+)
+@pytest.mark.parametrize("legacy_last", [True, False])
+@pytest.mark.parametrize("use_environment", [True, False])
+def test_competing_version_header_spellings_follow_sdk_precedence(
+    monkeypatch: pytest.MonkeyPatch, legacy_last: bool, use_environment: bool,
+) -> None:
+    versions = ["2026-10-21", "2023-06-01"] if legacy_last else ["2023-06-01", "2026-10-21"]
+    headers = dict(zip(["Anthropic-Version", "anthropic-version"], versions, strict=True))
+    monkeypatch.delenv("ANTHROPIC_CUSTOM_HEADERS", raising=False)
+    if use_environment:
+        monkeypatch.setenv(
+            "ANTHROPIC_CUSTOM_HEADERS", "\n".join(f"{key}: {value}" for key, value in headers.items())
+        )
+    requests: list[Any] = []
+
+    def handler(request: Any) -> Any:
+        requests.append(request)
+        return http.Response(200, json=_message_json("claude-sonnet-4-6"))
+
+    with http.Client(transport=http.MockTransport(handler)) as http_client:
+        provider = ClaudeProvider(api_key="test-key")
+        provider.client = Anthropic(
+            api_key="test-key", http_client=http_client, max_retries=0,
+            default_headers=None if use_environment else headers,
+        )
+        # Establish the selected version through the actual SDK transport first.
+        provider.client.messages.create(
+            model="claude-sonnet-4-6", max_tokens=10,
+            messages=[{"role": "user", "content": "hi"}],
+        )
+        assert requests.pop().headers.get_list("anthropic-version") == [versions[-1]]
+        request = LLMInput(
+            model="claude-sonnet-4-6", messages=[Message(role=Role.USER, content="hi")],
+            temperature=0.2,
+        )
+        if legacy_last:
+            assert provider.generate(request).content == "ok"
+            assert requests[0].headers.get_list("anthropic-version") == [versions[-1]]
+            assert json.loads(requests[0].content)["temperature"] == 0.2
+        else:
+            with pytest.raises(ValueError, match="does not support temperature"):
+                provider.generate(request)
+            assert not requests

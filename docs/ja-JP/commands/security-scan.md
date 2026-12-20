@@ -1,6 +1,6 @@
 ---
 description: エージェント、フック、MCP、パーミッション、シークレットのサーフェスに対してAgentShieldを実行します。
-agent: everything-claude-code:security-reviewer
+agent: ecc:security-reviewer
 subtask: true
 ---
 
@@ -19,16 +19,18 @@ subtask: true
 
 ## 決定論的エンジン
 
-パッケージ化されたスキャナーを優先:
+パッケージ化されたスキャナーを優先。ユーザーが渡したパス、形式、最小重大度を埋めること。パスや形式が省略された場合は `.` と `text` を使い、`--min-severity` が省略された場合はそのオプション自体を外すこと:
 
 ```bash
-npx ecc-agentshield scan --path "${TARGET_PATH:-.}" --format text
+npx ecc-agentshield scan --path "<path>" --format "<format>" --min-severity "<level>"
 ```
+
+ユーザーが `--fix` を渡した場合は、まず `--fix` なしでこのスキャンを実行し、計画された編集を述べてから、同じコマンドに `--fix` を追加して実行すること。
 
 ローカルAgentShield開発の場合、AgentShieldチェックアウトから実行:
 
 ```bash
-npm run scan -- --path "${TARGET_PATH:-.}" --format text
+npm run scan -- --path "<path>" --format "<format>" --min-severity "<level>"
 ```
 
 所見を作り出さないこと。AgentShieldの出力を信頼できるソースとして使用し、スキャナーの事実とフォローアップの判断を分離。

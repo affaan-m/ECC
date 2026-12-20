@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Sync Everything Claude Code (ECC) assets into a local Codex CLI setup.
+# Sync ECC assets into a local Codex CLI setup.
 # - Backs up ~/.codex config and AGENTS.md
 # - Merges ECC AGENTS.md into existing AGENTS.md (marker-based, preserves user content)
 # - Generates prompt files from commands/*.md
@@ -338,6 +338,16 @@ for agent_file in "$CODEX_AGENTS_SRC"/*.toml; do
   fi
 done
 
+# Named profiles are independent user configuration. Seed only absent files;
+# customized or legacy choices require explicit user migration, never overwrite.
+for profile_name in strict yolo; do
+  profile_dest="$CODEX_HOME/$profile_name.config.toml"
+  if [[ ! -e "$profile_dest" && ! -L "$profile_dest" ]]; then
+    record_managed_path "$profile_dest"
+    run_or_echo cp "$REPO_ROOT/.codex/$profile_name.config.toml" "$profile_dest"
+  fi
+done
+
 # Skills are NOT synced here — Codex CLI reads directly from
 # ~/.agents/skills/ (installed by ECC installer / npx skills).
 # Copying into ~/.codex/skills/ was unnecessary.
@@ -400,7 +410,7 @@ write_extension_prompt "ecc-tool-run-tests.md" <<EOF
 Run the repository test suite with package-manager autodetection and concise reporting.
 
 ## Instructions
-1. Detect package manager from lock files in this order: \`pnpm-lock.yaml\`, \`bun.lockb\`, \`yarn.lock\`, \`package-lock.json\`.
+1. Detect package manager from lock files in this order: \`pnpm-lock.yaml\`, \`bun.lock\` or \`bun.lockb\`, \`yarn.lock\`, \`package-lock.json\`.
 2. Detect available scripts or test commands for this repo.
 3. Execute tests with the best project-native command.
 4. If tests fail, report failing files/tests first, then the smallest likely fix list.

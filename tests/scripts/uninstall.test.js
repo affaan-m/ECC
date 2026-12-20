@@ -46,10 +46,24 @@ function writeState(filePath, options) {
   return state;
 }
 
+function fixtureHomeEnv(homeDir) {
+  const configHome = path.join(homeDir, '.config');
+  return {
+    HOME: homeDir,
+    USERPROFILE: homeDir,
+    CLAUDE_CONFIG_DIR: path.join(homeDir, '.claude'),
+    CODEX_HOME: path.join(homeDir, '.codex'),
+    XDG_CONFIG_HOME: configHome,
+    OPENCODE_CONFIG_DIR: path.join(configHome, 'opencode'),
+  };
+}
+
 function run(args = [], options = {}) {
-  const env = options.homeDir
-    ? { ...process.env, HOME: options.homeDir, CODEX_HOME: path.join(options.homeDir, '.codex') }
-    : Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'CODEX_HOME'))
+  const inheritedEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => key !== 'ECC_DRY_RUN' && key !== 'CODEX_HOME')
+  );
+  const homeEnv = options.homeDir ? fixtureHomeEnv(options.homeDir) : {};
+  const env = { ...inheritedEnv, ...(options.env || {}), ...homeEnv };
 
   try {
     const stdout = execFileSync('node', [SCRIPT, ...args], {
@@ -95,10 +109,7 @@ function runTests() {
     try {
       const installStdout = execFileSync('node', [INSTALL_SCRIPT, '--target', 'cursor', 'typescript', '--enable-hooks'], {
         cwd: projectRoot,
-        env: {
-          ...process.env,
-          HOME: homeDir,
-        },
+        env: { ...process.env, ...fixtureHomeEnv(homeDir) },
         encoding: 'utf8',
         stdio: ['pipe', 'pipe', 'pipe'],
         timeout: CLI_TIMEOUT_MS,
@@ -122,6 +133,115 @@ function runTests() {
       assert.ok(!fs.existsSync(managedPath));
       assert.ok(!fs.existsSync(statePath));
       assert.ok(fs.existsSync(unrelatedPath));
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('uninstall removes every managed hook when two modules share settings.json', () => {
+    const homeDir = createTempDir('uninstall-shared-settings-home-');
+    const projectRoot = createTempDir('uninstall-shared-settings-project-');
+    const claudeRoot = path.join(homeDir, '.claude');
+    const settingsPath = path.join(claudeRoot, 'settings.json');
+    const statePath = path.join(claudeRoot, 'ecc', 'install-state.json');
+
+    try {
+      execFileSync(
+        'node',
+        [INSTALL_SCRIPT, '--target', 'claude', '--modules', 'hooks-runtime,config-health', '--enable-hooks'],
+        {
+          cwd: projectRoot,
+          env: { ...process.env, ...fixtureHomeEnv(homeDir) },
+          encoding: 'utf8',
+          stdio: ['pipe', 'pipe', 'pipe'],
+          timeout: CLI_TIMEOUT_MS,
+        }
+      );
+      const state = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+      const settingsOperations = state.operations.filter(operation => (
+        operation.kind === 'update-claude-settings'
+      ));
+      // Each module's settings contribution must keep its own record; keyed by
+      // destination alone, one overwrites the other and its hooks leak.
+      assert.strictEqual(settingsOperations.length, 2,
+        `expected one settings record per hook-shipping module, got ${JSON.stringify(
+          settingsOperations.map(operation => operation.moduleId)
+        )}`);
+      const managedIds = new Set(settingsOperations
+        .flatMap(operation => Object.values(operation.managedHooks || {}))
+        .flat()
+        .map(entry => entry.id));
+      assert.ok(managedIds.has('config-health:session-start'),
+        'the config-health hook must be recorded');
+      assert.ok(managedIds.has('session:start'),
+        'the runtime SessionStart hook must be recorded');
+
+      const uninstallResult = run(['--target', 'claude'], {
+        cwd: projectRoot,
+        homeDir,
+      });
+      assert.strictEqual(uninstallResult.code, 0, uninstallResult.stderr);
+      assert.ok(!fs.existsSync(statePath), 'uninstall must remove the install-state record');
+
+      const settings = fs.existsSync(settingsPath)
+        ? JSON.parse(fs.readFileSync(settingsPath, 'utf8'))
+        : {};
+      const remainingIds = Object.values(settings.hooks || {})
+        .flat()
+        .map(entry => entry.id);
+      const leaked = remainingIds.filter(id => managedIds.has(id));
+      assert.deepStrictEqual(leaked, [],
+        `uninstall left managed hooks behind in settings.json: ${leaked.join(', ')}`);
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('uninstalls the project hook module boundary and preserves user Claude package data', () => {
+    const homeDir = createTempDir('uninstall-claude-project-esm-home-');
+    const projectRoot = createTempDir('uninstall-claude-project-esm-');
+    const claudeRoot = path.join(projectRoot, '.claude');
+    const userPackagePath = path.join(claudeRoot, 'package.json');
+    const scriptsPackagePath = path.join(claudeRoot, 'scripts', 'package.json');
+    const hooksPackagePath = path.join(claudeRoot, 'scripts', 'hooks', 'package.json');
+    const libPackagePath = path.join(claudeRoot, 'scripts', 'lib', 'package.json');
+    const statePath = path.join(claudeRoot, 'ecc', 'install-state.json');
+    const userPackage = '{"name":"user-claude-config","type":"module"}\n';
+    const userScriptsPackage = '{"name":"user-claude-scripts","type":"module"}\n';
+
+    try {
+      fs.writeFileSync(path.join(projectRoot, 'package.json'), '{"type":"module"}\n');
+      fs.mkdirSync(path.dirname(scriptsPackagePath), { recursive: true });
+      fs.writeFileSync(userPackagePath, userPackage);
+      fs.writeFileSync(scriptsPackagePath, userScriptsPackage);
+
+      execFileSync(
+        'node',
+        [INSTALL_SCRIPT, '--target', 'claude-project', '--modules', 'hooks-runtime', '--enable-hooks'],
+        {
+          cwd: projectRoot,
+          env: { ...process.env, ...fixtureHomeEnv(homeDir) },
+          encoding: 'utf8',
+          stdio: ['pipe', 'pipe', 'pipe'],
+          timeout: CLI_TIMEOUT_MS,
+        }
+      );
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(hooksPackagePath, 'utf8')), { type: 'commonjs' });
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(libPackagePath, 'utf8')), { type: 'commonjs' });
+      assert.strictEqual(fs.readFileSync(scriptsPackagePath, 'utf8'), userScriptsPackage);
+
+      const uninstallResult = run(['--target', 'claude-project'], {
+        cwd: projectRoot,
+        homeDir,
+      });
+      assert.strictEqual(uninstallResult.code, 0, uninstallResult.stderr);
+      assert.strictEqual(fs.readFileSync(userPackagePath, 'utf8'), userPackage);
+      assert.strictEqual(fs.readFileSync(scriptsPackagePath, 'utf8'), userScriptsPackage);
+      assert.ok(!fs.existsSync(hooksPackagePath));
+      assert.ok(!fs.existsSync(libPackagePath));
+      assert.ok(!fs.existsSync(statePath));
     } finally {
       cleanup(homeDir);
       cleanup(projectRoot);
@@ -291,6 +411,138 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  // #2952: the global `ecc --dry-run uninstall` prefix sets ECC_DRY_RUN=1.
+  // The uninstaller must honor it exactly like the subcommand-level flag.
+  if (test('honors global ECC_DRY_RUN=1 without mutating managed files (#2952)', () => {
+    const homeDir = createTempDir('uninstall-home-');
+    const projectRoot = createTempDir('uninstall-project-');
+
+    try {
+      const targetRoot = path.join(projectRoot, '.cursor');
+      fs.mkdirSync(targetRoot, { recursive: true });
+      const normalizedTargetRoot = fs.realpathSync(targetRoot);
+      const statePath = path.join(normalizedTargetRoot, 'ecc-install-state.json');
+      const renderedPath = path.join(normalizedTargetRoot, 'generated.md');
+      fs.writeFileSync(renderedPath, '# generated\n');
+
+      writeState(statePath, {
+        adapter: { id: 'cursor-project', target: 'cursor', kind: 'project' },
+        targetRoot: normalizedTargetRoot,
+        installStatePath: statePath,
+        request: {
+          profile: null,
+          modules: ['platform-configs'],
+          includeComponents: [],
+          excludeComponents: [],
+          legacyLanguages: [],
+          legacyMode: false,
+        },
+        resolution: {
+          selectedModules: ['platform-configs'],
+          skippedModules: [],
+        },
+        operations: [
+          {
+            kind: 'render-template',
+            moduleId: 'platform-configs',
+            sourceRelativePath: '.cursor/generated.md.template',
+            destinationPath: renderedPath,
+            strategy: 'render-template',
+            ownership: 'managed',
+            scaffoldOnly: false,
+            renderedContent: '# generated\n',
+          },
+        ],
+        source: {
+          repoVersion: CURRENT_PACKAGE_VERSION,
+          repoCommit: 'abc123',
+          manifestVersion: CURRENT_MANIFEST_VERSION,
+        },
+      });
+
+      // No --dry-run flag: the global flag form must still be a no-op.
+      const uninstallResult = run(['--target', 'cursor', '--json'], {
+        cwd: projectRoot,
+        homeDir,
+        env: { ECC_DRY_RUN: '1' },
+      });
+      assert.strictEqual(uninstallResult.code, 0, uninstallResult.stderr);
+
+      const parsed = JSON.parse(uninstallResult.stdout);
+      assert.strictEqual(parsed.dryRun, true, 'ECC_DRY_RUN=1 must enable dry-run mode');
+      assert.ok(parsed.results[0].plannedRemovals.includes(renderedPath));
+      assert.ok(fs.existsSync(renderedPath), 'managed file must survive the dry run');
+      assert.ok(fs.existsSync(statePath), 'install-state must survive the dry run');
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('phrases dry-run human output as an unmistakable preview (#2952)', () => {
+    const homeDir = createTempDir('uninstall-home-');
+    const projectRoot = createTempDir('uninstall-project-');
+
+    try {
+      const targetRoot = path.join(projectRoot, '.cursor');
+      fs.mkdirSync(targetRoot, { recursive: true });
+      const normalizedTargetRoot = fs.realpathSync(targetRoot);
+      const statePath = path.join(normalizedTargetRoot, 'ecc-install-state.json');
+      const renderedPath = path.join(normalizedTargetRoot, 'generated.md');
+      fs.writeFileSync(renderedPath, '# generated\n');
+
+      writeState(statePath, {
+        adapter: { id: 'cursor-project', target: 'cursor', kind: 'project' },
+        targetRoot: normalizedTargetRoot,
+        installStatePath: statePath,
+        request: {
+          profile: null,
+          modules: ['platform-configs'],
+          includeComponents: [],
+          excludeComponents: [],
+          legacyLanguages: [],
+          legacyMode: false,
+        },
+        resolution: {
+          selectedModules: ['platform-configs'],
+          skippedModules: [],
+        },
+        operations: [
+          {
+            kind: 'render-template',
+            moduleId: 'platform-configs',
+            sourceRelativePath: '.cursor/generated.md.template',
+            destinationPath: renderedPath,
+            strategy: 'render-template',
+            ownership: 'managed',
+            scaffoldOnly: false,
+            renderedContent: '# generated\n',
+          },
+        ],
+        source: {
+          repoVersion: CURRENT_PACKAGE_VERSION,
+          repoCommit: 'abc123',
+          manifestVersion: CURRENT_MANIFEST_VERSION,
+        },
+      });
+
+      const uninstallResult = run(['--target', 'cursor', '--dry-run'], {
+        cwd: projectRoot,
+        homeDir,
+      });
+      assert.strictEqual(uninstallResult.code, 0, uninstallResult.stderr);
+
+      assert.ok(uninstallResult.stdout.includes('dry run'), 'summary header must carry the dry-run marker');
+      assert.ok(uninstallResult.stdout.includes('WOULD UNINSTALL (dry run)'), 'status must use conditional wording');
+      assert.ok(uninstallResult.stdout.includes('Would remove:'), 'path count must use conditional wording');
+      assert.ok(!uninstallResult.stdout.includes('Status: UNINSTALLED'), 'dry run must not claim UNINSTALLED');
+      assert.ok(!uninstallResult.stdout.includes('Removed paths:'), 'dry run must not claim removal');
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
   if (test('reports preserved legacy Antigravity files as an incomplete uninstall', () => {
     const homeDir = createTempDir('uninstall-home-');
     const projectRoot = createTempDir('uninstall-project-');
@@ -362,6 +614,120 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('keeps OpenCode installations outside the temporary home untouched', () => {
+    const homeDir = createTempDir('uninstall-home-');
+    const projectRoot = createTempDir('uninstall-project-');
+    const externalRoot = createTempDir('uninstall-external-config-');
+
+    try {
+      const targetRoot = path.join(fs.realpathSync(externalRoot), 'opencode');
+      const statePath = path.join(targetRoot, 'ecc-install-state.json');
+      const managedPath = path.join(targetRoot, 'managed.md');
+      const content = 'external managed file\n';
+      fs.mkdirSync(targetRoot);
+      fs.writeFileSync(managedPath, content);
+      writeState(statePath, {
+        adapter: { id: 'opencode-home', target: 'opencode', kind: 'home' },
+        targetRoot,
+        installStatePath: statePath,
+        request: {
+          profile: null,
+          modules: ['commands-core'],
+          includeComponents: [],
+          excludeComponents: [],
+          legacyLanguages: [],
+          legacyMode: false,
+        },
+        resolution: { selectedModules: ['commands-core'], skippedModules: [] },
+        operations: [{
+          kind: 'copy-file',
+          moduleId: 'commands-core',
+          sourceRelativePath: 'commands/plan.md',
+          destinationPath: managedPath,
+          strategy: 'preserve-relative-path',
+          ownership: 'managed',
+          scaffoldOnly: false,
+          contentSha256: crypto.createHash('sha256').update(content).digest('hex'),
+        }],
+        source: {
+          repoVersion: CURRENT_PACKAGE_VERSION,
+          repoCommit: 'abc123',
+          manifestVersion: CURRENT_MANIFEST_VERSION,
+        },
+      });
+      const originalState = fs.readFileSync(statePath, 'utf8');
+
+      for (const env of [
+        { OPENCODE_CONFIG_DIR: targetRoot, XDG_CONFIG_HOME: externalRoot },
+        { OPENCODE_CONFIG_DIR: '', XDG_CONFIG_HOME: externalRoot },
+      ]) {
+        const result = run([], { cwd: projectRoot, homeDir, env });
+        assert.strictEqual(result.code, 0, result.stderr);
+        assert.ok(result.stdout.includes('No ECC install-state files found'), result.stdout);
+        assert.strictEqual(fs.readFileSync(managedPath, 'utf8'), content);
+        assert.strictEqual(fs.readFileSync(statePath, 'utf8'), originalState);
+      }
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+      cleanup(externalRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('keeps a Claude installation in an inherited CLAUDE_CONFIG_DIR untouched', () => {
+    const homeDir = createTempDir('uninstall-home-');
+    const projectRoot = createTempDir('uninstall-project-');
+    const targetRoot = fs.realpathSync(createTempDir('uninstall-external-claude-'));
+
+    try {
+      const statePath = path.join(targetRoot, 'ecc', 'install-state.json');
+      const managedPath = path.join(targetRoot, 'commands', 'plan.md');
+      const content = 'external managed file\n';
+      fs.mkdirSync(path.dirname(managedPath), { recursive: true });
+      fs.writeFileSync(managedPath, content);
+      writeState(statePath, {
+        adapter: { id: 'claude-home', target: 'claude', kind: 'home' },
+        targetRoot,
+        installStatePath: statePath,
+        request: {
+          profile: null,
+          modules: ['commands-core'],
+          includeComponents: [],
+          excludeComponents: [],
+          legacyLanguages: [],
+          legacyMode: false,
+        },
+        resolution: { selectedModules: ['commands-core'], skippedModules: [] },
+        operations: [{
+          kind: 'copy-file',
+          moduleId: 'commands-core',
+          sourceRelativePath: 'commands/plan.md',
+          destinationPath: managedPath,
+          strategy: 'preserve-relative-path',
+          ownership: 'managed',
+          scaffoldOnly: false,
+          contentSha256: crypto.createHash('sha256').update(content).digest('hex'),
+        }],
+        source: {
+          repoVersion: CURRENT_PACKAGE_VERSION,
+          repoCommit: 'abc123',
+          manifestVersion: CURRENT_MANIFEST_VERSION,
+        },
+      });
+      const originalState = fs.readFileSync(statePath, 'utf8');
+
+      const result = run([], { cwd: projectRoot, homeDir, env: { CLAUDE_CONFIG_DIR: targetRoot } });
+      assert.strictEqual(result.code, 0, result.stderr);
+      assert.ok(result.stdout.includes('No ECC install-state files found'), result.stdout);
+      assert.strictEqual(fs.readFileSync(managedPath, 'utf8'), content);
+      assert.strictEqual(fs.readFileSync(statePath, 'utf8'), originalState);
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+      cleanup(targetRoot);
+    }
+  })) passed++; else failed++;
+
   if (test('auto-detects legacy sync-ecc-to-codex.sh install and removes artifacts without touching conversations or unrelated config keys', () => {
     const homeDir = createTempDir('uninstall-legacy-codex-home-');
     const projectRoot = createTempDir('uninstall-legacy-codex-project-');
@@ -409,6 +775,74 @@ function runTests() {
       assert.strictEqual(fs.readFileSync(conversationPath, 'utf8'), 'conversation history');
       assert.strictEqual(fs.readFileSync(userFilePath, 'utf8'), 'unrelated');
       assert.ok(!fs.existsSync(statePath));
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('global dry-run environment previews legacy Codex cleanup without removing artifacts', () => {
+    const homeDir = createTempDir('uninstall-legacy-codex-dry-run-home-');
+    const projectRoot = createTempDir('uninstall-legacy-codex-dry-run-project-');
+
+    try {
+      const codexHome = path.join(homeDir, '.codex');
+      const promptPath = path.join(codexHome, 'prompts', 'ecc-plan.md');
+      fs.mkdirSync(path.dirname(promptPath), { recursive: true });
+
+      const statePath = beginLegacySyncState({
+        codexHome,
+        backupDir: path.join(codexHome, 'backups', 'ecc-test'),
+      });
+      recordLegacySyncPath({ statePath, filePath: promptPath });
+      fs.writeFileSync(promptPath, '# ECC generated prompt\n');
+      finalizeLegacySyncState({ statePath });
+
+      const uninstallResult = run(['--legacy-codex-sync'], {
+        cwd: projectRoot,
+        homeDir,
+        env: { ECC_DRY_RUN: '1' },
+      });
+
+      assert.strictEqual(uninstallResult.code, 0, uninstallResult.stderr);
+      assert.match(uninstallResult.stdout, /Status: PLANNED/);
+      assert.match(uninstallResult.stdout, /Planned changes:/);
+      assert.doesNotMatch(uninstallResult.stdout, /Status: UNINSTALLED|Removed paths:/);
+      assert.ok(fs.existsSync(promptPath), 'global dry-run must preserve legacy artifacts');
+      assert.ok(fs.existsSync(statePath), 'global dry-run must preserve legacy state');
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('rejects an invalid global dry-run value before legacy cleanup', () => {
+    const homeDir = createTempDir('uninstall-legacy-codex-invalid-dry-run-home-');
+    const projectRoot = createTempDir('uninstall-legacy-codex-invalid-dry-run-project-');
+
+    try {
+      const codexHome = path.join(homeDir, '.codex');
+      const promptPath = path.join(codexHome, 'prompts', 'ecc-plan.md');
+      fs.mkdirSync(path.dirname(promptPath), { recursive: true });
+
+      const statePath = beginLegacySyncState({
+        codexHome,
+        backupDir: path.join(codexHome, 'backups', 'ecc-test'),
+      });
+      recordLegacySyncPath({ statePath, filePath: promptPath });
+      fs.writeFileSync(promptPath, '# ECC generated prompt\n');
+      finalizeLegacySyncState({ statePath });
+
+      const uninstallResult = run(['--legacy-codex-sync'], {
+        cwd: projectRoot,
+        homeDir,
+        env: { ECC_DRY_RUN: 'true' },
+      });
+
+      assert.strictEqual(uninstallResult.code, 1);
+      assert.match(uninstallResult.stderr, /ECC_DRY_RUN must be "1" or "0" when set/);
+      assert.ok(fs.existsSync(promptPath), 'invalid dry-run input must preserve legacy artifacts');
+      assert.ok(fs.existsSync(statePath), 'invalid dry-run input must preserve legacy state');
     } finally {
       cleanup(homeDir);
       cleanup(projectRoot);

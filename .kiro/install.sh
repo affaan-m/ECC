@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # ECC Kiro Installer
-# Installs Everything Claude Code workflows into a Kiro project.
+# Installs ECC workflows into a Kiro project.
 #
 # Usage:
 #   ./install.sh              # Install to current directory
@@ -70,7 +70,19 @@ if [ -d "$SOURCE_KIRO/skills" ]; then
     skill_name="$(basename "$d")"
     if [ ! -d "$TARGET/.kiro/skills/$skill_name" ]; then
       mkdir -p "$TARGET/.kiro/skills/$skill_name"
-      cp "$d"* "$TARGET/.kiro/skills/$skill_name/" 2>/dev/null || true
+      # -R with a trailing "/." copies the whole skill tree, so nested
+      # resources such as examples/ and references/ are installed too.
+      # If the copy fails, drop the directory this run created so a retry
+      # does not skip a half-installed skill, and stop instead of counting it.
+      if ! cp -R "$d". "$TARGET/.kiro/skills/$skill_name/"; then
+        chmod -R u+rwX "$TARGET/.kiro/skills/$skill_name" 2>/dev/null || true
+        if ! rm -rf "$TARGET/.kiro/skills/$skill_name"; then
+          echo "Error: failed to install skill '$skill_name' and remove its partial files" >&2
+          exit 1
+        fi
+        echo "Error: failed to install skill '$skill_name'" >&2
+        exit 1
+      fi
       skills=$((skills + 1))
     fi
   done
@@ -138,6 +150,6 @@ echo "Next steps:"
 echo "  1. Open your project in Kiro"
 echo "  2. Agents: Automatic in IDE, /agent swap in CLI"
 echo "  3. Skills: Available via / menu in chat"
-echo "  4. Steering files with 'auto' inclusion load automatically"
+echo "  4. Steering files with 'always' inclusion load automatically"
 echo "  5. Toggle hooks in the Agent Hooks panel"
 echo "  6. Copy desired MCP servers from .kiro/settings/mcp.json.example to .kiro/settings/mcp.json"

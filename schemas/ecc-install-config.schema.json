@@ -22,7 +22,9 @@
         "claude-project",
         "cursor",
         "antigravity",
+        "antigravity-home",
         "codex",
+        "copilot",
         "gemini",
         "opencode",
         "codebuddy",
@@ -32,7 +34,12 @@
         "hermes",
         "openclaw",
         "kimi",
-        "adal"
+        "kimi-home",
+        "grok",
+        "adal",
+        "mistral-vibe",
+        "continue",
+        "atomcode"
       ]
     },
     "profile": {
@@ -50,14 +57,14 @@
       "type": "array",
       "items": {
         "type": "string",
-        "pattern": "^(baseline|lang|framework|capability):[a-z0-9-]+$"
+        "pattern": "^(baseline|lang|framework|capability|agent|skill|locale):[a-z0-9-]+$"
       }
     },
     "exclude": {
       "type": "array",
       "items": {
         "type": "string",
-        "pattern": "^(baseline|lang|framework|capability):[a-z0-9-]+$"
+        "pattern": "^(baseline|lang|framework|capability|agent|skill|locale):[a-z0-9-]+$"
       }
     },
     "options": {

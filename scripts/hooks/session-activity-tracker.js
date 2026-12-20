@@ -11,6 +11,8 @@
 const crypto = require('crypto');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { readFileTail } = require('../lib/file-tail');
+const { sanitizeSessionId } = require('../lib/session-bridge');
 const {
   appendFile,
   getClaudeDir,
@@ -28,18 +30,60 @@ const FILE_PATH_KEYS = new Set([
   'new_file_path',
 ]);
 
+// A name that carries a credential word anywhere (`AWS_SECRET_ACCESS_KEY`,
+// `DOCKER_AUTH_CONFIG`, Docker's `"auth":`), but not `max_tokens`, `tokenizer`
+// or `author`.
+const CREDENTIAL_WORD = /secret|token(?!s|iz)|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential|auth\b|auth[_-]?config/i;
+// A whole name and its separator. A name starts only where a run of name
+// characters starts, so each run is scanned once and long output stays linear
+// however long the name is.
+const ASSIGNMENT = /(?<![\w.-])([\w.-]+)(["']?)\s*([:=])\s*/g;
+// A quoted value may hold escaped quotes, and one that opens with { or [ is JSON
+// that can hold spaces, so it is redacted to the end. A bare value after a quoted
+// JSON key ends at the next field; any other (`NAME=a,b`, `secret: a,b`) runs to
+// the next space.
+const JSON_FIELD_VALUE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|[^\s,;}\]"']+/y;
+const TEXT_VALUE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|\S+/y;
+
+function redactCredentialValues(text) {
+  let redacted = '';
+  let copied = 0;
+  ASSIGNMENT.lastIndex = 0;
+  for (let match = ASSIGNMENT.exec(text); match; match = ASSIGNMENT.exec(text)) {
+    if (!CREDENTIAL_WORD.test(match[1])) continue;
+    const valueStart = match.index + match[0].length;
+    const valuePattern = match[2] && match[3] === ':' ? JSON_FIELD_VALUE : TEXT_VALUE;
+    valuePattern.lastIndex = valueStart;
+    const value = valuePattern.exec(text);
+    if (!value) continue;
+    redacted += `${text.slice(copied, valueStart)}<REDACTED>`;
+    copied = valueStart + value[0].length;
+    ASSIGNMENT.lastIndex = copied;
+  }
+  return redacted + text.slice(copied);
+}
+
 function redactSecrets(value) {
-  return String(value || '')
+  // The credential values cover what governance-capture detects, since tool
+  // output such as `cat .env` lands in these summaries too.
+  return redactCredentialValues(String(value || '')
     .replace(/\n/g, ' ')
     .replace(/--token[= ][^ ]*/g, '--token=<REDACTED>')
     .replace(/Authorization:[: ]*[^ ]*[: ]*[^ ]*/gi, 'Authorization:<REDACTED>')
     .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
-    .replace(/password[= ][^ ]*/gi, 'password=<REDACTED>')
-    .replace(/\bghp_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bgho_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bghs_[A-Za-z0-9_]+\b/g, '<REDACTED>')
+    .replace(/password[= ][^ ]*/gi, 'password=<REDACTED>'))
+    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '<REDACTED>')
+    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----.*/g, '<REDACTED>')
+    .replace(/\bgh[pousr]_[A-Za-z0-9_]+\b/g, '<REDACTED>')
     .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>');
+}
+
+// True when redactSecrets would hide any part of the text. Newlines are
+// compared as spaces, since redactSecrets turns them into spaces first.
+function containsSecrets(value) {
+  const text = String(value || '').replace(/\n/g, ' ');
+  return redactSecrets(text) !== text;
 }
 
 function truncateSummary(value, maxLength = 220) {
@@ -360,6 +404,7 @@ function gitRepoRoot(cwd) {
 }
 
 const MAX_RELEVANT_PATCH_LINES = 6;
+const MAX_KEY_SCAN_BYTES = 1024 * 1024;
 
 function candidateGitPaths(repoRoot, filePath) {
   const resolvedRepoRoot = path.resolve(repoRoot);
@@ -394,14 +439,37 @@ function candidateGitPaths(repoRoot, filePath) {
   return candidates;
 }
 
+// A change inside a long key can leave the key's BEGIN line out of the diff,
+// so look for it in the file itself. readFileTail reads regular files only, so
+// a symlink to a named pipe can't hold the hook up. A file too large to read
+// A file too large to read whole here requires fail-closed redaction with a
+// distinct scan-limit reason.
+function filePrivateKeyRisk(filePath) {
+  const tail = readFileTail(filePath, MAX_KEY_SCAN_BYTES);
+  if (!tail) return null;
+  if (tail.truncated) return 'scan-limit';
+  return /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(tail.text) ? 'private-key' : null;
+}
+
 function patchPreviewFromGitDiff(repoRoot, pathCandidates) {
   for (const candidate of pathCandidates) {
+    // Git reads a path as a pattern unless told otherwise, so `[ab].pem` would
+    // also bring in a.pem's diff, a file the key check below never reads.
     const patch = runGit(
-      ['diff', '--no-ext-diff', '--no-color', '--unified=1', '--', candidate],
+      ['--literal-pathspecs', 'diff', '--no-ext-diff', '--no-color', '--unified=1', '--', candidate],
       repoRoot
     );
     if (!patch) {
       continue;
+    }
+
+    // The tool-input preview is redacted as one text. Read the diff the same
+    // way, context lines and hunk headers included: a credential name on an
+    // unchanged line, a key's BEGIN line or a header Git filled in from a
+    // nearby line still counts. If redaction would hide anything, keep the
+    // separately redacted tool-input preview rather than these lines.
+    if (containsSecrets(patch)) {
+      return undefined;
     }
 
     const relevant = patch
@@ -423,7 +491,7 @@ function patchPreviewFromGitDiff(repoRoot, pathCandidates) {
 
 function trackedInGit(repoRoot, pathCandidates) {
   return pathCandidates.some(candidate =>
-    runGit(['ls-files', '--error-unmatch', '--', candidate], repoRoot) !== null
+    runGit(['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', candidate], repoRoot) !== null
   );
 }
 
@@ -444,6 +512,17 @@ function enrichFileEventFromWorkingTree(toolName, event) {
 
   const tool = String(toolName || '').trim().toLowerCase();
   const tracked = trackedInGit(repoRoot, pathCandidates);
+  const redactionReason = pathCandidates.map(candidate => filePrivateKeyRisk(path.resolve(repoRoot, candidate))).find(Boolean);
+  if (redactionReason) {
+    return {
+      path: event.path,
+      action: tool.includes('write') && tracked ? 'modify' : event.action,
+      diff_preview: '<REDACTED>',
+      patch_preview: '<REDACTED>',
+      content_redacted: true,
+      redaction_reason: redactionReason,
+    };
+  }
   const patchPreview = patchPreviewFromGitDiff(repoRoot, pathCandidates) || event.patch_preview;
   const diffPreview = buildDiffPreviewFromPatchPreview(patchPreview) || event.diff_preview;
 
@@ -544,41 +623,84 @@ function summarizeInput(toolName, toolInput, filePaths) {
   return truncateSummary(toolName);
 }
 
+// Activity history keeps tool output text only from the adapter's `tool_output`, a
+// string, number, boolean or `{ output }`, and redacts it. A structured result is never
+// serialized, since an encoding nested in it escapes the redaction patterns.
 function summarizeOutput(toolOutput) {
-  if (toolOutput === null || toolOutput === undefined) {
-    return '';
+  if (['string', 'number', 'boolean'].includes(typeof toolOutput)) {
+    return truncateSummary(String(toolOutput));
   }
 
-  if (typeof toolOutput === 'string') {
-    return truncateSummary(toolOutput);
-  }
-
-  if (typeof toolOutput === 'object' && typeof toolOutput.output === 'string') {
+  if (toolOutput && typeof toolOutput === 'object' && typeof toolOutput.output === 'string') {
     return truncateSummary(toolOutput.output);
   }
 
-  return truncateSummary(JSON.stringify(toolOutput));
+  return '';
+}
+
+// Of Claude Code's `tool_response`, only the sizes and flags of a Bash result
+// ({ stdout, stderr, interrupted, isImage }) are kept. None of them holds output.
+function summarizeToolResponse(response) {
+  if (!response || typeof response !== 'object') {
+    return '';
+  }
+
+  const parts = ['stdout', 'stderr']
+    .filter(field => typeof response[field] === 'string')
+    .map(field => `${field}: ${response[field].length} chars`);
+  if (response.interrupted === true) parts.push('interrupted');
+  if (response.isImage === true) parts.push('image');
+  return parts.join(', ');
 }
 
 function buildActivityRow(input, env = process.env) {
-  const hookEvent = String(env.CLAUDE_HOOK_EVENT_NAME || '').trim();
+  // Claude Code does not set CLAUDE_HOOK_EVENT_NAME for hook subprocesses.
+  // Real hook stdin payloads carry hook_event_name as a JSON field.
+  const hookEvent = String(
+    input?.hook_event_name || env.CLAUDE_HOOK_EVENT_NAME || ''
+  ).trim();
   if (hookEvent && hookEvent !== 'PostToolUse') {
     return null;
   }
 
   const toolName = String(input?.tool_name || '').trim();
-  const sessionId = String(env.ECC_SESSION_ID || env.CLAUDE_SESSION_ID || '').trim();
+  // The payload identifies the actual harness conversation. Preserve it ahead
+  // of inherited environment IDs, which may belong to a parent or concurrent
+  // session. Correlating that conversation with a native ECC session requires
+  // an explicit binding, not an ownership guess from the environment.
+  // Sanitize candidates separately so invalid values retain safe fallbacks.
+  const sessionId =
+    sanitizeSessionId(input?.session_id) ||
+    sanitizeSessionId(env.ECC_SESSION_ID) ||
+    sanitizeSessionId(env.CLAUDE_SESSION_ID) ||
+    '';
   if (!toolName || !sessionId) {
     return null;
   }
 
   const toolInput = input?.tool_input || {};
-  const fileEvents = extractFileEvents(toolName, toolInput).map(event =>
-    enrichFileEventFromWorkingTree(toolName, event)
-  );
+  const inputHasPrivateKey = /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(JSON.stringify(toolInput));
+  const fileEvents = extractFileEvents(toolName, toolInput).map(event => {
+    const enriched = enrichFileEventFromWorkingTree(toolName, event);
+    if (!inputHasPrivateKey) return enriched;
+    return {
+      ...enriched,
+      diff_preview: '<REDACTED>',
+      patch_preview: '<REDACTED>',
+      content_redacted: true,
+      redaction_reason: 'private-key',
+    };
+  });
   const filePaths = fileEvents.length > 0
     ? [...new Set(fileEvents.map(event => event.path))]
     : extractFilePaths(toolInput);
+  const redactSensitiveInput = fileEvents.some(event => event.content_redacted === true);
+  const inputRedactionReason = fileEvents.some(event => event.redaction_reason === 'private-key')
+    ? 'private key file'
+    : 'content scan limit';
+  const persistedFileEvents = fileEvents.map(event => Object.fromEntries(
+    Object.entries(event).filter(([key]) => key !== 'content_redacted' && key !== 'redaction_reason')
+  ));
 
   return {
     id: `tool-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`,
@@ -586,11 +708,15 @@ function buildActivityRow(input, env = process.env) {
     session_id: sessionId,
     tool_name: toolName,
     input_summary: summarizeInput(toolName, toolInput, filePaths),
-    input_params_json: sanitizeInputParams(toolInput),
-    output_summary: summarizeOutput(input?.tool_output),
+    input_params_json: redactSensitiveInput
+      ? JSON.stringify({ redacted: inputRedactionReason, file_paths: filePaths })
+      : sanitizeInputParams(toolInput),
+    output_summary: input?.tool_response === undefined
+      ? summarizeOutput(input?.tool_output)
+      : summarizeToolResponse(input.tool_response),
     duration_ms: 0,
     file_paths: filePaths,
-    file_events: fileEvents,
+    file_events: persistedFileEvents,
   };
 }
 

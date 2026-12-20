@@ -5,7 +5,7 @@ const { spawnSync } = require('child_process');
 const DEFAULT_DISCUSSION_FIRST = 100;
 const MAINTAINER_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const DISCUSSION_ENABLED_QUERY = 'query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { hasDiscussionsEnabled } }';
-const DISCUSSION_QUERY = 'query($owner: String!, $name: String!, $first: Int!) { repository(owner: $owner, name: $name) { hasDiscussionsEnabled discussions(first: $first, orderBy: {field: UPDATED_AT, direction: DESC}) { totalCount nodes { number title url updatedAt authorAssociation category { name isAnswerable } answer { url authorAssociation } comments(first: 20) { nodes { authorAssociation } } } } } }';
+const DISCUSSION_QUERY = 'query($owner: String!, $name: String!, $first: Int!) { repository(owner: $owner, name: $name) { hasDiscussionsEnabled discussions(first: $first, orderBy: {field: UPDATED_AT, direction: DESC}) { totalCount nodes { number title url updatedAt authorAssociation author { __typename } category { name isAnswerable } answer { url authorAssociation } comments(first: 20) { nodes { authorAssociation } } } } } }';
 
 function splitRepo(repo) {
   const [owner, name] = String(repo || '').split('/');
@@ -54,6 +54,13 @@ function runGhJson(args, options = {}) {
 
 function discussionNeedsMaintainerTouch(discussion) {
   if (MAINTAINER_ASSOCIATIONS.has(discussion.authorAssociation)) {
+    return false;
+  }
+
+  // A bot post is automation the maintainers set up, like the release
+  // announcement the Release Announce workflow opens with GITHUB_TOKEN.
+  // GitHub gives it authorAssociation NONE, so check the author type too.
+  if (discussion.author && discussion.author.__typename === 'Bot') {
     return false;
   }
 

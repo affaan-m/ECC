@@ -4,7 +4,7 @@
  * Cross-platform (Windows, macOS, Linux) project type detection
  * by inspecting files in the working directory.
  *
- * Resolves: https://github.com/affaan-m/everything-claude-code/issues/293
+ * Resolves: https://github.com/affaan-m/ECC/issues/293
  */
 
 const fs = require('fs');
@@ -84,6 +84,11 @@ const LANGUAGE_RULES = [
     type: 'php',
     markers: ['composer.json', 'composer.lock'],
     extensions: ['.php']
+  },
+  {
+    type: 'dart',
+    markers: ['pubspec.yaml', 'pubspec.lock'],
+    extensions: ['.dart']
   }
 ];
 
@@ -129,7 +134,10 @@ const FRAMEWORK_RULES = [
   { framework: 'symfony', language: 'php', markers: ['symfony.lock'], packageKeys: ['symfony/framework-bundle'] },
 
   // Elixir frameworks
-  { framework: 'phoenix', language: 'elixir', markers: [], packageKeys: ['phoenix'] }
+  { framework: 'phoenix', language: 'elixir', markers: [], packageKeys: ['phoenix'] },
+
+  // Dart frameworks
+  { framework: 'flutter', language: 'dart', markers: [], packageKeys: [], customCheck: hasFlutterSdkDependency }
 ];
 
 /**
@@ -147,21 +155,16 @@ function fileExists(projectDir, filePath) {
 }
 
 /**
- * Check if any file with given extension exists in the project root (non-recursive, top-level only)
+ * Read file extensions in the project root once (non-recursive, top-level only).
  * @param {string} projectDir - Project root directory
- * @param {string[]} extensions - File extensions to check
- * @returns {boolean}
+ * @returns {Set<string>}
  */
-function hasFileWithExtension(projectDir, extensions) {
+function readRootFileExtensions(projectDir) {
   try {
     const entries = fs.readdirSync(projectDir, { withFileTypes: true });
-    return entries.some(entry => {
-      if (!entry.isFile()) return false;
-      const ext = path.extname(entry.name);
-      return extensions.includes(ext);
-    });
+    return new Set(entries.filter(entry => entry.isFile()).map(entry => path.extname(entry.name)));
   } catch {
-    return false;
+    return new Set();
   }
 }
 
@@ -179,6 +182,124 @@ function getPackageJsonDeps(projectDir) {
   } catch {
     return [];
   }
+}
+
+/** Read one quoted TOML value, advancing monotonically even if unfinished. */
+function readTomlQuotedValue(content, start) {
+  const quote = content[start];
+  const delimiter = content.startsWith(quote.repeat(3), start) ? quote.repeat(3) : quote;
+  const multiline = delimiter.length === 3;
+  let index = start + delimiter.length;
+  // TOML trims a newline immediately after a multiline opening delimiter.
+  if (multiline && content.startsWith('\r\n', index)) index += 2;
+  else if (multiline && content[index] === '\n') index++;
+  let valueStart = index;
+  let value = '';
+  const continuation = /\\[ \t]*\r?\n[ \t\r\n]*/y;
+  while (index < content.length) {
+    if (quote === '"' && content[index] === '\\') {
+      if (multiline) {
+        continuation.lastIndex = index;
+        const match = continuation.exec(content);
+        if (match) {
+          value += content.slice(valueStart, index);
+          index = continuation.lastIndex;
+          valueStart = index;
+          continue;
+        }
+      }
+      index += 2;
+      continue;
+    }
+    if (content.startsWith(delimiter, index)) {
+      let end = index + delimiter.length;
+      // A multiline closing delimiter may be preceded by one or two quotes.
+      if (multiline) {
+        while (end < index + 5 && content[end] === quote) end++;
+      }
+      return { value: value + content.slice(valueStart, end - delimiter.length), end };
+    }
+    if (!multiline && (content[index] === '\n' || content[index] === '\r')) return null;
+    index++;
+  }
+  return null;
+}
+
+function stripTomlMultilineStrings(content) {
+  const tokens = /#[^\r\n]*|["']/g;
+  const parts = [];
+  let start = 0;
+  for (let token = tokens.exec(content); token; token = tokens.exec(content)) {
+    if (token[0].startsWith('#')) continue;
+    const quoted = readTomlQuotedValue(content, token.index);
+    if (!quoted) {
+      if (content.startsWith(token[0].repeat(3), token.index)) {
+        return parts.concat(content.slice(start, token.index)).join('');
+      }
+      continue;
+    }
+    tokens.lastIndex = quoted.end;
+    if (content.slice(token.index, quoted.end).includes('\n')) {
+      parts.push(content.slice(start, token.index), '""');
+      start = quoted.end;
+    }
+  }
+  return parts.concat(content.slice(start)).join('');
+}
+
+/**
+ * Find a dependency array while keeping quoted values and comments intact.
+ * This lightweight scan accepts inline tables too. Its cursor never rewinds,
+ * including when an editor has not written a closing quote or bracket yet.
+ * @param {string} content - pyproject.toml contents
+ * @returns {string[]} Quoted dependency values, or an empty array if unfinished
+ */
+function readTomlDependencyArray(content) {
+  const key = /dependencies\s*=\s*\[/y;
+  let values = null;
+  let index = 0;
+  while (index < content.length) {
+    const character = content[index];
+    if (character === '#') {
+      const newline = content.indexOf('\n', index);
+      if (newline < 0) break;
+      index = newline + 1;
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      const quoted = readTomlQuotedValue(content, index);
+      if (!quoted) return [];
+      if (values !== null) {
+        values = { value: quoted.value, previous: values, length: values.length + 1 };
+      }
+      index = quoted.end;
+      continue;
+    }
+    if (values === null && character === 'd' && !/[A-Za-z0-9_-]/.test(content[index - 1] || '')) {
+      key.lastIndex = index;
+      const match = key.exec(content);
+      if (match) {
+        values = { length: 0 };
+        index = key.lastIndex;
+        continue;
+      }
+    }
+    // Dependency values are strings; an unquoted opening bracket here can be
+    // a later table header while the dependency array is still unfinished.
+    if (values !== null && character === '[') return [];
+    if (values !== null && character === ']') {
+      // Prepending immutable nodes keeps collection linear; restore source order once.
+      let current = values;
+      const reversed = Array.from({ length: values.length }, () => {
+        const value = current.value;
+        current = current.previous;
+        return value;
+      });
+      return reversed.map((_, offset) => reversed[reversed.length - 1 - offset]);
+    }
+    index++;
+  }
+  return [];
 }
 
 /**
@@ -217,17 +338,12 @@ function getPythonDeps(projectDir) {
     const tomlPath = path.join(projectDir, 'pyproject.toml');
     if (fs.existsSync(tomlPath)) {
       const content = fs.readFileSync(tomlPath, 'utf8');
-      const depMatches = content.match(/dependencies\s*=\s*\[([\s\S]*?)\]/);
-      if (depMatches) {
-        const block = depMatches[1];
-        block.match(/"([^"]+)"/g)?.forEach(m => {
-          const name = m
-            .replace(/"/g, '')
-            .split(/[\s>=<!~@[;]/)[0]
-            .trim()
-            .toLowerCase();
-          if (name) deps.push(name);
-        });
+      for (const dependency of readTomlDependencyArray(content)) {
+        const name = dependency
+          .split(/[\s>=<!~@[;]/)[0]
+          .trim()
+          .toLowerCase();
+        if (name) deps.push(name);
       }
     }
   } catch {
@@ -235,6 +351,38 @@ function getPythonDeps(projectDir) {
   }
 
   return deps;
+}
+
+/**
+ * Decode the contents of a Go-quoted module path, rejecting malformed escapes.
+ * @param {string} value - Quoted token contents without the surrounding quotes
+ * @returns {string|null} Decoded UTF-8 path, or null for an invalid token
+ */
+function decodeGoQuotedPath(value) {
+  if (!/^(?:[^"\\\r\n]|\\(?:[abfnrtv\\"]|[0-7]{3}|x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8}))*$/.test(value)) return null;
+  const escaped = { a: '\x07', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', '\\': '\\', '"': '"' };
+  const chunks = [];
+  for (const token of value.match(/[^\\]+|\\(?:[abfnrtv\\"]|[0-7]{3}|x[\da-fA-F]{2}|u[\da-fA-F]{4}|U[\da-fA-F]{8})/g) || []) {
+    if (!token.startsWith('\\')) {
+      chunks.push(Buffer.from(token));
+      continue;
+    }
+    const escape = token.slice(1);
+    if (Object.hasOwn(escaped, escape)) {
+      chunks.push(Buffer.from(escaped[escape]));
+      continue;
+    }
+    const octal = /^[0-7]/.test(escape);
+    const codePoint = Number.parseInt(octal ? escape : escape.slice(1), octal ? 8 : 16);
+    const byte = octal || escape.startsWith('x');
+    if (byte ? codePoint > 255 : codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)) return null;
+    chunks.push(byte ? Buffer.from([codePoint]) : Buffer.from(String.fromCodePoint(codePoint)));
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -248,15 +396,27 @@ function getGoDeps(projectDir) {
     if (!fs.existsSync(modPath)) return [];
     const content = fs.readFileSync(modPath, 'utf8');
     const deps = [];
-    const requireBlock = content.match(/require\s*\(([\s\S]*?)\)/);
-    if (requireBlock) {
-      requireBlock[1].split('\n').forEach(line => {
-        const trimmed = line.trim();
-        if (trimmed && !trimmed.startsWith('//')) {
-          const parts = trimmed.split(/\s+/);
-          if (parts[0]) deps.push(parts[0]);
-        }
-      });
+    let inRequireBlock = false;
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.split('//')[0].trim();
+      if (!line) continue;
+      if (line === ')' && inRequireBlock) {
+        inRequireBlock = false;
+        continue;
+      }
+      const directive = line.match(/^require(?:\s+|(?=\())(.+)$/);
+      if (directive?.[1] === '(') {
+        inRequireBlock = true;
+        continue;
+      }
+      if (!directive && !inRequireBlock) continue;
+      const requirement = (directive ? directive[1] : line)
+        .match(/^(?:"((?:[^"\\]|\\.)+)"[ \t]*|([^"'`\s]+)[ \t]+)\S+/);
+      if (!requirement) continue;
+      const modulePath = requirement[1] === undefined
+        ? requirement[2]
+        : decodeGoQuotedPath(requirement[1]);
+      if (modulePath) deps.push(modulePath);
     }
     return deps;
   } catch {
@@ -275,17 +435,18 @@ function getRustDeps(projectDir) {
     if (!fs.existsSync(cargoPath)) return [];
     const content = fs.readFileSync(cargoPath, 'utf8');
     const deps = [];
-    // Match [dependencies] and [dev-dependencies] sections
-    const sections = content.match(/\[(dev-)?dependencies\]([\s\S]*?)(?=\n\[|$)/g);
-    if (sections) {
-      sections.forEach(section => {
-        section.split('\n').forEach(line => {
-          const match = line.match(/^([a-zA-Z0-9_-]+)\s*=/);
-          if (match && !line.startsWith('[')) {
-            deps.push(match[1]);
-          }
-        });
-      });
+    let inDependencySection = false;
+    for (const rawLine of stripTomlMultilineStrings(content).split(/\r?\n/)) {
+      const line = rawLine.trimStart();
+      if (line.startsWith('[')) {
+        const table = line.match(/^\[[ \t]*(?<sectionQuote>["']?)(?:dev-)?dependencies\k<sectionQuote>(?:[ \t]*\.[ \t]*(?<crateQuote>["']?)(?<crate>[a-zA-Z0-9_-]+)\k<crateQuote>)?[ \t]*\][ \t]*(?:#.*)?$/);
+        const crate = table?.groups.crate;
+        inDependencySection = Boolean(table && !crate);
+        if (crate) deps.push(crate);
+      } else if (inDependencySection) {
+        const assignment = line.match(/^([a-zA-Z0-9_-]+)\s*=/);
+        if (assignment) deps.push(assignment[1]);
+      }
     }
     return deps;
   } catch {
@@ -331,6 +492,31 @@ function getElixirDeps(projectDir) {
 }
 
 /**
+ * Check whether pubspec.yaml declares the Flutter SDK as a dependency,
+ * which distinguishes a Flutter app from a plain Dart package.
+ * @param {string} projectDir - Project root directory
+ * @returns {boolean}
+ */
+function hasFlutterSdkDependency(projectDir) {
+  try {
+    const pubspecPath = path.join(projectDir, 'pubspec.yaml');
+    if (!fs.existsSync(pubspecPath)) return false;
+    const content = fs.readFileSync(pubspecPath, 'utf8');
+    // Loaded here, not at the top: the SessionStart hook requires this module
+    // from plugin installs that have no node_modules (#2822). Without js-yaml
+    // the catch below costs only the Flutter check, not the whole hook.
+    const yaml = require('js-yaml');
+    const pubspec = yaml.load(content, { schema: yaml.JSON_SCHEMA });
+    // Only a declared Flutter SDK dependency identifies the framework.
+    // Unrelated configuration, comments, and strings must not count.
+    return pubspec?.dependencies?.flutter?.sdk === 'flutter'
+      || pubspec?.dev_dependencies?.flutter?.sdk === 'flutter';
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Detect project languages and frameworks
  * @param {string} [projectDir] - Project directory (defaults to cwd)
  * @returns {{ languages: string[], frameworks: string[], primary: string, projectDir: string }}
@@ -339,11 +525,12 @@ function detectProjectType(projectDir) {
   projectDir = projectDir || process.cwd();
   const languages = [];
   const frameworks = [];
+  const rootFileExtensions = readRootFileExtensions(projectDir);
 
   // Step 1: Detect languages
   for (const rule of LANGUAGE_RULES) {
     const hasMarker = rule.markers.some(m => fileExists(projectDir, m));
-    const hasExt = rule.extensions.length > 0 && hasFileWithExtension(projectDir, rule.extensions);
+    const hasExt = rule.extensions.some(extension => rootFileExtensions.has(extension));
 
     if (hasMarker || hasExt) {
       languages.push(rule.type);
@@ -409,7 +596,9 @@ function detectProjectType(projectDir) {
       });
     }
 
-    if (hasMarker || hasDep) {
+    const hasCustom = typeof rule.customCheck === 'function' ? rule.customCheck(projectDir) : false;
+
+    if (hasMarker || hasDep || hasCustom) {
       frameworks.push(rule.framework);
     }
   }

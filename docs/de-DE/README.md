@@ -1,11 +1,11 @@
-**Sprache:** [English](../../README.md) | [Deutsch](README.md) | [Português (Brasil)](../pt-BR/README.md) | [简体中文](../../README.zh-CN.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md) | [Türkçe](../tr/README.md) | [Русский](../ru/README.md) | [Tiếng Việt](../vi-VN/README.md) | [ไทย](../th/README.md) | [Українська](../uk-UA/README.md)
+**Sprache:** [English](../../README.md) | [Deutsch](README.md) | [Português (Brasil)](../pt-BR/README.md) | [简体中文](../../README.zh-CN.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md) | [Türkçe](../tr/README.md) | [Русский](../ru/README.md) | [Tiếng Việt](../vi-VN/README.md) | [ไทย](../th/README.md) | [Українська](../uk-UA/README.md) | [Polski](../pl/README.md) | [বাংলা](../bn/README.md) | [العربية](../ar/README.md)
 
 # ECC
 
 ![ECC - das Harness-native Operator-System für agentische Arbeit](../../assets/hero.png)
 
-[![Stars](https://img.shields.io/endpoint?url=https%3A%2F%2Fapi.ecc.tools%2Fbadge%2Fstars&style=flat)](https://github.com/affaan-m/ECC/stargazers)
-[![Forks](https://img.shields.io/endpoint?url=https%3A%2F%2Fapi.ecc.tools%2Fbadge%2Fforks&style=flat)](https://github.com/affaan-m/ECC/network/members)
+[![GitHub-Sterne](https://img.shields.io/github/stars/affaan-m/ECC?style=flat)](https://github.com/affaan-m/ECC)
+[![GitHub-Forks](https://img.shields.io/github/forks/affaan-m/ECC?style=flat)](https://github.com/affaan-m/ECC/forks)
 [![Contributors](https://img.shields.io/github/contributors/affaan-m/ECC?style=flat)](https://github.com/affaan-m/ECC/graphs/contributors)
 [![npm ecc-universal](https://img.shields.io/npm/dw/ecc-universal?label=ecc-universal%20weekly%20downloads&logo=npm)](https://www.npmjs.com/package/ecc-universal)
 [![npm ecc-agentshield](https://img.shields.io/npm/dw/ecc-agentshield?label=ecc-agentshield%20weekly%20downloads&logo=npm)](https://www.npmjs.com/package/ecc-agentshield)
@@ -28,7 +28,7 @@
 **Language / 语言 / 語言 / Dil / Язык / Ngôn ngữ**
 
 [English](../../README.md) | [**Deutsch**](README.md) | [Português (Brasil)](../pt-BR/README.md) | [简体中文](../../README.zh-CN.md) | [繁體中文](../zh-TW/README.md) | [日本語](../ja-JP/README.md) | [한국어](../ko-KR/README.md)
- | [Türkçe](../tr/README.md) | [Русский](../ru/README.md) | [Tiếng Việt](../vi-VN/README.md) | [ไทย](../th/README.md) | [Українська](../uk-UA/README.md)
+ | [Türkçe](../tr/README.md) | [Русский](../ru/README.md) | [Tiếng Việt](../vi-VN/README.md) | [ไทย](../th/README.md) | [Українська](../uk-UA/README.md) | [Polski](../pl/README.md) | [বাংলা](../bn/README.md) | [العربية](../ar/README.md)
 
 </div>
 
@@ -86,12 +86,12 @@ Dieses Repo enthält ausschließlich den rohen Code. Die Leitfäden erklären al
 <tr>
 <td width="33%">
 <a href="https://x.com/affaanmustafa/status/2012378465664745795">
-<img src="../../assets/images/guides/shorthand-guide.png" alt="The Shorthand Guide to Everything Claude Code" />
+<img src="../../assets/images/guides/shorthand-guide.png" alt="The Shorthand Guide to ECC" />
 </a>
 </td>
 <td width="33%">
 <a href="https://x.com/affaanmustafa/status/2014040193557471352">
-<img src="../../assets/images/guides/longform-guide.png" alt="The Longform Guide to Everything Claude Code" />
+<img src="../../assets/images/guides/longform-guide.png" alt="The Longform Guide to ECC" />
 </a>
 </td>
 <td width="33%">
@@ -392,7 +392,7 @@ Falls du Methoden gestapelt hast, räume in dieser Reihenfolge auf:
 /plugin list ecc@ecc
 ```
 
-**Das war's!** Du hast nun Zugriff auf 60 Agents, 232 Skills und 75 Legacy-Command-Shims.
+**Das war's!** Du hast nun Zugriff auf 72 Agents, 329 Skills und 99 Legacy-Command-Shims.
 
 ### Dashboard-GUI
 
@@ -499,7 +499,7 @@ ECC/
 |   |-- plugin.json         # Plugin-Metadaten und Komponentenpfade
 |   |-- marketplace.json    # Marketplace-Katalog für /plugin marketplace add
 |
-|-- agents/           # 60 spezialisierte Subagents für Delegation
+|-- agents/           # 72 spezialisierte Subagents für Delegation
 |   |-- planner.md           # Planung der Feature-Implementierung
 |   |-- architect.md         # Systemdesign-Entscheidungen
 |   |-- tdd-guide.md         # Testgetriebene Entwicklung
@@ -1348,7 +1348,7 @@ Kanonische Anthropic-Skills wie `claude-api`, `frontend-design` und `skill-creat
 | documentation-lookup | Aktuelle Bibliotheks- und Framework-Dokumentation über Context7 MCP |
 | e2e-testing | Playwright-E2E-Tests |
 | eval-harness | Eval-getriebene Entwicklung |
-| everything-claude-code | Entwicklungskonventionen und -Patterns für das Projekt |
+| ecc-conventions | Entwicklungskonventionen und -Patterns für das Projekt |
 | exa-search | Neural Search über Exa MCP für Web-, Code-, Unternehmensrecherche |
 | fal-ai-media | Vereinheitlichte Mediengenerierung für Bilder, Video und Audio |
 | frontend-patterns | React-/Next.js-Patterns |
@@ -1425,9 +1425,9 @@ Die Konfiguration wird automatisch aus `.opencode/opencode.json` erkannt.
 
 | Feature | Claude Code | OpenCode | Status |
 |---------|-------------|----------|--------|
-| Agents | PASS: 60 Agents | PASS: 12 Agents | **Claude Code führt** |
-| Commands | PASS: 75 Commands | PASS: 35 Commands | **Claude Code führt** |
-| Skills | PASS: 232 Skills | PASS: 37 Skills | **Claude Code führt** |
+| Agents | PASS: 72 Agents | PASS: 12 Agents | **Claude Code führt** |
+| Commands | PASS: 99 Commands | PASS: 35 Commands | **Claude Code führt** |
+| Skills | PASS: 329 Skills | PASS: 37 Skills | **Claude Code führt** |
 | Hooks | PASS: 8 Event-Typen | PASS: 11 Events | **OpenCode hat mehr!** |
 | Rules | PASS: 29 Rules | PASS: 13 Instructions | **Claude Code führt** |
 | MCP-Server | PASS: 14 Server | PASS: Vollständig | **Vollständige Parität** |
@@ -1586,9 +1586,9 @@ ECC ist das **erste Plugin, das jedes große KI-Coding-Tool ausreizt**. So vergl
 
 | Feature | Claude Code | Cursor IDE | Codex CLI | OpenCode | GitHub Copilot |
 |---------|------------|------------|-----------|----------|----------------|
-| **Agents** | 60 | Gemeinsam (AGENTS.md) | Gemeinsam (AGENTS.md) | 12 | Nicht verfügbar |
-| **Commands** | 75 | Gemeinsam | Instruction-basiert | 35 | 5 Prompts |
-| **Skills** | 232 | Gemeinsam | 10 (natives Format) | 37 | Über Instructions |
+| **Agents** | 72 | Gemeinsam (AGENTS.md) | Gemeinsam (AGENTS.md) | 12 | Nicht verfügbar |
+| **Commands** | 99 | Gemeinsam | Instruction-basiert | 35 | 5 Prompts |
+| **Skills** | 329 | Gemeinsam | 10 (natives Format) | 37 | Über Instructions |
 | **Hook-Events** | 8 Typen | 15 Typen | Noch keine | 11 Typen | Keine |
 | **Hook-Skripte** | 20+ Skripte | 16 Skripte (DRY-Adapter) | Nicht verfügbar | Plugin-Hooks | Nicht verfügbar |
 | **Rules** | 34 (common + Sprache) | 34 (YAML-Frontmatter) | Instruction-basiert | 13 Instructions | 1 stets aktive Datei |
@@ -1747,8 +1747,8 @@ Dieses Projekt ist kostenlos und Open Source. Sponsoren helfen, es gepflegt und 
 
 ## Links
 
-- **Kurzleitfaden (Hier starten):** [The Shorthand Guide to Everything Claude Code](https://x.com/affaanmustafa/status/2012378465664745795)
-- **Langleitfaden (fortgeschritten):** [The Longform Guide to Everything Claude Code](https://x.com/affaanmustafa/status/2014040193557471352)
+- **Kurzleitfaden (Hier starten):** [The Shorthand Guide to ECC](https://x.com/affaanmustafa/status/2012378465664745795)
+- **Langleitfaden (fortgeschritten):** [The Longform Guide to ECC](https://x.com/affaanmustafa/status/2014040193557471352)
 - **Security-Leitfaden:** [Security-Leitfaden](../../the-security-guide.md) | [Thread](https://x.com/affaanmustafa/status/2033263813387223421)
 - **Folgen:** [@affaanmustafa](https://x.com/affaanmustafa)
 

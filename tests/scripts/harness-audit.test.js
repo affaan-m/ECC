@@ -10,6 +10,7 @@ const { execFileSync, spawnSync } = require('child_process');
 
 const SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'harness-audit.js');
 const { parseArgs, findPluginInstall, compareVersionDesc } = require(SCRIPT);
+const { countPythonTestFiles } = require('../../scripts/lib/harness-audit-consumer');
 
 function createTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -425,6 +426,303 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('combines Python and JavaScript tests for eval coverage', () => {
+    const homeDir = createTempDir('harness-audit-python-home-');
+    const projectRoot = createTempDir('harness-audit-python-project-');
+
+    try {
+      fs.mkdirSync(path.join(projectRoot, 'qa'), { recursive: true });
+      fs.mkdirSync(path.join(projectRoot, 'integration'), { recursive: true });
+      fs.mkdirSync(path.join(projectRoot, 'tests'), { recursive: true });
+      fs.mkdirSync(path.join(projectRoot, '.venv', 'tests'), { recursive: true });
+      fs.mkdirSync(path.join(projectRoot, 'node_modules', 'pkg', 'tests'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectRoot, 'pyproject.toml'),
+        '[tool.pytest.ini_options]\ntestpaths = ["qa", "integration"]\n'
+      );
+      fs.writeFileSync(path.join(projectRoot, 'qa', 'test_alpha.py'), 'def test_alpha(): pass\n');
+      fs.writeFileSync(path.join(projectRoot, 'qa', 'beta_test.py'), 'def test_beta(): pass\n');
+      fs.writeFileSync(path.join(projectRoot, 'tests', 'gamma.test.js'), 'test placeholder\n');
+      fs.writeFileSync(path.join(projectRoot, '.venv', 'tests', 'test_vendor.py'), '');
+      fs.writeFileSync(path.join(projectRoot, 'node_modules', 'pkg', 'tests', 'test_vendor.py'), '');
+
+      assert.strictEqual(countPythonTestFiles(projectRoot), 2);
+      const parsed = JSON.parse(run(['repo', '--format', 'json'], { cwd: projectRoot, homeDir }));
+      assert.ok(parsed.checks.some(check => check.id === 'consumer-test-suite' && check.pass));
+      assert.ok(parsed.checks.some(check => check.id === 'consumer-eval-coverage' && check.pass));
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('recognizes standard pytest suite markers without JavaScript tests', () => {
+    const homeDir = createTempDir('harness-audit-python-markers-home-');
+    const fixtures = [
+      ['pytest.toml', ''],
+      ['.pytest.toml', ''],
+      ['pytest.ini', ''],
+      ['.pytest.ini', ''],
+      ['tox.ini', '[testenv]\ncommands = pytest\n'],
+      ['setup.cfg', '[tool:pytest]\n'],
+      ['quality/conftest.py', ''],
+      ['tests/test_smoke.py', 'def test_smoke(): pass\n'],
+    ];
+
+    try {
+      for (const [relativePath, contents] of fixtures) {
+        const projectRoot = createTempDir('harness-audit-python-marker-');
+        try {
+          fs.mkdirSync(path.dirname(path.join(projectRoot, relativePath)), { recursive: true });
+          fs.writeFileSync(path.join(projectRoot, relativePath), contents);
+          const parsed = JSON.parse(run(['repo', '--format', 'json'], { cwd: projectRoot, homeDir }));
+          assert.ok(
+            parsed.checks.some(check => check.id === 'consumer-test-suite' && check.pass),
+            `${relativePath} should identify a Python test suite`
+          );
+        } finally {
+          cleanup(projectRoot);
+        }
+      }
+    } finally {
+      cleanup(homeDir);
+    }
+  })) passed++; else failed++;
+
+  if (test('supports spaced testpaths, custom python_files, and empty-path fallback', () => {
+    const homeDir = createTempDir('harness-audit-python-options-home-');
+    const projectRoot = createTempDir('harness-audit-python-options-project-');
+
+    try {
+      fs.mkdirSync(path.join(projectRoot, 'quality suite'), { recursive: true });
+      fs.mkdirSync(path.join(projectRoot, 'package'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectRoot, '.pytest.ini'),
+        '[pytest]\ntestpaths = "quality suite"\npython_files = check_*.py\n'
+      );
+      fs.writeFileSync(path.join(projectRoot, 'quality suite', 'check_one.py'), '');
+      fs.writeFileSync(path.join(projectRoot, 'quality suite', 'test_default.py'), '');
+      assert.strictEqual(countPythonTestFiles(projectRoot), 1);
+
+      fs.writeFileSync(
+        path.join(projectRoot, '.pytest.ini'),
+        '[pytest]\ntestpaths = missing/**\npython_files = check_*.py\n'
+      );
+      fs.writeFileSync(path.join(projectRoot, 'package', 'check_fallback.py'), '');
+      assert.strictEqual(countPythonTestFiles(projectRoot), 2);
+
+      fs.writeFileSync(path.join(projectRoot, 'pytest.toml'), '[pytest]\ntestpaths = ["package"]\npython_files = ["test_*.py"]\n');
+      assert.strictEqual(countPythonTestFiles(projectRoot), 0);
+
+      fs.mkdirSync(path.join(projectRoot, 'quality', 'empty'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectRoot, 'pytest.toml'),
+        '[pytest]\ntestpaths = ["quality/*"]\n'
+      );
+      assert.strictEqual(countPythonTestFiles(projectRoot), 0);
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('ignores non-string pytest TOML list entries without crashing', () => {
+    const homeDir = createTempDir('harness-audit-python-invalid-home-');
+    const projectRoot = createTempDir('harness-audit-python-invalid-project-');
+
+    try {
+      fs.mkdirSync(path.join(projectRoot, 'tests'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectRoot, 'pytest.toml'),
+        '[pytest]\ntestpaths = ["tests", 42]\npython_files = ["test_*.py", false]\n'
+      );
+      fs.writeFileSync(path.join(projectRoot, 'tests', 'test_valid.py'), '');
+
+      assert.strictEqual(countPythonTestFiles(projectRoot), 1);
+      assert.doesNotThrow(() => run(['repo', '--format', 'json'], { cwd: projectRoot, homeDir }));
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('supports testpaths that point directly to a test file', () => {
+    const projectRoot = createTempDir('harness-audit-python-file-path-');
+
+    try {
+      fs.mkdirSync(path.join(projectRoot, 'quality'), { recursive: true });
+      fs.writeFileSync(path.join(projectRoot, 'quality', 'test_exact.py'), '');
+      fs.writeFileSync(
+        path.join(projectRoot, 'pytest.toml'),
+        '[pytest]\ntestpaths = ["quality/test_exact.py"]\n'
+      );
+      assert.strictEqual(countPythonTestFiles(projectRoot), 1);
+    } finally {
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('uses pytest default discovery and active config precedence', () => {
+    const homeDir = createTempDir('harness-audit-python-default-home-');
+    const projectRoot = createTempDir('harness-audit-python-default-project-');
+
+    try {
+      fs.mkdirSync(path.join(projectRoot, 'package'), { recursive: true });
+      for (const name of ['test_one.py', 'test_two.py', 'three_test.py']) {
+        fs.writeFileSync(path.join(projectRoot, 'package', name), '');
+      }
+      assert.strictEqual(countPythonTestFiles(projectRoot), 3);
+
+      fs.mkdirSync(path.join(projectRoot, 'active'), { recursive: true });
+      fs.mkdirSync(path.join(projectRoot, 'inactive'), { recursive: true });
+      fs.writeFileSync(path.join(projectRoot, 'pytest.ini'), '[pytest]\ntestpaths = active\n');
+      fs.writeFileSync(
+        path.join(projectRoot, 'pyproject.toml'),
+        '[tool.pytest.ini_options]\ntestpaths = ["inactive"]\n'
+      );
+      fs.writeFileSync(path.join(projectRoot, 'active', 'test_active.py'), '');
+      fs.writeFileSync(path.join(projectRoot, 'inactive', 'test_inactive.py'), '');
+      assert.strictEqual(countPythonTestFiles(projectRoot), 1);
+      const parsed = JSON.parse(run(['repo', '--format', 'json'], { cwd: projectRoot, homeDir }));
+      assert.ok(parsed.checks.some(check => check.id === 'consumer-test-suite' && check.pass));
+      assert.ok(parsed.checks.some(check => check.id === 'consumer-eval-coverage' && !check.pass));
+
+      fs.writeFileSync(path.join(projectRoot, 'pytest.ini'), '[invalid]\nvalue = true\n');
+      assert.strictEqual(
+        countPythonTestFiles(projectRoot),
+        5,
+        'Existing pytest.ini must win by presence and use default root discovery'
+      );
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('does not treat a lint-only tox configuration as a test suite', () => {
+    const homeDir = createTempDir('harness-audit-tox-home-');
+    const projectRoot = createTempDir('harness-audit-tox-project-');
+
+    try {
+      fs.writeFileSync(
+        path.join(projectRoot, 'tox.ini'),
+        '[tox]\nenvlist = lint\n[testenv:lint]\ndeps = pytest\ncommands = ruff check .\n'
+      );
+      const parsed = JSON.parse(run(['repo', '--format', 'json'], { cwd: projectRoot, homeDir }));
+      assert.ok(parsed.checks.some(check => check.id === 'consumer-test-suite' && !check.pass));
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('counts tests from INI testpaths without scanning ignored dependency roots', () => {
+    const homeDir = createTempDir('harness-audit-python-ini-home-');
+    const projectRoot = createTempDir('harness-audit-python-ini-project-');
+
+    try {
+      fs.mkdirSync(path.join(projectRoot, 'quality'), { recursive: true });
+      fs.mkdirSync(path.join(projectRoot, '.venv', 'tests'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectRoot, 'pytest.ini'),
+        '[pytest]\ntestpaths =\n    quality\n    .venv/tests\n'
+      );
+      for (const name of ['test_one.py', 'test_two.py', 'three_test.py']) {
+        fs.writeFileSync(path.join(projectRoot, 'quality', name), '');
+      }
+      fs.writeFileSync(path.join(projectRoot, '.venv', 'tests', 'test_vendor.py'), '');
+
+      assert.strictEqual(countPythonTestFiles(projectRoot), 3);
+      const parsed = JSON.parse(run(['repo', '--format', 'json'], { cwd: projectRoot, homeDir }));
+      assert.ok(parsed.checks.some(check => check.id === 'consumer-test-suite' && check.pass));
+      assert.ok(parsed.checks.some(check => check.id === 'consumer-eval-coverage' && check.pass));
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('expands recursive glob patterns in pytest testpaths', () => {
+    const homeDir = createTempDir('harness-audit-python-glob-home-');
+    const projectRoot = createTempDir('harness-audit-python-glob-project-');
+
+    try {
+      fs.mkdirSync(path.join(projectRoot, 'quality', 'unit'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectRoot, 'pyproject.toml'),
+        '[tool.pytest.ini_options]\ntestpaths = ["quality/**"]\n'
+      );
+      for (const name of ['test_one.py', 'test_two.py', 'three_test.py']) {
+        fs.writeFileSync(path.join(projectRoot, 'quality', 'unit', name), '');
+      }
+
+      assert.strictEqual(countPythonTestFiles(projectRoot), 3);
+      const parsed = JSON.parse(run(['repo', '--format', 'json'], { cwd: projectRoot, homeDir }));
+      assert.ok(parsed.checks.some(check => check.id === 'consumer-eval-coverage' && check.pass));
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('does not fall back when a recursive testpath matches an empty directory', () => {
+    const projectRoot = createTempDir('harness-audit-python-empty-glob-');
+
+    try {
+      fs.mkdirSync(path.join(projectRoot, 'quality'), { recursive: true });
+      fs.mkdirSync(path.join(projectRoot, 'package'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectRoot, 'pytest.toml'),
+        '[pytest]\ntestpaths = ["quality/**"]\n'
+      );
+      for (const name of ['test_one.py', 'test_two.py', 'three_test.py']) {
+        fs.writeFileSync(path.join(projectRoot, 'package', name), '');
+      }
+
+      assert.strictEqual(countPythonTestFiles(projectRoot), 0);
+    } finally {
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('secret hygiene requires an active gitignore rule for env files', () => {
+    const homeDir = createTempDir('harness-audit-gitignore-home-');
+    const cases = [
+      ['# Do not commit .env files\nnode_modules/\n', false],
+      ['environment.json\n.envexample\n', false],
+      ['[z-a]env\n', false],
+      ['.env.example\n', false],
+      ['.env\n', true],
+      ['.env.local\n', true],
+      ['.env.*\n', true],
+      ['*.env\n', true],
+      ['.env/\n', true],
+      ['config/.env\n', true],
+      ['[.]env\n', true],
+      ['**/secrets.env\n', true],
+      ['secrets/\n!secrets/.env\n', false],
+      [' [.]env\n', false],
+      ['.env\n!.env\n', false],
+      ['.env*\n!.env.example\n', true],
+    ];
+
+    try {
+      for (const [gitignore, expected] of cases) {
+        const projectRoot = createTempDir('harness-audit-gitignore-project-');
+        try {
+          fs.writeFileSync(path.join(projectRoot, '.gitignore'), gitignore);
+          const parsed = JSON.parse(run(['repo', '--format', 'json'], { cwd: projectRoot, homeDir }));
+          const check = parsed.checks.find(candidate => candidate.id === 'consumer-secret-hygiene');
+          assert.strictEqual(check.pass, expected, JSON.stringify({ gitignore, expected }));
+        } finally {
+          cleanup(projectRoot);
+        }
+      }
+    } finally {
+      cleanup(homeDir);
+    }
+  })) passed++; else failed++;
+
   if (test('prints no top actions when consumer checks all pass', () => {
     const homeDir = createTempDir('harness-audit-passing-home-');
     const projectRoot = createTempDir('harness-audit-passing-project-');
@@ -621,6 +919,139 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('detects a plugin installed by a directory marketplace when the cache path is missing', () => {
+    const homeDir = createTempDir('harness-audit-dirmarket-home-');
+    const projectRoot = createTempDir('harness-audit-dirmarket-project-');
+    const pluginsDir = path.join(homeDir, '.claude', 'plugins');
+    const marketplaceRoot = path.join(homeDir, 'marketplaces', 'ecc-local');
+    const installRoot = path.join(marketplaceRoot, 'ecc');
+
+    try {
+      fs.mkdirSync(path.join(installRoot, '.claude-plugin'), { recursive: true });
+      fs.writeFileSync(
+        path.join(installRoot, '.claude-plugin', 'plugin.json'),
+        JSON.stringify({ name: 'ecc', version: '2.3.0' }, null, 2)
+      );
+      // A shallower unrelated manifest must not win the breadth-first search.
+      fs.writeFileSync(
+        path.join(marketplaceRoot, 'plugin.json'),
+        JSON.stringify({ name: 'other-plugin' }, null, 2)
+      );
+      fs.mkdirSync(pluginsDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(pluginsDir, 'known_marketplaces.json'),
+        JSON.stringify({
+          'ecc-local': { source: { source: 'directory', path: marketplaceRoot } },
+        }, null, 2)
+      );
+      // The manifest still points at a cache path that no longer exists, which
+      // is exactly what a directory marketplace install leaves behind.
+      fs.writeFileSync(
+        path.join(pluginsDir, 'installed_plugins.json'),
+        JSON.stringify({
+          plugins: {
+            'ecc@ecc-local': [
+              { installPath: path.join('cache', 'ecc-local', 'ecc', '0.0.1') },
+            ],
+          },
+        }, null, 2)
+      );
+
+      const originalHome = process.env.HOME;
+      const originalUserProfile = process.env.USERPROFILE;
+      process.env.HOME = homeDir;
+      process.env.USERPROFILE = homeDir;
+      try {
+        const expected = path.join(installRoot, '.claude-plugin', 'plugin.json');
+        assert.strictEqual(findPluginInstall(projectRoot), expected);
+
+        // Directory sources can store their installed location on the entry.
+        fs.writeFileSync(path.join(pluginsDir, 'known_marketplaces.json'), JSON.stringify({
+          'ecc-local': { source: { source: 'directory' }, installLocation: marketplaceRoot },
+        }));
+        assert.strictEqual(findPluginInstall(projectRoot), expected);
+
+        // Legacy manifests are supported, too.
+        fs.writeFileSync(expected, JSON.stringify({ name: 'everything-claude-code' }));
+        assert.strictEqual(findPluginInstall(projectRoot), expected);
+
+        // Inherited property names must behave like ordinary marketplace names.
+        for (const name of ['constructor', '__proto__']) {
+          fs.writeFileSync(path.join(pluginsDir, 'known_marketplaces.json'), JSON.stringify({
+            [name]: { source: { source: 'directory', path: marketplaceRoot } },
+          }));
+          fs.writeFileSync(path.join(pluginsDir, 'installed_plugins.json'), JSON.stringify({
+            plugins: { [`ecc@${name}`]: [{ installPath: 'missing-cache' }] },
+          }));
+          assert.strictEqual(findPluginInstall(projectRoot), expected);
+        }
+
+        // Unreadable/malformed or missing ECC manifests must not count.
+        fs.writeFileSync(expected, '{invalid json');
+        assert.strictEqual(findPluginInstall(projectRoot), null);
+        fs.rmSync(installRoot, { recursive: true, force: true });
+        assert.strictEqual(findPluginInstall(projectRoot), null);
+      } finally {
+        if (originalHome === undefined) {
+          delete process.env.HOME;
+        } else {
+          process.env.HOME = originalHome;
+        }
+        if (originalUserProfile === undefined) {
+          delete process.env.USERPROFILE;
+        } else {
+          process.env.USERPROFILE = originalUserProfile;
+        }
+      }
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('counts .claude/evals as eval coverage', () => {
+    const homeDir = createTempDir('harness-audit-evals-home-');
+    const projectRoot = createTempDir('harness-audit-evals-project-');
+
+    try {
+      fs.mkdirSync(path.join(projectRoot, '.claude', 'evals'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectRoot, '.claude', 'evals', 'smoke.md'),
+        '# smoke\n'
+      );
+      // Only one test file and no evals/, so only the new .claude/evals path
+      // can satisfy the check.
+      fs.mkdirSync(path.join(projectRoot, '.github', 'workflows'), { recursive: true });
+      fs.mkdirSync(path.join(projectRoot, 'tests'), { recursive: true });
+      fs.writeFileSync(path.join(projectRoot, 'tests', 'app.test.js'), 'test placeholder\n');
+      fs.writeFileSync(path.join(projectRoot, 'AGENTS.md'), '# Project instructions\n');
+      fs.writeFileSync(path.join(projectRoot, '.gitignore'), 'node_modules\n.env\n');
+      fs.writeFileSync(
+        path.join(projectRoot, 'package.json'),
+        JSON.stringify({ name: 'consumer-project', scripts: { test: 'node tests/app.test.js' } }, null, 2)
+      );
+
+      const parsed = JSON.parse(run(['repo', '--format', 'json'], { cwd: projectRoot, homeDir }));
+      const check = parsed.checks.find(item => item.id === 'consumer-eval-coverage');
+      assert.ok(check, 'consumer-eval-coverage check missing');
+      assert.ok(check.pass, 'expected .claude/evals to satisfy consumer-eval-coverage');
+
+      const evalsPath = path.join(projectRoot, '.claude', 'evals');
+      fs.rmSync(evalsPath, { recursive: true, force: true });
+      fs.writeFileSync(evalsPath, 'not a directory\n');
+      const withoutEvals = JSON.parse(run(['repo', '--format', 'json'], { cwd: projectRoot, homeDir }));
+      assert.strictEqual(withoutEvals.checks.find(item => item.id === 'consumer-eval-coverage').pass, false);
+
+      fs.writeFileSync(path.join(projectRoot, 'tests', 'second.test.js'), 'test placeholder\n');
+      fs.writeFileSync(path.join(projectRoot, 'tests', 'third.test.js'), 'test placeholder\n');
+      const withTests = JSON.parse(run(['repo', '--format', 'json'], { cwd: projectRoot, homeDir }));
+      assert.strictEqual(withTests.checks.find(item => item.id === 'consumer-eval-coverage').pass, true);
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
   if (test('detects newest Claude plugin install from cache marketplace layout', () => {
     const homeDir = createTempDir('harness-audit-cache-home-');
     const projectRoot = createTempDir('harness-audit-cache-project-');
@@ -635,8 +1066,12 @@ function runTests() {
         );
       }
 
+      // findPluginInstall also reads USERPROFILE and os.homedir() (USERPROFILE
+      // on Windows), so isolating HOME alone lets a real install win.
       const originalHome = process.env.HOME;
+      const originalUserProfile = process.env.USERPROFILE;
       process.env.HOME = homeDir;
+      process.env.USERPROFILE = homeDir;
       try {
         const found = findPluginInstall(projectRoot);
         assert.ok(found);
@@ -646,6 +1081,11 @@ function runTests() {
           delete process.env.HOME;
         } else {
           process.env.HOME = originalHome;
+        }
+        if (originalUserProfile === undefined) {
+          delete process.env.USERPROFILE;
+        } else {
+          process.env.USERPROFILE = originalUserProfile;
         }
       }
     } finally {

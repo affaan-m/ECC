@@ -11,6 +11,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 
 const dashboard = require('../../scripts/lib/skill-evolution/dashboard');
+const health = require('../../scripts/lib/skill-evolution/health');
 const versioning = require('../../scripts/lib/skill-evolution/versioning');
 const _provenance = require('../../scripts/lib/skill-evolution/provenance');
 
@@ -146,6 +147,24 @@ function runTests() {
         assert.strictEqual(bucket.rate, null);
         assert.strictEqual(bucket.runs, 0);
       }
+    })) passed++; else failed++;
+
+    if (test('bucketByDay includes the window cutoff without duplicating internal boundaries', () => {
+      const nowMs = Date.parse(now);
+      const records = [
+        { outcome: 'failure', recorded_at: '2026-03-12T12:00:00.000Z' },
+        { outcome: 'success', recorded_at: '2026-03-13T12:00:00.000Z' },
+        { outcome: 'success', recorded_at: '2026-03-14T12:00:00.000Z' },
+        { outcome: 'success', recorded_at: now },
+        { outcome: 'failure', recorded_at: '2026-03-12T11:59:59.999Z' },
+        { outcome: 'failure', recorded_at: '2026-03-15T12:00:00.001Z' },
+      ];
+      const buckets = dashboard.bucketByDay(records, nowMs, 3);
+      const windowRecords = health.filterRecordsWithinDays(records, nowMs, 3);
+      assert.strictEqual(windowRecords.length, 4);
+      assert.deepStrictEqual(buckets.map(bucket => bucket.runs), [2, 1, 1]);
+      assert.strictEqual(buckets.reduce((total, bucket) => total + bucket.runs, 0), windowRecords.length);
+      assert.strictEqual(buckets[0].rate, 0.5);
     })) passed++; else failed++;
 
     console.log('\nPanel renderers:');
@@ -303,6 +322,138 @@ function runTests() {
 
     console.log('\nFull dashboard:');
 
+    if (test('trend arrows use the configured threshold and rounded report delta', () => {
+      const options = { skillsRoot, learnedRoot, importedRoot, runsFilePath: runsFile, now };
+      const { data } = dashboard.renderDashboard({ ...options, warnThreshold: 0.2 });
+      const alpha = data.panels['success-rate'].skills.find(skill => skill.skill_id === 'alpha');
+      assert.strictEqual(alpha.trend, '\u2192');
+
+      // 3/5 recent successes vs 7/10 overall: the raw delta is just above -0.1.
+      const runs = Array.from({ length: 10 }, (_, i) => ({
+        skill_id: 'alpha',
+        outcome: [0, 1, 5].includes(i) ? 'failure' : 'success',
+        recorded_at: i < 5 ? now : '2026-03-01T00:00:00Z',
+      }));
+      const panel = dashboard.renderSuccessRatePanel(runs, [], { now });
+      assert.strictEqual(panel.data.skills[0].trend, '\u2198');
+      const equal = dashboard.renderSuccessRatePanel(runs.slice(0, 5), [], { now, warnThreshold: 0 });
+      assert.strictEqual(equal.data.skills[0].trend, '\u2192');
+    })) passed++; else failed++;
+
+    if (test('default-like thresholds agree between panels and the shared summary', () => {
+      const rows = Array.from({ length: 11 }, (_, i) => ({
+        skill_id: 'alpha', outcome: i === 0 ? 'failure' : 'success',
+        recorded_at: i === 10 ? '2026-03-01T00:00:00Z' : now,
+      }));
+      for (const warnThreshold of [null, '', undefined, '0.1']) {
+        const options = { skillsRoot, learnedRoot, importedRoot, now, warnThreshold,
+          stateStore: { listSkillExecutionRecords: () => rows } };
+        const report = health.collectSkillHealth(options);
+        const panel = dashboard.renderDashboard(options).data.panels['success-rate'];
+        assert.strictEqual(report.skills[0].failure_trend, 'stable');
+        assert.strictEqual(panel.skills[0].trend, '\u2192');
+        assert.strictEqual(dashboard.renderSuccessRatePanel(rows, [], options).data.skills[0].trend, '\u2192');
+      }
+      const zero = dashboard.renderSuccessRatePanel(rows, [], { now, warnThreshold: 0 });
+      assert.strictEqual(zero.data.skills[0].trend, '\u2198');
+    })) passed++; else failed++;
+
+    if (test('dashboard reads the run log and skill inventory only once per render', () => {
+      const read = fs.readFileSync;
+      const list = fs.readdirSync;
+      let reads = 0;
+      let scans = 0;
+      try {
+        fs.readFileSync = (file, ...args) => {
+          if (file === runsFile) reads++;
+          return read(file, ...args);
+        };
+        fs.readdirSync = (dir, ...args) => {
+          if (dir === skillsRoot) scans++;
+          return list(dir, ...args);
+        };
+        dashboard.renderDashboard({ skillsRoot, learnedRoot, importedRoot, runsFilePath: runsFile, now });
+      } finally {
+        fs.readFileSync = read;
+        fs.readdirSync = list;
+      }
+
+      assert.strictEqual(reads, 1);
+      assert.strictEqual(scans, 1);
+    })) passed++; else failed++;
+
+    if (test('telemetry panels avoid unrelated version and amendment reads', () => {
+      const options = { skillsRoot, learnedRoot, importedRoot, runsFilePath: runsFile, now };
+      const currentVersion = versioning.getCurrentVersion;
+      const evolutionLog = versioning.getEvolutionLog;
+      const report = health.collectSkillHealth(options);
+      assert.strictEqual(report.skills[0].current_version, 'v2');
+      assert.strictEqual(report.skills[0].pending_amendments, 1);
+      try {
+        versioning.getCurrentVersion = () => assert.fail('unexpected version read');
+        versioning.getEvolutionLog = () => assert.fail('unexpected amendment read');
+        for (const panel of ['success-rate', 'failures']) {
+          const result = dashboard.renderDashboard({ ...options, panel });
+          assert.deepStrictEqual(result.data.summary, health.summarizeHealthReport(report));
+        }
+      } finally {
+        versioning.getCurrentVersion = currentVersion;
+        versioning.getEvolutionLog = evolutionLog;
+      }
+    })) passed++; else failed++;
+
+    if (test('historical reports exclude later runs from last run, inventory and failure counts', () => {
+      const older = { skill_id: 'alpha', outcome: 'success', recorded_at: '2026-01-01T00:00:00Z' };
+      const future = { skill_id: 'alpha', outcome: 'failure', recorded_at: '2026-03-15T12:00:00.001Z' };
+      const options = {
+        skillsRoot, learnedRoot, importedRoot, now,
+        stateStore: { listSkillExecutionRecords: () => [future, { ...future, skill_id: 'new' }, older] },
+      };
+      const report = health.collectSkillHealth(options);
+      assert.strictEqual(report.skills[0].last_run, older.recorded_at);
+      assert.deepStrictEqual(report.skills.map(skill => skill.skill_id), ['alpha', 'beta']);
+      const result = dashboard.renderDashboard(options);
+      assert.strictEqual(result.data.panels.failures.total_failures, 0);
+      assert.match(result.text, /All 1 retained run /);
+
+      const beforeFirstRun = dashboard.renderDashboard({ ...options, now: '2025-12-31T00:00:00Z' });
+      assert.match(beforeFirstRun.text, /No runs recorded by/);
+      assert.doesNotMatch(beforeFirstRun.text, /ever been recorded|aged out/);
+    })) passed++; else failed++;
+
+    if (test('failure clusters fold multiline reasons and preserve malformed historical failures', () => {
+      const rows = [' Build\n  Timeout ', 'build\ttimeout', 42, '   ', null].map((reason, i) => ({
+        skill_id: i % 2 ? 'alpha' : 'beta',
+        outcome: 'failure',
+        failure_reason: reason,
+      }));
+      const result = dashboard.renderFailureClusterPanel(rows);
+      assert.strictEqual(result.data.total_failures, 5);
+      assert.deepStrictEqual(result.data.clusters, [
+        { pattern: 'unknown', count: 3, skill_ids: ['alpha', 'beta'], percentage: 60 },
+        { pattern: 'build timeout', count: 2, skill_ids: ['alpha', 'beta'], percentage: 40 },
+      ]);
+      assert.strictEqual(result.text.split('\n').length, 4);
+    })) passed++; else failed++;
+
+    if (test('daily counts consume streamed rows immediately and round rates like the health report', () => {
+      function* streamRows() {
+        const row = { recorded_at: now, outcome: 'success' };
+        yield row;
+        row.outcome = 'failure';
+        yield row;
+        yield row;
+        yield { recorded_at: 'invalid', outcome: 'success' };
+      }
+
+      const buckets = dashboard.bucketByDay(streamRows(), Date.parse(now), 2);
+      assert.deepStrictEqual(buckets, [
+        { date: '2026-03-14', runs: 0, rate: null },
+        { date: '2026-03-15', runs: 3, rate: 0.3333 },
+      ]);
+      assert.deepStrictEqual(dashboard.bucketByDay(streamRows(), Date.parse(now), 0), []);
+    })) passed++; else failed++;
+
     if (test('renderDashboard produces all four panels', () => {
       const result = dashboard.renderDashboard({
         skillsRoot,
@@ -356,6 +507,179 @@ function runTests() {
           panel: 'nonexistent',
         });
       }, /Unknown panel/);
+    })) passed++; else failed++;
+
+    // A panel that reports every never-used skill as healthy is worse than an
+    // empty one: it looks like evidence and never raises an alert (#2463).
+    if (test('renderDashboard warns that unmeasured skills say nothing about health', () => {
+      const result = dashboard.renderDashboard({
+        skillsRoot,
+        learnedRoot,
+        importedRoot,
+        homeDir,
+        runsFilePath: path.join(homeDir, '.claude', 'state', 'no-such-runs.jsonl'),
+        now,
+        warnThreshold: 0.1,
+      });
+
+      const summary = result.data.summary;
+      assert.ok(summary.unmeasured_skills > 0, 'expected unmeasured skills');
+      assert.ok(
+        result.text.includes('WARNING'),
+        'expected an explicit warning when skills have no telemetry'
+      );
+      assert.match(result.text, /unmeasured/);
+      assert.strictEqual(
+        summary.healthy_skills,
+        0,
+        'skills without runs must not be counted as healthy'
+      );
+    })) passed++; else failed++;
+
+    // Isolated roots so the full-coverage case is guaranteed rather than
+    // conditional: every discovered skill needs a run inside the 30-day window.
+    if (test('renderDashboard omits the warning once every skill is measured', () => {
+      const coveredRoot = createTempDir('ecc-dashboard-covered-');
+      const coveredLearned = createTempDir('ecc-dashboard-covered-');
+      const coveredImported = createTempDir('ecc-dashboard-covered-');
+      const coveredRuns = path.join(homeDir, '.claude', 'state', 'covered-skill-runs.jsonl');
+      try {
+        for (const name of ['covered-a', 'covered-b']) {
+          createSkill(coveredRoot, name, `# ${name}\n`);
+        }
+        appendJsonl(coveredRuns, ['covered-a', 'covered-b'].map(skill_id => ({
+          skill_id,
+          skill_version: 'v1',
+          task_description: `Skill invocation: ${skill_id}`,
+          outcome: 'success',
+          recorded_at: now,
+        })));
+
+        const result = dashboard.renderDashboard({
+          skillsRoot: coveredRoot,
+          learnedRoot: coveredLearned,
+          importedRoot: coveredImported,
+          homeDir,
+          runsFilePath: coveredRuns,
+          now,
+          warnThreshold: 0.1,
+        });
+
+        assert.strictEqual(result.data.summary.unmeasured_skills, 0);
+        assert.strictEqual(result.data.summary.measured_skills, 2);
+        assert.ok(
+          !result.text.includes('WARNING'),
+          'no warning expected when every skill has a run in the window'
+        );
+        assert.strictEqual(
+          result.data.summary.total_skills,
+          result.data.summary.measured_skills + result.data.summary.unmeasured_skills,
+          'measured and unmeasured must partition the total'
+        );
+      } finally {
+        cleanupTempDir(coveredRoot);
+        cleanupTempDir(coveredLearned);
+        cleanupTempDir(coveredImported);
+      }
+    })) passed++; else failed++;
+
+    // The 30-day window can empty out while runs are still retained. Saying
+    // "nothing has ever been recorded" then is factually wrong.
+    if (test('the unmeasured warning distinguishes aged-out coverage from no history', () => {
+      const agedRuns = path.join(homeDir, '.claude', 'state', 'aged-skill-runs.jsonl');
+      const agedOut = new Date(Date.parse(now) - (60 * 24 * 60 * 60 * 1000)).toISOString();
+      appendJsonl(agedRuns, [{
+        skill_id: 'alpha',
+        skill_version: 'v1',
+        task_description: 'Skill invocation: alpha',
+        outcome: 'failure',
+        recorded_at: agedOut,
+      }]);
+
+      const result = dashboard.renderDashboard({
+        skillsRoot,
+        learnedRoot,
+        importedRoot,
+        homeDir,
+        runsFilePath: agedRuns,
+        now,
+        warnThreshold: 0.1,
+      });
+
+      assert.ok(result.data.summary.unmeasured_skills > 0, 'expected unmeasured skills');
+      assert.ok(result.text.includes('WARNING'), 'expected the warning');
+      assert.ok(
+        result.text.includes('aged out'),
+        'retained history outside the window must be described as aged out'
+      );
+      assert.ok(
+        !result.text.includes('Nothing has ever been recorded'),
+        'must not claim there is no history when runs are retained'
+      );
+    })) passed++; else failed++;
+
+    // Mixed coverage is the common case: some skills used recently, others not.
+// It must not be described as aged out, nor as having no history at all.
+    if (test('the unmeasured warning describes partial coverage as partial', () => {
+      const mixedRuns = path.join(homeDir, '.claude', 'state', 'mixed-skill-runs.jsonl');
+      appendJsonl(mixedRuns, [
+        {
+          skill_id: 'alpha',
+          skill_version: 'v1',
+          task_description: 'Skill invocation: alpha',
+          outcome: 'success',
+          recorded_at: now,
+        },
+        {
+          skill_id: 'beta',
+          skill_version: 'v1',
+          task_description: 'Skill invocation: beta',
+          outcome: 'success',
+          recorded_at: new Date(Date.parse(now) - (60 * 24 * 60 * 60 * 1000)).toISOString(),
+        },
+      ]);
+
+      const result = dashboard.renderDashboard({
+        skillsRoot,
+        learnedRoot,
+        importedRoot,
+        homeDir,
+        runsFilePath: mixedRuns,
+        now,
+        warnThreshold: 0.1,
+      });
+
+      assert.ok(result.text.includes('WARNING'), 'expected the warning');
+      assert.ok(
+        result.text.includes('Coverage is partial'),
+        'mixed recent and aged runs must be reported as partial coverage'
+      );
+      assert.ok(
+        !result.text.includes('aged out'),
+        'coverage is not aged out while recent runs exist'
+      );
+      assert.ok(
+        !result.text.includes('Nothing has ever been recorded'),
+        'runs are retained, so history is not missing'
+      );
+    })) passed++; else failed++;
+
+    // With no runs at all the stronger statement is the accurate one.
+    if (test('the unmeasured warning says nothing was ever recorded when there is no history', () => {
+      const result = dashboard.renderDashboard({
+        skillsRoot,
+        learnedRoot,
+        importedRoot,
+        homeDir,
+        runsFilePath: path.join(homeDir, '.claude', 'state', 'definitely-absent.jsonl'),
+        now,
+        warnThreshold: 0.1,
+      });
+
+      assert.ok(
+        result.text.includes('Nothing has ever been recorded'),
+        'an empty record set must be reported as missing telemetry'
+      );
     })) passed++; else failed++;
 
     console.log('\nCLI integration:');

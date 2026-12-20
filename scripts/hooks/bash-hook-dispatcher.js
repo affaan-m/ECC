@@ -2,16 +2,23 @@
 'use strict';
 
 const { isHookEnabled } = require('../lib/hook-flags');
+const { readStdinRaw } = require('./hook-input');
 const {
   buildPreToolUseAdditionalContext,
   combineAdditionalContext,
 } = require('./pretooluse-visible-output');
 
 const { run: runBlockNoVerify } = require('./block-no-verify');
-const { run: runAutoTmuxDev } = require('./auto-tmux-dev');
+const {
+  run: runAutoTmuxDev,
+  mayRunChildProcess: autoTmuxDevMayRunChildProcess,
+} = require('./auto-tmux-dev');
 const { run: runTmuxReminder } = require('./pre-bash-tmux-reminder');
 const { run: runGitPushReminder } = require('./pre-bash-git-push-reminder');
-const { run: runCommitQuality } = require('./pre-bash-commit-quality');
+const {
+  run: runCommitQuality,
+  mayRunChildProcess: commitQualityMayRunChildProcess,
+} = require('./pre-bash-commit-quality');
 const { run: runGateGuard } = require('./gateguard-fact-force');
 const { run: runCommandLog } = require('./post-bash-command-log');
 const { run: runPrCreated } = require('./post-bash-pr-created');
@@ -19,35 +26,50 @@ const { run: runBuildComplete } = require('./post-bash-build-complete');
 
 const MAX_STDIN = 1024 * 1024;
 
+const NEVER = () => false;
+
+// mayRunChildProcess(command) says whether a hook can start a child process
+// (git, a linter, `which`) for that command. A caller that runs this pipeline
+// in-process cannot interrupt such synchronous work, so preBashMayBlock()
+// routes those commands to a supervised child. A hook that does not declare
+// mayRunChildProcess is treated as possibly blocking.
 const PRE_BASH_HOOKS = [
   {
     id: 'pre:bash:block-no-verify',
     profiles: 'minimal,standard,strict',
     run: rawInput => runBlockNoVerify(rawInput),
-  },
-  {
-    id: 'pre:bash:auto-tmux-dev',
-    run: rawInput => runAutoTmuxDev(rawInput),
+    mayRunChildProcess: NEVER,
   },
   {
     id: 'pre:bash:tmux-reminder',
     profiles: 'strict',
     run: rawInput => runTmuxReminder(rawInput),
+    mayRunChildProcess: NEVER,
   },
   {
     id: 'pre:bash:git-push-reminder',
     profiles: 'strict',
     run: rawInput => runGitPushReminder(rawInput),
+    mayRunChildProcess: NEVER,
   },
   {
     id: 'pre:bash:commit-quality',
     profiles: 'strict',
     run: rawInput => runCommitQuality(rawInput),
+    mayRunChildProcess: command => commitQualityMayRunChildProcess(command),
   },
   {
     id: 'pre:bash:gateguard-fact-force',
     profiles: 'standard,strict',
     run: rawInput => runGateGuard(rawInput),
+    mayRunChildProcess: NEVER,
+  },
+  // Safety checks must inspect the original command before a shell wrapper
+  // changes the text that their classifiers see.
+  {
+    id: 'pre:bash:auto-tmux-dev',
+    run: rawInput => runAutoTmuxDev(rawInput),
+    mayRunChildProcess: command => autoTmuxDevMayRunChildProcess(command),
   },
 ];
 
@@ -71,21 +93,6 @@ const POST_BASH_HOOKS = [
     run: rawInput => runBuildComplete(rawInput),
   },
 ];
-
-function readStdinRaw() {
-  return new Promise(resolve => {
-    let raw = '';
-    process.stdin.setEncoding('utf8');
-    process.stdin.on('data', chunk => {
-      if (raw.length < MAX_STDIN) {
-        const remaining = MAX_STDIN - raw.length;
-        raw += chunk.substring(0, remaining);
-      }
-    });
-    process.stdin.on('end', () => resolve(raw));
-    process.stdin.on('error', () => resolve(raw));
-  });
-}
 
 function normalizeHookResult(previousRaw, output) {
   if (typeof output === 'string' || Buffer.isBuffer(output)) {
@@ -120,6 +127,27 @@ function normalizeHookResult(previousRaw, output) {
   };
 }
 
+/**
+ * True when hook stdout is a PreToolUse `deny` decision. GateGuard and other
+ * hooks deny by writing that JSON to stdout at exit code 0, so the dispatcher
+ * must recognise it as a decision rather than as pass-through output.
+ */
+function isPermissionDeny(raw) {
+  if (typeof raw !== 'string' || !raw.includes('permissionDecision')) {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    return Boolean(
+      parsed
+      && parsed.hookSpecificOutput
+      && parsed.hookSpecificOutput.permissionDecision === 'deny'
+    );
+  } catch {
+    return false;
+  }
+}
+
 function runHooks(rawInput, hooks) {
   let currentRaw = rawInput;
   // Track whether a sub-hook deliberately produced stdout (a string or
@@ -148,6 +176,16 @@ function runHooks(rawInput, hooks) {
       if (result.additionalContext) {
         additionalContext = combineAdditionalContext(additionalContext, result.additionalContext);
       }
+      // A deny is a decision, not a note: stop here so neither a later hook
+      // nor an earlier hook's advisory additionalContext can replace it.
+      if (result.exitCode === 0 && rawModified && isPermissionDeny(currentRaw)) {
+        return {
+          output: currentRaw,
+          stderr,
+          additionalContext,
+          exitCode: 0,
+        };
+      }
       if (result.exitCode !== 0) {
         return {
           output: rawModified ? currentRaw : '',
@@ -167,14 +205,69 @@ function runHooks(rawInput, hooks) {
       : rawModified
         ? currentRaw
         : '',
+    raw: currentRaw,
     stderr,
     additionalContext,
     exitCode: 0,
   };
 }
 
+function parseToolInput(raw) {
+  try {
+    const event = JSON.parse(raw);
+    return event && typeof event.tool_input === 'object' ? event.tool_input : null;
+  } catch {
+    return null;
+  }
+}
+
+// Claude Code reads a PreToolUse command rewrite only from
+// hookSpecificOutput.updatedInput; echoing the modified input event is
+// rejected by the hook-output schema. Compare tool_input rather than raw text,
+// because re-serializing the event (e.g. dropping a trailing newline) is not a
+// rewrite.
+function toPreToolUseOutput(rawInput, result) {
+  if (result.exitCode !== 0) return { ...result, output: '' };
+  if (!result.output || isPermissionDeny(result.output)) return result;
+  const original = parseToolInput(rawInput);
+  const rewritten = parseToolInput(result.raw);
+  if (!rewritten) return result;
+  if (JSON.stringify(original) === JSON.stringify(rewritten)) {
+    return result.additionalContext ? result : { ...result, output: '' };
+  }
+  const hookSpecificOutput = {
+    hookEventName: 'PreToolUse',
+    updatedInput: rewritten,
+    ...(result.additionalContext ? { additionalContext: result.additionalContext } : {}),
+  };
+  return { ...result, output: JSON.stringify({ hookSpecificOutput }) };
+}
+
+/**
+ * True when an enabled pre-Bash hook may start a child process for this
+ * payload. Conservative: an unparseable payload, a non-string command or a
+ * hook without mayRunChildProcess counts as possibly blocking. Every hook
+ * that runs before auto-tmux-dev sees the original command, and auto-tmux-dev
+ * itself checks the original, so the predicates see what the hooks will see.
+ */
+function preBashMayBlock(rawInput) {
+  let command;
+  try {
+    const input = JSON.parse(rawInput);
+    command = (input && input.tool_input && input.tool_input.command) || '';
+  } catch {
+    return true;
+  }
+  if (typeof command !== 'string') {
+    return true;
+  }
+  return PRE_BASH_HOOKS.some(hook =>
+    isHookEnabled(hook.id, { profiles: hook.profiles })
+    && (typeof hook.mayRunChildProcess !== 'function' || hook.mayRunChildProcess(command)));
+}
+
 function runPreBash(rawInput) {
-  return runHooks(rawInput, PRE_BASH_HOOKS);
+  return toPreToolUseOutput(rawInput, runHooks(rawInput, PRE_BASH_HOOKS));
 }
 
 function runPostBash(rawInput) {
@@ -183,7 +276,19 @@ function runPostBash(rawInput) {
 
 async function main() {
   const mode = process.argv[2];
-  const raw = await readStdinRaw();
+  // The shared reader also settles on close and on an idle deadline, so a
+  // parent that never closes stdin cannot hang the dispatcher (#3665).
+  const { raw, truncated } = await readStdinRaw(process.stdin, { maxStdin: MAX_STDIN });
+  if (truncated) {
+    // Safety hooks cannot inspect a partial request, so pre-Bash fails closed.
+    // Post-Bash has nothing left to block and must not echo a partial payload.
+    const blocking = mode !== 'post';
+    process.stderr.write(
+      `[Hook] incomplete stdin for bash-hook-dispatcher ${blocking ? 'pre' : 'post'}; ` +
+        (blocking ? 'blocking because safety checks require the complete request\n' : 'skipping post-Bash hooks\n')
+    );
+    process.exit(blocking ? 2 : 0);
+  }
 
   const result = mode === 'post'
     ? runPostBash(raw)
@@ -206,6 +311,7 @@ if (require.main === module) {
 module.exports = {
   PRE_BASH_HOOKS,
   POST_BASH_HOOKS,
+  preBashMayBlock,
   runPreBash,
   runPostBash,
 };

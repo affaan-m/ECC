@@ -26,15 +26,36 @@ function formatRate(value) {
   return `${Math.round(value * 100)}%`;
 }
 
+/**
+ * Summarise a health report into counting buckets.
+ *
+ * A skill with no runs in the window is not healthy, it is unmeasured: the
+ * trend helpers return 'stable' when both rates are null, so deriving health
+ * from "not declining" turned a missing telemetry writer into a green
+ * dashboard across every skill (#2463). A declining skill always has runs, so
+ * the buckets partition the total.
+ *
+ * @param {{skills: Array<{declining?: boolean, run_count_30d?: number}>}} report
+ * @returns {{total_skills: number, measured_skills: number, healthy_skills: number, declining_skills: number, unmeasured_skills: number}}
+ */
 function summarizeHealthReport(report) {
   const totalSkills = report.skills.length;
+  // A skill with no runs in the window is not healthy, it is unmeasured.
+  // Folding it into "healthy" turned a missing telemetry writer into a green
+  // dashboard across every skill (#2463) — false confidence that never triggers
+  // an alert. A declining skill always has runs, so the buckets partition the
+  // total.
+  const unmeasuredSkills = report.skills.filter(skill => !skill.run_count_30d).length;
   const decliningSkills = report.skills.filter(skill => skill.declining).length;
-  const healthySkills = totalSkills - decliningSkills;
+  const measuredSkills = totalSkills - unmeasuredSkills;
+  const healthySkills = measuredSkills - decliningSkills;
 
   return {
     total_skills: totalSkills,
+    measured_skills: measuredSkills,
     healthy_skills: healthySkills,
     declining_skills: decliningSkills,
+    unmeasured_skills: unmeasuredSkills,
   };
 }
 
@@ -77,13 +98,13 @@ function discoverSkills(options = {}) {
   }, new Map());
 }
 
-function calculateSuccessRate(records) {
-  if (records.length === 0) {
-    return null;
-  }
+function successRateFromCounts(successes, total) {
+  return total ? roundRate(successes / total) : null;
+}
 
+function calculateSuccessRate(records) {
   const successfulRecords = records.filter(record => record.outcome === 'success').length;
-  return roundRate(successfulRecords / records.length);
+  return successRateFromCounts(successfulRecords, records.length);
 }
 
 function filterRecordsWithinDays(records, nowMs, days) {
@@ -100,6 +121,9 @@ function getFailureTrend(successRate7d, successRate30d, warnThreshold) {
   }
 
   const delta = roundRate(successRate7d - successRate30d);
+  if (delta === 0) {
+    return 'stable';
+  }
   if (delta <= (-1 * warnThreshold)) {
     return 'worsening';
   }
@@ -142,21 +166,33 @@ function getLastRun(records) {
     .at(-1)?.timestamp || null;
 }
 
-function collectSkillHealth(options = {}) {
+function getSkillMetadata(skillDir) {
+  const version = skillDir ? versioning.getCurrentVersion(skillDir) : 0;
+  return {
+    current_version: version > 0 ? 'v' + version : null,
+    pending_amendments: countPendingAmendments(skillDir),
+  };
+}
+
+function normalizeWarnThreshold(value) {
+  const threshold = typeof value === 'number' ? value : Number(value || 0.1);
+  if (!Number.isFinite(threshold) || threshold < 0) {
+    throw new Error(`Invalid warn threshold: ${value}`);
+  }
+  return threshold;
+}
+
+function collectSkillHealthSnapshot(options = {}, { includeMetadata = true } = {}) {
   const now = options.now || new Date().toISOString();
   const nowMs = Date.parse(now);
   if (Number.isNaN(nowMs)) {
     throw new Error(`Invalid now timestamp: ${now}`);
   }
 
-  const warnThreshold = typeof options.warnThreshold === 'number'
-    ? options.warnThreshold
-    : Number(options.warnThreshold || 0.1);
-  if (!Number.isFinite(warnThreshold) || warnThreshold < 0) {
-    throw new Error(`Invalid warn threshold: ${options.warnThreshold}`);
-  }
+  const warnThreshold = normalizeWarnThreshold(options.warnThreshold);
 
-  const records = tracker.readSkillExecutionRecords(options);
+  const retained = tracker.readSkillExecutionRecords(options);
+  const records = retained.filter(record => Date.parse(record.recorded_at) <= nowMs);
   const skillsById = discoverSkills(options);
   const recordsBySkill = records.reduce((groupedRecords, record) => {
     if (!groupedRecords.has(record.skill_id)) {
@@ -185,14 +221,12 @@ function collectSkillHealth(options = {}) {
       const records30d = filterRecordsWithinDays(skillRecords, nowMs, 30);
       const successRate7d = calculateSuccessRate(records7d);
       const successRate30d = calculateSuccessRate(records30d);
-      const currentVersionNumber = skill.skill_dir ? versioning.getCurrentVersion(skill.skill_dir) : 0;
       const failureTrend = getFailureTrend(successRate7d, successRate30d, warnThreshold);
 
       return {
         skill_id: skill.skill_id,
         skill_type: skill.skill_type,
-        current_version: currentVersionNumber > 0 ? `v${currentVersionNumber}` : null,
-        pending_amendments: countPendingAmendments(skill.skill_dir),
+        ...(includeMetadata ? getSkillMetadata(skill.skill_dir) : {}),
         success_rate_7d: successRate7d,
         success_rate_30d: successRate30d,
         failure_trend: failureTrend,
@@ -204,10 +238,15 @@ function collectSkillHealth(options = {}) {
     });
 
   return {
-    generated_at: now,
-    warn_threshold: warnThreshold,
-    skills,
+    records,
+    retainedCount: retained.length,
+    skillsById,
+    report: { generated_at: now, warn_threshold: warnThreshold, skills },
   };
+}
+
+function collectSkillHealth(options = {}) {
+  return collectSkillHealthSnapshot(options).report;
 }
 
 function formatHealthReport(report, options = {}) {
@@ -230,7 +269,7 @@ function formatHealthReport(report, options = {}) {
   const lines = [
     'ECC skill health',
     `Generated: ${report.generated_at}`,
-    `Skills: ${summary.total_skills} total, ${summary.healthy_skills} healthy, ${summary.declining_skills} declining`,
+    `Skills: ${summary.total_skills} total, ${summary.measured_skills} measured, ${summary.healthy_skills} healthy, ${summary.declining_skills} declining, ${summary.unmeasured_skills} unmeasured`,
     '',
     'skill            version   7d     30d    trend       pending   last run',
     '--------------------------------------------------------------------------',
@@ -256,8 +295,12 @@ module.exports = {
   PENDING_AMENDMENT_STATUSES,
   calculateSuccessRate,
   collectSkillHealth,
+  collectSkillHealthSnapshot,
   discoverSkills,
   filterRecordsWithinDays,
   formatHealthReport,
+  getFailureTrend,
+  normalizeWarnThreshold,
+  successRateFromCounts,
   summarizeHealthReport,
 };

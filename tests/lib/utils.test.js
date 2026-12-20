@@ -7,6 +7,7 @@
 const assert = require('assert');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const { spawnSync } = require('child_process');
 
 // Import the module
@@ -241,6 +242,80 @@ function runTests() {
   if (test('getProjectName returns non-empty string', () => {
     const name = utils.getProjectName();
     assert.ok(name && name.length > 0);
+  })) passed++; else failed++;
+
+  // Repository identity tests (#3160 Windows path forms)
+  console.log('\nRepository Identity:');
+
+  if (test('getRepoIdentity resolves a mocked relative git output against dir', () => {
+    const fakeGit = () => ({ success: true, output: '.git' });
+    const id = utils.getRepoIdentity('/definitely/missing/repo', fakeGit);
+    assert.strictEqual(id, path.resolve('/definitely/missing/repo', '.git'));
+  })) passed++; else failed++;
+
+  if (test('getRepoIdentity returns null when git fails', () => {
+    const fakeGit = () => ({ success: false, output: 'not a git repository' });
+    assert.strictEqual(utils.getRepoIdentity('/definitely/missing/repo', fakeGit), null);
+  })) passed++; else failed++;
+
+  if (test('normalizeRepoPath treats Windows-shaped paths equal across case and separators', () => {
+    // Windows-shaped git output: 8.3 short name, backslashes, mixed case.
+    // Runs on any OS; the platform argument selects the case-insensitive rule.
+    const a = 'C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\repo\\.git';
+    const b = 'c:/users/runner~1/appdata/local/temp/repo/.git';
+    assert.strictEqual(
+      utils.normalizeRepoPath(a, 'win32'),
+      utils.normalizeRepoPath(b, 'win32')
+    );
+  })) passed++; else failed++;
+
+  if (test('normalizeRepoPath strips trailing slashes and keeps case off win32', () => {
+    const a = utils.normalizeRepoPath('X:/Repo/Main/.git/', 'linux');
+    const b = utils.normalizeRepoPath('X:/Repo/Main/.git', 'linux');
+    assert.strictEqual(a, b);
+    assert.ok(!/\.git\/$/.test(a));
+    assert.ok(a.includes('Repo'), 'linux normalization must not lowercase');
+  })) passed++; else failed++;
+
+  if (test('sameRepoIdentity matches a hard link by filesystem identity', () => {
+    // dev+ino fallback: different path strings, same file. This is what
+    // rescues 8.3 short-name versus long-name mismatches on Windows.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-repoid-'));
+    try {
+      const orig = path.join(dir, 'a');
+      const link = path.join(dir, 'b');
+      fs.writeFileSync(orig, 'x');
+      fs.linkSync(orig, link);
+      assert.ok(utils.sameRepoIdentity(orig, link));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
+  if (test('sameRepoIdentity rejects different files and missing paths', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-repoid-'));
+    try {
+      const a = path.join(dir, 'a');
+      const b = path.join(dir, 'b');
+      fs.writeFileSync(a, 'x');
+      fs.writeFileSync(b, 'y');
+      assert.ok(!utils.sameRepoIdentity(a, b));
+      assert.ok(!utils.sameRepoIdentity(a, path.join(dir, 'missing')));
+      assert.ok(!utils.sameRepoIdentity('', b));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
+  if (test('sameRepoIdentity compares full-width filesystem IDs', () => {
+    const originalStat = fs.statSync;
+    try {
+      fs.statSync = (file, options) => {
+        assert.equal(options?.bigint, true);
+        return { dev: 1n, ino: file.endsWith('first') ? 9007199254740993n : 9007199254740994n };
+      };
+      assert.ok(!utils.sameRepoIdentity('/missing/first', '/missing/second'));
+    } finally { fs.statSync = originalStat; }
   })) passed++; else failed++;
 
   // sanitizeSessionId tests
@@ -712,6 +787,28 @@ function runTests() {
     // Mix of valid and invalid patterns — should not throw
     const files = utils.getGitModifiedFiles(['(unclosed', '\\.js$', '[invalid']);
     assert.ok(Array.isArray(files));
+  })) passed++; else failed++;
+
+  if (test('getGitModifiedFiles returns file names as written', () => {
+    const { execFileSync } = require('child_process');
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-modified-names-'));
+    // ' lead.ts' comes first in Git's output, where a trim would cut its space.
+    // Windows file names cannot contain '"'.
+    const names = process.platform === 'win32' ? [' lead.ts', 'café.ts', 'plain.ts'] : [' lead.ts', 'café.ts', 'plain.ts', 'say "hi".ts'];
+    // Without GIT_* variables, so a run from inside a Git hook stays in the fixture.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
+    try {
+      const git = args => execFileSync('git', args, { cwd: repo, env, stdio: 'pipe' });
+      git(['init', '-q']);
+      for (const name of names) fs.writeFileSync(path.join(repo, name), 'export const a = 1;\n');
+      git(['add', '-A']);
+      git(['-c', 'user.email=t@t.local', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'seed']);
+      for (const name of names) fs.writeFileSync(path.join(repo, name), 'export const a = 2;\n');
+
+      assert.deepStrictEqual(utils.getGitModifiedFiles(['\\.ts$'], { cwd: repo, env }), names);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
   })) passed++; else failed++;
 
   if (test('getGitModifiedFiles skips non-string patterns', () => {
@@ -1196,7 +1293,9 @@ function runTests() {
     `;
     const result = execFileSync('node', ['-e', harness], {
       ...stdinOpts,
-      timeout: 2000
+      // Budget for starting the outer Node process on a loaded Windows host.
+      // The writer/child deadline above still bounds the actual drain to 1.5s.
+      timeout: 15000
     });
     assert.deepStrictEqual(JSON.parse(result), {});
   })) passed++; else failed++;

@@ -1,6 +1,6 @@
 # ECC for Kimi Code CLI
 
-This directory documents ECC (Everything Claude Code) support for its tested Kimi Code CLI compatibility target. The managed adapter is verified against Kimi Code 0.31.x (`@moonshot-ai/kimi-code`); newer provider releases are outside this adapter's verified range.
+This directory documents ECC support for its tested Kimi Code CLI compatibility target. The managed adapter is verified against Kimi Code 0.31.x (`@moonshot-ai/kimi-code`); newer provider releases are outside this adapter's verified range.
 
 ## What Kimi Code discovers natively
 
@@ -25,6 +25,16 @@ bash ./install.sh --target kimi --profile minimal
 - The ECC adapter verified against Kimi Code 0.31.x does not configure or map provider lifecycle hooks. Provider hook availability is separate from this adapter's compatibility contract.
 - Kimi Code provider configuration remains separate. Use the [official providers and models guide](https://moonshotai.github.io/kimi-cli/en/configuration/providers.html) for Kimi API, OpenAI-compatible, Anthropic, or other supported endpoints.
 - Kimi Code's [Agent Skills guide](https://moonshotai.github.io/kimi-cli/en/customization/skills.html) documents the current project discovery contract.
+
+## User-level project-agnostic install
+
+The `kimi-home` adapter installs the selected ECC profile into `~/.kimi-code/` for the current user. It uses the same managed install-state and preflight lifecycle as the project adapter, maps directly discoverable skills into `skills/`, and does not create or modify global MCP configuration. Existing conflicting user-owned files are preserved and skipped with warnings by the direct installer; review the reported plan and warnings before continuing.
+
+```bash
+bash ./install.sh --target kimi-home --profile minimal --dry-run
+bash ./install.sh --target kimi-home --profile minimal
+node scripts/ecc.js doctor --target kimi-home
+```
 
 ## Self-hosted model compute
 

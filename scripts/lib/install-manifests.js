@@ -5,7 +5,19 @@ const { getInstallTargetAdapter, planInstallTargetScaffold } = require('./instal
 const { resolveInvocationEnvironment } = require('./invocation-environment');
 
 const DEFAULT_REPO_ROOT = path.join(__dirname, '../..');
-const SUPPORTED_INSTALL_TARGETS = ['claude', 'claude-project', 'cursor', 'antigravity', 'codex', 'gemini', 'opencode', 'codebuddy', 'joycode', 'qwen', 'zed', 'hermes', 'openclaw', 'kimi', 'adal'];
+const SUPPORTED_INSTALL_TARGETS = ['claude', 'claude-project', 'cursor', 'antigravity', 'antigravity-home', 'codex', 'copilot', 'gemini', 'opencode', 'codebuddy', 'joycode', 'qwen', 'zed', 'hermes', 'openclaw', 'kimi', 'kimi-home', 'adal', 'grok', 'mistral-vibe', 'continue', 'atomcode'];
+// Targets that accept explicit Agent Skill selections only (no profiles, rules,
+// agents, commands, hooks, or config). Values are user-facing harness labels.
+const EXPLICIT_SKILL_ONLY_TARGET_LABELS = Object.freeze({
+  'mistral-vibe': 'Mistral Vibe',
+  continue: 'Continue CLI',
+  atomcode: 'AtomCode',
+});
+
+function isExplicitSkillOnlyTarget(target) {
+  return typeof target === 'string' && Object.hasOwn(EXPLICIT_SKILL_ONLY_TARGET_LABELS, target);
+}
+
 const COMPONENT_FAMILY_PREFIXES = {
   baseline: 'baseline:',
   language: 'lang:',
@@ -15,7 +27,7 @@ const COMPONENT_FAMILY_PREFIXES = {
   skill: 'skill:',
   locale: 'locale:',
 };
-const SUPPORTED_LOCALES = Object.freeze(['ja', 'zh-CN', 'ko-KR', 'pt-BR', 'ru', 'tr', 'vi-VN', 'zh-TW', 'de-DE', 'uk-UA']);
+const SUPPORTED_LOCALES = Object.freeze(['ja', 'zh-CN', 'ko-KR', 'pt-BR', 'ru', 'tr', 'vi-VN', 'zh-TW', 'de-DE', 'uk-UA', 'pl', 'bn', 'ar']);
 const LOCALE_ALIAS_TO_COMPONENT_ID = Object.freeze({
   'ja': 'locale:ja',
   'ja-JP': 'locale:ja',
@@ -33,7 +45,13 @@ const LOCALE_ALIAS_TO_COMPONENT_ID = Object.freeze({
   'de-DE': 'locale:de-de',
   'de': 'locale:de-de',
   'uk-UA': 'locale:uk-ua',
-  'uk': 'locale:uk-ua'
+  'uk': 'locale:uk-ua',
+  'pl': 'locale:pl',
+  'pl-PL': 'locale:pl',
+  'bn': 'locale:bn',
+  'bn-BD': 'locale:bn',
+  'ar': 'locale:ar',
+  'ar-SA': 'locale:ar'
 });
 
 function listSupportedLocales() {
@@ -71,6 +89,14 @@ const LEGACY_COMPAT_BASE_MODULE_IDS_BY_TARGET = Object.freeze({
     'skill-unified-memory',
     'workflow-quality',
   ],
+  'antigravity-home': [
+    'rules-core',
+    'agents-core',
+    'commands-core',
+    'hooks-runtime',
+    'platform-configs',
+    'workflow-quality',
+  ],
   zed: [
     'rules-core',
     'agents-core',
@@ -93,6 +119,13 @@ const LEGACY_COMPAT_BASE_MODULE_IDS_BY_TARGET = Object.freeze({
     'workflow-quality',
   ],
   kimi: [
+    'rules-core',
+    'agents-core',
+    'commands-core',
+    'platform-configs',
+    'workflow-quality',
+  ],
+  'kimi-home': [
     'rules-core',
     'agents-core',
     'commands-core',
@@ -189,42 +222,67 @@ function listSkillDirectoryIds(repoRoot) {
     .sort();
 }
 
-function addSyntheticSkillComponents({ repoRoot, modules, components }) {
-  const moduleIds = new Set(modules.map(module => module.id));
+function getSyntheticSkillTargets(skillId, target, repoRoot) {
+  const targets = isExplicitSkillOnlyTarget(target) ? [target] : SUPPORTED_INSTALL_TARGETS.slice();
+  // AtomCode excludes skills that depend on unavailable platform assets. Keep
+  // both unfiltered and target-specific discovery aligned with that boundary.
+  return targets.filter(targetId => targetId !== 'atomcode' || (
+    getInstallTargetAdapter(targetId).supportsModule({
+      id: `skill-${skillId}`, kind: 'skills', paths: [`skills/${skillId}`],
+    }, { repoRoot })
+  ));
+}
+
+function addSyntheticSkillComponents({ repoRoot, modules, components, target = null }) {
+  const originalModuleIds = new Set(modules.map(module => module.id));
   const componentIds = new Set(components.map(component => component.id));
+  const syntheticModules = [];
+  const syntheticComponents = [];
 
   for (const skillId of listSkillDirectoryIds(repoRoot)) {
     const componentId = `skill:${skillId}`;
+    const needsTargetSpecificModule = isExplicitSkillOnlyTarget(target);
+    if (componentIds.has(componentId) && !needsTargetSpecificModule) {
+      continue;
+    }
+    const moduleId = `skill-${skillId}`;
+    const exactSkillModule = {
+      id: moduleId,
+      kind: 'skills',
+      description: `Single-skill install surface for ${skillId}.`,
+      paths: [`skills/${skillId}`],
+      targets: getSyntheticSkillTargets(skillId, target, repoRoot),
+      dependencies: [],
+      defaultInstall: false,
+      cost: 'light',
+      stability: 'stable',
+      synthetic: true,
+    };
+    if (needsTargetSpecificModule || !originalModuleIds.has(moduleId)) {
+      syntheticModules.push(exactSkillModule);
+    }
+
     if (componentIds.has(componentId)) {
       continue;
     }
 
-    const moduleId = `skill-${skillId}`;
-    if (!moduleIds.has(moduleId)) {
-      modules.push({
-        id: moduleId,
-        kind: 'skills',
-        description: `Single-skill install surface for ${skillId}.`,
-        paths: [`skills/${skillId}`],
-        targets: SUPPORTED_INSTALL_TARGETS.slice(),
-        dependencies: [],
-        defaultInstall: false,
-        cost: 'light',
-        stability: 'stable',
-        synthetic: true,
-      });
-      moduleIds.add(moduleId);
-    }
-
-    components.push({
+    syntheticComponents.push({
       id: componentId,
       family: 'skill',
       description: `Install only the ${skillId} skill directory.`,
       modules: [moduleId],
       synthetic: true,
     });
-    componentIds.add(componentId);
   }
+
+  const replacementModuleIds = new Set(syntheticModules.map(module => module.id));
+  return {
+    modules: [
+      ...modules.filter(module => !replacementModuleIds.has(module.id)),
+      ...syntheticModules,
+    ],
+    components: [...components, ...syntheticComponents],
+  };
 }
 
 function readOptionalStringOption(options, key) {
@@ -292,6 +350,21 @@ function intersectTargets(modules) {
   ));
 }
 
+function getComponentModuleIds(component, manifests, target = null) {
+  const skillId = component.id.startsWith(COMPONENT_FAMILY_PREFIXES.skill)
+    ? component.id.slice(COMPONENT_FAMILY_PREFIXES.skill.length)
+    : null;
+  const exactSkillModuleId = skillId ? `skill-${skillId}` : null;
+  if (
+    isExplicitSkillOnlyTarget(target)
+    && exactSkillModuleId
+    && manifests.modulesById.has(exactSkillModuleId)
+  ) {
+    return [exactSkillModuleId];
+  }
+  return dedupeStrings(component.modules);
+}
+
 function getManifestPaths(repoRoot = DEFAULT_REPO_ROOT) {
   return {
     modulesPath: path.join(repoRoot, 'manifests', 'install-modules.json'),
@@ -319,23 +392,36 @@ function loadInstallManifests(options = {}) {
     : {};
   const components = Array.isArray(componentsData.components) ? componentsData.components.slice() : [];
 
-  addSyntheticSkillComponents({ repoRoot, modules, components });
+  const withSyntheticSkills = addSyntheticSkillComponents({
+    repoRoot,
+    modules,
+    components,
+    target: options.target || null,
+  });
+  const resolvedModules = withSyntheticSkills.modules;
+  const resolvedComponents = withSyntheticSkills.components;
 
-  for (const module of modules) {
+  for (const module of resolvedModules) {
     readModuleTargetsOrThrow(module);
+    if (module.optionalDependencies !== undefined && (
+      !Array.isArray(module.optionalDependencies)
+      || module.optionalDependencies.some(id => !module.dependencies.includes(id))
+    )) {
+      throw new Error(`Install module ${module.id} optionalDependencies must be an array of declared dependency ids`);
+    }
   }
 
-  const modulesById = new Map(modules.map(module => [module.id, module]));
-  const componentsById = new Map(components.map(component => [component.id, component]));
+  const modulesById = new Map(resolvedModules.map(module => [module.id, module]));
+  const componentsById = new Map(resolvedComponents.map(component => [component.id, component]));
 
   return {
     repoRoot,
     modulesPath,
     profilesPath,
     componentsPath,
-    modules,
+    modules: resolvedModules,
     profiles,
-    components,
+    components: resolvedComponents,
     modulesById,
     componentsById,
     modulesVersion: modulesData.version,
@@ -398,7 +484,7 @@ function listInstallComponents(options = {}) {
   return manifests.components
     .filter(component => !family || component.family === family)
     .map(component => {
-      const moduleIds = dedupeStrings(component.modules);
+      const moduleIds = getComponentModuleIds(component, manifests, target);
       const modules = moduleIds
         .map(moduleId => manifests.modulesById.get(moduleId))
         .filter(Boolean);
@@ -429,7 +515,7 @@ function getInstallComponent(componentId, options = {}) {
     throw new Error(`Unknown install component: ${normalizedComponentId}`);
   }
 
-  const moduleIds = dedupeStrings(component.modules);
+  const moduleIds = getComponentModuleIds(component, manifests, options.target || null);
   const modules = moduleIds
     .map(moduleId => manifests.modulesById.get(moduleId))
     .filter(Boolean)
@@ -455,7 +541,7 @@ function getInstallComponent(componentId, options = {}) {
   };
 }
 
-function expandComponentIdsToModuleIds(componentIds, manifests) {
+function expandComponentIdsToModuleIds(componentIds, manifests, options = {}) {
   const expandedModuleIds = [];
 
   for (const componentId of dedupeStrings(componentIds)) {
@@ -463,7 +549,11 @@ function expandComponentIdsToModuleIds(componentIds, manifests) {
     if (!component) {
       throw new Error(`Unknown install component: ${componentId}`);
     }
-    expandedModuleIds.push(...component.modules);
+    expandedModuleIds.push(...getComponentModuleIds(
+      component,
+      manifests,
+      options.target || null
+    ));
   }
 
   return dedupeStrings(expandedModuleIds);
@@ -543,13 +633,19 @@ function resolveLegacyCompatibilitySelection(options = {}) {
 }
 
 function resolveInstallPlan(options = {}) {
-  const manifests = loadInstallManifests(options);
+  const target = options.target || null;
+  const manifests = loadInstallManifests({ ...options, target });
   const requestedProfileId = options.profileId || null;
   const explicitModuleIds = dedupeStrings(options.moduleIds);
   const includedComponentIds = dedupeStrings(options.includeComponentIds);
   const excludedComponentIds = dedupeStrings(options.excludeComponentIds);
   const requestedModuleIds = [];
-  const target = options.target || null;
+
+  if (isExplicitSkillOnlyTarget(target) && requestedProfileId) {
+    throw new Error(
+      `${EXPLICIT_SKILL_ONLY_TARGET_LABELS[target]} currently supports explicit Agent Skill installs only; use --skills <id,...> instead of a profile.`
+    );
+  }
 
   if (target && !SUPPORTED_INSTALL_TARGETS.includes(target)) {
     throw new Error(
@@ -577,16 +673,24 @@ function resolveInstallPlan(options = {}) {
   }
 
   requestedModuleIds.push(...explicitModuleIds);
-  requestedModuleIds.push(...expandComponentIdsToModuleIds(includedComponentIds, manifests));
+  requestedModuleIds.push(...expandComponentIdsToModuleIds(
+    includedComponentIds,
+    manifests,
+    { target }
+  ));
 
-  const excludedModuleIds = expandComponentIdsToModuleIds(excludedComponentIds, manifests);
+  const excludedModuleIds = expandComponentIdsToModuleIds(
+    excludedComponentIds,
+    manifests,
+    { target }
+  );
   const excludedModuleOwners = new Map();
   for (const componentId of excludedComponentIds) {
     const component = manifests.componentsById.get(componentId);
     if (!component) {
       throw new Error(`Unknown install component: ${componentId}`);
     }
-    for (const moduleId of component.modules) {
+    for (const moduleId of getComponentModuleIds(component, manifests, target)) {
       const owners = excludedModuleOwners.get(moduleId) || [];
       owners.push(componentId);
       excludedModuleOwners.set(moduleId, owners);
@@ -606,6 +710,9 @@ function resolveInstallPlan(options = {}) {
       projectRoot: validatedProjectRoot || manifests.repoRoot,
       homeDir: validatedHomeDir || os.homedir(),
       env: resolveInvocationEnvironment(options),
+      trust: options.trust === true,
+      consent: options.consent || {},
+      sourceSha: options.sourceSha || null,
     }
     : null;
   const targetAdapter = target ? getInstallTargetAdapter(target) : null;
@@ -615,6 +722,11 @@ function resolveInstallPlan(options = {}) {
   );
 
   if (requestedModuleIds.length === 0) {
+    if (isExplicitSkillOnlyTarget(target)) {
+      throw new Error(
+        `${EXPLICIT_SKILL_ONLY_TARGET_LABELS[target]} currently supports explicit Agent Skill installs only; use --skills <id,...>.`
+      );
+    }
     throw new Error('No install profile, module IDs, or included component IDs were provided');
   }
 
@@ -631,7 +743,7 @@ function resolveInstallPlan(options = {}) {
   const visitingIds = new Set();
   const resolvedIds = new Set();
 
-  function resolveModule(moduleId, dependencyOf, rootRequesterId) {
+  function resolveModule(moduleId, dependencyOf, optional = false) {
     const module = manifests.modulesById.get(moduleId);
     if (!module) {
       throw new Error(`Unknown install module: ${moduleId}`);
@@ -649,14 +761,16 @@ function resolveInstallPlan(options = {}) {
 
     const supportsTarget = !target
       || (
-        readModuleTargetsOrThrow(module).includes(target)
+        (readModuleTargetsOrThrow(module).includes(target)
+          || targetAdapter?.acceptsUndeclaredModuleTargets === true)
         && (!targetAdapter || targetAdapter.supportsModule(module, targetPlanningInput))
       );
 
     if (!supportsTarget) {
       if (dependencyOf) {
-        skippedTargetIds.add(rootRequesterId || dependencyOf);
-        return false;
+        // Only explicitly optional edges may be omitted for this target.
+        skippedTargetIds.add(moduleId);
+        return optional;
       }
       skippedTargetIds.add(moduleId);
       return false;
@@ -675,29 +789,46 @@ function resolveInstallPlan(options = {}) {
       const dependencyResolved = resolveModule(
         dependencyId,
         moduleId,
-        rootRequesterId || moduleId
+        (module.optionalDependencies || []).includes(dependencyId)
       );
       if (!dependencyResolved) {
         visitingIds.delete(moduleId);
-        if (!dependencyOf) {
-          skippedTargetIds.add(moduleId);
-        }
+        skippedTargetIds.add(moduleId);
         return false;
       }
     }
     visitingIds.delete(moduleId);
     resolvedIds.add(moduleId);
-    selectedIds.add(moduleId);
     return true;
   }
 
+  // Resolution may visit supported dependencies before a later required edge fails.
+  // Select only the closure of successful requests, so failed requests leave no
+  // orphan modules while shared dependencies remain available to successful ones.
+  function selectResolvedModule(moduleId) {
+    if (!resolvedIds.has(moduleId) || selectedIds.has(moduleId)) {
+      return;
+    }
+    selectedIds.add(moduleId);
+    for (const dependencyId of manifests.modulesById.get(moduleId).dependencies) {
+      selectResolvedModule(dependencyId);
+    }
+  }
+
   for (const moduleId of effectiveRequestedIds) {
-    resolveModule(moduleId, null, moduleId);
+    if (resolveModule(moduleId, null)) {
+      selectResolvedModule(moduleId);
+    }
   }
 
   const selectedModules = manifests.modules.filter(module => selectedIds.has(module.id));
   const skippedModules = manifests.modules.filter(module => skippedTargetIds.has(module.id));
   const excludedModules = manifests.modules.filter(module => excludedIds.has(module.id));
+  if (isExplicitSkillOnlyTarget(target) && selectedModules.length === 0) {
+    throw new Error(
+      `${EXPLICIT_SKILL_ONLY_TARGET_LABELS[target]} does not support the selected modules: ${effectiveRequestedIds.join(', ')}. Choose supported skills with --skills <id,...>.`
+    );
+  }
   const scaffoldPlan = target
     ? planInstallTargetScaffold({
       target,
@@ -705,6 +836,9 @@ function resolveInstallPlan(options = {}) {
       projectRoot: targetPlanningInput.projectRoot,
       homeDir: targetPlanningInput.homeDir,
       env: targetPlanningInput.env,
+      trust: targetPlanningInput.trust,
+      consent: targetPlanningInput.consent,
+      sourceSha: targetPlanningInput.sourceSha,
       modules: selectedModules,
       exemptValidationCodes: options.exemptValidationCodes || [],
     })
@@ -733,6 +867,7 @@ function resolveInstallPlan(options = {}) {
     targetAdapterId: scaffoldPlan ? scaffoldPlan.adapter.id : null,
     homeDir: targetPlanningInput ? targetPlanningInput.homeDir : null,
     targetRoot: scaffoldPlan ? scaffoldPlan.targetRoot : null,
+    trustedRoots: scaffoldPlan ? scaffoldPlan.trustedRoots : (scaffoldPlan?.targetRoot ? [scaffoldPlan.targetRoot] : []),
     installStatePath: scaffoldPlan ? scaffoldPlan.installStatePath : null,
     operations: scaffoldPlan ? scaffoldPlan.operations : [],
   };
@@ -741,6 +876,8 @@ function resolveInstallPlan(options = {}) {
 module.exports = {
   DEFAULT_REPO_ROOT,
   SUPPORTED_INSTALL_TARGETS,
+  EXPLICIT_SKILL_ONLY_TARGET_LABELS,
+  isExplicitSkillOnlyTarget,
   SUPPORTED_LOCALES,
   LOCALE_ALIAS_TO_COMPONENT_ID,
   getManifestPaths,

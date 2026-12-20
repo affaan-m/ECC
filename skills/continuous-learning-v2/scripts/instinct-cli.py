@@ -13,6 +13,10 @@ Commands:
   promote  - Promote project instincts to global scope
   projects - List all known projects and their instinct counts
   prune    - Delete pending instincts older than 30 days (TTL)
+
+Runs on Python 3.6 and newer. Keep it that way: annotations that subscript
+builtins (list[dict]) stay quoted, and newer-only APIs such as
+str.removeprefix or subprocess's capture_output/text are avoided.
 """
 
 import argparse
@@ -46,6 +50,11 @@ try:
     _HAS_FCNTL = True
 except ImportError:
     _HAS_FCNTL = False  # Windows — skip file locking
+
+# Oldest Python that still gets security fixes upstream (3.10 reached end of
+# life in October 2026). Older interpreters keep working; the CLI only prints
+# a one-line upgrade notice, which CLV2_SKIP_PYTHON_EOL_NOTICE=1 turns off.
+_SUPPORTED_PYTHON = (3, 11)
 
 # ─────────────────────────────────────────────
 # Configuration
@@ -212,6 +221,7 @@ def _validate_import_url(source: str) -> str:
             or ip.is_multicast
             or ip.is_reserved
             or ip.is_unspecified
+            or not ip.is_global
         ):
             raise ValueError(f"remote import host resolves to a non-public address: {host}")
 
@@ -238,16 +248,27 @@ def _fetch_import_url(source: str, *, max_bytes: int = 2 * 1024 * 1024) -> str:
 def _yaml_quote(value: str) -> str:
     """Quote a string for safe YAML frontmatter serialization.
 
-    Uses double quotes and escapes embedded double-quote characters to
-    prevent malformed YAML when the value contains quotes.
+    JSON double-quoted strings are valid YAML and keep control characters
+    escaped on one line, preserving instinct frontmatter boundaries.
     """
-    escaped = value.replace('\\', '\\\\').replace('"', '\\"')
-    return f'"{escaped}"'
+    return json.dumps(value)
 
 
 # ─────────────────────────────────────────────
 # Project Detection (Python equivalent of detect-project.sh)
 # ─────────────────────────────────────────────
+
+# git prints paths and remote URLs as UTF-8, but text mode without an encoding
+# decodes with the locale encoding (the ANSI code page on Windows), which
+# garbles or rejects non-ASCII names and changes the project id. Spelled out
+# with PIPE rather than capture_output/text so Python 3.6 can run it.
+_GIT_OUTPUT = {
+    "stdout": subprocess.PIPE,
+    "stderr": subprocess.PIPE,
+    "encoding": "utf-8",
+    "errors": "replace",
+}
+
 
 def _git_repo_root(cwd: Optional[str] = None) -> Optional[str]:
     args = ["git"]
@@ -255,7 +276,7 @@ def _git_repo_root(cwd: Optional[str] = None) -> Optional[str]:
         args.extend(["-C", cwd])
     args.extend(["rev-parse", "--show-toplevel"])
     try:
-        result = subprocess.run(args, capture_output=True, text=True, timeout=5)
+        result = subprocess.run(args, timeout=5, **_GIT_OUTPUT)
         if result.returncode == 0:
             return result.stdout.strip()
     except (subprocess.TimeoutExpired, FileNotFoundError):
@@ -268,7 +289,7 @@ def _main_worktree_root(project_root: str) -> str:
     try:
         result = subprocess.run(
             ["git", "-C", project_root, "worktree", "list", "--porcelain"],
-            capture_output=True, text=True, timeout=5
+            timeout=5, **_GIT_OUTPUT
         )
     except (subprocess.TimeoutExpired, FileNotFoundError):
         return project_root
@@ -341,7 +362,7 @@ def detect_project() -> dict:
     try:
         result = subprocess.run(
             ["git", "-C", project_root, "remote", "get-url", "origin"],
-            capture_output=True, text=True, timeout=5
+            timeout=5, **_GIT_OUTPUT
         )
         if result.returncode == 0:
             remote_url = result.stdout.strip()
@@ -419,7 +440,7 @@ def _registry_lock():
     lock_fd = None
     try:
         if _HAS_FCNTL:
-            lock_fd = open(lock_path, "w")
+            lock_fd = open(lock_path, "w", encoding="utf-8")
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
         yield
     finally:
@@ -513,7 +534,7 @@ def _validate_project_id(project_id: str) -> bool:
 # Instinct Parser
 # ─────────────────────────────────────────────
 
-def parse_instinct_file(content: str) -> list[dict]:
+def parse_instinct_file(content: str) -> "list[dict]":
     """Parse YAML-like instinct file format.
 
     Each instinct is delimited by a pair of ``---`` markers (YAML frontmatter).
@@ -525,6 +546,8 @@ def parse_instinct_file(content: str) -> list[dict]:
     in_frontmatter = False
     content_lines = []
 
+    if content.startswith('\ufeff'):
+        content = content[1:]
     for line in content.split('\n'):
         if line.strip() == '---':
             if in_frontmatter:
@@ -546,12 +569,16 @@ def parse_instinct_file(content: str) -> list[dict]:
                 value = value.strip()
                 # Unescape quoted YAML strings
                 if value.startswith('"') and value.endswith('"'):
-                    value = value[1:-1].replace('\\"', '"').replace('\\\\', '\\')
+                    try:
+                        value = json.loads(value)
+                    except json.JSONDecodeError:
+                        value = value[1:-1].replace('\\"', '"').replace('\\\\', '\\')
                 elif value.startswith("'") and value.endswith("'"):
                     value = value[1:-1].replace("''", "'")
                 if key == 'confidence':
                     try:
-                        current[key] = float(value)
+                        confidence = float(value)
+                        current[key] = confidence if 0.0 <= confidence <= 1.0 else 0.5
                     except ValueError:
                         current[key] = 0.5  # default on malformed confidence
                 else:
@@ -567,7 +594,7 @@ def parse_instinct_file(content: str) -> list[dict]:
     return [i for i in instincts if i.get('id')]
 
 
-def _load_instincts_from_dir(directory: Path, source_type: str, scope_label: str) -> list[dict]:
+def _load_instincts_from_dir(directory: Path, source_type: str, scope_label: str) -> "list[dict]":
     """Load instincts from a single directory."""
     instincts = []
     if not directory.exists():
@@ -630,7 +657,7 @@ def _remove_project_storage(project_id: str) -> None:
         shutil.rmtree(project_dir)
 
 
-def _project_instinct_ids(project_dir: Path, source_type: str) -> set[str]:
+def _project_instinct_ids(project_dir: Path, source_type: str) -> "set[str]":
     instinct_dir = project_dir / "instincts" / source_type
     return {
         inst.get("id")
@@ -639,7 +666,7 @@ def _project_instinct_ids(project_dir: Path, source_type: str) -> set[str]:
     }
 
 
-def _merge_instinct_dir(from_dir: Path, into_dir: Path, existing_ids: set[str]) -> tuple[int, int]:
+def _merge_instinct_dir(from_dir: Path, into_dir: Path, existing_ids: "set[str]") -> "tuple[int, int]":
     moved = 0
     skipped = 0
     if not from_dir.exists():
@@ -690,7 +717,7 @@ def _append_observations(from_project_dir: Path, into_project_dir: Path) -> int:
     return len([line for line in lines if line.strip()])
 
 
-def load_all_instincts(project: dict, include_global: bool = True) -> list[dict]:
+def load_all_instincts(project: dict, include_global: bool = True) -> "list[dict]":
     """Load all instincts: project-scoped + global.
 
     Project-scoped instincts take precedence over global ones when IDs conflict.
@@ -725,7 +752,7 @@ def load_all_instincts(project: dict, include_global: bool = True) -> list[dict]
     return instincts
 
 
-def load_project_only_instincts(project: dict) -> list[dict]:
+def load_project_only_instincts(project: dict) -> "list[dict]":
     """Load only project-scoped instincts (no global).
 
     In global fallback mode (no git project), returns global instincts.
@@ -848,7 +875,7 @@ def _warn_legacy_data() -> None:
     print(f"{'!'*60}\n")
 
 
-def _print_instincts_by_domain(instincts: list[dict]) -> None:
+def _print_instincts_by_domain(instincts: "list[dict]") -> None:
     """Helper to print instincts grouped by domain."""
     by_domain = defaultdict(list)
     for inst in instincts:
@@ -950,7 +977,11 @@ def cmd_import(args) -> int:
     for inst in deduped_instincts:
         inst_id = inst.get('id')
         if inst_id in existing_ids:
-            existing_inst = next((e for e in existing if e.get('id') == inst_id), None)
+            existing_inst = max(
+                (e for e in existing if e.get('id') == inst_id),
+                key=lambda e: e.get('confidence', 0),
+                default=None,
+            )
             if existing_inst:
                 if inst.get('confidence', 0) > existing_inst.get('confidence', 0):
                     to_update.append(inst)
@@ -1013,19 +1044,18 @@ def cmd_import(args) -> int:
         scope_root = GLOBAL_INSTINCTS_DIR.resolve()
     else:
         scope_root = (project["project_dir"] / "instincts").resolve() if project["id"] != "global" else GLOBAL_INSTINCTS_DIR.resolve()
-    stale_paths = []
+    stale_ids_by_file = {}
     for inst in to_update:
         inst_id = inst.get('id')
-        stale = next((e for e in existing if e.get('id') == inst_id), None)
-        if stale and stale.get('_source_file'):
-            stale_path = Path(stale['_source_file']).resolve()
-            if stale_path.exists() and str(stale_path).startswith(str(scope_root) + os.sep):
-                stale_paths.append(stale_path)
+        for stale in (e for e in existing if e.get('id') == inst_id):
+            if stale.get('_source_file'):
+                stale_path = Path(stale['_source_file']).resolve()
+                if stale_path.exists() and str(stale_path).startswith(str(scope_root) + os.sep):
+                    stale_ids_by_file.setdefault(stale_path, set()).add(inst_id)
 
     # Write new file first (safe: if this fails, stale files are preserved)
     timestamp = datetime.now().strftime('%Y%m%d-%H%M%S')
     source_name = Path(source).stem if not source.startswith('http') else 'web-import'
-    output_file = output_dir / f"{source_name}-{timestamp}.yaml"
 
     all_to_write = to_add + to_update
     output_content = f"# Imported from {source}\n# Date: {datetime.now().isoformat()}\n# Scope: {target_scope}\n"
@@ -1050,14 +1080,31 @@ def cmd_import(args) -> int:
         output_content += "---\n\n"
         output_content += inst.get('content', '') + "\n\n"
 
-    output_file.write_text(output_content, encoding="utf-8")
+    # Exclusive allocation prevents same-source imports within one second from
+    # overwriting the previous bundle before stale-copy cleanup can retain it.
+    output_fd, output_name = tempfile.mkstemp(
+        prefix=f"{source_name}-{timestamp}-", suffix=".yaml", dir=output_dir, text=True,
+    )
+    output_file = Path(output_name)
+    try:
+        with os.fdopen(output_fd, "w", encoding="utf-8") as output:
+            output.write(output_content)
+    except BaseException:
+        output_file.unlink()
+        raise
 
-    # Remove stale files only after the new file has been written successfully
-    for stale_path in stale_paths:
+    # Remove the stale copies only after the new file has been written successfully.
+    # Each old file is read, checked and replaced under the registry lock, the one
+    # lock every instinct-cli process takes, so a concurrent import that updates a
+    # different instinct from the same file starts from this import's result.
+    # Like the registry lock itself, this does nothing without fcntl (Windows).
+    if stale_ids_by_file:
         try:
-            stale_path.unlink()
-        except OSError:
-            pass  # best-effort removal
+            with _registry_lock():
+                for stale_path, inst_ids in stale_ids_by_file.items():
+                    _remove_superseded_instincts(stale_path, inst_ids)
+        except OSError as exc:
+            print(f"Warning: Could not coordinate superseded instinct cleanup: {exc}", file=sys.stderr)
 
     print(f"\nImport complete!")
     print(f"   Scope: {target_scope}")
@@ -1488,7 +1535,7 @@ def _show_promotion_candidates(project: dict) -> None:
         print(f"  Run `instinct-cli.py promote` to promote these to global scope.\n")
 
 
-def _frontmatter_scalar(lines: list[str], key: str) -> Optional[str]:
+def _frontmatter_scalar(lines: "list[str]", key: str) -> Optional[str]:
     """Extract a simple scalar value from frontmatter lines."""
     for line in lines:
         if ':' not in line:
@@ -1505,7 +1552,7 @@ def _frontmatter_scalar(lines: list[str], key: str) -> Optional[str]:
     return None
 
 
-def _remove_instinct_blocks(content: str, instinct_id: str) -> tuple[str, int]:
+def _remove_instinct_blocks(content: str, instinct_id: str) -> "tuple[str, int]":
     """Remove raw frontmatter blocks with a matching instinct ID."""
     lines = content.splitlines(keepends=True)
     retained = []
@@ -1586,6 +1633,66 @@ def _remove_instinct_from_source(source_file_str: str, instinct_id: str) -> None
             source_file.unlink()
     except OSError as exc:
         print(f"Warning: Failed to remove promoted instinct from {source_file}: {exc}", file=sys.stderr)
+
+
+def _remove_parsed_instincts(content: str, instinct_ids: "set[str]") -> str:
+    """Drop the blocks whose id, as parse_instinct_file reads it, is in instinct_ids.
+
+    Splits content into blocks at the same ``---`` markers the parser opens a
+    frontmatter on and parses each block on its own, so a block is matched by
+    the id the rest of the CLI sees, not by the raw text of its ``id:`` line.
+    """
+    lines = content.split('\n')
+    starts = []
+    in_frontmatter = False
+    for index, line in enumerate(lines):
+        if line.strip() == '---':
+            if not in_frontmatter:
+                starts.append(index)
+            in_frontmatter = not in_frontmatter
+    kept_lines = lines[:starts[0]] if starts else lines
+    for start, end in zip(starts, starts[1:] + [len(lines)]):
+        parsed = parse_instinct_file('\n'.join(lines[start:end]))
+        if not (parsed and parsed[0].get('id') in instinct_ids):
+            kept_lines.extend(lines[start:end])
+    remaining = '\n'.join(kept_lines)
+    return remaining if remaining.endswith('\n') else remaining + '\n'
+
+
+def _remove_superseded_instincts(stale_file: Path, instinct_ids: "set[str]") -> None:
+    """Drop updated instincts from their old file in one rewrite.
+
+    One file can hold several instincts (an import writes all of them to a
+    single file), so only the superseded blocks go. The file itself is
+    deleted only when it holds no other instinct.
+    """
+    id_list = ", ".join(sorted(instinct_ids))
+    try:
+        # utf-8-sig: a leading BOM would hide the first frontmatter marker
+        # from _remove_parsed_instincts.
+        content = stale_file.read_text(encoding="utf-8-sig")
+        kept = [i for i in parse_instinct_file(content) if i.get('id') not in instinct_ids]
+        if not kept:
+            stale_file.unlink()
+            return
+        # Not _remove_instinct_blocks: it compares the raw text of the id line, so
+        # it misses an id written with JSON escapes and can match a different
+        # instinct whose raw text happens to be the same.
+        remaining_content = _remove_parsed_instincts(content, instinct_ids)
+        # Safety net: write only a result that holds exactly the instincts meant
+        # to stay.
+        if parse_instinct_file(remaining_content) != kept:
+            print(
+                f"Warning: Could not safely remove superseded instinct(s) {id_list} from {stale_file}; "
+                "left the file unchanged.",
+                file=sys.stderr,
+            )
+            return
+        _write_text_atomic(stale_file, remaining_content)
+    except FileNotFoundError:
+        pass  # a concurrent import already removed the whole file
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"Warning: Failed to remove superseded instinct(s) {id_list} from {stale_file}: {exc}", file=sys.stderr)
 
 
 def cmd_promote(args) -> int:
@@ -1952,7 +2059,7 @@ def _evolved_description(trigger: str, instincts: list, kind: str) -> str:
     return description.replace(': ', ' - ').replace('<', '(').replace('>', ')')
 
 
-def _generate_evolved(skill_candidates: list, workflow_instincts: list, agent_candidates: list, evolved_dir: Path, limit: int = 0) -> list[str]:
+def _generate_evolved(skill_candidates: list, workflow_instincts: list, agent_candidates: list, evolved_dir: Path, limit: int = 0) -> "list[str]":
     """Generate skill/command/agent files from analyzed instinct clusters.
 
     ``limit`` caps how many candidates of each kind are written; 0 writes them
@@ -2063,7 +2170,7 @@ def _generate_evolved(skill_candidates: list, workflow_instincts: list, agent_ca
 # Pending Instinct Helpers
 # ─────────────────────────────────────────────
 
-def _collect_pending_dirs() -> list[Path]:
+def _collect_pending_dirs() -> "list[Path]":
     """Return all pending instinct directories (global + per-project)."""
     dirs = []
     global_pending = GLOBAL_INSTINCTS_DIR / "pending"
@@ -2101,6 +2208,8 @@ def _parse_created_date(file_path: Path) -> Optional[datetime]:
             if key.strip() == 'created':
                 date_str = value.strip().strip('"').strip("'")
                 for fmt in (
+                    "%Y-%m-%dT%H:%M:%S.%f%z",
+                    "%Y-%m-%dT%H:%M:%S.%f",
                     "%Y-%m-%dT%H:%M:%S%z",
                     "%Y-%m-%dT%H:%M:%SZ",
                     "%Y-%m-%dT%H:%M:%S",
@@ -2122,7 +2231,7 @@ def _parse_created_date(file_path: Path) -> Optional[datetime]:
         return None
 
 
-def _collect_pending_instincts() -> list[dict]:
+def _collect_pending_instincts() -> "list[dict]":
     """Scan all pending directories and return info about each pending instinct.
 
     Each dict contains: path, created, age_days, name, parent_dir.
@@ -2205,6 +2314,19 @@ def cmd_prune(args) -> int:
 # Main
 # ─────────────────────────────────────────────
 
+def _warn_if_python_eol(args: argparse.Namespace) -> None:
+    if sys.version_info[:2] >= _SUPPORTED_PYTHON:
+        return
+    if getattr(args, 'quiet', False) or os.environ.get('CLV2_SKIP_PYTHON_EOL_NOTICE') == '1':
+        return
+    print(
+        f"[instinct-cli] Python {sys.version_info[0]}.{sys.version_info[1]} is past end of life. "
+        f"instinct-cli still runs on it; upgrade to Python "
+        f"{_SUPPORTED_PYTHON[0]}.{_SUPPORTED_PYTHON[1]} or newer for security fixes.",
+        file=sys.stderr,
+    )
+
+
 def main() -> int:
     _ensure_global_dirs()
     parser = argparse.ArgumentParser(description='Instinct CLI for Continuous Learning v2.1 (Project-Scoped)')
@@ -2266,6 +2388,7 @@ def main() -> int:
     prune_parser.add_argument('--quiet', action='store_true', help='Suppress output (for automated use)')
 
     args = parser.parse_args()
+    _warn_if_python_eol(args)
 
     if args.command == 'status':
         return cmd_status(args)

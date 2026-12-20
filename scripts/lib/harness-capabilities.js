@@ -70,13 +70,16 @@ const HARNESS_CAPABILITIES = deepFreeze([
   {
     id: 'kimi',
     label: 'Kimi Code',
-    targetIds: ['kimi'],
+    targetIds: ['kimi', 'kimi-home'],
     channel: 'managed-project',
     installMode: 'managed-project',
     guidedReady: true,
     availability: 'guided',
-    destination: './.kimi-code',
-    scopes: [scope('project', 'kimi', './.kimi-code')],
+    destination: './.kimi-code or ~/.kimi-code',
+    scopes: [
+      scope('project', 'kimi', './.kimi-code'),
+      scope('user', 'kimi-home', '~/.kimi-code'),
+    ],
     hooks: hooks(
       'not-configured',
       false,
@@ -103,16 +106,40 @@ const HARNESS_CAPABILITIES = deepFreeze([
   },
   {
     id: 'antigravity',
-    label: 'Antigravity',
-    targetIds: ['antigravity'],
+    label: 'Google Antigravity',
+    targetIds: ['antigravity-home', 'antigravity'],
+    channel: 'native-plugin',
+    installMode: 'native-plugin',
+    guidedReady: false,
+    availability: 'advanced',
+    destination: 'Selected Antigravity scope: ~/.gemini/config/plugins/ecc or ./.agents',
+    scopes: [
+      scope('user', 'antigravity-home', '~/.gemini/config/plugins/ecc'),
+      scope('project', 'antigravity', './.agents'),
+    ],
+    hooks: hooks(
+      'profile-selection',
+      true,
+      'ECC hooks are configured through Antigravity PreToolUse and Stop lifecycle hooks.'
+    ),
+    aliases: ['google-antigravity', 'gemini-antigravity', 'agy'],
+  },
+  {
+    id: 'copilot',
+    label: 'GitHub Copilot',
+    targetIds: ['copilot'],
     channel: 'managed-project',
     installMode: 'managed-project',
     guidedReady: false,
     availability: 'advanced',
-    destination: './.agents',
-    scopes: [scope('project', 'antigravity', './.agents')],
-    hooks: hooks('not-configured', false, 'ECC hooks are not configured by this adapter.'),
-    aliases: ['google-antigravity'],
+    destination: './.github',
+    scopes: [scope('project', 'copilot', './.github')],
+    hooks: hooks(
+      'not-configured',
+      false,
+      'ECC hooks target Claude Code events and are not installed for Copilot.'
+    ),
+    aliases: ['github-copilot', 'copilot-cli'],
   },
   {
     id: 'gemini',
@@ -215,6 +242,40 @@ const HARNESS_CAPABILITIES = deepFreeze([
     aliases: ['adal-cli'],
   },
   {
+    id: 'mistral-vibe',
+    label: 'Mistral Vibe',
+    targetIds: ['mistral-vibe'],
+    channel: 'managed-project',
+    installMode: 'managed-project',
+    guidedReady: false,
+    availability: 'advanced',
+    destination: './.vibe',
+    scopes: [scope('project', 'mistral-vibe', './.vibe')],
+    hooks: hooks(
+      'not-configured',
+      false,
+      'ECC installs selected Agent Skills only; Vibe hooks, agents, and provider configuration are not configured.'
+    ),
+    aliases: ['vibe'],
+  },
+  {
+    id: 'continue',
+    label: 'Continue CLI',
+    targetIds: ['continue'],
+    channel: 'managed-project',
+    installMode: 'managed-project',
+    guidedReady: false,
+    availability: 'advanced',
+    destination: './.continue',
+    scopes: [scope('project', 'continue', './.continue')],
+    hooks: hooks(
+      'not-configured',
+      false,
+      'ECC installs selected Agent Skills only; Continue rules, agents, prompts, MCP servers, hooks, and config.yaml are not configured.'
+    ),
+    aliases: ['cn', 'continue-cli'],
+  },
+  {
     id: 'hermes',
     label: 'Hermes',
     targetIds: ['hermes'],
@@ -239,6 +300,36 @@ const HARNESS_CAPABILITIES = deepFreeze([
     scopes: [scope('home', 'openclaw', '~/.openclaw')],
     hooks: hooks('not-configured', false, 'ECC hooks are not configured by this adapter.'),
     aliases: ['open-claw'],
+  },
+  {
+    id: 'atomcode',
+    label: 'AtomCode',
+    targetIds: ['atomcode'],
+    channel: 'managed-home',
+    installMode: 'managed-home',
+    guidedReady: false,
+    availability: 'advanced',
+    destination: '~/.atomcode',
+    scopes: [scope('home', 'atomcode', '~/.atomcode')],
+    hooks: hooks('not-configured', false, 'ECC hooks are not configured by this adapter.'),
+    aliases: ['atom-code'],
+  },
+  {
+    id: 'grok',
+    label: 'Grok Build',
+    targetIds: ['grok'],
+    channel: 'native-plugin',
+    installMode: 'native-plugin',
+    guidedReady: false,
+    availability: 'advanced',
+    destination: '~/.grok',
+    scopes: [scope('native', 'grok', '~/.grok')],
+    hooks: hooks(
+      'native-trust',
+      true,
+      'ECC Grok installs use the canonical plan/apply receipt with per-capability consent. Native Grok CLI --trust opts MCP out via empty mcpServers in .grok-plugin/plugin.json.'
+    ),
+    aliases: ['grok-build'],
   },
 ]);
 
@@ -343,6 +434,9 @@ function normalizeHarnessSelection(selection) {
   const selected = new Set();
   for (const token of tokens) {
     const normalizedToken = normalizeLookupToken(token);
+    if (normalizedToken === 'kimi-home') {
+      throw new Error('Kimi user-home installation is available through --target kimi-home, not guided --harness selection');
+    }
     const menuIndex = /^\d+$/.test(normalizedToken) ? Number(normalizedToken) - 1 : -1;
     const harness = menuIndex >= 0
       ? listGuidedHarnesses()[menuIndex] || null

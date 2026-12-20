@@ -20,7 +20,7 @@ crossterm = "0.29"
 tokio = { version = "1", features = ["full"] }
 
 # State store
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 # Git integration
 git2 = { version = "0.21", features = ["ssh"] }
@@ -53,7 +53,7 @@ cron = "0.17"
 uuid = { version = "1", features = ["v4"] }
 
 # Directory paths
-dirs = "6"
+dirs = "7"
 
 [profile.release]
 lto = true

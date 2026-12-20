@@ -17,7 +17,11 @@ const CURRENT_PACKAGE_VERSION = JSON.parse(
   fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8')
 ).version;
 
-const { resolveEccRoot, INLINE_RESOLVE } = require('../../scripts/lib/resolve-ecc-root');
+const {
+  resolveEccRoot,
+  normalizePluginRootForPlatform,
+  INLINE_RESOLVE
+} = require('../../scripts/lib/resolve-ecc-root');
 
 // Sentinel ECC skill that resolveEccRoot() requires (alongside the script tree)
 // before accepting a root for skill consumers. Kept in sync with the module's
@@ -85,6 +89,32 @@ function runTests() {
   if (test('trims whitespace from CLAUDE_PLUGIN_ROOT', () => {
     const result = resolveEccRoot({ envRoot: '  /trimmed/root  ' });
     assert.strictEqual(result, '/trimmed/root');
+  })) passed++; else failed++;
+
+  if (test('checks a requested probe before using an explicit environment root', () => {
+    const homeDir = createTempDir();
+    try {
+      const install = setupStandardInstall(homeDir);
+      const envRoot = path.join(homeDir, 'plugin');
+      const probe = path.join('scripts', 'harness-audit.js');
+      fs.mkdirSync(path.join(envRoot, 'scripts'), { recursive: true });
+      fs.writeFileSync(path.join(install, probe), '// installed probe');
+      assert.strictEqual(resolveEccRoot({ envRoot, probe, homeDir, configDir: install }), install);
+      fs.mkdirSync(path.join(envRoot, probe));
+      assert.strictEqual(resolveEccRoot({ envRoot, probe, homeDir, configDir: install }), install);
+      fs.rmdirSync(path.join(envRoot, probe));
+      fs.writeFileSync(path.join(envRoot, probe), '// plugin probe');
+      assert.strictEqual(resolveEccRoot({ envRoot, probe, homeDir, configDir: install }), envRoot);
+      if (process.platform === 'win32') {
+        const gitBashRoot = '/' + envRoot[0].toLowerCase() + envRoot.slice(2).replace(/\\/g, '/');
+        assert.strictEqual(
+          path.normalize(resolveEccRoot({ envRoot: gitBashRoot, probe, homeDir, configDir: install })),
+          envRoot
+        );
+      }
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
   })) passed++; else failed++;
 
   if (test('skips empty CLAUDE_PLUGIN_ROOT', () => {
@@ -237,6 +267,17 @@ function runTests() {
         result === path.join(homeDir, '.claude', 'plugins', 'cache', 'everything-claude-code', 'legacy-org', '1.7.0'),
         'Should resolve to a valid plugin cache directory'
       );
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
+  if (test('continues to the legacy cache when the current cache slug is absent', () => {
+    const homeDir = createTempDir();
+    try {
+      const expected = setupPluginCache(homeDir, 'everything-claude-code', 'legacy-org', '1.7.0');
+      const result = resolveEccRoot({ envRoot: '', homeDir });
+      assert.strictEqual(result, expected);
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });
     }
@@ -401,6 +442,32 @@ function runTests() {
     assert.ok(INLINE_RESOLVE.length > 50, 'Should be a substantial inline expression');
   })) passed++; else failed++;
 
+  if (test('normalizes Git Bash drive roots for Windows lifecycle loaders', () => {
+    assert.strictEqual(
+      normalizePluginRootForPlatform('/c/Users/x/.claude/plugins/ecc', 'win32'),
+      'C:/Users/x/.claude/plugins/ecc'
+    );
+    assert.strictEqual(
+      normalizePluginRootForPlatform('/workspace/ecc', 'win32'),
+      '/workspace/ecc'
+    );
+  })) passed++; else failed++;
+
+  if (test('normalizes absolute Windows plugin roots under WSL only', () => {
+    const { setWSLForTesting, resetWSLDetection } = require('../../scripts/lib/install-targets/helpers');
+    try {
+      setWSLForTesting(true);
+      assert.strictEqual(normalizePluginRootForPlatform('C:\\Users\\me\\ecc', 'linux'), '/mnt/c/Users/me/ecc');
+      assert.strictEqual(normalizePluginRootForPlatform('D:/tools/ecc', 'linux'), '/mnt/d/tools/ecc');
+      assert.strictEqual(normalizePluginRootForPlatform('C:relative', 'linux'), 'C:relative');
+      assert.strictEqual(normalizePluginRootForPlatform('/srv/ecc', 'linux'), '/srv/ecc');
+      setWSLForTesting(false);
+      assert.strictEqual(normalizePluginRootForPlatform('C:/tools/ecc', 'linux'), 'C:/tools/ecc');
+    } finally {
+      resetWSLDetection();
+    }
+  })) passed++; else failed++;
+
   if (test('INLINE_RESOLVE does not contain spread, nested arrays, or escaped quotes', () => {
     assert.ok(!INLINE_RESOLVE.includes('...'));
     assert.ok(!INLINE_RESOLVE.includes('[['));
@@ -516,6 +583,52 @@ module.exports = { resolveEccRoot() { assert.strictEqual(process.env.HOME, ${JSO
       assert.strictEqual(result, path.join(homeDir, '.claude'));
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
+  // ─── WSL Path Conversion ───
+
+  if (test('resolveEccRoot converts Windows CLAUDE_CONFIG_DIR to WSL path on WSL', () => {
+    const { setWSLForTesting, resetWSLDetection } = require('../../scripts/lib/install-targets/helpers');
+    setWSLForTesting(true);
+    try {
+      const homeDir = createTempDir();
+      try {
+        const result = resolveEccRoot({
+          homeDir,
+          envRoot: '',
+          configDir: 'C:\\Users\\test\\.claude'
+        });
+        // On WSL, 'C:\\Users\\test\\.claude' is converted to '/mnt/c/Users/test/.claude'.
+        // No install exists at the converted path, so resolveEccRoot falls back to it.
+        assert.strictEqual(result, path.resolve('/mnt/c/Users/test/.claude'));
+      } finally {
+        fs.rmSync(homeDir, { recursive: true, force: true });
+      }
+    } finally {
+      resetWSLDetection();
+    }
+  })) passed++; else failed++;
+
+  if (test('resolveEccRoot returns original path when not on WSL', () => {
+    const { setWSLForTesting, resetWSLDetection } = require('../../scripts/lib/install-targets/helpers');
+    setWSLForTesting(false);
+    try {
+      const homeDir = createTempDir();
+      try {
+        const result = resolveEccRoot({
+          homeDir,
+          envRoot: '',
+          configDir: 'C:\\Users\\test\\.claude'
+        });
+        // Not on WSL: Windows path is not converted. On Linux, path.resolve treats
+        // it as a relative path, resolving against the current working directory.
+        assert.strictEqual(result, path.resolve('C:\\Users\\test\\.claude'));
+      } finally {
+        fs.rmSync(homeDir, { recursive: true, force: true });
+      }
+    } finally {
+      resetWSLDetection();
     }
   })) passed++; else failed++;
 

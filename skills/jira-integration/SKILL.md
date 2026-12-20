@@ -1,6 +1,6 @@
 ---
 name: jira-integration
-description: Use this skill when retrieving Jira tickets, analyzing requirements, updating ticket status, adding comments, or transitioning issues. Provides Jira API patterns via MCP or direct REST calls.
+description: Retrieves Jira tickets, analyzes requirements, updates ticket status, adds comments, or transitions issues via MCP or direct REST API patterns.
 metadata:
   origin: ECC
 ---
@@ -236,6 +236,8 @@ Dependencies:
 | PR/MR merged | Transition to "Done" or "In Review" |
 
 ### Comment Templates
+
+Fill test status, pass counts and coverage only from a test run you saw in this session or the user gave you. If there is none, write `Not run yet` (or leave the number out) instead of `All tests passing` or a coverage figure.
 
 **Starting Work:**
 ```

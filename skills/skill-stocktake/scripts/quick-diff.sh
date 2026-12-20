@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# quick-diff.sh — compare skill file mtimes against results.json evaluated_at
+# quick-diff.sh — compare skill file mtimes against their saved evaluations
 # Usage: quick-diff.sh RESULTS_JSON [CWD_SKILLS_DIR]
 # Output: JSON array of changed/new files to stdout (empty [] if no changes)
 #
@@ -64,8 +64,8 @@ tmpdir=$(mktemp -d)
 _cleanup() { rm -rf "$tmpdir"; }
 trap _cleanup EXIT
 
-# Shared counter across process_dir calls — intentionally NOT local
-i=0
+inventory="$tmpdir/inventory"
+: > "$inventory"
 
 process_dir() {
   local dir="$1"
@@ -76,43 +76,48 @@ process_dir() {
   # exit non-zero, which would otherwise silently under-count skills.
   # NUL-delimited (-print0 / sort_nul_file / read -d '') so a path containing a
   # literal newline can't desync record boundaries — paths here are untrusted.
-  if ! find -L "$dir" -name "SKILL.md" -type f -print0 >"$find_out" 2>"$find_err"; then
+  # Archived skills are not live inventory; prune the entire trash subtree.
+  if ! find -L "$dir" -type d -name ".trash" -prune -o -name "SKILL.md" -type f -print0 >"$find_out" 2>"$find_err"; then
     echo "Warning: find encountered errors while scanning $dir (broken symlinks or permission issues may cause skills to be missed):" >&2
     cat "$find_err" >&2
   fi
   sort_nul_file "$find_out"
 
   while IFS= read -r -d '' file; do
-    local mtime dp is_new
+    local mtime dp
     mtime=$(date -u -r "$file" +%Y-%m-%dT%H:%M:%SZ)
     dp="${file/#$HOME/~}"
-
-    # Keep path comparison structured so literal newlines remain part of one
-    # JSON string instead of becoming ambiguous line-delimited records.
-    if jq -e --arg path "$dp" '.skills | any(.path == $path)' "$RESULTS_JSON" >/dev/null 2>&1; then
-      is_new="false"
-      # Known file: only emit if mtime changed (ISO 8601 string comparison is safe)
-      [[ "$mtime" > "$evaluated_at" ]] || continue
-    else
-      is_new="true"
-      # New file: always emit regardless of mtime
-    fi
-
-    jq -n \
-      --arg path "$dp" \
-      --arg mtime "$mtime" \
-      --argjson is_new "$is_new" \
-      '{path:$path,mtime:$mtime,is_new:$is_new}' \
-      > "$tmpdir/$i.json"
-    i=$((i+1))
-  done < "$find_out"
+    printf '%s\0%s\0' "$dp" "$mtime"
+  done < "$find_out" >> "$inventory"
 }
 
 [[ -d "$GLOBAL_DIR" ]] && process_dir "$GLOBAL_DIR"
 [[ -n "$CWD_SKILLS_DIR" && -d "$CWD_SKILLS_DIR" ]] && process_dir "$CWD_SKILLS_DIR"
 
-if [[ $i -eq 0 ]]; then
+if [[ ! -s "$inventory" ]]; then
   echo "[]"
-else
-  jq -s '.' "$tmpdir"/*.json
+  exit 0
 fi
+
+# Build one index for both scopes. Keep the first matching cache entry as
+# quick-diff did before, including legacy entries with no saved mtime.
+jq --rawfile inventory "$inventory" '
+  .evaluated_at as $evaluated_at |
+  (reduce (.skills[] | objects) as $skill ({};
+    if ($skill.path | type) == "string" and (has($skill.path) | not) then
+      .[$skill.path] = $skill.mtime
+    else . end
+  )) as $cached |
+  ($inventory | split("\u0000")) as $fields |
+  [
+    range(0; $fields | length; 2) as $index |
+    $fields[$index] as $path |
+    $fields[$index + 1] as $mtime |
+    select($mtime != null) |
+    ($cached | has($path) | not) as $is_new |
+    $cached[$path] as $saved_mtime |
+    select($is_new or
+      (if $saved_mtime != null then $mtime != $saved_mtime else $mtime > $evaluated_at end)) |
+    {path: $path, mtime: $mtime, is_new: $is_new}
+  ]
+' "$RESULTS_JSON"

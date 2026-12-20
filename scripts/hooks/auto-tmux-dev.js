@@ -27,29 +27,30 @@
 
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { isDevServerCommand } = require('../lib/dev-command');
 
 const MAX_STDIN = 1024 * 1024; // 1MB limit
 let data = '';
+
+/**
+ * True when run() would start a child process (`which tmux`) for this command.
+ * Exported so an in-process caller can route it to a supervised child.
+ */
+function mayRunChildProcess(command, platform = process.platform) {
+  return platform !== 'win32' && isDevServerCommand(command);
+}
 
 function run(rawInput) {
   try {
     const input = typeof rawInput === 'string' ? JSON.parse(rawInput) : rawInput;
     const cmd = input.tool_input?.command || '';
 
-    // Detect dev server commands: npm run dev, pnpm (run) dev, yarn (run) dev,
-    // bun (run) dev. Trailing (?![\w-]) rather than \b: \b treats a hyphen as a
-    // word boundary, so `dev\b` matches the `dev` prefix of distinct scripts
-    // like `dev-build` / `dev-docs` and would wrongly detach those one-shot
-    // scripts into tmux. The lookahead still matches the dev server (`dev`,
-    // `dev:ssr`, ...) but not a `dev-<suffix>` script. The optional `run` on
-    // yarn/bun mirrors the command shapes in pre-bash-dev-server-block.js
-    // DEV_PATTERN so the two hooks agree on what counts as a dev server.
-    // Flexible whitespace (\s+) and leading \b make this byte-identical to
-    // pre-bash-dev-server-block.js DEV_PATTERN, so a tabbed/multi-space command
-    // the blocker catches is also detached here (they agree exactly).
-    const devServerRegex = /\b(npm\s+run\s+dev|pnpm(?:\s+run)?\s+dev|yarn(?:\s+run)?\s+dev|bun(?:\s+run)?\s+dev)(?![\w-])/;
-
-    if (devServerRegex.test(cmd)) {
+    // Detect dev server commands through the shared classifier
+    // (scripts/lib/dev-command.js) rather than a private regex. This hook and
+    // pre-bash-dev-server-block.js must agree exactly — one refuses the command
+    // outside tmux, the other is what puts it in tmux — and two copies of a
+    // regex asking each other to stay identical is how they drift.
+    if (isDevServerCommand(cmd)) {
       // Get session name from current directory basename, sanitize for shell safety
       // e.g., /home/user/Portfolio → "Portfolio", /home/user/my-app-v2 → "my-app-v2"
       const rawName = path.basename(process.cwd());
@@ -58,13 +59,23 @@ function run(rawInput) {
 
       if (process.platform === 'win32') {
         // Windows: open in a new cmd window (non-blocking)
-        // Escape double quotes in cmd for cmd /k syntax
-        const escapedCmd = cmd.replace(/"/g, '""');
+        // The line is parsed by Git Bash and then cmd.exe, and no single quoting
+        // protects it from both, so quoted text ($(...), backticks, &, %VAR%)
+        // would become code. Rewrite only commands neither shell interprets.
+        // The command must start with the package manager itself: a VAR=value
+        // prefix or a wrapper the classifier skips (command, exec, env, sudo,
+        // nohup) is Bash or Unix syntax that cmd.exe would run as a program.
+        if (!/^[\w@.,:=+/ -]+$/.test(cmd) || !/^\s*(npm|pnpm|yarn|bun|npx)\s/.test(cmd)) return JSON.stringify(input);
+        // Git Bash strips the title quotes, and its `start` wrapper re-quotes only
+        // arguments that contain whitespace, so the title keeps a space: without
+        // quotes cmd's start would run the title as the program. `//k` because
+        // MSYS2 converts a native program's `/k` argument to a Windows path; it
+        // turns `//k` into `/k`, as the wrapper's own `cmd //c` relies on.
         return JSON.stringify({
           ...input,
           tool_input: {
             ...input.tool_input,
-            command: `start "DevServer-${sessionName}" cmd /k "${escapedCmd}"`,
+            command: `start "DevServer ${sessionName}" cmd //k "${cmd}"`,
           },
         });
       } else {
@@ -75,10 +86,11 @@ function run(rawInput) {
           const escapedCmd = cmd.replace(/'/g, "'\\''");
 
           // Build the transformed command:
-          // 1. Kill existing session (silent if doesn't exist)
+          // 1. Kill existing session (silent if doesn't exist); "=" makes tmux
+          //    match the name exactly instead of killing a session it prefixes
           // 2. Create new detached session with the dev command
           // 3. Echo confirmation message with instructions for viewing logs
-          const transformedCmd = `SESSION="${sessionName}"; tmux kill-session -t "$SESSION" 2>/dev/null || true; tmux new-session -d -s "$SESSION" '${escapedCmd}' && echo "[Hook] Dev server started in tmux session '${sessionName}'. View logs: tmux capture-pane -t ${sessionName} -p -S -100"`;
+          const transformedCmd = `SESSION="${sessionName}"; tmux kill-session -t "=$SESSION" 2>/dev/null || true; tmux new-session -d -s "$SESSION" '${escapedCmd}' && echo "[Hook] Dev server started in tmux session '${sessionName}'. View logs: tmux capture-pane -t ${sessionName} -p -S -100"`;
           return JSON.stringify({
             ...input,
             tool_input: {
@@ -113,4 +125,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { run };
+module.exports = { run, mayRunChildProcess };

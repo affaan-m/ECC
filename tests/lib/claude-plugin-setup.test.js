@@ -4,6 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { withoutShadowingClaude } = require('./helpers/windows-test-env');
 
 const repoRoot = path.join(__dirname, '..', '..');
 const fakeClaudeScript = path.join(repoRoot, 'tests', 'fixtures', 'fake-claude-plugin.js');
@@ -87,7 +88,7 @@ function withFixture(initialState, fn) {
     process.chdir(fixture.projectRoot);
     process.env.HOME = fixture.homeDir;
     process.env.USERPROFILE = fixture.homeDir;
-    process.env.PATH = `${fixture.binDir}${path.delimiter}${previous.PATH || ''}`;
+    process.env.PATH = `${fixture.binDir}${path.delimiter}${withoutShadowingClaude(previous.PATH)}`;
     process.env.CLAUDE_CONFIG_DIR = fixture.configDir;
     process.env.ECC_TEST_CLAUDE_STATE = fixture.statePath;
     process.env.ECC_TEST_CLAUDE_CALLS = fixture.callsPath;
@@ -278,7 +279,7 @@ test('requesting another scope fails without the PR 2 move-scope operation', () 
   });
 });
 
-test('fresh install follows the exact inventory, marketplace, install, and verification sequence', () => {
+test('fresh install uses supported Claude arguments and follows the verification sequence', () => {
   withFixture({}, fixture => {
     const result = setupClaudePlugin(setupOptions(fixture, {
       scope: 'project',
@@ -294,8 +295,6 @@ test('fresh install follows the exact inventory, marketplace, install, and verif
       [
         'plugin', 'install', 'ecc@ecc',
         '--scope', 'project',
-        '--config', 'hooks_enabled=true',
-        '--config', 'hook_profile=strict',
       ],
       ['plugin', 'list', '--json'],
     ]);
@@ -477,6 +476,48 @@ test('skills-directory ECC plugins fail closed before marketplace or plugin muta
   });
 });
 
+test('enabled account-synced ECC offers the supported disable command before any mutation', () => {
+  withFixture({ plugins: [{ id: 'ecc@synced', scope: 'synced', enabled: true }] }, fixture => {
+    assert.throws(
+      () => setupClaudePlugin(setupOptions(fixture, { scope: 'user' })),
+      error => {
+        assert.strictEqual(error.code, 'DUPLICATE_ECC_PLUGIN');
+        assert.match(error.message, /claude plugin disable ecc@synced/);
+        assert.deepStrictEqual(error.recovery, ['claude plugin disable ecc@synced']);
+        return true;
+      }
+    );
+    assert.deepStrictEqual(mutationCalls(readCalls(fixture)), []);
+  });
+});
+
+test('organization-required synced ECC directs recovery to an administrator', () => {
+  withFixture({ plugins: [{ id: 'ecc@synced', scope: 'synced', enabled: true, requiredByOrganization: true }] }, fixture => {
+    assert.throws(
+      () => setupClaudePlugin(setupOptions(fixture, { scope: 'user' })),
+      error => {
+        assert.strictEqual(error.code, 'DUPLICATE_ECC_PLUGIN');
+        assert.match(error.message, /organization administrator/i);
+        assert.doesNotMatch(error.message, /Run `claude plugin disable/);
+        assert.ok(error.recovery.every(instruction => /administrator/i.test(instruction)));
+        return true;
+      }
+    );
+    assert.deepStrictEqual(mutationCalls(readCalls(fixture)), []);
+  });
+});
+
+test('disabled account-synced ECC allows a verified local install and stays disabled', () => {
+  const synced = { id: 'ecc@synced', scope: 'synced', enabled: false };
+  withFixture({ plugins: [synced] }, fixture => {
+    const result = setupClaudePlugin(setupOptions(fixture, { scope: 'local' }));
+    assert.strictEqual(result.action, 'installed');
+    assert.strictEqual(result.scope, 'local');
+    const state = JSON.parse(fs.readFileSync(fixture.statePath, 'utf8'));
+    assert.deepStrictEqual(state.plugins.find(plugin => plugin.id === synced.id), synced);
+  });
+});
+
 test('manual plugin layouts fail closed before provider mutation', () => {
   withFixture({}, fixture => {
     const manualManifest = path.join(
@@ -509,7 +550,12 @@ test('duplicate ECC plugin scopes fail closed before mutation', () => {
 });
 
 test('malformed plugin JSON and malformed plugin entries fail closed', () => {
-  for (const pluginListResponses of [['{not-json'], [[{ id: 'ecc@ecc', enabled: true }]]]) {
+  for (const pluginListResponses of [
+    ['{not-json'],
+    [[{ id: 'ecc@ecc', enabled: true }]],
+    [[{ id: 'ecc@ecc', scope: 'synced', enabled: true }]],
+    [[{ id: 'ecc@synced', scope: 'synced', enabled: 'false' }]],
+  ]) {
     withFixture({ pluginListResponses }, fixture => {
       assertThrowsContaining(
         () => setupClaudePlugin(setupOptions(fixture, { scope: 'user' })),
@@ -649,29 +695,38 @@ test('dry-run snapshots local-scope inventory into isolated Claude and project r
         '.claude',
         'settings.local.json'
       );
-      assert.strictEqual(fs.lstatSync(shadowSettingsPath).isFile(), true);
-      const shadowInstalled = JSON.parse(fs.readFileSync(
-        path.join(runOptions.env.CLAUDE_CONFIG_DIR, 'plugins', 'installed_plugins.json'),
-        'utf8'
-      ));
-      assert.strictEqual(
-        shadowInstalled.plugins['ecc@ecc'][0].projectPath,
-        runOptions.cwd
+      const shadowSettingsFd = fs.openSync(
+        shadowSettingsPath,
+        fs.constants.O_RDWR | (fs.constants.O_NOFOLLOW || 0)
       );
-      assert.ok(
-        shadowInstalled.plugins['ecc@ecc'][0].installPath
-          .startsWith(runOptions.env.CLAUDE_CONFIG_DIR)
-      );
-      fs.writeFileSync(shadowSettingsPath, '{"providerRead":true}\n');
-      fs.mkdirSync(runOptions.env.XDG_DATA_HOME, { recursive: true });
-      fs.writeFileSync(
-        path.join(runOptions.env.XDG_DATA_HOME, 'claude-provider-read.json'),
-        '{"providerRead":true}\n'
-      );
-      if (args.join(' ') === 'plugin list --json') {
-        return { stdout: JSON.stringify([installedPlugin('local')]) };
+      try {
+        assert.strictEqual(fs.fstatSync(shadowSettingsFd).isFile(), true);
+        const shadowInstalled = JSON.parse(fs.readFileSync(
+          path.join(runOptions.env.CLAUDE_CONFIG_DIR, 'plugins', 'installed_plugins.json'),
+          'utf8'
+        ));
+        assert.strictEqual(
+          shadowInstalled.plugins['ecc@ecc'][0].projectPath,
+          runOptions.cwd
+        );
+        assert.ok(
+          shadowInstalled.plugins['ecc@ecc'][0].installPath
+            .startsWith(runOptions.env.CLAUDE_CONFIG_DIR)
+        );
+        fs.ftruncateSync(shadowSettingsFd, 0);
+        fs.writeFileSync(shadowSettingsFd, '{"providerRead":true}\n');
+        fs.mkdirSync(runOptions.env.XDG_DATA_HOME, { recursive: true });
+        fs.writeFileSync(
+          path.join(runOptions.env.XDG_DATA_HOME, 'claude-provider-read.json'),
+          '{"providerRead":true}\n'
+        );
+        if (args.join(' ') === 'plugin list --json') {
+          return { stdout: JSON.stringify([installedPlugin('local')]) };
+        }
+        return { stdout: JSON.stringify([officialMarketplace('local')]) };
+      } finally {
+        fs.closeSync(shadowSettingsFd);
       }
-      return { stdout: JSON.stringify([officialMarketplace('local')]) };
     };
 
     const result = setupClaudePlugin(
@@ -724,8 +779,6 @@ test('provider failures stop later operations and leave settings untouched', () 
   const installArgv = [
     'plugin', 'install', 'ecc@ecc',
     '--scope', 'user',
-    '--config', 'hooks_enabled=true',
-    '--config', 'hook_profile=standard',
   ];
   withFixture({
     failures: [{

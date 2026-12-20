@@ -9,6 +9,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { execFileSync, spawn, spawnSync } = require('child_process');
+const { readHooksConfig } = require('../../scripts/lib/hooks-config');
 
 const SKIP_BASH = process.platform === 'win32';
 
@@ -102,6 +103,9 @@ const CLI_RESUME_SESSION_SENTINEL = 'CLI_RESUME_CONTEXT_SHOULD_NOT_BE_INJECTED';
 const CLI_CLEAR_SESSION_SENTINEL = 'CLI_CLEAR_CONTEXT_SHOULD_NOT_BE_INJECTED';
 const DESKTOP_CLEAR_SESSION_SENTINEL = 'DESKTOP_CLEAR_CONTEXT_SHOULD_NOT_BE_INJECTED';
 const PROJECT_ONLY_SESSION_SENTINEL = 'PROJECT_ONLY_CONTEXT_SHOULD_BE_INJECTED';
+const SAME_REPO_WORKTREE_SENTINEL = 'SAME_REPO_WORKTREE_CONTEXT_SHOULD_BE_INJECTED';
+const REPO_FIELD_SESSION_SENTINEL = 'REPO_FIELD_CONTEXT_SHOULD_BE_INJECTED';
+const UNRELATED_REPO_SESSION_SENTINEL = 'UNRELATED_REPO_CONTEXT_SHOULD_NOT_BE_INJECTED';
 
 function buildSessionStartFixture(content, options = {}) {
   const title = options.title ?? '# Session';
@@ -112,9 +116,39 @@ function buildSessionStartFixture(content, options = {}) {
   if (worktree) {
     lines.push(`**Worktree:** ${worktree}`);
   }
+  if (options.repo) {
+    lines.push(`**Repo:** ${options.repo}`);
+  }
   lines.push('', content, '');
 
   return lines.join('\n');
+}
+
+function initGitRepoWithWorktrees(baseDir, worktreeNames) {
+  const mainrepo = path.join(baseDir, 'mainrepo');
+  execFileSync('git', ['init', '-q', mainrepo]);
+  execFileSync('git', ['config', 'user.email', 't@t.local'], { cwd: mainrepo });
+  execFileSync('git', ['config', 'user.name', 't'], { cwd: mainrepo });
+  fs.writeFileSync(path.join(mainrepo, 'README.md'), 'seed\n');
+  execFileSync('git', ['add', '-A'], { cwd: mainrepo });
+  execFileSync('git', ['commit', '-q', '-m', 'seed'], { cwd: mainrepo });
+  const worktrees = {};
+  for (const name of worktreeNames) {
+    const target = path.join(baseDir, name);
+    execFileSync('git', ['worktree', 'add', '-q', '-b', name, target, 'HEAD'], { cwd: mainrepo });
+    worktrees[name] = target;
+  }
+  return { mainrepo, worktrees };
+}
+
+function gitCommonDirRealpath(dir) {
+  const out = execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd: dir, encoding: 'utf8' }).trim();
+  const resolved = path.resolve(dir, out);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
 }
 
 // Test helper
@@ -143,11 +177,19 @@ async function asyncTest(name, fn) {
   }
 }
 
+// Hook scripts write session files, compaction logs, learned skills and
+// homunculus data under the home directory, so script runs get an empty home
+// instead of the developer's real one unless a test passes its own HOME.
+const ISOLATED_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-test-home-'));
+const ISOLATED_HOME_ENV = { HOME: ISOLATED_HOME, USERPROFILE: ISOLATED_HOME };
+process.on('exit', () => fs.rmSync(ISOLATED_HOME, { recursive: true, force: true }));
+
 // Run a script and capture output
-function runScript(scriptPath, input = '', env = {}) {
+function runScript(scriptPath, input = '', env = {}, cwd = process.cwd()) {
   return new Promise((resolve, reject) => {
     const proc = spawn('node', [scriptPath], {
-      env: { ...process.env, ...env },
+      cwd,
+      env: { ...process.env, ...ISOLATED_HOME_ENV, ...env },
       stdio: ['pipe', 'pipe', 'pipe']
     });
 
@@ -174,7 +216,7 @@ function runShellScript(scriptPath, args = [], input = '', env = {}, cwd = proce
   return new Promise((resolve, reject) => {
     const proc = spawn('bash', [toBashPath(scriptPath), ...args], {
       cwd,
-      env: { ...process.env, ...env },
+      env: { ...process.env, ...ISOLATED_HOME_ENV, ...env },
       stdio: ['pipe', 'pipe', 'pipe']
     });
 
@@ -196,6 +238,14 @@ function runShellScript(scriptPath, args = [], input = '', env = {}, cwd = proce
 // Create a temporary test directory
 function createTestDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-test-'));
+}
+
+function fixtureGitOptions(cwd) {
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) {
+    if (name.toUpperCase().startsWith('GIT_')) delete env[name];
+  }
+  return { cwd, env };
 }
 
 // Clean up test directory
@@ -558,6 +608,56 @@ async function runTests() {
   else failed++;
 
   if (
+    await asyncTest('keeps the top copy of each action per scope before applying the instinct cap (#4286)', async () => {
+      const isoHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-distinct-actions-'));
+      const homunculusDir = path.join(isoHome, 'homunculus');
+      const instinctsDir = path.join(homunculusDir, 'instincts', 'personal');
+      try {
+        fs.mkdirSync(instinctsDir, { recursive: true });
+        const projectDir = path.join(homunculusDir, 'projects', 'demo', 'instincts', 'personal');
+        fs.mkdirSync(projectDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(homunculusDir, 'projects.json'),
+          JSON.stringify({ demo: { id: 'demo', root: isoHome } })
+        );
+        const rules = [
+          [instinctsDir, 'a-copy', 0.85, 'Run the tests.'],
+          [instinctsDir, 'b-original', 0.95, 'Run the tests.'],
+          [projectDir, 'project-copy', 0.9, 'Run the tests.'],
+          [instinctsDir, 'c-next', 0.8, 'Run the tests twice.'],
+          [instinctsDir, 'd-extra', 0.75, 'Check the logs.'],
+        ];
+        for (const [dir, id, confidence, action] of rules) {
+          fs.writeFileSync(
+            path.join(dir, `${id}.md`),
+            `---\nid: ${id}\nconfidence: ${confidence}\n---\n## Action\n${action}\n`
+          );
+        }
+        const result = await runScript(path.join(scriptsDir, 'session-start.js'), '', {
+          HOME: isoHome,
+          USERPROFILE: isoHome,
+          CLV2_HOMUNCULUS_DIR: homunculusDir,
+          CLAUDE_PROJECT_DIR: isoHome,
+          ECC_MAX_INJECTED_INSTINCTS: '3',
+          ECC_INSTINCT_CONFIDENCE_THRESHOLD: '0.7',
+          ECC_INSTINCT_RELEVANCE_RANKING: 'off',
+        });
+        assert.strictEqual(result.code, 0, result.stderr);
+        const context = getSessionStartAdditionalContext(result.stdout);
+        assert.deepStrictEqual(context.split('\n').filter(line => /^- \[(global|project) /.test(line)), [
+          '- [global 95%] Run the tests.',
+          '- [project 90%] Run the tests.',
+          '- [global 80%] Run the tests twice.',
+        ]);
+      } finally {
+        fs.rmSync(isoHome, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     await asyncTest('honors ECC_INSTINCT_CONFIDENCE_THRESHOLD for injected instincts', async () => {
       const isoHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-instinct-threshold-'));
       const homunculusDir = path.join(isoHome, 'homunculus');
@@ -594,6 +694,47 @@ async function runTests() {
         assert.ok(hex.stderr.includes('Injecting 4 instinct(s)'), `hex threshold (0x1) should fall back to the 0.7 default and inject the four 0.9 instincts, stderr: ${hex.stderr}`);
       } finally {
         fs.rmSync(isoHome, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    await asyncTest('uses the 0.5 fallback for missing or invalid instinct confidence before ranking', async () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-instinct-confidence-'));
+      const dir = path.join(home, 'instincts', 'personal');
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        const records = [
+          ['missing', null], ['empty', ''], ['high', '1.2'], ['negative', '-0.1'],
+          ['suffix', '0.95oops'], ['percent', '95%'], ['hex', '0x1'], ['overflow', '1e309'],
+          ['zero', '0'], ['decimal', '.8'], ['valid', '"0.95"'], ['full', '1e0'],
+        ];
+        fs.writeFileSync(path.join(dir, 'rules.md'), records.map(([id, score]) => [
+          '---', 'id: ' + id, score === null ? '' : 'confidence: ' + score,
+          '---', '## Action', 'Check ' + id + '.', '',
+        ].join('\n')).join('\n'));
+        const readAt = async threshold => {
+          const result = await runScript(path.join(scriptsDir, 'session-start.js'), '', {
+            HOME: home, USERPROFILE: home, CLV2_HOMUNCULUS_DIR: home,
+            ECC_INSTINCT_CONFIDENCE_THRESHOLD: threshold,
+            ECC_MAX_INJECTED_INSTINCTS: String(records.length),
+          });
+          assert.strictEqual(result.code, 0);
+          return getSessionStartAdditionalContext(result.stdout).split('\n').filter(line => line.startsWith('- [global '));
+        };
+        const trusted = ['- [global 100%] Check full.', '- [global 95%] Check valid.'];
+        assert.deepStrictEqual(await readAt('0.9'), trusted);
+        const aboveFallback = [...trusted, '- [global 80%] Check decimal.'];
+        assert.deepStrictEqual(await readAt('0.5001'), aboveFallback);
+        const atFallback = await readAt('0.5');
+        assert.deepStrictEqual(atFallback.slice(0, 3), aboveFallback);
+        assert.strictEqual(atFallback.length, records.length - 1);
+        assert.ok(atFallback.slice(3).every(line => line.startsWith('- [global 50%] ')));
+        assert.deepStrictEqual(await readAt('0'), [...atFallback, '- [global 0%] Check zero.']);
+      } finally {
+        fs.rmSync(home, { recursive: true, force: true });
       }
     })
   )
@@ -952,6 +1093,119 @@ async function runTests() {
   else failed++;
 
   if (
+    await asyncTest('injects a same-repository session recorded in a different worktree (#3160)', async () => {
+      const isoHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-3160-samerepo-home-'));
+      const sessionsDir = getCanonicalSessionsDir(isoHome);
+      fs.mkdirSync(sessionsDir, { recursive: true });
+      fs.mkdirSync(path.join(isoHome, '.claude', 'skills', 'learned'), { recursive: true });
+      const repoBase = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-3160-samerepo-'));
+      const { worktrees } = initGitRepoWithWorktrees(repoBase, ['wt-a', 'wt-b']);
+
+      const sessionFile = path.join(sessionsDir, '2026-02-11-samerepo-session.tmp');
+      fs.writeFileSync(
+        sessionFile,
+        buildSessionStartFixture(SAME_REPO_WORKTREE_SENTINEL, {
+          project: 'wt-a',
+          worktree: worktrees['wt-a']
+        })
+      );
+
+      try {
+        const result = await runScript(path.join(scriptsDir, 'session-start.js'), '', {
+          HOME: isoHome,
+          USERPROFILE: isoHome
+        }, worktrees['wt-b']);
+        assert.strictEqual(result.code, 0);
+        const additionalContext = getSessionStartAdditionalContext(result.stdout);
+        assert.ok(additionalContext.includes(SAME_REPO_WORKTREE_SENTINEL), 'Should inject a session recorded in another worktree of the same repository');
+        assert.ok(result.stderr.includes('(match: repo)'), `Should report repository identity match, stderr: ${result.stderr}`);
+      } finally {
+        fs.rmSync(isoHome, { recursive: true, force: true });
+        fs.rmSync(repoBase, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    await asyncTest('scopes sessions by recorded repository identity when the worktree path is gone (#3160)', async () => {
+      const isoHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-3160-repofield-home-'));
+      const sessionsDir = getCanonicalSessionsDir(isoHome);
+      fs.mkdirSync(sessionsDir, { recursive: true });
+      fs.mkdirSync(path.join(isoHome, '.claude', 'skills', 'learned'), { recursive: true });
+      const repoBase = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-3160-repofield-'));
+      const { mainrepo, worktrees } = initGitRepoWithWorktrees(repoBase, ['wt-b']);
+
+      const sessionFile = path.join(sessionsDir, '2026-02-11-repofield-session.tmp');
+      fs.writeFileSync(
+        sessionFile,
+        buildSessionStartFixture(REPO_FIELD_SESSION_SENTINEL, {
+          project: 'wt-removed',
+          worktree: path.join(repoBase, 'wt-removed'),
+          repo: gitCommonDirRealpath(mainrepo)
+        })
+      );
+
+      try {
+        const result = await runScript(path.join(scriptsDir, 'session-start.js'), '', {
+          HOME: isoHome,
+          USERPROFILE: isoHome
+        }, worktrees['wt-b']);
+        assert.strictEqual(result.code, 0);
+        const additionalContext = getSessionStartAdditionalContext(result.stdout);
+        assert.ok(additionalContext.includes(REPO_FIELD_SESSION_SENTINEL), 'Should match on the recorded common git dir when the recorded worktree path no longer resolves');
+        assert.ok(result.stderr.includes('(match: repo)'), `Should report repository identity match, stderr: ${result.stderr}`);
+      } finally {
+        fs.rmSync(isoHome, { recursive: true, force: true });
+        fs.rmSync(repoBase, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    await asyncTest('never injects a session from an unrelated repository (#3160)', async () => {
+      const isoHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-3160-unrelated-home-'));
+      const sessionsDir = getCanonicalSessionsDir(isoHome);
+      fs.mkdirSync(sessionsDir, { recursive: true });
+      fs.mkdirSync(path.join(isoHome, '.claude', 'skills', 'learned'), { recursive: true });
+      const repoBaseX = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-3160-repox-'));
+      const repoX = initGitRepoWithWorktrees(repoBaseX, ['wt-x']);
+      const repoBaseY = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-3160-repoy-'));
+      const repoY = initGitRepoWithWorktrees(repoBaseY, ['wt-y']);
+
+      const sessionFile = path.join(sessionsDir, '2026-02-11-unrelated-session.tmp');
+      fs.writeFileSync(
+        sessionFile,
+        buildSessionStartFixture(UNRELATED_REPO_SESSION_SENTINEL, {
+          project: 'wt-x',
+          worktree: repoX.worktrees['wt-x'],
+          repo: gitCommonDirRealpath(repoX.mainrepo)
+        })
+      );
+
+      try {
+        const result = await runScript(path.join(scriptsDir, 'session-start.js'), '', {
+          HOME: isoHome,
+          USERPROFILE: isoHome
+        }, repoY.worktrees['wt-y']);
+        assert.strictEqual(result.code, 0);
+        const additionalContext = getSessionStartAdditionalContext(result.stdout);
+        assert.ok(!additionalContext.includes(UNRELATED_REPO_SESSION_SENTINEL), 'Should never inject a session from an unrelated repository');
+        assert.ok(result.stderr.includes('No worktree/project session match found'), `Should log no-match reason, stderr: ${result.stderr}`);
+      } finally {
+        fs.rmSync(isoHome, { recursive: true, force: true });
+        fs.rmSync(repoBaseX, { recursive: true, force: true });
+        fs.rmSync(repoBaseY, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     await asyncTest('reports learned skills count', async () => {
       const isoHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-skills-start-'));
       const learnedDir = path.join(isoHome, '.claude', 'skills', 'learned');
@@ -1048,6 +1302,100 @@ async function runTests() {
       assert.strictEqual(result.code, 0, 'Should exit 0 on invalid JSON');
       // Should still pass through the data
       assert.ok(result.stdout.includes('not valid json'), 'Should pass through invalid data');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    await asyncTest('finds console.log in a modified file when the session runs in a subdirectory', async () => {
+      // git reports paths from the repository root, not from the session's directory.
+      const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-console-log-'));
+      try {
+        const appDir = path.join(repo, 'packages', 'app');
+        fs.mkdirSync(path.join(appDir, 'src'), { recursive: true });
+        execFileSync('git', ['init', '-q'], fixtureGitOptions(repo));
+        fs.writeFileSync(path.join(appDir, 'src', 'a.ts'), 'export const a = 1;\n');
+        execFileSync('git', ['add', '-A'], fixtureGitOptions(repo));
+        execFileSync('git', ['-c', 'user.email=t@t.local', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'seed'], fixtureGitOptions(repo));
+        fs.writeFileSync(path.join(appDir, 'src', 'a.ts'), 'export const a = 1;\nconsole.log(a);\n');
+
+        const result = await runScript(path.join(scriptsDir, 'check-console-log.js'), '{}', {}, appDir);
+        assert.strictEqual(result.code, 0);
+        assert.ok(result.stderr.includes('console.log found in packages/app/src/a.ts'), `Should warn about the file, got: ${result.stderr}`);
+
+        // diff.relative would make git report paths from the session's directory.
+        execFileSync('git', ['config', 'diff.relative', 'true'], fixtureGitOptions(repo));
+        const relative = await runScript(path.join(scriptsDir, 'check-console-log.js'), '{}', {}, appDir);
+        assert.ok(relative.stderr.includes('console.log found in packages/app/src/a.ts'), `Should warn with diff.relative, got: ${relative.stderr}`);
+      } finally {
+        fs.rmSync(repo, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    await asyncTest('finds console.log in modified files whose names are not ASCII or start with a space', async () => {
+      const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-console-log-'));
+      try {
+        fs.mkdirSync(path.join(repo, 'src'));
+        // ' lead.ts' comes first in Git's output, where a trim would cut its space.
+        const files = [' lead.ts', 'src/café.ts'];
+        execFileSync('git', ['init', '-q'], fixtureGitOptions(repo));
+        for (const file of files) fs.writeFileSync(path.join(repo, file), 'export const a = 1;\n');
+        execFileSync('git', ['add', '-A'], fixtureGitOptions(repo));
+        execFileSync('git', ['-c', 'user.email=t@t.local', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'seed'], fixtureGitOptions(repo));
+        for (const file of files) fs.writeFileSync(path.join(repo, file), 'export const a = 1;\nconsole.log(a);\n');
+
+        const result = await runScript(path.join(scriptsDir, 'check-console-log.js'), '{}', {}, repo);
+        assert.strictEqual(result.code, 0);
+        for (const file of files) {
+          assert.ok(result.stderr.includes(`console.log found in ${file}`), `Should warn about ${file}, got: ${result.stderr}`);
+        }
+      } finally {
+        fs.rmSync(repo, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    await asyncTest('uses the session repository despite inherited Git environment overrides', async () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-console-git-env-'));
+      try {
+        const makeRepo = (name, file) => {
+          const repo = path.join(root, name);
+          fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+          execFileSync('git', ['init', '-q'], fixtureGitOptions(repo));
+          fs.writeFileSync(path.join(repo, 'src', file), 'export const value = 1;\n');
+          execFileSync('git', ['add', '-A'], fixtureGitOptions(repo));
+          execFileSync('git', ['-c', 'user.email=t@t.local', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'seed'], fixtureGitOptions(repo));
+          return repo;
+        };
+        const sessionRepo = makeRepo('session', 'local.ts');
+        const foreignRepo = makeRepo('foreign', 'foreign.ts');
+        fs.writeFileSync(path.join(foreignRepo, 'src', 'foreign.ts'), 'console.log("foreign");\n');
+        const env = {
+          GIT_DIR: path.join(foreignRepo, '.git'),
+          GIT_WORK_TREE: foreignRepo,
+          GIT_INDEX_FILE: path.join(foreignRepo, '.git', 'index')
+        };
+
+        const clean = await runScript(path.join(scriptsDir, 'check-console-log.js'), '{}', env, sessionRepo);
+        assert.strictEqual(clean.code, 0);
+        assert.ok(!clean.stderr.includes('console.log found'), `foreign repository leaked into hook: ${clean.stderr}`);
+
+        fs.writeFileSync(path.join(sessionRepo, 'src', 'local.ts'), 'console.log("local");\n');
+        const local = await runScript(path.join(scriptsDir, 'check-console-log.js'), '{}', env, sessionRepo);
+        assert.strictEqual(local.code, 0);
+        assert.ok(local.stderr.includes('console.log found in src/local.ts'), local.stderr);
+        assert.ok(!local.stderr.includes('foreign.ts'), local.stderr);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
     })
   )
     passed++;
@@ -1258,6 +1606,7 @@ async function runTests() {
         assert.ok(content.includes(`**Project:** ${project}`), 'Should persist project metadata');
         assert.ok(content.includes(`**Branch:** ${branch}`), 'Should persist branch metadata');
         assert.ok(content.includes(`**Worktree:** ${process.cwd()}`), 'Should persist worktree metadata');
+        assert.ok(content.includes(`**Repo:** ${gitCommonDirRealpath(process.cwd())}`), 'Should persist repository identity metadata');
       } finally {
         fs.rmSync(isoHome, { recursive: true, force: true });
       }
@@ -1290,7 +1639,7 @@ async function runTests() {
   if (
     await asyncTest('creates compaction log', async () => {
       await runScript(path.join(scriptsDir, 'pre-compact.js'));
-      const logFile = path.join(getCanonicalSessionsDir(os.homedir()), 'compaction-log.txt');
+      const logFile = path.join(getCanonicalSessionsDir(ISOLATED_HOME), 'compaction-log.txt');
       assert.ok(fs.existsSync(logFile), 'Compaction log should exist');
     })
   )
@@ -2573,7 +2922,7 @@ async function runTests() {
   if (
     test('hooks.json consolidates PreToolUse Bash and all PostToolUse hooks', () => {
       const hooksPath = path.join(__dirname, '..', '..', 'hooks', 'hooks.json');
-      const hooks = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
+      const hooks = readHooksConfig(hooksPath);
 
       const preBash = hooks.hooks.PreToolUse.filter(entry => entry.matcher === 'Bash');
       const postEntries = hooks.hooks.PostToolUse;
@@ -2594,6 +2943,149 @@ async function runTests() {
       assert.ok(postEntries[0].hooks[0].command.endsWith('" sync'));
       assert.ok(postEntries[1].hooks[0].command.includes('posttooluse-dispatcher.js'));
       assert.ok(postEntries[1].hooks[0].command.endsWith('" async'));
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('MCP health-check hooks use anchored ^mcp__ matcher (no wildcard spawns)', () => {
+      const hooksPath = path.join(__dirname, '..', '..', 'hooks', 'hooks.json');
+      const hooks = readHooksConfig(hooksPath);
+
+      const preMcp = hooks.hooks.PreToolUse.filter(entry => JSON.stringify(entry).includes('pre:mcp-health-check'));
+      assert.strictEqual(preMcp.length, 1, 'Should define exactly one PreToolUse mcp-health-check entry');
+      assert.strictEqual(
+        preMcp[0].matcher,
+        '^mcp__',
+        `PreToolUse mcp-health-check matcher must be anchored '^mcp__' so it only spawns on genuine MCP tool names (got ${preMcp[0].matcher})`
+      );
+
+      const postMcp = hooks.hooks.PostToolUseFailure.filter(entry => JSON.stringify(entry).includes('post:mcp-health-check'));
+      assert.strictEqual(postMcp.length, 1, 'Should define exactly one PostToolUseFailure mcp-health-check entry');
+      assert.strictEqual(
+        postMcp[0].matcher,
+        '^mcp__',
+        `PostToolUseFailure mcp-health-check matcher must be anchored '^mcp__' so it only spawns on genuine MCP tool failures (got ${postMcp[0].matcher})`
+      );
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('hooks.json gives PowerShell dedicated GateGuard and governance routes', () => {
+      const hooksPath = path.join(__dirname, '..', '..', 'hooks', 'hooks.json');
+      const hooks = readHooksConfig(hooksPath);
+      const powerShellRoutes = hooks.hooks.PreToolUse.filter(entry => entry.matcher === 'PowerShell');
+      const governanceRoute = hooks.hooks.PreToolUse.find(entry => entry.id === 'pre:governance-capture');
+
+      assert.strictEqual(
+        powerShellRoutes.length,
+        1,
+        'Should have exactly one dedicated PreToolUse PowerShell route'
+      );
+      assert.strictEqual(
+        powerShellRoutes[0].id,
+        'pre:powershell:gateguard-fact-force',
+        'PowerShell should use its independently configurable GateGuard hook ID'
+      );
+      assert.ok(
+        powerShellRoutes[0].hooks[0].command.includes('pre:powershell:gateguard-fact-force'),
+        'Configured command should preserve the PowerShell GateGuard hook ID'
+      );
+      assert.ok(
+        powerShellRoutes[0].hooks[0].command.includes('scripts/hooks/gateguard-fact-force.js'),
+        'PowerShell route should invoke GateGuard without Bash-only preflight hooks'
+      );
+      assert.ok(governanceRoute, 'PreToolUse governance route should exist');
+      assert.ok(
+        governanceRoute.matcher.split('|').includes('PowerShell'),
+        'PreToolUse governance matcher should include PowerShell'
+      );
+      assert.ok(
+        hooks.hooks.PostToolUse.every(entry => entry.matcher === '.*'),
+        'Top-level PostToolUse dispatchers should preserve current-main wildcard matchers'
+      );
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('hooks.json routes NotebookEdit to the edit-write GateGuard entry only', () => {
+      const hooks = readHooksConfig(path.join(__dirname, '..', '..', 'hooks', 'hooks.json'));
+      const gateRoute = hooks.hooks.PreToolUse.find(entry => entry.id === 'pre:edit-write:gateguard-fact-force');
+      assert.ok(gateRoute, 'edit-write GateGuard route should exist');
+      assert.deepStrictEqual(gateRoute.matcher.split('|').sort(), ['Edit', 'MultiEdit', 'NotebookEdit', 'Write']);
+      assert.strictEqual(gateRoute.hooks.length, 1, 'the GateGuard entry runs no other hook');
+      assert.ok(gateRoute.hooks[0].command.includes('pre:edit-write:gateguard-fact-force'));
+      const others = hooks.hooks.PreToolUse.filter(entry => entry !== gateRoute && entry.matcher !== '.*');
+      for (const entry of others) {
+        assert.ok(!entry.matcher.split('|').includes('NotebookEdit'), `${entry.id} should not start matching NotebookEdit`);
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('configured PowerShell routes enforce denial and emit redacted governance evidence', () => {
+      const root = path.join(__dirname, '..', '..');
+      const hooks = readHooksConfig(path.join(root, 'hooks', 'hooks.json'));
+      const gateRoute = hooks.hooks.PreToolUse.find(entry => entry.id === 'pre:powershell:gateguard-fact-force');
+      const governanceRoute = hooks.hooks.PreToolUse.find(entry => entry.id === 'pre:governance-capture');
+      const stateDir = createTestDir();
+      const command = 'Remove-Item -Force C:/private/configured-route-sentinel';
+      const payload = JSON.stringify({
+        tool_name: 'PowerShell',
+        tool_input: { command }
+      });
+      const env = {
+        ...process.env,
+        CLAUDE_PLUGIN_ROOT: root,
+        ECC_HOOK_PROFILE: 'standard',
+        GATEGUARD_STATE_DIR: stateDir,
+        CLAUDE_SESSION_ID: 'ecc039-configured-route-test'
+      };
+      for (const key of ['ECC_GATEGUARD', 'GATEGUARD_DISABLED', 'GATEGUARD_BASH_ROUTINE_DISABLED', 'ECC_DISABLED_HOOKS']) {
+        delete env[key];
+      }
+
+      try {
+        const gated = spawnSync(gateRoute.hooks[0].command, {
+          cwd: root,
+          env,
+          input: payload,
+          encoding: 'utf8',
+          shell: true,
+          timeout: 15000
+        });
+        assert.strictEqual(gated.status, 0, gated.stderr);
+        assert.strictEqual(
+          JSON.parse(gated.stdout).hookSpecificOutput?.permissionDecision,
+          'deny',
+          'exact configured GateGuard command should deny destructive PowerShell'
+        );
+
+        const governed = spawnSync(governanceRoute.hooks[0].command, {
+          cwd: root,
+          env: {
+            ...env,
+            ECC_GOVERNANCE_CAPTURE: '1',
+            CLAUDE_HOOK_EVENT_NAME: 'PreToolUse'
+          },
+          input: payload,
+          encoding: 'utf8',
+          shell: true,
+          timeout: 15000
+        });
+        assert.strictEqual(governed.status, 0, governed.stderr);
+        assert.ok(governed.stderr.includes('powershell.remove-item.force'));
+        assert.ok(!governed.stderr.includes(command), 'governance evidence should omit raw command text');
+      } finally {
+        cleanupTestDir(stateDir);
+      }
     })
   )
     passed++;
@@ -2736,8 +3228,9 @@ async function runTests() {
           (Array.isArray(hook.command) && hook.command[0] === 'node' && hook.command[1] === '-e') || (typeof hook.command === 'string' && hook.command.startsWith('node -e "')),
           'Lifecycle hook should use inline node resolver'
         );
-        assert.ok(commandText.includes('run-with-flags.js'), 'Lifecycle hook should resolve the runner script');
+        assert.ok(commandText.includes('lifecycle-hook-bootstrap.js'), 'Lifecycle hook should resolve the shared lifecycle bootstrap');
         assert.ok(commandText.includes('CLAUDE_PLUGIN_ROOT'), 'Lifecycle hook should consult CLAUDE_PLUGIN_ROOT');
+        assert.ok(commandText.includes("process.platform==='win32'"), 'Lifecycle hook should normalize Git Bash drive roots before loading the bootstrap');
         assert.ok(!commandText.includes('${CLAUDE_PLUGIN_ROOT}'), 'Lifecycle hook should not depend on raw shell placeholder expansion');
         assert.ok(commandText.includes('resolve-ecc-root'), 'Lifecycle hook should delegate to the committed resolver module');
         assert.ok(!commandText.includes('find '), 'Lifecycle hook should not scan arbitrary plugin paths with find');
@@ -2761,8 +3254,9 @@ async function runTests() {
               const usesInlineResolver = commandStart.startsWith('node -e') && commandText.includes('run-with-flags.js');
               const usesPluginBootstrap = commandStart.startsWith('node -e') && commandText.includes('plugin-hook-bootstrap.js');
               const usesDirectPostDispatcher = commandStart.startsWith('node -e') && commandText.includes('posttooluse-dispatcher.js') && commandText.includes('resolve-ecc-root');
+              const usesLifecycleBootstrap = commandStart.startsWith('node -e') && commandText.includes('lifecycle-hook-bootstrap.js') && commandText.includes('resolve-ecc-root');
               assert.ok(!commandText.includes('${CLAUDE_PLUGIN_ROOT}'), `Script paths should not depend on raw shell placeholder expansion: ${commandText.substring(0, 80)}...`);
-              assert.ok(usesInlineResolver || usesPluginBootstrap || usesDirectPostDispatcher, `Script paths should use the inline resolver or plugin bootstrap: ${commandText.substring(0, 80)}...`);
+              assert.ok(usesInlineResolver || usesPluginBootstrap || usesDirectPostDispatcher || usesLifecycleBootstrap, `Script paths should use a safe inline resolver or plugin bootstrap: ${commandText.substring(0, 80)}...`);
             }
           }
         }
@@ -2783,7 +3277,7 @@ async function runTests() {
     test('plugin.json does NOT have explicit hooks declaration', () => {
       // Claude Code automatically loads hooks/hooks.json by convention.
       // Explicitly declaring it in plugin.json causes a duplicate detection error.
-      // See: https://github.com/affaan-m/everything-claude-code/issues/103
+      // See: https://github.com/affaan-m/ECC/issues/103
       const pluginPath = path.join(__dirname, '..', '..', '.claude-plugin', 'plugin.json');
       const plugin = JSON.parse(fs.readFileSync(pluginPath, 'utf8'));
 
@@ -3117,8 +3611,9 @@ async function runTests() {
       // Strip comments to avoid matching "shell: true" in comment text
       const codeOnly = formatSource.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
       assert.ok(!/execFileSync\([^)]*shell\s*:/.test(codeOnly), 'post-edit-format.js should not pass shell option to execFileSync');
-      assert.ok(codeOnly.includes("process.platform === 'win32' && resolved.bin.endsWith('.cmd')"), 'Windows shell execution must stay gated to .cmd shims');
-      assert.ok(codeOnly.includes('UNSAFE_PATH_CHARS'), 'Must guard against shell metacharacters before using shell: true');
+      assert.ok(codeOnly.includes("process.platform === 'win32' && resolved.bin.endsWith('.cmd')"), 'cmd.exe execution must stay gated to Windows .cmd shims');
+      assert.ok(codeOnly.includes('getLinterInvocation('), '.cmd shims must run through the shared literal-argument runner');
+      assert.ok(!/shell\s*:\s*true/.test(codeOnly), 'post-edit-format.js must not hand arguments to a shell');
       // npx.cmd handling in shared resolve-formatter.js
       const resolverSource = fs.readFileSync(path.join(scriptsDir, '..', 'lib', 'resolve-formatter.js'), 'utf8');
       assert.ok(resolverSource.includes('npx.cmd'), 'resolve-formatter.js should use npx.cmd for Windows cross-platform safety');
@@ -3129,7 +3624,7 @@ async function runTests() {
   else failed++;
 
   if (
-    await asyncTest('blocks Windows shell metacharacters before shell:true formatter execution', async () => {
+    await asyncTest('hands Windows .cmd formatter shims each path as a literal argument', async () => {
       const hookPath = path.join(scriptsDir, 'post-edit-format.js');
       const resolverPath = path.join(scriptsDir, '..', 'lib', 'resolve-formatter.js');
       const childProcess = require('child_process');
@@ -3140,7 +3635,10 @@ async function runTests() {
       const resolvedHookPath = require.resolve(hookPath);
       const originalResolverCache = require.cache[resolvedResolverPath];
       const originalHookCache = require.cache[resolvedHookPath];
-      const blockedPaths = ['semicolon;test.js', 'backtick`test.js', 'subshell$(test).js', 'group(test).js'];
+      const shellLikePaths = ['semicolon;test.js', 'backtick`test.js', 'subshell$(test).js', 'group(test).js', 'two words & more.js'];
+      // The hook loads the shared cmd runner, which keeps its own spawnSync: load it
+      // before stubbing child_process so the stub cannot stay cached in it.
+      require(path.join(scriptsDir, 'pre-bash-commit-quality.js'));
 
       try {
         Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
@@ -3168,11 +3666,17 @@ async function runTests() {
 
         const { run } = require(hookPath);
 
-        for (const filePath of blockedPaths) {
+        for (const filePath of shellLikePaths) {
           spawnCalls = [];
           const stdinJson = JSON.stringify({ tool_input: { file_path: filePath } });
           assert.strictEqual(run(stdinJson), stdinJson, 'Should pass through original stdin JSON');
-          assert.strictEqual(spawnCalls.length, 0, `Should reject ${filePath} before spawnSync`);
+          assert.strictEqual(spawnCalls.length, 1, `Should format ${filePath}`);
+          const [command, args, options] = spawnCalls[0];
+          assert.strictEqual(options.shell, false, 'Must not add a second shell');
+          assert.strictEqual(options.windowsVerbatimArguments, true);
+          assert.ok([command, ...args].every(part => !part.includes(path.basename(filePath, '.js'))), `${filePath} must stay out of cmd.exe source`);
+          const tokens = Object.keys(options.env).filter(key => key.startsWith('ECC_LINTER_TOKEN_')).sort();
+          assert.deepStrictEqual(tokens.map(key => options.env[key]), ['formatter.cmd', '--write', path.resolve(filePath)]);
         }
       } finally {
         if (originalPlatform) {
@@ -3329,8 +3833,8 @@ async function runTests() {
       const shellCommand = [`source "${toBashPath(detectProjectPath)}" >/dev/null 2>&1`, 'printf "%s\\n" "${CLV2_PYTHON_CMD:-}"'].join('; ');
 
       const shell = process.platform === 'win32' ? 'bash' : 'bash';
-      const proc = spawn(shell, ['-lc', shellCommand], {
-        env: process.env,
+      const proc = spawn(shell, ['-c', shellCommand], {
+        env: { ...process.env, ...ISOLATED_HOME_ENV },
         stdio: ['ignore', 'pipe', 'pipe']
       });
 
@@ -3369,7 +3873,7 @@ async function runTests() {
 
         const shellCommand = [`cd "${toBashPath(repoDir)}"`, `source "${toBashPath(detectProjectPath)}" >/dev/null 2>&1`, 'printf "%s\\n" "$PROJECT_ID"', 'printf "%s\\n" "$PROJECT_DIR"'].join('; ');
 
-        const proc = spawn('bash', ['-lc', shellCommand], {
+        const proc = spawn('bash', ['-c', shellCommand], {
           env: {
             ...process.env,
             HOME: homeDir,
@@ -3573,13 +4077,17 @@ async function runTests() {
   // ─── Round 23: Bug fixes & high-priority gap coverage ───
 
   // Helper: create a patched evaluate-session.js wrapper that resolves
-  // require('../lib/utils') to the real utils.js and uses a custom config path
+  // require('../lib/...') to the real lib files and uses a custom config path
   const realUtilsPath = path.resolve(__dirname, '..', '..', 'scripts', 'lib', 'utils.js');
+  const realHookSessionPath = path.resolve(__dirname, '..', '..', 'scripts', 'lib', 'hook-session.js');
+  const realObserverSessionsPath = path.resolve(__dirname, '..', '..', 'scripts', 'lib', 'observer-sessions.js');
   function createEvalWrapper(testDir, configPath) {
     const wrapperScript = path.join(testDir, 'eval-wrapper.js');
     let src = fs.readFileSync(path.join(scriptsDir, 'evaluate-session.js'), 'utf8');
-    // Patch require to use absolute path (the temp dir doesn't have ../lib/utils)
+    // Patch requires to use absolute paths (the temp dir doesn't have ../lib/*)
     src = src.replace(/require\('\.\.\/lib\/utils'\)/, `require(${JSON.stringify(realUtilsPath)})`);
+    src = src.replace(/require\('\.\.\/lib\/hook-session'\)/, `require(${JSON.stringify(realHookSessionPath)})`);
+    src = src.replace(/require\('\.\.\/lib\/observer-sessions'\)/, `require(${JSON.stringify(realObserverSessionsPath)})`);
     // Patch config file path to point to our test config
     src = src.replace(/const configFile = path\.join\(scriptDir.*?config\.json'\);/, `const configFile = ${JSON.stringify(configPath)};`);
     fs.writeFileSync(wrapperScript, src);
@@ -4310,9 +4818,13 @@ async function runTests() {
   else failed++;
 
   if (
-    await asyncTest('source calls process.exit(0) after writing output', async () => {
+    await asyncTest('source exits only after stdout finishes writing', async () => {
       const formatSource = fs.readFileSync(path.join(scriptsDir, 'post-edit-format.js'), 'utf8');
-      assert.ok(formatSource.includes('process.exit(0)'), 'Should call process.exit(0) for clean termination');
+      assert.match(
+        formatSource,
+        /process\.stdout\.write\(data,\s*\(\)\s*=>\s*process\.exit\(0\)\)/,
+        'Should exit from the stdout write callback'
+      );
     })
   )
     passed++;
@@ -4321,7 +4833,7 @@ async function runTests() {
   if (
     await asyncTest('uses process.stdout.write instead of console.log for pass-through', async () => {
       const formatSource = fs.readFileSync(path.join(scriptsDir, 'post-edit-format.js'), 'utf8');
-      assert.ok(formatSource.includes('process.stdout.write(data)'), 'Should use process.stdout.write to avoid trailing newline');
+      assert.ok(formatSource.includes('process.stdout.write(data,'), 'Should use process.stdout.write to avoid trailing newline');
       // Verify no console.log(data) for pass-through (console.error for warnings is OK)
       const lines = formatSource.split('\n');
       const passThrough = lines.filter(l => /console\.log\(data\)/.test(l));
@@ -4334,9 +4846,13 @@ async function runTests() {
   console.log('\nRound 29: post-edit-typecheck.js (exit and pass-through):');
 
   if (
-    await asyncTest('source calls process.exit(0) after writing output', async () => {
+    await asyncTest('source exits only after stdout finishes writing', async () => {
       const tcSource = fs.readFileSync(path.join(scriptsDir, 'post-edit-typecheck.js'), 'utf8');
-      assert.ok(tcSource.includes('process.exit(0)'), 'Should call process.exit(0) for clean termination');
+      assert.match(
+        tcSource,
+        /process\.stdout\.write\(data,\s*\(\)\s*=>\s*process\.exit\(0\)\)/,
+        'Should exit from the stdout write callback'
+      );
     })
   )
     passed++;
@@ -4345,7 +4861,7 @@ async function runTests() {
   if (
     await asyncTest('uses process.stdout.write instead of console.log for pass-through', async () => {
       const tcSource = fs.readFileSync(path.join(scriptsDir, 'post-edit-typecheck.js'), 'utf8');
-      assert.ok(tcSource.includes('process.stdout.write(data)'), 'Should use process.stdout.write');
+      assert.ok(tcSource.includes('process.stdout.write(data,'), 'Should use process.stdout.write');
       const lines = tcSource.split('\n');
       const passThrough = lines.filter(l => /console\.log\(data\)/.test(l));
       assert.strictEqual(passThrough.length, 0, 'Should not use console.log(data) for pass-through');
@@ -5446,18 +5962,17 @@ async function runTests() {
     passed++;
   else failed++;
 
-  console.log('\nRound 59: check-console-log.js (stdin exceeding 1MB — truncation):');
+  console.log('\nRound 59: check-console-log.js (large stdin pass-through):');
 
   if (
-    await asyncTest('suppresses pass-through for oversized stdin (fail-open, #2090)', async () => {
-      // Send 1.2MB of data — exceeds the 1MB MAX_STDIN limit. Echoing the
-      // truncated string would emit a JSON document cut mid-stream, which the
-      // harness reports as a Stop hook JSON validation failure.
+    await asyncTest('preserves complete oversized stdin (#2924)', async () => {
+      // Direct/legacy entrypoints preserve the protocol payload. Production
+      // wrappers continue to enforce their own bounded-input policy.
       const payload = 'x'.repeat(1024 * 1024 + 200000);
       const result = await runScript(path.join(scriptsDir, 'check-console-log.js'), payload);
 
       assert.strictEqual(result.code, 0, 'Should exit 0 even with oversized stdin');
-      assert.strictEqual(result.stdout, '', 'Truncated stdin must not be echoed (empty stdout = no opinion)');
+      assert.strictEqual(result.stdout, payload, 'stdout should exactly match the complete stdin payload');
     })
   )
     passed++;
@@ -5548,20 +6063,16 @@ async function runTests() {
     passed++;
   else failed++;
 
-  console.log('\nRound 60: post-edit-console-warn.js (stdin exceeding 1MB — truncation):');
+  console.log('\nRound 60: post-edit-console-warn.js (large stdin pass-through):');
 
   if (
-    await asyncTest('truncates stdin at 1MB limit and still passes through data', async () => {
-      // Send 1.2MB of data — exceeds the 1MB MAX_STDIN limit
+    await asyncTest('preserves complete oversized stdin', async () => {
       const payload = 'x'.repeat(1024 * 1024 + 200000);
       const result = await runScript(path.join(scriptsDir, 'post-edit-console-warn.js'), payload);
 
       assert.strictEqual(result.code, 0, 'Should exit 0 even with oversized stdin');
-      // Data should be truncated — stdout significantly less than input
-      assert.ok(result.stdout.length < payload.length, `stdout (${result.stdout.length}) should be shorter than input (${payload.length})`);
-      // Should be approximately 1MB (last accepted chunk may push slightly over)
-      assert.ok(result.stdout.length <= 1024 * 1024 + 65536, `stdout (${result.stdout.length}) should be near 1MB, not unbounded`);
-      assert.ok(result.stdout.length > 0, 'Should still pass through truncated data');
+      assert.strictEqual(result.stdout, payload, 'stdout should exactly match the complete stdin payload');
+      assert.ok(result.stdout.length > 0, 'Should pass through complete data');
     })
   )
     passed++;
@@ -6074,40 +6585,32 @@ Some random content without the expected ### Context to Load section
     passed++;
   else failed++;
 
-  // ── Round 87: post-edit-format.js and post-edit-typecheck.js stdin overflow (1MB) ──
-  console.log('\nRound 87: post-edit-format.js (stdin exceeding 1MB — truncation):');
+  // ── Round 87: post-edit-format.js and post-edit-typecheck.js large stdin pass-through ──
+  console.log('\nRound 87: post-edit-format.js (large stdin pass-through):');
 
   if (
-    await asyncTest('truncates stdin at 1MB limit and still passes through data (post-edit-format)', async () => {
-      // Send 1.2MB of data — exceeds the 1MB MAX_STDIN limit (lines 14-22)
+    await asyncTest('preserves complete oversized stdin (post-edit-format)', async () => {
       const payload = 'x'.repeat(1024 * 1024 + 200000);
       const result = await runScript(path.join(scriptsDir, 'post-edit-format.js'), payload);
 
       assert.strictEqual(result.code, 0, 'Should exit 0 even with oversized stdin');
-      // Output should be truncated — significantly less than input
-      assert.ok(result.stdout.length < payload.length, `stdout (${result.stdout.length}) should be shorter than input (${payload.length})`);
-      // Output should be approximately 1MB (last accepted chunk may push slightly over)
-      assert.ok(result.stdout.length <= 1024 * 1024 + 65536, `stdout (${result.stdout.length}) should be near 1MB, not unbounded`);
-      assert.ok(result.stdout.length > 0, 'Should still pass through truncated data');
+      assert.strictEqual(result.stdout, payload, 'stdout should exactly match the complete stdin payload');
+      assert.ok(result.stdout.length > 0, 'Should pass through complete data');
     })
   )
     passed++;
   else failed++;
 
-  console.log('\nRound 87: post-edit-typecheck.js (stdin exceeding 1MB — truncation):');
+  console.log('\nRound 87: post-edit-typecheck.js (large stdin pass-through):');
 
   if (
-    await asyncTest('truncates stdin at 1MB limit and still passes through data (post-edit-typecheck)', async () => {
-      // Send 1.2MB of data — exceeds the 1MB MAX_STDIN limit (lines 16-24)
+    await asyncTest('preserves complete oversized stdin (post-edit-typecheck)', async () => {
       const payload = 'x'.repeat(1024 * 1024 + 200000);
       const result = await runScript(path.join(scriptsDir, 'post-edit-typecheck.js'), payload);
 
       assert.strictEqual(result.code, 0, 'Should exit 0 even with oversized stdin');
-      // Output should be truncated — significantly less than input
-      assert.ok(result.stdout.length < payload.length, `stdout (${result.stdout.length}) should be shorter than input (${payload.length})`);
-      // Output should be approximately 1MB (last accepted chunk may push slightly over)
-      assert.ok(result.stdout.length <= 1024 * 1024 + 65536, `stdout (${result.stdout.length}) should be near 1MB, not unbounded`);
-      assert.ok(result.stdout.length > 0, 'Should still pass through truncated data');
+      assert.strictEqual(result.stdout, payload, 'stdout should exactly match the complete stdin payload');
+      assert.ok(result.stdout.length > 0, 'Should pass through complete data');
     })
   )
     passed++;

@@ -139,6 +139,35 @@ function sameFileIdentity(left, right) {
   return left.dev === right.dev;
 }
 
+function memoryScanLimitError() {
+  const error = new Error('Memory scan byte budget exhausted.');
+  error.code = 'ECC_MEMORY_SCAN_LIMIT';
+  return error;
+}
+
+function readBoundedText(descriptor, label, maxBytes, options) {
+  const readLimit = Math.min(maxBytes + 1, options.maxReadBytes ?? maxBytes + 1);
+  const chunks = [];
+  let total = 0;
+  while (total < readLimit) {
+    const buffer = Buffer.alloc(Math.min(64 * 1024, readLimit - total));
+    const bytesRead = fs.readSync(descriptor, buffer, 0, buffer.length, null);
+    if (bytesRead === 0) break;
+    // Charge raw I/O before decoding or a later read can fail. Decoding also
+    // removes a UTF-8 BOM, so re-encoding text cannot recover the byte cost.
+    if (options.onReadBytes) options.onReadBytes(bytesRead);
+    chunks.push(buffer.subarray(0, bytesRead));
+    total += bytesRead;
+  }
+  if (total > maxBytes) {
+    throw new Error(`${label} is too large (maximum ${maxBytes} bytes).`);
+  }
+  if (total === readLimit && fs.fstatSync(descriptor, { bigint: true }).size > BigInt(total)) {
+    throw memoryScanLimitError();
+  }
+  return decodeUtf8(Buffer.concat(chunks, total), label);
+}
+
 function readRegularTextFile(filePath, options = {}) {
   const label = options.label || 'file';
   const maxBytes = options.maxBytes || MAX_DOCUMENT_BYTES;
@@ -169,20 +198,10 @@ function readRegularTextFile(filePath, options = {}) {
     if (opened.size > BigInt(maxBytes)) {
       throw new Error(`${label} is too large (${opened.size} bytes).`);
     }
-
-    const chunks = [];
-    let total = 0;
-    while (total <= maxBytes) {
-      const buffer = Buffer.alloc(Math.min(64 * 1024, maxBytes + 1 - total));
-      const bytesRead = fs.readSync(descriptor, buffer, 0, buffer.length, null);
-      if (bytesRead === 0) break;
-      chunks.push(buffer.subarray(0, bytesRead));
-      total += bytesRead;
+    if (options.maxReadBytes !== undefined && opened.size > BigInt(options.maxReadBytes)) {
+      throw memoryScanLimitError();
     }
-    if (total > maxBytes) {
-      throw new Error(`${label} is too large (maximum ${maxBytes} bytes).`);
-    }
-    return decodeUtf8(Buffer.concat(chunks, total), label);
+    return readBoundedText(descriptor, label, maxBytes, options);
   } finally {
     fs.closeSync(descriptor);
   }
@@ -319,7 +338,7 @@ function normalizeSaveInput(input, options) {
 function saveMemory(input, options = {}) {
   const roots = options.roots || resolveVaultRoots(options);
   const memory = normalizeSaveInput(input || {}, options);
-  const secretKinds = findPotentialSecrets(JSON.stringify(memory));
+  const secretKinds = findPotentialSecrets(memory);
   if (secretKinds.length > 0) {
     throw new Error(`Refusing to save memory containing a suspected secret (${secretKinds.join(', ')}).`);
   }
@@ -443,6 +462,12 @@ function publicMemoryFileError(error) {
   };
 }
 
+function incompleteMemoryLookupError() {
+  const error = new Error('Memory lookup is incomplete. Inspect the authorized vault before retrying.');
+  error.code = 'ECC_MEMORY_INCOMPLETE';
+  return error;
+}
+
 function readMemoryFiles(options = {}) {
   const roots = options.roots || resolveVaultRoots(options);
   const scopes = normalizeScopes(options.scopes || DEFAULT_RECALL_SCOPES);
@@ -461,7 +486,13 @@ function readMemoryFiles(options = {}) {
       break;
     }
     const root = assertMemoryRootSafe(roots, scope);
-    const walked = walkMemoryRoot(root, MAX_FILES - visitedCount);
+    let walked;
+    try {
+      walked = walkMemoryRoot(root, MAX_FILES - visitedCount);
+    } catch {
+      // Directory open/read/close failures cannot establish a complete lookup.
+      throw incompleteMemoryLookupError();
+    }
     visitedCount += walked.visitedCount;
     truncated = truncated || walked.truncated;
     skippedSymlinkCount += walked.skippedSymlinkCount;
@@ -479,17 +510,13 @@ function readMemoryFiles(options = {}) {
         const source = readRegularTextFile(filePath, {
           label: 'memory document',
           maxBytes: MAX_DOCUMENT_BYTES,
+          maxReadBytes: MAX_SCAN_BYTES - scannedBytes,
+          onReadBytes: count => { scannedBytes += count; },
           trustedRoot: root,
         });
-        const sourceBytes = Buffer.byteLength(source, 'utf8');
-        if (scannedBytes + sourceBytes > MAX_SCAN_BYTES) {
-          truncated = true;
-          break;
-        }
-        scannedBytes += sourceBytes;
         const memory = parseMemoryDocument(source, filePath);
         assertMemoryMatchesLocation(memory, scope, root, filePath);
-        if (findPotentialSecrets(JSON.stringify(memory)).length > 0) {
+        if (findPotentialSecrets(memory).length > 0) {
           const error = new Error('Memory contains a suspected secret.');
           error.code = 'ECC_MEMORY_SECRET';
           throw error;
@@ -499,6 +526,10 @@ function readMemoryFiles(options = {}) {
           path: vaultRelativePath(scope, root, filePath),
         });
       } catch (error) {
+        if (error?.code === 'ECC_MEMORY_SCAN_LIMIT') {
+          truncated = true;
+          break;
+        }
         invalidFileCount += 1;
         if (invalidFiles.length < MAX_DIAGNOSTICS) {
           invalidFiles.push({
@@ -659,6 +690,9 @@ function readMemoryById(id, options = {}) {
     ? validateSlug(options.targetHarness, 'target harness')
     : null;
   const loaded = readMemoryFiles(options);
+  if (loaded.truncated || loaded.invalidFileCount > 0) {
+    throw incompleteMemoryLookupError();
+  }
   const matches = loaded.entries
     .filter(entry => entry.memory.id === memoryId)
     .filter(entry => (

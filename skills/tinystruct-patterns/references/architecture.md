@@ -46,7 +46,9 @@ org.tinystruct/
 │   ├── component/AbstractData.java ← base POJO for DB persistence
 │   ├── component/Condition.java  ← fluent SQL query builder
 │   ├── component/FieldType.java  ← SQL-to-Java type mappings
-│   ├── Mapping.java              ← reads .map.xml metadata
+│   ├── annotation/               ← @Table, @Id, @Column mapping annotations
+│   ├── Mapping.java              ← reads @Table/@Column annotations or .map.xml metadata, cached per class
+│   ├── tools/TableCreator.java   ← creates missing tables (database.autocreate)
 │   ├── DatabaseOperator.java     ← low-level JDBC wrapper
 │   └── FileEntity.java           ← file upload representation
 ├── http/                         ← Request, Response, Constants
@@ -57,6 +59,19 @@ org.tinystruct/
 ### Template Behavior and Dispatch Flow
 
 By default, the framework assumes a view template is required. If `templateRequired` is `true`, `toString()` looks for a `.view` file in `src/main/resources/themes/<ClassName>.view`. Use `setVariable("name", value)` to pass data to templates, which use `{%name%}` for interpolation.
+
+**Template values are HTML-escaped by default** (`&`, `<`, `>`, `"`, `'`), which protects HTML text contexts from injected markup. Pass raw text and let the template escape it. Escaping alone does not make values safe in URL, script, or other non-text contexts — validate URLs (e.g., allow-listing `http`/`https`) and apply context-specific handling for attributes such as `href`. For markup your application itself built or sanitized, use an `HtmlVariable`, which is inserted as is:
+
+```java
+import org.tinystruct.system.template.variable.HtmlVariable;
+
+setVariable("name", request.getParameter("name"));            // escaped: safe for user input
+setVariable(new HtmlVariable("menu", buildMenuHtml()), true);  // trusted markup, not escaped
+```
+
+Never wrap request parameters or other user input in `HtmlVariable`. Text from the application's resource bundles (`getProperty`/`setText`) is trusted and not escaped; arguments formatted into it are escaped.
+
+Request variables are cleared before and after every HTTP request, because worker threads are reused across users. `setSharedVariable` values are process-wide and visible to every user, so store only data that is safe for everyone there.
 
 ## Examples
 

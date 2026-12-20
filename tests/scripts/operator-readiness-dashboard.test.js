@@ -28,7 +28,7 @@ function writeFile(rootDir, relativePath, content) {
 function seedRepo(rootDir, overrides = {}) {
   const files = {
     'package.json': JSON.stringify({
-      name: 'everything-claude-code',
+      name: 'ecc-universal',
       files: [
         'scripts/observability-readiness.js',
         'scripts/operator-readiness-dashboard.js',
@@ -327,6 +327,11 @@ function runTests() {
       assert.strictEqual(parsed.root, path.resolve(rootDir));
       assert.strictEqual(parsed.skipGithub, true);
       assert.deepStrictEqual(parsed.allowUntracked, ['docs/drafts/']);
+      // Only a trailing slash makes an allowance a folder, as in platform-audit.
+      assert.deepStrictEqual(
+        parseArgs(['node', 'script', '--allow-untracked', 'notes.md', '--allow-untracked', './docs/drafts']).allowUntracked,
+        ['notes.md', 'docs/drafts']
+      );
       assert.deepStrictEqual(parsed.repos, ['affaan-m/ECC']);
       assert.strictEqual(parsed.generatedAt, '2026-05-15T00:00:00.000Z');
 

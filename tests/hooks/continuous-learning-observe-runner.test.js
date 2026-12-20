@@ -17,6 +17,7 @@ const hooksJsonPath = path.join(repoRoot, 'hooks', 'hooks.json');
 const runWithFlagsPath = path.join(repoRoot, 'scripts', 'hooks', 'run-with-flags.js');
 const observeRunner = require(path.join(repoRoot, 'scripts', 'hooks', 'observe-runner.js'));
 const postToolUseDispatcher = require(path.join(repoRoot, 'scripts', 'hooks', 'posttooluse-dispatcher.js'));
+const { readHooksConfig } = require(path.join(repoRoot, 'scripts', 'lib', 'hooks-config.js'));
 
 function test(name, fn) {
   try {
@@ -31,7 +32,7 @@ function test(name, fn) {
 }
 
 function loadHook(id) {
-  const hookGroups = JSON.parse(fs.readFileSync(hooksJsonPath, 'utf8')).hooks;
+  const hookGroups = readHooksConfig(hooksJsonPath).hooks;
   const hooks = Object.values(hookGroups).flat();
   const hook = hooks.find(candidate => candidate.id === id);
   assert.ok(hook, `Expected ${id} in hooks/hooks.json`);
@@ -124,6 +125,19 @@ function runTests() {
     const postHook = postToolUseDispatcher.ASYNC_HOOKS.find(hook => hook.id === 'post:observe:continuous-learning');
     assert.ok(postHook, 'PostToolUse dispatcher should retain the observe hook ID');
     assert.strictEqual(postHook.script, 'scripts/hooks/observe-runner.js');
+  })) passed++; else failed++;
+
+  if (test('pre:observe hook timeout leaves startup margin over the runner timeout', () => {
+    // Node startup plus the plugin bootstrap can take several seconds on a busy
+    // Windows machine (#4254). The hook is async, so a larger limit never blocks.
+    const hookGroups = readHooksConfig(hooksJsonPath).hooks;
+    const hook = Object.values(hookGroups).flat().find(candidate => candidate.id === 'pre:observe:continuous-learning');
+    const { async: isAsync, timeout } = hook.hooks[0];
+    assert.strictEqual(isAsync, true, 'pre:observe must stay async so its timeout never blocks a tool call');
+    assert.ok(
+      timeout * 1000 >= observeRunner.DEFAULT_TIMEOUT_MS + 10000,
+      `pre:observe timeout ${timeout}s must exceed the ${observeRunner.DEFAULT_TIMEOUT_MS}ms runner timeout by at least 10s`
+    );
   })) passed++; else failed++;
 
   if (test('run-with-flags passes hookId to direct run exports', () => {

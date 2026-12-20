@@ -3,10 +3,12 @@
  */
 
 const assert = require('assert');
+const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
+const { createInstallState, writeInstallState } = require('../../scripts/lib/install-state');
 
 const SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'ecc.js');
 
@@ -14,23 +16,21 @@ function runCli(args, options = {}) {
   const envOverrides = {
     ...(options.env || {}),
   };
-
-  if (typeof envOverrides.HOME === 'string' && !('USERPROFILE' in envOverrides)) {
-    envOverrides.USERPROFILE = envOverrides.HOME;
-  }
-
-  if (typeof envOverrides.USERPROFILE === 'string' && !('HOME' in envOverrides)) {
-    envOverrides.HOME = envOverrides.USERPROFILE;
-  }
+  const inheritedEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => key !== 'ECC_DRY_RUN')
+  );
+  const homeAlias = typeof envOverrides.HOME === 'string' && !('USERPROFILE' in envOverrides)
+    ? { USERPROFILE: envOverrides.HOME }
+    : typeof envOverrides.USERPROFILE === 'string' && !('HOME' in envOverrides)
+      ? { HOME: envOverrides.USERPROFILE }
+      : {};
+  const env = { ...inheritedEnv, ...envOverrides, ...homeAlias };
 
   return spawnSync('node', [SCRIPT, ...args], {
     encoding: 'utf8',
     cwd: options.cwd || process.cwd(),
-    maxBuffer: 10 * 1024 * 1024,
-    env: {
-      ...process.env,
-      ...envOverrides,
-    },
+    maxBuffer: options.maxBuffer || 10 * 1024 * 1024,
+    env,
   });
 }
 
@@ -153,6 +153,79 @@ function main() {
       const payload = parseJson(result.stdout);
       assert.deepStrictEqual(payload.records, []);
     }],
+    ['keeps uninstall read-only when global --dry-run precedes the command', () => {
+      const homeDir = createTempDir('ecc-cli-uninstall-home-');
+      const projectRoot = createTempDir('ecc-cli-uninstall-project-');
+
+      try {
+        const targetRoot = path.join(projectRoot, '.cursor');
+        const statePath = path.join(targetRoot, 'ecc-install-state.json');
+        const managedPath = path.join(targetRoot, 'managed-rule.md');
+        const managedContent = 'managed\n';
+        fs.mkdirSync(targetRoot, { recursive: true });
+        fs.writeFileSync(managedPath, managedContent);
+        writeInstallState(statePath, createInstallState({
+          adapter: { id: 'cursor-project', target: 'cursor', kind: 'project' },
+          targetRoot,
+          installStatePath: statePath,
+          request: {
+            profile: null,
+            modules: [],
+            includeComponents: [],
+            excludeComponents: [],
+            legacyLanguages: ['typescript'],
+            legacyMode: true,
+          },
+          resolution: {
+            selectedModules: ['legacy-cursor-install'],
+            skippedModules: [],
+          },
+          source: {
+            repoVersion: null,
+            repoCommit: null,
+            manifestVersion: 1,
+          },
+          operations: [{
+            kind: 'copy-file',
+            moduleId: 'rules-core',
+            sourceRelativePath: 'rules/common/coding-style.md',
+            destinationPath: managedPath,
+            strategy: 'preserve-relative-path',
+            ownership: 'managed',
+            scaffoldOnly: false,
+            contentSha256: crypto.createHash('sha256').update(managedContent).digest('hex'),
+          }],
+        }));
+
+        const jsonResult = runCli(['--dry-run', 'uninstall', '--target', 'cursor', '--json'], {
+          cwd: projectRoot,
+          env: { HOME: homeDir },
+        });
+
+        assert.strictEqual(jsonResult.status, 0, jsonResult.stderr);
+        const preview = parseJson(jsonResult.stdout);
+        assert.strictEqual(preview.dryRun, true);
+        assert.strictEqual(preview.results[0].status, 'planned');
+        assert.deepStrictEqual(
+          preview.results[0].plannedRemovals.map(candidate => fs.realpathSync(candidate)).sort(),
+          [managedPath, statePath].map(candidate => fs.realpathSync(candidate)).sort()
+        );
+
+        const humanResult = runCli(['--dry-run', 'uninstall', '--target', 'cursor'], {
+          cwd: projectRoot,
+          env: { HOME: homeDir },
+        });
+        assert.strictEqual(humanResult.status, 0, humanResult.stderr);
+        assert.match(humanResult.stdout, /Status: WOULD UNINSTALL/);
+        assert.match(humanResult.stdout, /Would remove: 2/);
+        assert.doesNotMatch(humanResult.stdout, /Status: UNINSTALLED|Removed paths:/);
+        assert.ok(fs.existsSync(managedPath), 'global dry-run must preserve managed files');
+        assert.ok(fs.existsSync(statePath), 'global dry-run must preserve install-state');
+      } finally {
+        fs.rmSync(homeDir, { force: true, recursive: true });
+        fs.rmSync(projectRoot, { force: true, recursive: true });
+      }
+    }],
     ['delegates auto-update command', () => {
       const homeDir = createTempDir('ecc-cli-home-');
       const projectRoot = createTempDir('ecc-cli-project-');
@@ -248,6 +321,41 @@ function main() {
       const result = runCli(['help', 'platform-audit']);
       assert.strictEqual(result.status, 0, result.stderr);
       assert.match(result.stdout, /Usage: node scripts\/platform-audit\.js/);
+    }],
+    ['passes a platform-audit report larger than 10 MB through', () => {
+      if (process.platform === 'win32') {
+        console.log('    (skipped on Windows: these paths are longer than Git for Windows reads by default)');
+        return;
+      }
+
+      const projectRoot = createTempDir('ecc-cli-platform-audit-');
+      const absent = path.join(projectRoot, 'absent');
+      const env = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: absent, XDG_CONFIG_HOME: absent };
+      const gitEnv = {
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_'))),
+        ...env
+      };
+      try {
+        execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: projectRoot, env: gitEnv, stdio: 'pipe' });
+        // The JSON report lists each blocking file three times, and Git prints
+        // each byte of an accented letter as a three-digit escape, so these
+        // 1,500 files make a report of over 13 MB.
+        const word = '\u00e9'.repeat(100);
+        const folder = path.join(projectRoot, word, word);
+        fs.mkdirSync(folder, { recursive: true });
+        for (let index = 0; index < 1500; index += 1) {
+          fs.writeFileSync(path.join(folder, `${word}-${index}.md`), '');
+        }
+
+        const result = runCli(['platform-audit', `--root=${projectRoot}`, '--skip-github', '--json'], {
+          env,
+          maxBuffer: 256 * 1024 * 1024
+        });
+        assert.strictEqual(result.status, 0, result.stderr);
+        assert.strictEqual(parseJson(result.stdout).git.blockingDirtyCount, 1500);
+      } finally {
+        fs.rmSync(projectRoot, { recursive: true, force: true });
+      }
     }],
     ['supports help for the security-ioc-scan subcommand', () => {
       const result = runCli(['help', 'security-ioc-scan']);
