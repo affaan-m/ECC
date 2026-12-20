@@ -286,7 +286,10 @@ function runCommand(commandName, args) {
           }),
         }
         : process.env,
+      // platform-audit lists every untracked file, three times in --json, so
+      // its report can outgrow maxBuffer; it writes straight through instead.
       stdio: isItoLogin || isProfileStart || commandName === 'setup' || commandName === 'install'
+        || commandName === 'platform-audit'
         ? 'inherit'
         : commandName === 'memory' || commandName === 'profile'
           ? ['inherit', 'pipe', 'pipe']

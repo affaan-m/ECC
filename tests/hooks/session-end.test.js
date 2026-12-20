@@ -123,6 +123,30 @@ function testKeepsMessageQuotingNotice() {
   });
 }
 
+// After /compact or auto-compaction, Claude Code writes its summary of the
+// earlier conversation as a `type: "user"` entry marked isCompactSummary.
+function testDropsCompactionSummary() {
+  const compactSummary = 'This session is being continued from a previous conversation that ran out of context. '
+    + 'The conversation is summarized below:\nAnalysis: the user asked to fix the login redirect.';
+  withTranscript('c0c0aaaa-bbbb-4ccc-8ddd-eeeeeeeec0c0', [
+    JSON.stringify({ type: 'user', message: { role: 'user', content: 'Fix the login redirect' } }),
+    JSON.stringify({ type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted' }),
+    JSON.stringify({ type: 'user', isCompactSummary: true, isVisibleInTranscriptOnly: true, message: { role: 'user', content: compactSummary } }),
+    JSON.stringify({ type: 'user', message: { role: 'user', content: 'Add a regression test' } }),
+  ], out => {
+    assert.ok(out.includes('- Fix the login redirect') && out.includes('- Add a regression test'), `expected real user asks in:\n${out}`);
+    assert.ok(!out.includes('being continued from a previous conversation'), `compaction summary must not be a task:\n${out}`);
+    assert.ok(out.includes('- Total user messages: 2'), `compaction summary must not be counted:\n${out}`);
+  });
+}
+
+function testKeepsMessageQuotingCompactionText() {
+  const userText = 'Why does my session start with "This session is being continued from a previous conversation"?';
+  withTranscript('c0c0dddd-eeee-4fff-8aaa-bbbbbbbbc0c0', [JSON.stringify({ type: 'user', message: { role: 'user', content: userText } })], out => {
+    assert.ok(out.includes(userText), `a real question about the compaction text must be kept:\n${out}`);
+  });
+}
+
 function runClassifierNoticeTests() {
   const results = [
     test('drops safety-classifier notices from summary tasks', testDropsClassifierNotice),
@@ -130,6 +154,8 @@ function runClassifierNoticeTests() {
     test('drops a classifier notice wrapped across lines', testDropsMultilineClassifierNotice),
     test('writes no summary for a transcript holding only a classifier notice', testNoticeOnlyTranscript),
     test('keeps a user message that only mentions the classifier notice', testKeepsMessageQuotingNotice),
+    test('drops the compaction summary Claude Code records as a user entry', testDropsCompactionSummary),
+    test('keeps a user message that quotes the compaction summary text', testKeepsMessageQuotingCompactionText),
   ];
   const passed = results.filter(Boolean).length;
   return { passed, failed: results.length - passed };
