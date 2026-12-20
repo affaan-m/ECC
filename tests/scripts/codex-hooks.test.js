@@ -1374,6 +1374,29 @@ if (
   passed++;
 else failed++;
 
+for (const [label, original] of [
+  ['inline server', '[mcp_servers]\nchrome-devtools = { command = "npx", args = ["old"] }\n'],
+  ['dotted-root server', '[mcp_servers]\r\nchrome-devtools.command = "npx"\r\nchrome-devtools.args = ["old"]\r\n'],
+]) {
+  if (
+    test(`merge-mcp-config refuses an invalid ${label} refresh without changing bytes`, () => {
+      const tempDir = createTempDir('mcp-merge-safe-refusal-');
+      const configPath = path.join(tempDir, 'config.toml');
+      try {
+        fs.writeFileSync(configPath, original);
+        const result = runNode(mergeMcpConfigScript, [configPath, '--update-mcp'], deterministicPackageEnv);
+        assert.strictEqual(result.status, 1);
+        assert.match(result.stderr, /Refusing to write invalid TOML/);
+        assert.strictEqual(fs.readFileSync(configPath, 'utf8'), original);
+      } finally {
+        cleanup(tempDir);
+      }
+    })
+  )
+    passed++;
+  else failed++;
+}
+
 if (
   test('merge-mcp-config repairs the invalid exa url entry from earlier ECC versions (#2224)', () => {
     const tempDir = createTempDir('mcp-merge-exa-repair-');

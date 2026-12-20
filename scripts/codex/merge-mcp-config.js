@@ -304,7 +304,15 @@ function main() {
   if (updateMcp || hasRemovals) {
     for (const label of toRemoveLog) log(`  [update] ${label}`);
     const cleaned = raw.replace(/\n+$/, '\n');
-    fs.writeFileSync(configPath, cleaned + (toAppend.length > 0 ? appendText : ''), 'utf8');
+    const candidate = cleaned + (toAppend.length > 0 ? appendText : '');
+    try {
+      TOML.parse(candidate);
+    } catch (err) {
+      console.error(`[ecc-mcp] Refusing to write invalid TOML: ${err.message}`);
+      process.exitCode = 1;
+      return;
+    }
+    fs.writeFileSync(configPath, candidate, 'utf8');
   } else {
     fs.appendFileSync(configPath, appendText, 'utf8');
   }

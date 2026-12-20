@@ -558,10 +558,12 @@ test('collectChanges keeps color codes out of the diffs when Git is set to alway
   // Without GIT_* variables, so a run from inside a Git hook stays in the fixture,
   // and without the developer's global and system config, whose hooks or
   // signing settings would otherwise apply to the fixture's commits.
+  const gitconfig = path.join(scratch, 'empty-gitconfig');
+  fs.writeFileSync(gitconfig, '');
   const env = {
     ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_'))),
     GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: os.devNull,
+    GIT_CONFIG_GLOBAL: gitconfig,
   };
   const git = (args) => execFileSync('git', args, { cwd: repo, env, stdio: 'pipe' });
   // The review's own Git calls, through the real defaultRunGit, with the same environment.
