@@ -63,6 +63,31 @@ function applyEmphasis(s) {
     .replace(/(^|[^\w])_([^_]+)_(?!\w)/g, '$1<em>$2</em>');
 }
 
+// Record the next delimiter of each width once. An unmatched opener
+// stays literal and does not force another scan of the remaining text.
+function stashCodeSpans(text, stash) {
+  if (!text.includes('`')) return text;
+  const runs = Array.from(text.matchAll(/`+/g), match => ({ start: match.index, width: match[0].length }));
+  const next = new Map();
+  for (let i = runs.length - 1; i >= 0; i--) {
+    runs[i].end = next.get(runs[i].width);
+    next.set(runs[i].width, i);
+  }
+  const parts = [];
+  let cursor = 0;
+  for (let i = 0; i < runs.length; i++) {
+    const { start, width, end } = runs[i];
+    if (end === undefined) continue;
+    let code = text.slice(start + width, runs[end].start).replace(/\n/g, ' ');
+    if (code.startsWith(' ') && code.endsWith(' ') && code.trim()) code = code.slice(1, -1);
+    parts.push(text.slice(cursor, start), stash('<code>' + code + '</code>'));
+    cursor = runs[end].start + width;
+    i = end;
+  }
+  parts.push(text.slice(cursor));
+  return parts.join('');
+}
+
 function renderInline(rawText) {
   const tokens = [];
   const stash = (html) => {
@@ -73,7 +98,7 @@ function renderInline(rawText) {
   let s = escapeHtml(rawText);
 
   // Code spans first: contents stay escaped and opt out of all other rules.
-  s = s.replace(/`([^`]+)`/g, (_m, code) => stash('<code>' + code + '</code>'));
+  s = stashCodeSpans(s, stash);
 
   s = s.replace(/!\[([^\]]*)\]\(([^)]*)\)/g, (_m, alt, src) => {
     const kind = classifyUrl(src);

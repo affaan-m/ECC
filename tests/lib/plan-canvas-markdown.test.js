@@ -119,6 +119,13 @@ function runTests() {
     assert.strictEqual((many.match(/<li>/g) || []).length, 4000);
   })) passed++; else failed++;
 
+  if (test('code spans can quote backticks and recover after unmatched runs', () => {
+    assert.strictEqual(renderMarkdown('Run `` `x` <tag> **raw** `` now'),
+      '<p>Run <code>`x` &lt;tag&gt; **raw**</code> now</p>');
+    assert.strictEqual(renderMarkdown('A `` unmatched `ok`'), '<p>A `` unmatched <code>ok</code></p>');
+    assert.strictEqual(renderMarkdown('See [``a`b``](#step)'), '<p>See <a href="#step"><code>a`b</code></a></p>');
+  })) passed++; else failed++;
+
   // Paragraph and inline tests
   console.log('\nParagraphs and Inline:');
 
