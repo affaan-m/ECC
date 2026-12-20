@@ -24,7 +24,10 @@ function buildSkillEvaluationScaffold(skillId, records, options = {}) {
   const filtered = records.filter(record =>
     record?.skill?.id === skillId && typeof record.outcome?.success === 'boolean'
   );
-  const baseline = filtered.filter(record => !record.run || record.run.variant !== 'amended');
+  const baseline = filtered.filter(({ run }) =>
+    (run?.variant ?? 'baseline') === 'baseline' &&
+    (!amendmentId || !run?.amendmentId || run.amendmentId === amendmentId)
+  );
   const amended = filtered.filter(record => record.run && record.run.variant === 'amended')
     .filter(record => !amendmentId || record.run.amendmentId === amendmentId);
 

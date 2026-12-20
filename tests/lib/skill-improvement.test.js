@@ -200,5 +200,21 @@ test('evaluation skips unscored and non-boolean observations instead of inferrin
   assert.strictEqual(result.amended.successes, 1);
 });
 
+test('evaluation isolates explicit controls and preserves legacy runs without a variant', () => {
+  const result = buildSkillEvaluationScaffold('review', [
+    { skill: { id: 'review' }, outcome: { success: true } },
+    sample('baseline', true, 'a'),
+    sample('baseline', false, 'b'),
+    sample('experimental', false),
+    sample('amended', false, 'b'),
+    sample('amended', true, 'a'),
+    sample('amended', true, 'a')
+  ], { amendmentId: 'a' });
+
+  assert.strictEqual(result.baseline.runs, 2);
+  assert.strictEqual(result.amended.runs, 2);
+  assert.strictEqual(result.recommendation, 'keep-baseline');
+});
+
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
 if (failed > 0) process.exit(1);
