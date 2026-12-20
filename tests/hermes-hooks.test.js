@@ -266,7 +266,28 @@ run('keeps relative excluded paths silent after normalization', () => {
   }
 });
 
+run('matches exclusions through a direct cross-platform directory alias', () => {
+  const root = path.join(tmp, 'direct-alias-exclusions');
+  const project = path.join(root, 'project');
+  const linked = path.join(root, 'shared', 'scripts', 'subdir');
+  const target = path.join(linked, 'app.js');
+  fs.mkdirSync(project, { recursive: true });
+  fs.mkdirSync(linked, { recursive: true });
+  fs.writeFileSync(target, 'console.log("allowed here");\n');
+  if (!trySymlink(linked, path.join(project, 'alias'), process.platform === 'win32' ? 'junction' : 'dir')) return;
+  const { stderr } = runHook(LOGGER, {
+    hook_event_name: 'post_tool_call',
+    tool_name: 'write_file',
+    tool_input: { path: path.join(project, 'alias', 'app.js') },
+  });
+  assert.strictEqual(stderr, '');
+});
+
 run('matches exclusions against the resolved symlink location', () => {
+  if (process.platform === 'win32') {
+    console.log('    (POSIX symlink-plus-parent resolution case)');
+    return;
+  }
   const root = path.join(tmp, 'symlink-exclusions');
   const project = path.join(root, 'project');
   const linked = path.join(root, 'shared', 'scripts', 'subdir');
@@ -296,6 +317,16 @@ run('normalizes parent components before matching excluded directories', () => {
     tool_input: { path: aliased },
   });
   assert.ok(stderr.includes('console.log() present'), stderr);
+});
+
+run('invalid path strings skip with a diagnostic and exit zero', () => {
+  const { stdout, stderr } = runHook(LOGGER, {
+    hook_event_name: 'post_tool_call',
+    tool_name: 'write_file',
+    tool_input: { path: 'bad\0.ts' },
+  });
+  assert.strictEqual(stdout.trim(), '');
+  assert.match(stderr, /cannot be resolved|skipping/);
 });
 
 run('unreadable file: skips AND reports on stderr', () => {
