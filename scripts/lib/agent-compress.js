@@ -54,17 +54,21 @@ function extractSummary(body, maxSentences = 1) {
   const lines = body.split('\n');
   const paragraphs = [];
   let current = [];
-  let inCodeBlock = false;
+  let fence = '';
 
   for (const line of lines) {
     const trimmed = line.trim();
 
-    // Track fenced code blocks
-    if (trimmed.startsWith('```')) {
-      inCodeBlock = !inCodeBlock;
+    if (fence) {
+      if (trimmed.startsWith(fence) && /^(`+|~+)$/.test(trimmed)) fence = '';
       continue;
     }
-    if (inCodeBlock) continue;
+    const opener = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (opener) {
+      if (current.length) break;
+      fence = opener[0];
+      continue;
+    }
 
     if (trimmed === '') {
       if (current.length > 0) {

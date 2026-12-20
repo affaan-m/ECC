@@ -204,6 +204,17 @@ function runTests() {
     passed++;
   else failed++;
 
+  if (
+    test('summary respects fence kind and length and breaks prose at code blocks', () => {
+      assert.strictEqual(extractSummary('~~~~md\n~~~\nSample.\n~~~~\nRole.'), 'Role.');
+      assert.strictEqual(extractSummary('````md\n```\nSample.\n````\nRole.'), 'Role.');
+      assert.strictEqual(extractSummary('First\n~~~js\ncode\n~~~\nAfter.'), 'First');
+      assert.strictEqual(extractSummary('~~~sh\nUnclosed.'), '');
+    })
+  )
+    passed++;
+  else failed++;
+
   // --- loadAgent / loadAgents ---
 
   // Create a temp directory with test agent files
