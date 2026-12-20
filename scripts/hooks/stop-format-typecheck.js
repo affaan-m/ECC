@@ -29,6 +29,12 @@ const { getLinterInvocation } = require('./pre-bash-commit-quality');
 const MAX_STDIN = 1024 * 1024;
 const MAX_DIAGNOSTICS = 10;
 const MAX_STOP_REASON_LENGTH = 4_000;
+// Ends text the hook had to cut, so the agent does not take it for the whole.
+const TRUNCATED_MARK = ' [truncated]';
+// tsc prints every error in the project, not only the edited files'. Past
+// Node's 1 MiB default the compiler is killed with ENOBUFS and the edited
+// files' errors are lost with the rest.
+const TSC_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 // Total ms budget reserved for all batches (leaves headroom below the 300s Stop timeout)
 const DEFAULT_TOTAL_BUDGET_MS = 270_000;
 const MAX_TOTAL_BUDGET_MS = 270_000;
@@ -134,10 +140,14 @@ function findTsConfigDir(filePath) {
 // `src/a.ts(1,14): error TS2322: ...`. Compare that path instead of looking for
 // the edited path anywhere in the line, which let a root `index.ts` claim the
 // errors of `src/index.ts`, and `src/utils.ts` those of `web/src/utils.ts`.
-function diagnosticMatchesFile(line, paths) {
+function diagnosticFile(line) {
   const location = /^(.+?)\(\d+,\d+\): /.exec(line);
-  if (!location) return false;
-  const file = location[1].replace(/\\/g, '/');
+  return location ? location[1].replace(/\\/g, '/') : null;
+}
+
+function diagnosticMatchesFile(line, paths) {
+  const file = diagnosticFile(line);
+  if (file === null) return false;
   for (const candidate of paths) {
     if (file === candidate.replace(/\\/g, '/')) return true;
   }
@@ -153,31 +163,57 @@ function typecheckBatch(tsConfigDir, editedFiles, timeoutMs) {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe'],
     timeout: timeoutMs,
+    maxBuffer: TSC_MAX_BUFFER_BYTES,
     shell: isWin,
   });
 
-  // Only a completed compiler failure can produce actionable diagnostics.
+  // Only a completed compiler failure can produce actionable diagnostics, with
+  // one exception: output past the buffer means Node stopped tsc while it was
+  // still printing errors, and the ones it printed before that still count.
+  const overflowed = result.error?.code === 'ENOBUFS';
   if (result.error || result.signal || !Number.isInteger(result.status)) {
     const detail = result.error
       ? result.error.code || result.error.message
       : result.signal || 'missing exit status';
     process.stderr.write(`[Hook] TypeScript check could not complete in ${tsConfigDir}: ${detail}\n`);
+    if (!overflowed) return [];
+  } else if (result.status <= 0) {
     return [];
   }
-  if (result.status <= 0) return [];
 
+  const isTscError = line => /^.+?\(\d+,\d+\): error TS\d+:\s+\S/.test(line);
   const lines = [result.stdout, result.stderr]
     .filter(stream => typeof stream === 'string')
-    .flatMap(stream => stream.split(/\r\n?|[\n\u2028\u2029]/))
-    .filter(line => /^.+?\(\d+,\d+\): error TS\d+:\s+\S/.test(line));
+    .flatMap(stream => {
+      const streamLines = stream.split(/\r\n?|[\n\u2028\u2029]/);
+      // After an overflow, the text past the last line break is the line tsc
+      // was printing when Node stopped it, so an error there is cut short.
+      const complete = overflowed ? streamLines.slice(0, -1) : streamLines;
+      const cutOff = overflowed ? streamLines[streamLines.length - 1] : '';
+      const errors = complete.filter(isTscError);
+      return isTscError(cutOff) ? [...errors, cutOff + TRUNCATED_MARK] : errors;
+    });
+
+  // Read the file each diagnostic names once, keeping the positions of the
+  // first MAX_DIAGNOSTICS per file. Matching every line against every edited
+  // file instead takes seconds once the output can run to 64 MiB.
+  const firstLinesByFile = new Map();
+  lines.forEach((line, index) => {
+    const file = diagnosticFile(line);
+    const found = firstLinesByFile.get(file) || [];
+    if (file !== null && found.length < MAX_DIAGNOSTICS) firstLinesByFile.set(file, [...found, index]);
+  });
 
   let diagnostics = [];
   for (const filePath of editedFiles) {
     const relPath = path.relative(tsConfigDir, filePath);
-    const candidates = new Set([filePath, relPath]);
-    const relevantLines = lines
-      .filter(line => diagnosticMatchesFile(line, candidates))
-      .slice(0, MAX_DIAGNOSTICS);
+    const names = new Set([filePath, relPath].map(name => name.replace(/\\/g, '/')));
+    // A diagnostic can name the file by either path; keep the output's order.
+    const relevantLines = [...names]
+      .flatMap(name => firstLinesByFile.get(name) || [])
+      .sort((a, b) => a - b)
+      .slice(0, MAX_DIAGNOSTICS)
+      .map(index => lines[index]);
     if (relevantLines.length > 0) {
       process.stderr.write(`[Hook] TypeScript errors in ${path.basename(filePath)}:\n`);
       relevantLines.forEach(line => process.stderr.write(line + '\n'));
@@ -258,7 +294,15 @@ function run(rawInput) {
           ? 'Use the /build-fix workflow for one repair attempt limited to the reported edited files. ' +
             'Re-run the project typecheck. Report remaining errors if the fix fails or requires broader changes.\n\n'
           : '';
-        const reason = (guidance + diagnostics.join('\n')).slice(0, MAX_STOP_REASON_LENGTH);
+        let reason = guidance + diagnostics.join('\n');
+        if (reason.length > MAX_STOP_REASON_LENGTH) {
+          let cut = MAX_STOP_REASON_LENGTH - TRUNCATED_MARK.length;
+          // A character outside the BMP takes two UTF-16 units. Cutting between
+          // them would leave a lone high surrogate before the mark.
+          const last = reason.charCodeAt(cut - 1);
+          if (last >= 0xd800 && last <= 0xdbff) cut -= 1;
+          reason = reason.slice(0, cut) + TRUNCATED_MARK;
+        }
         return JSON.stringify({ decision: 'block', reason });
       }
     }
