@@ -60,11 +60,18 @@ function parseModernConflictFiles(stdout) {
 
 function legacyDeletionConflict(output) {
   for (const match of String(output || '').matchAll(/^removed in (?:local|remote)\n((?: {2}.+\n?)+)/gm)) {
-    const entries = new Map(
-      [...match[1].matchAll(/^ {2}(base|our|their)\s+(.+)$/gm)].map(([, stage, entry]) => [stage, entry])
-    );
+    const entries = new Map();
+    for (const [line] of match[1].matchAll(/[^\n]+/g)) {
+      const parsed = /^ {2}(base|our|their)\s+(.+)$/.exec(line);
+      if (!parsed) return true;
+      const [, stage, entry] = parsed;
+      if (entries.has(stage)) return true;
+      entries.set(stage, entry);
+    }
     const base = entries.get('base');
-    const surviving = entries.get('our') || entries.get('their');
+    const survivors = ['our', 'their'].filter(stage => entries.has(stage));
+    if (survivors.length !== 1) return true;
+    const surviving = entries.get(survivors[0]);
     if (!base || !surviving || base !== surviving) return true;
   }
   return false;

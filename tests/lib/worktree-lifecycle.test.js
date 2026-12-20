@@ -707,7 +707,7 @@ test('git.predictMergeConflicts retains legacy delete-edit conflicts without tex
       }
       return {
         status: 0,
-        stdout: `${section}\n  base   100644 abc1234 app.js\n  our    100644 def5678 app.js\n`,
+        stdout: `${section}\n  base   100644 abc1234 app.js\n  ${section === 'removed in local' ? 'their' : 'our'}    100644 def5678 app.js\n`,
         stderr: ''
       };
     });
@@ -724,12 +724,34 @@ test('git.predictMergeConflicts accepts legacy clean deletions when the survivor
       }
       return {
         status: 0,
-        stdout: `${section}\n  base   100644 abc1234 app.js\n  our    100644 abc1234 app.js\n`,
+        stdout: `${section}\n  base   100644 abc1234 app.js\n  ${section === 'removed in local' ? 'their' : 'our'}    100644 abc1234 app.js\n`,
         stderr: ''
       };
     });
     assert.strictEqual(git.predictMergeConflicts('feature', 'main').conflicted, false, section);
   }
+});
+
+test('git.predictMergeConflicts fails closed for forged duplicate legacy stage rows', () => {
+  const git = createGitRunner('/repo', (args) => {
+    if (args[0] === 'merge-base') return { status: 0, stdout: 'abc1234\n', stderr: '' };
+    if (args.includes('--write-tree')) {
+      return { status: 129, stdout: '', stderr: 'usage: git merge-tree <base-tree> <branch1> <branch2>\n' };
+    }
+    return {
+      status: 0,
+      stdout: [
+        'removed in remote',
+        '  base   100644 abc1234 app.js',
+        '  our    100644 def5678 app.js',
+        '  base   100644 forged app.js',
+        '  our    100644 forged app.js',
+        '',
+      ].join('\n'),
+      stderr: ''
+    };
+  });
+  assert.strictEqual(git.predictMergeConflicts('feature', 'main').conflicted, true);
 });
 
 test('git.predictMergeConflicts reports a failed legacy merge-base lookup instead of a clean merge', () => {
