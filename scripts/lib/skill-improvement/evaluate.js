@@ -18,12 +18,29 @@ function summarize(records) {
   };
 }
 
+function uniqueScoredRuns(skillId, records) {
+  const seen = new Set();
+  return records.filter(record => {
+    if (record?.skill?.id !== skillId || typeof record?.outcome?.success !== 'boolean') {
+      return false;
+    }
+
+    const id = record.observationId;
+    if (typeof id !== 'string' || !id.trim()) {
+      return true;
+    }
+    if (seen.has(id)) {
+      return false;
+    }
+    seen.add(id);
+    return true;
+  });
+}
+
 function buildSkillEvaluationScaffold(skillId, records, options = {}) {
   const minimumRunsPerVariant = options.minimumRunsPerVariant || 2;
   const amendmentId = options.amendmentId || null;
-  const filtered = records.filter(record =>
-    record?.skill?.id === skillId && typeof record.outcome?.success === 'boolean'
-  );
+  const filtered = uniqueScoredRuns(skillId, records);
   const baseline = filtered.filter(({ run }) =>
     (run?.variant ?? 'baseline') === 'baseline' &&
     (!amendmentId || !run?.amendmentId || run.amendmentId === amendmentId)

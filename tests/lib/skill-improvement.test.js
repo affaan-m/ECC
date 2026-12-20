@@ -216,5 +216,20 @@ test('evaluation isolates explicit controls and preserves legacy runs without a 
   assert.strictEqual(result.recommendation, 'keep-baseline');
 });
 
+test('replayed observation IDs cannot satisfy the minimum evidence gate', () => {
+  const amended = { ...sample('amended', true), observationId: 'obs-1' };
+  const result = buildSkillEvaluationScaffold('review', [
+    sample('baseline', false),
+    sample('baseline', false),
+    { ...amended, skill: { id: 'other' } },
+    amended,
+    { ...amended }
+  ]);
+
+  assert.strictEqual(result.baseline.runs, 2);
+  assert.strictEqual(result.amended.runs, 1);
+  assert.strictEqual(result.recommendation, 'insufficient-data');
+});
+
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
 if (failed > 0) process.exit(1);
