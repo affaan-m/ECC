@@ -9,6 +9,7 @@ const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 
 const SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'platform-audit.js');
+const { isAllowedUntracked } = require(SCRIPT);
 const {
   DISCUSSION_ENABLED_QUERY,
   DISCUSSION_QUERY
@@ -462,6 +463,14 @@ function runTests() {
     } finally {
       cleanup(projectRoot);
     }
+  })) passed++; else failed++;
+
+  if (test('git allowances keep invalid pathname bytes distinct from literal replacement characters', () => {
+    const exactAllowance = 'note-\uFFFD.md';
+    assert.strictEqual(isAllowedUntracked(String.raw`?? "note-\377.md"`, [exactAllowance]), false);
+    assert.strictEqual(isAllowedUntracked(String.raw`?? "note-\357\277\275.md"`, [exactAllowance]), true);
+    assert.strictEqual(isAllowedUntracked(String.raw`?? "folder-\377/file.md"`, ['folder-\uFFFD/']), false);
+    assert.strictEqual(isAllowedUntracked(String.raw`?? "folder-\357\277\275/file.md"`, ['folder-\uFFFD/']), true);
   })) passed++; else failed++;
 
   if (test('git check reads untracked files when color.ui is always', () => {

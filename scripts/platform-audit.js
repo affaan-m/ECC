@@ -310,9 +310,9 @@ const GIT_PATH_ESCAPES = Object.freeze({ a: '\x07', b: '\b', t: '\t', n: '\n', v
 // git status prints a path that has a space, a double quote, a backslash, a
 // control character or (by default) a non-ASCII byte as a C-style string, such
 // as "docs/drafts/caf\303\251.md". Read it back as the file's name.
-function unquoteGitPath(value) {
+function gitPathBytes(value) {
   if (!/^".*"$/s.test(value)) {
-    return value;
+    return Buffer.from(value);
   }
 
   const chunks = Array.from(value.slice(1, -1).matchAll(/\\(?:[0-3][0-7]{2}|.)|[^\\]+/gs), ([token]) => {
@@ -324,8 +324,7 @@ function unquoteGitPath(value) {
     }
     return Buffer.from(GIT_PATH_ESCAPES[token[1]] ?? token[1]);
   });
-  // Concatenate before decoding, so the octal bytes of one character join up.
-  return Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks);
 }
 
 function isAllowedUntracked(statusLine, allowUntracked) {
@@ -333,11 +332,13 @@ function isAllowedUntracked(statusLine, allowUntracked) {
     return false;
   }
 
-  const relativePath = unquoteGitPath(statusLine.slice(3));
-  // An allowance is a file or a folder: "docs/drafts" covers docs/drafts/plan.md
-  // but not docs/drafts-old/plan.md, and "notes.md" does not cover notes.md.bak.
-  return allowUntracked.some(prefix => relativePath === prefix
-    || relativePath.startsWith(prefix.endsWith('/') ? prefix : `${prefix}/`));
+  const relativePath = gitPathBytes(statusLine.slice(3));
+  return allowUntracked.some(prefix => {
+    const exact = Buffer.from(prefix);
+    const directory = Buffer.from(prefix.endsWith('/') ? prefix : `${prefix}/`);
+    return relativePath.equals(exact)
+      || (relativePath.length > directory.length && relativePath.subarray(0, directory.length).equals(directory));
+  });
 }
 
 function inspectGit(rootDir, options) {
@@ -780,6 +781,7 @@ if (require.main === module) {
 
 module.exports = {
   buildReport,
+  isAllowedUntracked,
   parseArgs,
   renderMarkdown,
   renderText,
