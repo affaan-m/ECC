@@ -91,7 +91,13 @@ function redactJwtsInChain(chain) {
   return out.join('.');
 }
 
-const ASSIGNMENT_KEY = /(\b|_)(secret|api[_-]?key)(\s*[:=]\s*)/gi;
+// A name that carries a credential word anywhere (`AWS_SECRET_ACCESS_KEY`,
+// `NPM_TOKEN`, `--access-token`). Like session-activity-tracker.js, `token`
+// skips `max_tokens` and `tokenizer`.
+const CREDENTIAL_WORD = /secret|token(?!s|iz)|api[_-]?key/i;
+// A whole name and its separator. A name starts only where a run of name
+// characters starts, so each run is scanned once and long commands stay linear.
+const ASSIGNMENT_KEY = /(?<![\w.-])([\w.-]+)(\s*[:=]\s*)/g;
 
 function isQuoteStart(text, i) {
   return text[i] === '"' || text[i] === "'" || (text[i] === '$' && text[i + 1] === "'");
@@ -141,7 +147,7 @@ function enclosedEnd(text, start, open) {
   return Math.min(i, text.length);
 }
 
-// Redact secret=/api_key= values in one pass, tracking the enclosing quote.
+// Redact credential values in one pass, tracking the enclosing quote.
 function redactAssignments(text) {
   let out = '';
   let copied = 0;
@@ -150,6 +156,7 @@ function redactAssignments(text) {
   ASSIGNMENT_KEY.lastIndex = 0;
   let match;
   while ((match = ASSIGNMENT_KEY.exec(text))) {
+    if (!CREDENTIAL_WORD.test(match[1])) continue;
     const valueStart = match.index + match[0].length;
     while (scan < valueStart) {
       if (open === null) {
