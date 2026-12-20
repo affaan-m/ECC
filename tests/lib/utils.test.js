@@ -789,6 +789,28 @@ function runTests() {
     assert.ok(Array.isArray(files));
   })) passed++; else failed++;
 
+  if (test('getGitModifiedFiles returns file names as written', () => {
+    const { execFileSync } = require('child_process');
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-modified-names-'));
+    // ' lead.ts' comes first in Git's output, where a trim would cut its space.
+    // Windows file names cannot contain '"'.
+    const names = process.platform === 'win32' ? [' lead.ts', 'café.ts', 'plain.ts'] : [' lead.ts', 'café.ts', 'plain.ts', 'say "hi".ts'];
+    // Without GIT_* variables, so a run from inside a Git hook stays in the fixture.
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')));
+    try {
+      const git = args => execFileSync('git', args, { cwd: repo, env, stdio: 'pipe' });
+      git(['init', '-q']);
+      for (const name of names) fs.writeFileSync(path.join(repo, name), 'export const a = 1;\n');
+      git(['add', '-A']);
+      git(['-c', 'user.email=t@t.local', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'seed']);
+      for (const name of names) fs.writeFileSync(path.join(repo, name), 'export const a = 2;\n');
+
+      assert.deepStrictEqual(utils.getGitModifiedFiles(['\\.ts$'], { cwd: repo, env }), names);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
   if (test('getGitModifiedFiles skips non-string patterns', () => {
     const files = utils.getGitModifiedFiles([null, undefined, 42, '', '\\.js$']);
     assert.ok(Array.isArray(files));
