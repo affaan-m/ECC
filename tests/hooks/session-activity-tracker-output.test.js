@@ -161,6 +161,11 @@ function runTests() {
     // A credential name before the key used to take only "-----BEGIN" as its value.
     assert.strictEqual(summarizeOutput(`private_key: ${pem('\n')}`), 'private_key: <REDACTED>');
     assert.strictEqual(summarizeOutput(`SSH_PRIVATE_KEY=${pem('\r\n')}`), 'SSH_PRIVATE_KEY=<REDACTED>');
+    // An END line with another label does not end the key; the matching one does.
+    for (const [label, other] of [[`RSA ${KEY}`, `EC ${KEY}`], [KEY, `RSA ${KEY}`]]) {
+      const mixed = [armor('BEGIN', label), body[0], armor('END', other), body[1], armor('END', label), 'after'];
+      assert.strictEqual(summarizeOutput(mixed.join('\n')), '<REDACTED> after', `${label} / ${other}`);
+    }
     // What follows the END line is kept, and so are the other fields of a key file.
     assert.strictEqual(summarizeOutput(`wrote key.pem\n${pem('\n')}\ndone`), 'wrote key.pem <REDACTED> done');
     const serviceAccount = JSON.stringify({

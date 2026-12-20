@@ -69,10 +69,10 @@ const LINE_BREAK = /\r\n?|[\n\u2028\u2029]/g;
 // The first line of a PEM or PGP private key. A label may hold digits, as in
 // post-bash-command-log.js.
 const PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
-// The whole key, up to its END line, or to the end of the text when the END
-// line is not in it.
+// The whole key, up to the END line with the same label, or to the end of the
+// text when that line is not in it.
 const PRIVATE_KEY_BLOCK =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)/g;
+  /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g;
 
 function redactSecrets(value) {
   // The credential values cover what governance-capture detects, since tool
