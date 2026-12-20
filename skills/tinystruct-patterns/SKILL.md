@@ -152,13 +152,13 @@ public String doLogin(Request<?, ?> request) throws ApplicationException {
     if (username == null || password == null
             || username.length() > maxUsernameLength || password.length() > maxPasswordLength
             || username.isBlank() || password.isBlank()) {
-        throw new ApplicationException("Invalid credentials");
+        throw new ApplicationException("Invalid credentials", 401);
     }
 
     // AuthService is your application's own class, not part of tinystruct
     String userId = AuthService.getInstance().authenticate(username, password); // null on failure
     if (userId == null) {
-        throw new ApplicationException("Invalid credentials");
+        throw new ApplicationException("Invalid credentials", 401);
     }
 
     // Only touch the session after a successful authentication. Move the session to a new id first,
@@ -319,7 +319,7 @@ bin/dispatcher start --import org.tinystruct.system.HttpServer --import com.exam
 ### Overloaded Tool Methods
 tinystruct supports overloaded methods for the same tool name in `MCPTool` (sharing the same tool name but accepting different parameter signatures).
 - **Schema Merging**: Input schemas of all overloads with the same name are dynamically merged into a unified JSON schema. Properties are unioned, and required properties are intersected (only fields required across *all* overloads remain marked mandatory).
-- **Execution Routing**: The server binds the call to the first overload whose schema the arguments satisfy, then invokes only that method. Arguments bind by `@Argument` key name, not by position (the framework is compiled with `-parameters`; compile your tools with it too). An exception thrown by the method is reported to the caller as is; other overloads are not retried. If no overload binds, the call fails with an `MCPException`.
+- **Execution Routing**: The server binds the call to the first overload whose schema the arguments satisfy, then invokes only that method. Arguments bind by `@Argument` key name, not by position (the framework is compiled with `-parameters`; compile your tools with it too). Other overloads are not retried if invocation throws. In 1.8.3, both binding and invocation failures are returned as MCP tool results with `isError=true` rather than propagating an `MCPException` to remote callers; note that `MCPClient.callTool` returns the first content text without checking `isError`, so error text can appear as an ordinary return value unless checked.
 
 ## Configuration
 
