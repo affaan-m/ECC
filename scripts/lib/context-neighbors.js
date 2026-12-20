@@ -116,18 +116,21 @@ function readBoundedBytes(file, maxBytes) {
   }
 }
 
-function withoutBom(text) {
-  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+// Decode strictly so malformed metadata cannot turn into replacement text.
+// TextDecoder consumes a single leading UTF-8 BOM.
+function readBoundedText(file, maxBytes) {
+  const bytes = readBoundedBytes(file, maxBytes);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { throw new Error('Neighbor file must be UTF-8'); }
 }
 
 /** Read and validate a neighbor snapshot file written by discovery or by hand. */
 function readNeighborSnapshot(file) {
   const absolute = path.resolve(file);
-  const bytes = readBoundedBytes(absolute, MAX_SNAPSHOT_BYTES);
-  const text = bytes.toString('utf8');
-  if (!Buffer.from(text).equals(bytes) || text.includes('\0')) throw new Error('Neighbor snapshot must be UTF-8 JSON without NUL');
+  const text = readBoundedText(absolute, MAX_SNAPSHOT_BYTES);
+  if (text.includes('\0')) throw new Error('Neighbor snapshot must be UTF-8 JSON without NUL');
   let value;
-  try { value = JSON.parse(withoutBom(text)); } catch { throw new Error('Neighbor snapshot must be valid JSON'); }
+  try { value = JSON.parse(text); } catch { throw new Error('Neighbor snapshot must be valid JSON'); }
   // `ecc profile neighbors --json` wraps the snapshot in the CLI's operation
   // envelope; saving that output and passing it back must work as-is.
   if (value && value.schemaVersion === OPERATION_SCHEMA && value.status === 'success' && value.neighbors
@@ -194,15 +197,15 @@ function rankCompanions(index, query, neighbors, { minBm25, minTerms, minAnchorT
 
 function readBoundedJson(file) {
   try {
-    return JSON.parse(withoutBom(readBoundedBytes(file, MAX_JSON_BYTES).toString('utf8')));
+    return JSON.parse(readBoundedText(file, MAX_JSON_BYTES));
   } catch {
     return null;
   }
 }
 
 function frontmatter(file) {
-  const text = readBoundedBytes(file, MAX_SKILL_FILE_BYTES).toString('utf8');
-  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(withoutBom(text));
+  const text = readBoundedText(file, MAX_SKILL_FILE_BYTES);
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
   // Only name and description are needed; a frontmatter block this large is
   // not a skill header, so it is skipped before YAML parsing.
   if (!match || match[1].length > MAX_FRONTMATTER_CHARS) return null;

@@ -672,3 +672,20 @@ test('BOM-prefixed plugin configuration and saved snapshots round trip', () => w
   write(repoRoot, 'neighbors.json', '\uFEFF' + JSON.stringify(snapshot));
   assert.equal(readNeighborSnapshot(path.join(repoRoot, 'neighbors.json')).neighborsDigest, snapshot.neighborsDigest);
 }));
+
+test('invalid UTF-8 cannot silently rewrite discovery metadata', () => withFixture(repoRoot => {
+  const config = path.join(repoRoot, '.claude');
+  const plugin = path.join(repoRoot, 'plugin');
+  skill(plugin, 'skills/extra', 'extra', 'Invalid settings should disable this plugin.');
+  write(config, 'plugins/installed_plugins.json', { plugins: { kit: [{ installPath: plugin }] } });
+  write(config, 'settings.json', '{"enabledPlugins":{"kit":true},"label":"');
+  fs.appendFileSync(path.join(config, 'settings.json'), Buffer.from([0xff, 34, 125]));
+  write(config, 'skills/bad/SKILL.md', '---\nname: bad\ndescription: Invalid ');
+  const file = path.join(config, 'skills/bad/SKILL.md');
+  fs.appendFileSync(file, Buffer.from([0xff]));
+  fs.appendFileSync(file, '\n---\n');
+  skill(config, 'skills/good', 'good', 'An actual \uFFFD is valid UTF-8.');
+  const snapshot = discoverNeighborSkills({ repoRoot, target: 'claude', home: repoRoot, env: {} });
+  assert.deepEqual(snapshot.neighbors.map(item => item.name), ['good']);
+  assert.equal(snapshot.skipped, 1);
+}));
