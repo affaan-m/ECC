@@ -721,3 +721,20 @@ test('frontmatter accepts padded delimiter lines without consuming body text', (
   assert.deepEqual(snapshot.neighbors, [{ source: 'codex:user', name: 'valid', description: 'Correct.' }]);
   assert.equal(snapshot.skipped, 1);
 }));
+
+test('a Claude project alias of the user skills directory is discovered once', t => withFixture(repoRoot => {
+  const config = path.join(repoRoot, '.claude');
+  const projectDir = path.join(repoRoot, 'project');
+  skill(config, 'skills/shared-kit', 'shared-kit', 'Team helper.');
+  fs.mkdirSync(path.join(projectDir, '.claude'), { recursive: true });
+  try {
+    fs.symlinkSync(path.join(config, 'skills'), path.join(projectDir, '.claude/skills'), 'dir');
+  } catch (error) {
+    if (['EPERM', 'EACCES', 'ENOSYS'].includes(error.code)) return t.skip('symlinks unavailable');
+    throw error;
+  }
+  const options = { repoRoot, home: repoRoot, env: {}, target: 'claude' };
+  assert.deepEqual(discoverNeighborSkills({ ...options, projectDir }), discoverNeighborSkills(options));
+  const projectOnly = discoverNeighborSkills({ ...options, projectDir, home: path.join(repoRoot, 'absent') });
+  assert.deepEqual(projectOnly.neighbors.map(item => item.source), ['claude:project']);
+}));

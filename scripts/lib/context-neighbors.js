@@ -271,6 +271,16 @@ function readSkillSummary(directory, eccCopies) {
   return { kind: 'neighbor', skill: { name, description: preview } };
 }
 
+function sameSkillsDirectory(left, right) {
+  if (path.resolve(left) === path.resolve(right)) return true;
+  try {
+    return fs.realpathSync(path.join(left, 'skills')) === fs.realpathSync(path.join(right, 'skills'));
+  } catch {
+    // Either root may be absent. Discovery still visits the available one.
+    return false;
+  }
+}
+
 // Skill roots to read for one target, in source order.
 function discoveryRoots({ target, env, home, projectDir, eccPluginName }) {
   if (target !== 'claude') {
@@ -280,7 +290,7 @@ function discoveryRoots({ target, env, home, projectDir, eccPluginName }) {
   const discovery = claudeSkillRoots(configDir, eccPluginName);
   const projectRoot = projectDir && path.join(projectDir, '.claude');
   // Run from the home directory, the project folder is the user folder: read it once.
-  if (projectRoot && path.resolve(projectRoot) !== path.resolve(configDir)) {
+  if (projectRoot && !sameSkillsDirectory(projectRoot, configDir)) {
     return { ...discovery, roots: [...discovery.roots, { source: 'claude:project', root: projectRoot }] };
   }
   return discovery;
