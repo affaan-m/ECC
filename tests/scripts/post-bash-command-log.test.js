@@ -285,20 +285,24 @@ if (
       ['ACCESS_TOKENS=123456 ./deploy.sh', 'ACCESS_TOKENS=<REDACTED> ./deploy.sh'],
       ['TOKENS_SECRET=12345678 app', 'TOKENS_SECRET=<REDACTED> app'],
       ['MAX_TOKENS_SECRET=12345678 app', 'MAX_TOKENS_SECRET=<REDACTED> app'],
+      ['MAX_BOT_TOKEN=12345678 app', 'MAX_BOT_TOKEN=<REDACTED> app'],
+      ['MAX_SECRET_TOKENS=12345678 app', 'MAX_SECRET_TOKENS=<REDACTED> app'],
+      ['MAX_API_KEY_TOKENS=12345678 app', 'MAX_API_KEY_TOKENS=<REDACTED> app'],
       ['client --api-key=12345678 run', 'client --api-key=<REDACTED> run'],
       [`app --access-token=${FAKE_VALUE} --verbose`, 'app --access-token=<REDACTED> --verbose'],
       [`curl -H "X-Auth-Token: ${FAKE_VALUE}" https://x.test`, 'curl -H "X-Auth-Token: <REDACTED>" https://x.test'],
       // What follows the closing quote is part of the same word.
       [`curl -H "X-Auth-Token: password="${FAKE_VALUE} https://x.test`, 'curl -H "X-Auth-Token: <REDACTED> https://x.test'],
       [`curl -H "X-Auth-Token: abc"'${FAKE_VALUE}' https://x.test`, 'curl -H "X-Auth-Token: <REDACTED> https://x.test'],
-      // An operator after the closing quote ends the word.
-      [`curl -H "X-Auth-Token: ${FAKE_VALUE}";whoami`, 'curl -H "X-Auth-Token: <REDACTED>";whoami'],
-      [`curl -H "X-Auth-Token: password="${FAKE_VALUE}|tee out.log`, 'curl -H "X-Auth-Token: <REDACTED>|tee out.log'],
+      // An expansion joined after the quote is part of the word, whatever it holds.
+      ['curl -H "x-api-key: prefix"${KEY:-left&right} https://x.test', 'curl -H "x-api-key: <REDACTED> https://x.test'],
+      ['curl -H "X-Auth-Token: prefix"$(echo${IFS}private-value) https://x.test', 'curl -H "X-Auth-Token: <REDACTED> https://x.test'],
     ];
     for (const [command, expected] of cases) {
       assert.strictEqual(sanitizeCommand(command), expected);
     }
-    for (const command of ['llm --max_tokens=4096', 'generate --max-new-tokens=512', 'MAX_THINKING_TOKENS=31999 app', 'train --tokenizer=bpe']) {
+    for (const command of ['llm --max_tokens=4096', 'generate --max-new-tokens=512', 'MAX_THINKING_TOKENS=31999 app',
+      'serve --max_tokens_per_request=4096', 'train --tokenizer=bpe']) {
       assert.strictEqual(sanitizeCommand(command), command);
     }
   })

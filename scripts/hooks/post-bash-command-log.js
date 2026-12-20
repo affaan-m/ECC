@@ -95,9 +95,9 @@ function redactJwtsInChain(chain) {
 // `NPM_TOKEN`, `ACCESS_TOKENS`, `--access-token`). `tokenizer` is not one.
 const CREDENTIAL_WORD = /secret|token(?!iz)|api[_-]?key/i;
 // A plain number after a limit such as `max_tokens` or `MAX_THINKING_TOKENS`
-// is a token count, not a credential.
+// is a token count, not a credential, unless the name also says secret or API key.
 function isTokenCount(name, value) {
-  return /^\d+$/.test(value) && /max/i.test(name) && /tokens$/i.test(name);
+  return /^\d+$/.test(value) && /max/i.test(name) && /tokens/i.test(name) && !/secret|api[_-]?key/i.test(name);
 }
 // A whole name and its separator. A name starts only where a run of name
 // characters starts, so each run is scanned once and long commands stay linear.
@@ -124,9 +124,9 @@ function skipQuoted(text, start) {
 
 // End of the shell word starting at `start`. Bash joins adjacent fragments,
 // so `'prefix-'suffix`, `a"b c"` and `first\ second` are each one value.
-function wordEnd(text, start, end = /\s/) {
+function wordEnd(text, start) {
   let i = start;
-  while (i < text.length && !end.test(text[i])) {
+  while (i < text.length && !/\s/.test(text[i])) {
     if (isQuoteStart(text, i)) i = skipQuoted(text, i);
     else if (text[i] === '\\') i += 2;
     else i++;
@@ -150,9 +150,10 @@ function enclosedEnd(text, start, open) {
   while (i < text.length && text[i] !== close) i += escapes && text[i] === '\\' ? 2 : 1;
   if (i >= text.length) return text.length;
   // Bash joins what follows the closing quote to the same word, as in
-  // `-H "X-Auth-Token: password="VALUE`, so the value runs on through it, up
-  // to a space or an operator such as `;` or `|`.
-  const joined = wordEnd(text, i + 1, /[\s;&|<>()]/);
+  // `-H "X-Auth-Token: password="VALUE`, so the value runs on through it to
+  // the next space, like an unquoted value. An operator does not end it there:
+  // inside `${...}` or `$(...)` it is still part of the word.
+  const joined = wordEnd(text, i + 1);
   return joined > i + 1 ? joined : i;
 }
 
