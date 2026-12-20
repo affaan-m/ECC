@@ -3,10 +3,11 @@
 /**
  * Capsule recording for harness hook events.
  *
- * Maps SessionStart, PostToolUse and SessionEnd payloads to capsule-envelope/v1
- * records and appends them to one capsule per session. Tool arguments and
- * responses are reduced to sha256 digests before they reach the envelope's
- * default-deny allowlist and secret canary scan. Used by
+ * Maps SessionStart, PostToolUse, PostToolUseFailure and SessionEnd payloads to
+ * capsule-envelope/v1 records and appends them to one capsule per session.
+ * Tool arguments, responses and error strings are reduced to sha256 digests
+ * before they reach the envelope's default-deny allowlist and secret canary
+ * scan. Used by
  * scripts/hooks/capsule-recorder.js; the hook owns opt-in and error reporting.
  */
 
@@ -34,6 +35,7 @@ const FILE_PATH_KEYS = ['file_path', 'notebook_path'];
 const EVENTS = Object.freeze({
   SessionStart: { lineage: 'environment', kind: 'session.start' },
   PostToolUse: { lineage: 'interaction', kind: 'tool.call' },
+  PostToolUseFailure: { lineage: 'interaction', kind: 'tool.call' },
   SessionEnd: { lineage: 'environment', kind: 'session.end' },
 });
 
@@ -138,9 +140,28 @@ function wordOrNull(value) {
   return typeof value === 'string' && WORD_PATTERN.test(value) ? value : null;
 }
 
+/**
+ * A failed call has no tool response; its digest slot holds the error string's
+ * digest instead. Claude Code documents that string as display text whose
+ * format depends on the tool, so only the digest is kept, never the text.
+ */
+function failureOutcome(input) {
+  return {
+    response: typeof input.error === 'string' ? input.error : null,
+    status: input.is_interrupt === true ? 'interrupted' : 'error',
+  };
+}
+
+function successOutcome(input) {
+  const response = input.tool_response === undefined ? input.tool_output : input.tool_response;
+  return { response, status: 'ok' };
+}
+
 function toolCallPayload(input) {
   const toolName = typeof input.tool_name === 'string' ? input.tool_name : '';
-  const response = input.tool_response === undefined ? input.tool_output : input.tool_response;
+  const { response, status } = input.hook_event_name === 'PostToolUseFailure'
+    ? failureOutcome(input)
+    : successOutcome(input);
   const callId = typeof input.tool_use_id === 'string' && ID_PATTERN.test(input.tool_use_id)
     ? { tool_call_id: input.tool_use_id }
     : {};
@@ -149,7 +170,7 @@ function toolCallPayload(input) {
     ...callId,
     args_hash: hashValue(input.tool_input === undefined ? null : input.tool_input),
     response_hash: hashValue(response === undefined ? null : response),
-    status: 'ok',
+    status,
   };
 }
 
@@ -157,7 +178,7 @@ function toolCallPayload(input) {
 function buildRecord(input, cwd) {
   if (typeof input.hook_event_name !== 'string' || !Object.hasOwn(EVENTS, input.hook_event_name)) return null;
   const event = EVENTS[input.hook_event_name];
-  if (input.hook_event_name === 'PostToolUse') {
+  if (event.kind === 'tool.call') {
     if (typeof input.tool_name !== 'string' || input.tool_name.length === 0) return null;
     return {
       ...event,
