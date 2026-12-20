@@ -34,9 +34,9 @@ const SNAPSHOT_KEYS = new Set(['schemaVersion', 'target', 'neighbors', 'neighbor
   'excludedEccPlugins', 'skipped']);
 const TARGETS = ['claude', 'codex'];
 // C0/C1 controls (tab and line breaks are collapsed instead) and invisible format characters
-// (zero-width, bidi, tag characters) are rejected: this text is shown to models.
+// (zero-width, bidi, tag characters) and unpaired surrogates are rejected: this text is shown to models.
 // eslint-disable-next-line no-control-regex
-const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|\p{Cf}/u;
+const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|\p{Cf}|\p{Cs}/u;
 
 function boundedString(value, label, maxBytes, index) {
   if (typeof value !== 'string' || !value.trim() || Buffer.byteLength(value) > maxBytes || CONTROL.test(value)) {
@@ -116,12 +116,19 @@ function readBoundedBytes(file, maxBytes) {
   }
 }
 
+// Decode strictly so malformed metadata cannot turn into replacement text.
+// TextDecoder consumes a single leading UTF-8 BOM.
+function readBoundedText(file, maxBytes) {
+  const bytes = readBoundedBytes(file, maxBytes);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { throw new Error('Neighbor file must be UTF-8'); }
+}
+
 /** Read and validate a neighbor snapshot file written by discovery or by hand. */
 function readNeighborSnapshot(file) {
   const absolute = path.resolve(file);
-  const bytes = readBoundedBytes(absolute, MAX_SNAPSHOT_BYTES);
-  const text = bytes.toString('utf8');
-  if (!Buffer.from(text).equals(bytes) || text.includes('\0')) throw new Error('Neighbor snapshot must be UTF-8 JSON without NUL');
+  const text = readBoundedText(absolute, MAX_SNAPSHOT_BYTES);
+  if (text.includes('\0')) throw new Error('Neighbor snapshot must be UTF-8 JSON without NUL');
   let value;
   try { value = JSON.parse(text); } catch { throw new Error('Neighbor snapshot must be valid JSON'); }
   // `ecc profile neighbors --json` wraps the snapshot in the CLI's operation
@@ -190,15 +197,15 @@ function rankCompanions(index, query, neighbors, { minBm25, minTerms, minAnchorT
 
 function readBoundedJson(file) {
   try {
-    return JSON.parse(readBoundedBytes(file, MAX_JSON_BYTES).toString('utf8'));
+    return JSON.parse(readBoundedText(file, MAX_JSON_BYTES));
   } catch {
     return null;
   }
 }
 
 function frontmatter(file) {
-  const text = readBoundedBytes(file, MAX_SKILL_FILE_BYTES).toString('utf8');
-  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+  const text = readBoundedText(file, MAX_SKILL_FILE_BYTES);
+  const match = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(text);
   // Only name and description are needed; a frontmatter block this large is
   // not a skill header, so it is skipped before YAML parsing.
   if (!match || match[1].length > MAX_FRONTMATTER_CHARS) return null;
@@ -253,13 +260,25 @@ function readSkillSummary(directory, eccCopies) {
     if (error.code === 'ENOENT') return { kind: 'missing' };
     meta = null;
   }
-  const name = meta && typeof meta.name === 'string' && meta.name.trim() ? meta.name.trim() : path.basename(directory);
-  const description = meta && typeof meta.description === 'string' ? comparable(meta.description) : '';
-  if (!description || Buffer.byteLength(name) > MAX_NAME_BYTES || CONTROL.test(name) || CONTROL.test(description)) {
-    return { kind: 'skipped' };
-  }
+  if (!meta || typeof meta.description !== 'string' || CONTROL.test(meta.description)
+    || (typeof meta.name === 'string' && CONTROL.test(meta.name))) return { kind: 'skipped' };
+  const name = typeof meta.name === 'string' && meta.name.trim() ? meta.name.trim() : path.basename(directory);
+  const description = comparable(meta.description);
+  if (!description || Buffer.byteLength(name) > MAX_NAME_BYTES || CONTROL.test(name)) return { kind: 'skipped' };
   if (eccCopies.has(`${comparable(name)}\n${description}`)) return { kind: 'ecc' };
-  return { kind: 'neighbor', skill: { name, description: description.slice(0, DISCOVERED_DESCRIPTION_CHARS) } };
+  // Keep the existing UTF-16 budget, backing up when the cut bisects a pair.
+  const preview = description.slice(0, DISCOVERED_DESCRIPTION_CHARS).replace(/[\uD800-\uDBFF]$/, '');
+  return { kind: 'neighbor', skill: { name, description: preview } };
+}
+
+function sameSkillsDirectory(left, right) {
+  if (path.resolve(left) === path.resolve(right)) return true;
+  try {
+    return fs.realpathSync(path.join(left, 'skills')) === fs.realpathSync(path.join(right, 'skills'));
+  } catch {
+    // Either root may be absent. Discovery still visits the available one.
+    return false;
+  }
 }
 
 // Skill roots to read for one target, in source order.
@@ -271,7 +290,7 @@ function discoveryRoots({ target, env, home, projectDir, eccPluginName }) {
   const discovery = claudeSkillRoots(configDir, eccPluginName);
   const projectRoot = projectDir && path.join(projectDir, '.claude');
   // Run from the home directory, the project folder is the user folder: read it once.
-  if (projectRoot && path.resolve(projectRoot) !== path.resolve(configDir)) {
+  if (projectRoot && !sameSkillsDirectory(projectRoot, configDir)) {
     return { ...discovery, roots: [...discovery.roots, { source: 'claude:project', root: projectRoot }] };
   }
   return discovery;
