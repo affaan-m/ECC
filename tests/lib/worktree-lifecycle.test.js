@@ -398,9 +398,14 @@ test('primary worktree stays main across non-base branches, Windows paths, and l
   const direct = analyzeWorktree(
     { path: 'C:/Users/dev/repo', branch: 'topic-on-root', head: 'aaa', detached: false },
     { baseBranch: 'main', staleThresholdMs: 7 * DAY, nowMs: NOW },
-    fakeGit('c:\\Users\\dev\\repo', {})
+    git
   );
   assert.strictEqual(direct.state, STATES.MAIN);
+  assert.throws(() => analyzeWorktree(
+    { path: '/repo', branch: 'topic-on-root', head: 'aaa', detached: false },
+    { baseBranch: 'main', staleThresholdMs: 7 * DAY, nowMs: NOW },
+    fakeGit('/linked', {})
+  ), /Unable to list worktrees safely/);
 });
 
 function fixtureEnv(emptyConfig) {
