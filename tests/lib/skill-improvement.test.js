@@ -182,5 +182,94 @@ test('evaluation scaffold compares amended and baseline performance', () => {
   assert.strictEqual(evaluation.recommendation, 'promote-amendment');
 });
 
+function sample(variant, success, amendmentId = null) {
+  return { skill: { id: 'review' }, run: { variant, amendmentId }, outcome: { success } };
+}
+
+test('evaluation skips unscored and non-boolean observations instead of inferring outcomes', () => {
+  const result = buildSkillEvaluationScaffold('review', [
+    sample('baseline', false),
+    sample('amended', true),
+    sample('amended', 'false'),
+    { skill: { id: 'review' } },
+    sample('baseline', null)
+  ]);
+
+  assert.strictEqual(result.recommendation, 'insufficient-data');
+  assert.strictEqual(result.baseline.failures, 1);
+  assert.strictEqual(result.amended.successes, 1);
+});
+
+test('evaluation isolates explicit controls and preserves legacy runs without a variant', () => {
+  const result = buildSkillEvaluationScaffold('review', [
+    { skill: { id: 'review' }, outcome: { success: true } },
+    sample('baseline', true, 'a'),
+    sample('baseline', false, 'b'),
+    sample('experimental', false),
+    sample('amended', false, 'b'),
+    sample('amended', true, 'a'),
+    sample('amended', true, 'a')
+  ], { amendmentId: 'a' });
+
+  assert.strictEqual(result.baseline.runs, 2);
+  assert.strictEqual(result.amended.runs, 2);
+  assert.strictEqual(result.recommendation, 'keep-baseline');
+});
+
+test('replayed observation IDs cannot satisfy the minimum evidence gate', () => {
+  const amended = { ...sample('amended', true), observationId: 'obs-1' };
+  const result = buildSkillEvaluationScaffold('review', [
+    sample('baseline', false),
+    sample('baseline', false),
+    { ...amended, skill: { id: 'other' } },
+    amended,
+    { ...amended }
+  ]);
+
+  assert.strictEqual(result.baseline.runs, 2);
+  assert.strictEqual(result.amended.runs, 1);
+  assert.strictEqual(result.recommendation, 'insufficient-data');
+});
+
+test('evaluation requires an amendment selection when candidates would be pooled', () => {
+  const records = [
+    sample('baseline', false),
+    sample('baseline', false, 'b'),
+    sample('amended', true, 'a')
+  ];
+  const single = buildSkillEvaluationScaffold('review', records);
+  assert.strictEqual(single.amendmentId, 'a');
+  assert.strictEqual(single.baseline.runs, 1);
+
+  records.push(sample('amended', true, 'b'));
+  assert.throws(() => buildSkillEvaluationScaffold('review', records), /--amendment-id/);
+  const scoped = buildSkillEvaluationScaffold('review', records, { amendmentId: 'b' });
+  assert.strictEqual(scoped.recommendation, 'insufficient-data');
+  assert.strictEqual(scoped.amended.runs, 1);
+});
+
+test('evaluation compares raw proportions and rounds only the reported delta', () => {
+  const runs = (variant, total) => Array.from({ length: total }, (_, i) => sample(variant, i === 0));
+  const smallGain = buildSkillEvaluationScaffold('review', [
+    ...runs('baseline', 51),
+    ...runs('amended', 50)
+  ]);
+  assert.strictEqual(smallGain.baseline.successRate, smallGain.amended.successRate);
+  assert.strictEqual(smallGain.recommendation, 'promote-amendment');
+
+  const thirds = buildSkillEvaluationScaffold('review', [
+    ...runs('baseline', 6),
+    ...runs('amended', 3)
+  ]);
+  assert.strictEqual(thirds.delta.successRate, 0.167);
+});
+
+test('evaluation rejects invalid minimum sample sizes instead of bypassing the gate', () => {
+  for (const minimumRunsPerVariant of [0, -1, 1.5, NaN, Infinity, '2', Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => buildSkillEvaluationScaffold('review', [], { minimumRunsPerVariant }),
+      /minimumRunsPerVariant/);
+  }
+});
+
 console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`);
 if (failed > 0) process.exit(1);
