@@ -270,8 +270,9 @@ for (const f of tagged) {
     // Merge without mutating prev: build a new record with the union of
     // dimensions and the strictest severity seen.
     const dimensions = prev.dimensions.includes(f.dimension) ? prev.dimensions : [...prev.dimensions, f.dimension];
-    const severity = SEVERITY_RANK[f.severity] > SEVERITY_RANK[prev.severity] ? f.severity : prev.severity;
-    byKey.set(key, { ...prev, dimensions, severity });
+    // Keep the proof and suggested fix with the finding that supplied the severity.
+    const strongest = SEVERITY_RANK[f.severity] > SEVERITY_RANK[prev.severity] ? f : prev;
+    byKey.set(key, { ...strongest, dimensions });
   }
 }
 const unique = [...byKey.values()];
