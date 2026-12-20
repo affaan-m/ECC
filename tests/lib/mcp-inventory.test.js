@@ -112,6 +112,7 @@ test('redacts query params named like a secret, in url fields and URL args', () 
   assert.strictEqual(redactUrl(`https://gw.example/mcp?upstream=https://svc.example/mcp?token=${value}`),
     'https://gw.example/mcp?upstream=https://svc.example/mcp?token=***');
   assert.strictEqual(redactUrl(`https://h.example/mcp?token=${value}#tools`), 'https://h.example/mcp?token=***#tools');
+  assert.strictEqual(redactUrl(`https://h.example/mcp?token=${value}&api_key=${value}`), 'https://h.example/mcp?token=***&api_key=***');
   assert.strictEqual(redactUrl(`https://h.example/mcp?%74oken=${value}`), 'https://h.example/mcp?%74oken=***');
   for (const url of ['https://h.example/mcp?%E0%A4%A=1', 'https://h.example/mcp?token=&region=eu']) {
     assert.strictEqual(redactUrl(url), url);
