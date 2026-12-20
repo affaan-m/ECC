@@ -55,7 +55,9 @@ def main() -> int:
     if not path:
         _warn(f"no path found in tool_input for tool {tool!r} — skipping")
         return 0
-    if not re.search(r"\.[tj]sx?$", path) or EXCLUDE.search(path):
+    # EXCLUDE is written with "/" separators. Only the native separator is
+    # converted: on POSIX a backslash is an ordinary filename character.
+    if not re.search(r"\.[tj]sx?$", path) or EXCLUDE.search(path.replace(os.sep, "/")):
         return 0
     if not os.path.isfile(path):
         _warn(f"{path} is not a regular file on disk — skipping")
