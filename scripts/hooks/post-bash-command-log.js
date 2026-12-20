@@ -94,9 +94,10 @@ function redactJwtsInChain(chain) {
 // A name that carries a credential word anywhere (`AWS_SECRET_ACCESS_KEY`,
 // `NPM_TOKEN`, `ACCESS_TOKENS`, `--access-token`). `tokenizer` is not one.
 const CREDENTIAL_WORD = /secret|token(?!iz)|api[_-]?key/i;
-// A plain number after a `tokens` name is a count, as in `max_tokens=4096`.
+// A plain number is a count when a plural `tokens` is the only credential
+// word in the name, as in `max_tokens=4096`.
 function isTokenCount(name, value) {
-  return /tokens/i.test(name) && /^\d+$/.test(value);
+  return /^\d+$/.test(value) && !/secret|token(?!s|iz)|api[_-]?key/i.test(name);
 }
 // A whole name and its separator. A name starts only where a run of name
 // characters starts, so each run is scanned once and long commands stay linear.
@@ -123,9 +124,9 @@ function skipQuoted(text, start) {
 
 // End of the shell word starting at `start`. Bash joins adjacent fragments,
 // so `'prefix-'suffix`, `a"b c"` and `first\ second` are each one value.
-function wordEnd(text, start) {
+function wordEnd(text, start, end = /\s/) {
   let i = start;
-  while (i < text.length && !/\s/.test(text[i])) {
+  while (i < text.length && !end.test(text[i])) {
     if (isQuoteStart(text, i)) i = skipQuoted(text, i);
     else if (text[i] === '\\') i += 2;
     else i++;
@@ -147,10 +148,12 @@ function enclosedEnd(text, start, open) {
   }
   let i = start;
   while (i < text.length && text[i] !== close) i += escapes && text[i] === '\\' ? 2 : 1;
+  if (i >= text.length) return text.length;
   // Bash joins what follows the closing quote to the same word, as in
-  // `-H "X-Auth-Token: password="VALUE`, so the value runs on through it.
-  const next = text[i + 1];
-  return next === undefined || /\s/.test(next) ? Math.min(i, text.length) : wordEnd(text, i + 1);
+  // `-H "X-Auth-Token: password="VALUE`, so the value runs on through it, up
+  // to a space or an operator such as `;` or `|`.
+  const joined = wordEnd(text, i + 1, /[\s;&|<>()]/);
+  return joined > i + 1 ? joined : i;
 }
 
 // Redact credential values in one pass, tracking the enclosing quote.

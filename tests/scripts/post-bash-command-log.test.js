@@ -282,12 +282,17 @@ if (
       // Only a plain number after a `tokens` name is a count.
       [`BOT_TOKENS=123456:${FAKE_VALUE} ./bot.sh`, 'BOT_TOKENS=<REDACTED> ./bot.sh'],
       ['GITLAB_TOKEN=12345678 glab ci list', 'GITLAB_TOKEN=<REDACTED> glab ci list'],
+      ['TOKENS_SECRET=12345678 app', 'TOKENS_SECRET=<REDACTED> app'],
+      ['TOKENS_API_KEY=12345678 app', 'TOKENS_API_KEY=<REDACTED> app'],
       ['client --api-key=12345678 run', 'client --api-key=<REDACTED> run'],
       [`app --access-token=${FAKE_VALUE} --verbose`, 'app --access-token=<REDACTED> --verbose'],
       [`curl -H "X-Auth-Token: ${FAKE_VALUE}" https://x.test`, 'curl -H "X-Auth-Token: <REDACTED>" https://x.test'],
       // What follows the closing quote is part of the same word.
       [`curl -H "X-Auth-Token: password="${FAKE_VALUE} https://x.test`, 'curl -H "X-Auth-Token: <REDACTED> https://x.test'],
       [`curl -H "X-Auth-Token: abc"'${FAKE_VALUE}' https://x.test`, 'curl -H "X-Auth-Token: <REDACTED> https://x.test'],
+      // An operator after the closing quote ends the word.
+      [`curl -H "X-Auth-Token: ${FAKE_VALUE}";whoami`, 'curl -H "X-Auth-Token: <REDACTED>";whoami'],
+      [`curl -H "X-Auth-Token: password="${FAKE_VALUE}|tee out.log`, 'curl -H "X-Auth-Token: <REDACTED>|tee out.log'],
     ];
     for (const [command, expected] of cases) {
       assert.strictEqual(sanitizeCommand(command), expected);
