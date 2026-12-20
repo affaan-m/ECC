@@ -102,6 +102,14 @@ function runTests() {
     assert.strictEqual(renderMarkdown('~~~mermaid\na-->b\n~~~'), '<pre class="mermaid">a--&gt;b</pre>');
   })) passed++; else failed++;
 
+  if (test('tables release headings, quotes and adjacent table headers containing pipes', () => {
+    const table = 'A | B\n---|---\na | b\n';
+    const out = renderMarkdown(table + table + '## Review | Deploy\n' + table + '> A | B');
+    assert.strictEqual((out.match(/<table>/g) || []).length, 3);
+    assert.ok(out.includes('<h2 id="review-deploy">Review | Deploy</h2>'));
+    assert.ok(out.includes('<blockquote>\n<p>A | B</p>'));
+  })) passed++; else failed++;
+
   // Paragraph and inline tests
   console.log('\nParagraphs and Inline:');
 

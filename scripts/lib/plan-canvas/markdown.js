@@ -279,7 +279,7 @@ function renderBlocks(text, ids) {
       const head = row('th', splitTableRow(line));
       const body = [];
       i += 2;
-      while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+      while (i < lines.length && lines[i].includes('|') && !startsBlock(lines[i], lines[i + 1])) {
         body.push(row('td', splitTableRow(lines[i])));
         i += 1;
       }
