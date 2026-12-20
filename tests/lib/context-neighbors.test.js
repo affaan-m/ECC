@@ -693,10 +693,10 @@ test('invalid UTF-8 cannot silently rewrite discovery metadata', () => withFixtu
 test('description previews never split a supplementary character at the size boundary', () => withFixture(repoRoot => {
   const home = path.join(repoRoot, '.codex');
   const prefix = 'x'.repeat(1023);
-  skill(home, 'skills/boundary', 'boundary', prefix + '🚀tail');
-  skill(home, 'skills/fits', 'fits', prefix.slice(1) + '🚀tail');
+  skill(home, 'skills/boundary', 'boundary', prefix + '\u{1F680}tail');
+  skill(home, 'skills/fits', 'fits', prefix.slice(1) + '\u{1F680}tail');
   const snapshot = discoverNeighborSkills({ repoRoot, home: repoRoot, env: {} });
-  assert.deepEqual(snapshot.neighbors.map(item => item.description), [prefix, prefix.slice(1) + '🚀']);
+  assert.deepEqual(snapshot.neighbors.map(item => item.description), [prefix, prefix.slice(1) + '\u{1F680}']);
   for (const { description } of snapshot.neighbors) assert.equal(Buffer.from(description).toString(), description);
 }));
 
