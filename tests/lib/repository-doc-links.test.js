@@ -7,12 +7,12 @@ const { rewriteRepositoryDocLinks } = require('../../scripts/lib/repository-doc-
 
 const root = path.resolve('/repo');
 
-test('rewrites a repository document link for a deeper generated carrier', () => {
+test('rewrites a repository document link as a stable URL for a standalone carrier', () => {
   const source = path.join(root, 'commands/plan-prd.md');
   const destination = path.join(root, 'pi/core/commands/plan-prd.md');
   assert.strictEqual(
     rewriteRepositoryDocLinks('[guide](../docs/PLAN-PRD-PATTERN.md)', source, destination, root),
-    '[guide](../../../docs/PLAN-PRD-PATTERN.md)'
+    '[guide](https://github.com/affaan-m/ECC/blob/main/docs/PLAN-PRD-PATTERN.md)'
   );
 });
 
@@ -23,7 +23,7 @@ test('preserves external, root-relative, anchor, and non-document links', () => 
   assert.strictEqual(rewriteRepositoryDocLinks(text, source, destination, root), text);
 });
 
-test('rewrites a skill document link for Pi and Devin carrier depth', () => {
+test('rewrites a skill document link as a stable URL for Pi and Devin', () => {
   const source = path.join(root, 'skills/mcp-server-patterns/SKILL.md');
   for (const destination of [
     path.join(root, 'pi/core/skills/mcp-server-patterns/SKILL.md'),
@@ -31,7 +31,7 @@ test('rewrites a skill document link for Pi and Devin carrier depth', () => {
   ]) {
     assert.strictEqual(
       rewriteRepositoryDocLinks('[routing](../../docs/capability-surface-selection.md)', source, destination, root),
-      '[routing](../../../../docs/capability-surface-selection.md)'
+      '[routing](https://github.com/affaan-m/ECC/blob/main/docs/capability-surface-selection.md)'
     );
   }
 });
