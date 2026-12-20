@@ -278,13 +278,21 @@ if (
       [`AWS_SECRET_ACCESS_KEY=${FAKE_VALUE} aws s3 ls`, 'AWS_SECRET_ACCESS_KEY=<REDACTED> aws s3 ls'],
       [`export STRIPE_SECRET_KEY="${FAKE_VALUE}"`, 'export STRIPE_SECRET_KEY=<REDACTED>'],
       [`NPM_TOKEN=${FAKE_VALUE} npm publish`, 'NPM_TOKEN=<REDACTED> npm publish'],
+      [`ACCESS_TOKENS=${FAKE_VALUE} ./deploy.sh`, 'ACCESS_TOKENS=<REDACTED> ./deploy.sh'],
+      // Only a plain number after a `tokens` name is a count.
+      [`BOT_TOKENS=123456:${FAKE_VALUE} ./bot.sh`, 'BOT_TOKENS=<REDACTED> ./bot.sh'],
+      ['GITLAB_TOKEN=12345678 glab ci list', 'GITLAB_TOKEN=<REDACTED> glab ci list'],
+      ['client --api-key=12345678 run', 'client --api-key=<REDACTED> run'],
       [`app --access-token=${FAKE_VALUE} --verbose`, 'app --access-token=<REDACTED> --verbose'],
       [`curl -H "X-Auth-Token: ${FAKE_VALUE}" https://x.test`, 'curl -H "X-Auth-Token: <REDACTED>" https://x.test'],
+      // What follows the closing quote is part of the same word.
+      [`curl -H "X-Auth-Token: password="${FAKE_VALUE} https://x.test`, 'curl -H "X-Auth-Token: <REDACTED> https://x.test'],
+      [`curl -H "X-Auth-Token: abc"'${FAKE_VALUE}' https://x.test`, 'curl -H "X-Auth-Token: <REDACTED> https://x.test'],
     ];
     for (const [command, expected] of cases) {
       assert.strictEqual(sanitizeCommand(command), expected);
     }
-    for (const command of ['llm --max_tokens=4096', 'train --tokenizer=bpe']) {
+    for (const command of ['llm --max_tokens=4096', 'MAX_THINKING_TOKENS=31999 app', 'train --tokenizer=bpe']) {
       assert.strictEqual(sanitizeCommand(command), command);
     }
   })

@@ -92,9 +92,12 @@ function redactJwtsInChain(chain) {
 }
 
 // A name that carries a credential word anywhere (`AWS_SECRET_ACCESS_KEY`,
-// `NPM_TOKEN`, `--access-token`). Like session-activity-tracker.js, `token`
-// skips `max_tokens` and `tokenizer`.
-const CREDENTIAL_WORD = /secret|token(?!s|iz)|api[_-]?key/i;
+// `NPM_TOKEN`, `ACCESS_TOKENS`, `--access-token`). `tokenizer` is not one.
+const CREDENTIAL_WORD = /secret|token(?!iz)|api[_-]?key/i;
+// A plain number after a `tokens` name is a count, as in `max_tokens=4096`.
+function isTokenCount(name, value) {
+  return /tokens/i.test(name) && /^\d+$/.test(value);
+}
 // A whole name and its separator. A name starts only where a run of name
 // characters starts, so each run is scanned once and long commands stay linear.
 const ASSIGNMENT_KEY = /(?<![\w.-])([\w.-]+)(\s*[:=]\s*)/g;
@@ -144,7 +147,10 @@ function enclosedEnd(text, start, open) {
   }
   let i = start;
   while (i < text.length && text[i] !== close) i += escapes && text[i] === '\\' ? 2 : 1;
-  return Math.min(i, text.length);
+  // Bash joins what follows the closing quote to the same word, as in
+  // `-H "X-Auth-Token: password="VALUE`, so the value runs on through it.
+  const next = text[i + 1];
+  return next === undefined || /\s/.test(next) ? Math.min(i, text.length) : wordEnd(text, i + 1);
 }
 
 // Redact credential values in one pass, tracking the enclosing quote.
@@ -171,7 +177,7 @@ function redactAssignments(text) {
       }
     }
     const end = open === null ? wordEnd(text, valueStart) : enclosedEnd(text, valueStart, open);
-    if (end > valueStart) {
+    if (end > valueStart && !isTokenCount(match[1], text.slice(valueStart, end))) {
       out += `${text.slice(copied, valueStart)}<REDACTED>`;
       copied = end;
       ASSIGNMENT_KEY.lastIndex = end;
