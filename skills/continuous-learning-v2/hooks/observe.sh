@@ -527,12 +527,15 @@ observation = {
 # schemes (instead of a generic [A-Za-z]+\s+ that overlapped the value class)
 # prevent the catastrophic backtracking that pegged python at 100% CPU (#2278).
 # The value runs to the next space, quote or backslash, so a long labeled key
-# or a password with symbols is redacted whole instead of leaving its tail.
+# or a password with symbols is redacted whole instead of leaving its tail. It
+# stops where another label and separator start, so in TOKEN=x;PASSWORD=y the
+# first value cannot take the second label with it.
 _SECRET_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
     r"""(["'"'"'\s:=\\]{1,8})"""
     r"((?:bearer|basic|token|bot)\s+)?"
-    r"""([^\s"'"'"'\\]{8,})"""
+    r"((?:(?!(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?"
+    r"""["'"'"'\s:=\\])[^\s"'"'"'\\]){8,})"""
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
 # end of the truncated text), GitHub tokens, AWS key IDs, Anthropic and OpenAI
@@ -601,12 +604,15 @@ import json, sys, os, re
 # schemes (instead of a generic [A-Za-z]+\s+ that overlapped the value class)
 # prevent the catastrophic backtracking that pegged python at 100% CPU (#2278).
 # The value runs to the next space, quote or backslash, so a long labeled key
-# or a password with symbols is redacted whole instead of leaving its tail.
+# or a password with symbols is redacted whole instead of leaving its tail. It
+# stops where another label and separator start, so in TOKEN=x;PASSWORD=y the
+# first value cannot take the second label with it.
 _SECRET_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
     r"""(["'"'"'\s:=\\]{1,8})"""
     r"((?:bearer|basic|token|bot)\s+)?"
-    r"""([^\s"'"'"'\\]{8,})"""
+    r"((?:(?!(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?"
+    r"""["'"'"'\s:=\\])[^\s"'"'"'\\]){8,})"""
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
 # end of the truncated text), GitHub tokens, AWS key IDs, Anthropic and OpenAI

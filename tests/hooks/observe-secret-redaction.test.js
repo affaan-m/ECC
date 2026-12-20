@@ -227,13 +227,20 @@ if (process.platform === 'win32') {
   for (const password of [['P', 'CANARYhead'].join('@'), ['CANARYbody', 'CANARYtail'].join('!'),
     ['C', 'CANARYhash'].join('#'), ['C', 'CANARYdollar'].join('$')]) {
     const quoted = `PASSWORD='${password}' ./migrate.sh`;
+    // A value that runs into the next assignment leaves its label alone, while
+    // a label word with no separator after it, as in "passwordless", stays in
+    // the value.
+    const joined = `TOKEN=CANARYpasswordless;${quoted}`;
+    const query = `curl "https://x.test/?token=CANARYfirst&secret_key=${password}"`;
     test(`redacts a labeled value with symbols whole: ${password.replace(/\w/g, '')}`, () => {
       for (const [command, expected] of [[quoted, "PASSWORD='[REDACTED]' ./migrate.sh"],
-        [`export PASSWORD=${password}`, 'export PASSWORD=[REDACTED]']]) {
+        [`export PASSWORD=${password}`, 'export PASSWORD=[REDACTED]'],
+        [joined, "TOKEN=[REDACTED]PASSWORD='[REDACTED]' ./migrate.sh"],
+        [query, 'curl "https://x.test/?token=[REDACTED]secret_key=[REDACTED]"']]) {
         const records = capture('pre', { tool_name: 'Bash', tool_input: { command } });
         assert.equal(capturedField(records, 'command'), expected);
       }
-      const fallback = capture('post', JSON.stringify([quoted]), 'parse_error');
+      const fallback = capture('post', JSON.stringify([quoted, joined, query]), 'parse_error');
       assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
     });
   }
