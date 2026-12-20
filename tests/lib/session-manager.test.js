@@ -2894,6 +2894,141 @@ file.ts
     assert.deepStrictEqual(meta.completed, ['Parsed after unclosed openers']);
   })) passed++; else failed++;
 
+  if (test('distinguishes standalone and list-contained fence indentation', () => {
+    for (const newline of ['\n', '\r\n']) {
+      for (const [heading, marker, field] of [
+        ['Completed', '[x]', 'completed'],
+        ['In Progress', '[ ]', 'inProgress'],
+      ]) {
+        for (const indent of [0, 1, 2, 3]) {
+          // Standalone fence (preceded by paragraph, no list container):
+          // 4-space closer must NOT close the fence.
+          const standalone = [
+            `### ${heading}`,
+            'Standalone snippet:',
+            '',
+            `${' '.repeat(indent)}\`\`\`markdown`,
+            '    ```',
+            `- ${marker} Example inside standalone fence`,
+            '```',
+            `- ${marker} Real after standalone fence`,
+          ].join(newline);
+          assert.deepStrictEqual(
+            sessionManager.parseSessionMetadata(standalone)[field],
+            ['Real after standalone fence'],
+            `standalone ${heading}, indent ${indent}, newline ${JSON.stringify(newline)}`
+          );
+        }
+
+        // 1-space opener directly after a `- ` item exits the list container
+        // (col 1 < content col 2), so a 4-space closer must NOT close it.
+        const exitedList = [
+          `### ${heading}`,
+          `- ${marker} Before exited fence`,
+          ' ```markdown',
+          '    ```',
+          `- ${marker} Example inside exited fence`,
+          '```',
+          `- ${marker} After exited fence`,
+        ].join(newline);
+        assert.deepStrictEqual(
+          sessionManager.parseSessionMetadata(exitedList)[field],
+          ['Before exited fence', 'After exited fence'],
+          `exitedList ${heading}, newline ${JSON.stringify(newline)}`
+        );
+
+        // List-contained 2-space opener inside `- ` (content col 2):
+        // a 4-space closer (2 spaces relative to container <= 3) DOES close it.
+        const listContained = [
+          `### ${heading}`,
+          `- ${marker} Before list fence`,
+          '  ```markdown',
+          '  - [x] Example checked inside list fence',
+          '  - [ ] Example unchecked inside list fence',
+          '    ```',
+          `- ${marker} After list fence`,
+        ].join(newline);
+        assert.deepStrictEqual(
+          sessionManager.parseSessionMetadata(listContained)[field],
+          ['Before list fence', 'After list fence'],
+          `listContained ${heading}, newline ${JSON.stringify(newline)}`
+        );
+
+        // Nested 4-space list container (`  - ` -> content col 4):
+        // a 6-space closer (2 spaces relative to container <= 3) DOES close it.
+        const nestedListContained = [
+          `### ${heading}`,
+          `- ${marker} Outer task`,
+          `  - ${marker} Nested task`,
+          '    ```markdown',
+          '    - [x] Example checked inside nested fence',
+          '    - [ ] Example unchecked inside nested fence',
+          '      ```',
+          `- ${marker} Final task`,
+        ].join(newline);
+        assert.deepStrictEqual(
+          sessionManager.parseSessionMetadata(nestedListContained)[field],
+          ['Outer task', 'Nested task', 'Final task'],
+          `nestedListContained ${heading}, newline ${JSON.stringify(newline)}`
+        );
+      }
+    }
+  })) passed++; else failed++;
+
+  if (test('ignores fake headings inside list-contained indented fences', () => {
+    const content = [
+      '# Session',
+      '',
+      '### Completed',
+      '- [x] Before indented fence',
+      '    ```markdown',
+      '    ### Fake Heading Inside List Fence',
+      '    - [x] Example task inside list fence',
+      '    ```',
+      '- [x] After indented fence',
+    ].join('\n');
+    assert.deepStrictEqual(
+      sessionManager.parseSessionMetadata(content).completed,
+      ['Before indented fence', 'After indented fence']
+    );
+  })) passed++; else failed++;
+
+  if (test('recovers the first closed context block after an unclosed longer opener', () => {
+    const content = [
+      '# Session',
+      '',
+      '### Context to Load',
+      '````text',
+      'unfinished outer snippet',
+      '```text',
+      'scripts/lib/session-manager.js',
+      '```',
+      '',
+      '### Appendix',
+      '```text',
+      'should-not-leak.js',
+      '```',
+    ].join('\n');
+    assert.strictEqual(
+      sessionManager.parseSessionMetadata(content).context,
+      'scripts/lib/session-manager.js'
+    );
+
+    const noClosedInContext = [
+      '# Session',
+      '',
+      '### Context to Load',
+      '````text',
+      'still unclosed',
+      '',
+      '### Appendix',
+      '```text',
+      'should-not-leak.js',
+      '```',
+    ].join('\n');
+    assert.strictEqual(sessionManager.parseSessionMetadata(noClosedInContext).context, '');
+  })) passed++; else failed++;
+
   // Summary
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);

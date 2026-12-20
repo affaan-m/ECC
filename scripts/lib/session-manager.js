@@ -242,31 +242,60 @@ function getSessionContent(sessionPath) {
 }
 
 /**
- * Advance fenced-code-block state for one line using CommonMark fence rules
- * (up to 3 leading spaces, 3+ backticks or tildes; closing fence uses the same
- * marker char, at least opening length, and only trailing whitespace).
- * When `allowIndented` is true, fences indented 4+ spaces (e.g. nested under
- * checklist items) are also recognized.
- * @param {{char: string, length: number, indent: number}|null} fence
- * @param {string} line
- * @param {{allowIndented?: boolean}} [options]
- * @returns {{char: string, length: number, indent: number}|null}
+ * Compute CommonMark column width of leading spaces/tabs (tab stops every 4 cols).
  */
-function updateFenceState(fence, line, options = {}) {
-  const pattern = options.allowIndented
-    ? /^([ \t]*)(`{3,}|~{3,})(.*)$/
-    : /^( {0,3})(`{3,}|~{3,})(.*)$/;
-  const match = line.match(pattern);
+function leadingColumnWidth(text) {
+  let width = 0;
+  for (const ch of text) {
+    width += ch === '\t' ? 4 - (width % 4) : 1;
+  }
+  return width;
+}
+
+/**
+ * Advance a stack of active CommonMark list-item content indents for one line
+ * outside a fenced code block. Blank lines keep the current container open.
+ */
+function advanceContainerStack(stack, line) {
+  if (line.trim() === '') return stack;
+  const leadingMatch = line.match(/^[ \t]*/);
+  const leadingCols = leadingColumnWidth(leadingMatch[0]);
+  while (stack.length > 0 && leadingCols < stack[stack.length - 1]) {
+    stack.pop();
+  }
+  const currentIndent = stack.length > 0 ? stack[stack.length - 1] : 0;
+  const listMatch = line.match(/^([ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)/);
+  if (listMatch && leadingCols <= currentIndent + 3) {
+    stack.push(leadingColumnWidth(listMatch[1]));
+  }
+  return stack;
+}
+
+/**
+ * Advance fenced-code-block state for one line using CommonMark fence rules
+ * relative to the active list-container indentation (`containerIndent`):
+ * up to 3 spaces beyond `containerIndent`, 3+ backticks or tildes; closing
+ * fence uses the same marker char, at least opening length, at most 3 spaces
+ * beyond the opener's `containerIndent`, and only trailing whitespace.
+ * @param {{char: string, length: number, containerIndent: number}|null} fence
+ * @param {string} line
+ * @param {number} [containerIndent]
+ * @returns {{char: string, length: number, containerIndent: number}|null}
+ */
+function updateFenceState(fence, line, containerIndent = 0) {
+  const match = line.match(/^([ \t]*)(`{3,}|~{3,})(.*)$/);
   if (!match) return fence;
   const [, leading, marker, rest] = match;
+  const leadingCols = leadingColumnWidth(leading);
   if (!fence) {
+    if (leadingCols > containerIndent + 3) return null;
     if (marker[0] === '`' && rest.includes('`')) return null;
-    return { char: marker[0], length: marker.length, indent: leading.length };
+    return { char: marker[0], length: marker.length, containerIndent };
   }
   if (
     marker[0] === fence.char &&
     marker.length >= fence.length &&
-    leading.length <= fence.indent + 3 &&
+    leadingCols <= fence.containerIndent + 3 &&
     rest.trim() === ''
   ) {
     return null;
@@ -275,17 +304,18 @@ function updateFenceState(fence, line, options = {}) {
 }
 
 /**
- * Identify line indices belonging to properly closed fenced code blocks.
- * Unclosed fences do not swallow the rest of the document, so an unfinished
- * snippet in an earlier section cannot hide later session headings.
+ * Find `{ start, end }` line ranges belonging to properly closed fenced code
+ * blocks, tracking list-container indentation. Unclosed fences do not swallow
+ * the rest of the document, so an unfinished snippet cannot hide later
+ * headings, tasks, or closed context blocks.
  */
-function collectClosedFenceLines(lineCount, getLine) {
+function findClosedFenceRanges(lineCount, getLine) {
   const maxCloseBacktick = new Array(lineCount + 1).fill(0);
   const maxCloseTilde = new Array(lineCount + 1).fill(0);
   for (let idx = lineCount - 1; idx >= 0; idx -= 1) {
     maxCloseBacktick[idx] = maxCloseBacktick[idx + 1];
     maxCloseTilde[idx] = maxCloseTilde[idx + 1];
-    const match = getLine(idx).match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+    const match = getLine(idx).match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/);
     if (!match) continue;
     const marker = match[1];
     if (marker[0] === '`') {
@@ -295,12 +325,26 @@ function collectClosedFenceLines(lineCount, getLine) {
     }
   }
 
-  const closed = new Set();
+  const ranges = [];
+  const containerStack = [];
   let index = 0;
 
   while (index < lineCount) {
-    const opener = updateFenceState(null, getLine(index));
+    const line = getLine(index);
+    const openerStack = containerStack.slice();
+    if (line.trim() !== '') {
+      const leadingCols = leadingColumnWidth(line.match(/^[ \t]*/)[0]);
+      while (openerStack.length > 0 && leadingCols < openerStack[openerStack.length - 1]) {
+        openerStack.pop();
+      }
+    }
+    const openerContainerIndent = openerStack.length > 0
+      ? openerStack[openerStack.length - 1]
+      : 0;
+
+    const opener = updateFenceState(null, line, openerContainerIndent);
     if (!opener) {
+      advanceContainerStack(containerStack, line);
       index += 1;
       continue;
     }
@@ -309,6 +353,8 @@ function collectClosedFenceLines(lineCount, getLine) {
       ? maxCloseBacktick[index + 1]
       : maxCloseTilde[index + 1];
     if (maxClose < opener.length) {
+      containerStack.length = 0;
+      containerStack.push(...openerStack);
       index += 1;
       continue;
     }
@@ -323,16 +369,33 @@ function collectClosedFenceLines(lineCount, getLine) {
       }
     }
 
+    containerStack.length = 0;
+    containerStack.push(...openerStack);
     if (closeIndex === -1) {
       index += 1;
       continue;
     }
-    for (let cursor = index; cursor <= closeIndex; cursor += 1) {
-      closed.add(cursor);
+    const closeLeadingCols = leadingColumnWidth(getLine(closeIndex).match(/^[ \t]*/)[0]);
+    while (containerStack.length > 0 && closeLeadingCols < containerStack[containerStack.length - 1]) {
+      containerStack.pop();
     }
+    ranges.push({ start: index, end: closeIndex });
     index = closeIndex + 1;
   }
 
+  return ranges;
+}
+
+/**
+ * Identify line indices belonging to properly closed fenced code blocks.
+ */
+function collectClosedFenceLines(lineCount, getLine) {
+  const closed = new Set();
+  for (const { start, end } of findClosedFenceRanges(lineCount, getLine)) {
+    for (let cursor = start; cursor <= end; cursor += 1) {
+      closed.add(cursor);
+    }
+  }
   return closed;
 }
 
@@ -376,24 +439,19 @@ function extractSessionSection(content, heading) {
 
 /**
  * Extract Markdown checklist items from a section body while skipping lines
- * inside fenced code blocks (including fences nested under list items).
+ * inside closed fenced code blocks (including fences nested under list items).
  * Keeps lowercase `[x]` to match existing behavior.
  */
 function extractChecklistItems(sectionBody, checked) {
   if (!sectionBody) return [];
   const itemPattern = checked ? /- \[x\]\s*(.+)/ : /- \[ \]\s*(.+)/;
-  const fenceOptions = { allowIndented: true };
+  const lines = sectionBody.split(/\r?\n/);
+  const closedFenceLines = collectClosedFenceLines(lines.length, idx => lines[idx]);
   const items = [];
-  let fence = null;
 
-  for (const line of sectionBody.split(/\r?\n/)) {
-    const nextFence = updateFenceState(fence, line, fenceOptions);
-    if (fence || nextFence) {
-      fence = nextFence;
-      continue;
-    }
-    fence = nextFence;
-    const match = line.match(itemPattern);
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    if (closedFenceLines.has(idx)) continue;
+    const match = lines[idx].match(itemPattern);
     const text = match ? match[1].trim() : '';
     if (text) items.push(text);
   }
@@ -403,29 +461,17 @@ function extractChecklistItems(sectionBody, checked) {
 
 /**
  * Extract the body of the first closed fenced code block in a section,
- * supporting optional info strings (e.g. ```text, ```bash) and tilde fences.
+ * supporting optional info strings (e.g. ```text, ```bash), tilde fences,
+ * and recovery past an unclosed outer opener.
  */
 function extractContextCodeBlock(sectionBody) {
   if (!sectionBody) return '';
   const lines = sectionBody.split(/(\r?\n)/);
-  let fence = null;
-  let body = '';
-
-  for (let i = 0; i < lines.length; i += 2) {
-    const line = lines[i];
-    const ending = lines[i + 1] || '';
-    const nextFence = updateFenceState(fence, line);
-    if (!fence) {
-      if (nextFence) fence = nextFence;
-      continue;
-    }
-    if (!nextFence) {
-      return body.trim();
-    }
-    body += line + ending;
-  }
-
-  return '';
+  const lineCount = Math.ceil(lines.length / 2);
+  const ranges = findClosedFenceRanges(lineCount, idx => lines[idx * 2]);
+  if (ranges.length === 0) return '';
+  const { start, end } = ranges[0];
+  return lines.slice((start + 1) * 2, end * 2).join('').trim();
 }
 
 /**
