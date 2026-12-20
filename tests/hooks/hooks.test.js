@@ -701,6 +701,47 @@ async function runTests() {
   else failed++;
 
   if (
+    await asyncTest('uses the 0.5 fallback for missing or invalid instinct confidence before ranking', async () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-instinct-confidence-'));
+      const dir = path.join(home, 'instincts', 'personal');
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        const records = [
+          ['missing', null], ['empty', ''], ['high', '1.2'], ['negative', '-0.1'],
+          ['suffix', '0.95oops'], ['percent', '95%'], ['hex', '0x1'], ['overflow', '1e309'],
+          ['zero', '0'], ['decimal', '.8'], ['valid', '"0.95"'], ['full', '1e0'],
+        ];
+        fs.writeFileSync(path.join(dir, 'rules.md'), records.map(([id, score]) => [
+          '---', 'id: ' + id, score === null ? '' : 'confidence: ' + score,
+          '---', '## Action', 'Check ' + id + '.', '',
+        ].join('\n')).join('\n'));
+        const readAt = async threshold => {
+          const result = await runScript(path.join(scriptsDir, 'session-start.js'), '', {
+            HOME: home, USERPROFILE: home, CLV2_HOMUNCULUS_DIR: home,
+            ECC_INSTINCT_CONFIDENCE_THRESHOLD: threshold,
+            ECC_MAX_INJECTED_INSTINCTS: String(records.length),
+          });
+          assert.strictEqual(result.code, 0);
+          return getSessionStartAdditionalContext(result.stdout).split('\n').filter(line => line.startsWith('- [global '));
+        };
+        const trusted = ['- [global 100%] Check full.', '- [global 95%] Check valid.'];
+        assert.deepStrictEqual(await readAt('0.9'), trusted);
+        const aboveFallback = [...trusted, '- [global 80%] Check decimal.'];
+        assert.deepStrictEqual(await readAt('0.5001'), aboveFallback);
+        const atFallback = await readAt('0.5');
+        assert.deepStrictEqual(atFallback.slice(0, 3), aboveFallback);
+        assert.strictEqual(atFallback.length, records.length - 1);
+        assert.ok(atFallback.slice(3).every(line => line.startsWith('- [global 50%] ')));
+        assert.deepStrictEqual(await readAt('0'), [...atFallback, '- [global 0%] Check zero.']);
+      } finally {
+        fs.rmSync(home, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     await asyncTest('ranks stack-relevant instincts above higher-confidence unrelated ones (#2371)', async () => {
       const isoHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-instinct-relevance-'));
       const homunculusDir = path.join(isoHome, 'homunculus');
@@ -1287,6 +1328,32 @@ async function runTests() {
         execFileSync('git', ['config', 'diff.relative', 'true'], fixtureGitOptions(repo));
         const relative = await runScript(path.join(scriptsDir, 'check-console-log.js'), '{}', {}, appDir);
         assert.ok(relative.stderr.includes('console.log found in packages/app/src/a.ts'), `Should warn with diff.relative, got: ${relative.stderr}`);
+      } finally {
+        fs.rmSync(repo, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    await asyncTest('finds console.log in modified files whose names are not ASCII or start with a space', async () => {
+      const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-console-log-'));
+      try {
+        fs.mkdirSync(path.join(repo, 'src'));
+        // ' lead.ts' comes first in Git's output, where a trim would cut its space.
+        const files = [' lead.ts', 'src/café.ts'];
+        execFileSync('git', ['init', '-q'], fixtureGitOptions(repo));
+        for (const file of files) fs.writeFileSync(path.join(repo, file), 'export const a = 1;\n');
+        execFileSync('git', ['add', '-A'], fixtureGitOptions(repo));
+        execFileSync('git', ['-c', 'user.email=t@t.local', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'seed'], fixtureGitOptions(repo));
+        for (const file of files) fs.writeFileSync(path.join(repo, file), 'export const a = 1;\nconsole.log(a);\n');
+
+        const result = await runScript(path.join(scriptsDir, 'check-console-log.js'), '{}', {}, repo);
+        assert.strictEqual(result.code, 0);
+        for (const file of files) {
+          assert.ok(result.stderr.includes(`console.log found in ${file}`), `Should warn about ${file}, got: ${result.stderr}`);
+        }
       } finally {
         fs.rmSync(repo, { recursive: true, force: true });
       }

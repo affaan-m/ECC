@@ -94,6 +94,17 @@ function runTests() {
     assert.ok(parsed[0].content.includes('Do configurable thing number 1.'));
   })) passed++; else failed++;
 
+  if (test('validates the entire confidence score before matching', () => {
+    const { parseInstinctFile } = loadStore();
+    for (const [value, expected] of [
+      ['0.95oops', 0.5], ['95%', 0.5], ['1.2', 0.5], ['-0.1', 0.5],
+      ['0x1', 0.5], ['1e309', 0.5], ['0', 0], ['.8', 0.8], ['1e0', 1],
+    ]) {
+      const [instinct] = parseInstinctFile(`---\nid: rule\nconfidence: ${value}\n---\nNever use foo.\n`);
+      assert.strictEqual(instinct.confidence, expected, value);
+    }
+  })) passed++; else failed++;
+
   if (test('strips quoted values and defaults missing confidence to 0.5', () => {
     const { parseInstinctFile } = loadStore();
     const quoted = parseInstinctFile(

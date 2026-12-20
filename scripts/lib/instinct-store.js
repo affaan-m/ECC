@@ -5,7 +5,7 @@
  *
  * SessionStart and instinct-enforce both read the same project + global
  * store. Parse behavior is the SessionStart original: quoted values, a
- * float `confidence`, and missing/unparseable confidence -> 0.5.
+ * decimal `confidence` in [0, 1], and missing/invalid confidence -> 0.5.
  */
 
 const fs = require('fs');
@@ -13,6 +13,7 @@ const path = require('path');
 const { getHomunculusDir } = require('./observer-sessions');
 
 const DEFAULT_INSTINCT_CONFIDENCE_THRESHOLD = 0.7;
+const FALLBACK_INSTINCT_CONFIDENCE = 0.5;
 const DEFAULT_MATCH_LIMIT = 3;
 const QUOTED_IDENTIFIER_MIN_LENGTH = 4;
 const MATCH_STOPWORDS = new Set(['when', 'always', 'never', 'the', 'and']);
@@ -67,6 +68,17 @@ function getInstinctConfidenceThreshold() {
     : DEFAULT_INSTINCT_CONFIDENCE_THRESHOLD;
 }
 
+function parseInstinctConfidence(value) {
+  // Parse the whole decimal. A numeric prefix like "95" in "95%" would
+  // otherwise outrank valid scores. Use the CLI's fallback for invalid values.
+  const score = value.trim();
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(score)) {
+    return FALLBACK_INSTINCT_CONFIDENCE;
+  }
+  const parsed = Number(score);
+  return parsed >= 0 && parsed <= 1 ? parsed : FALLBACK_INSTINCT_CONFIDENCE;
+}
+
 function finishInstinct(current, contentLines) {
   if (!current || !current.id) return null;
   const instinct = {
@@ -74,7 +86,7 @@ function finishInstinct(current, contentLines) {
     content: contentLines.join('\n').trim(),
   };
   if (!Number.isFinite(instinct.confidence)) {
-    instinct.confidence = 0.5;
+    instinct.confidence = FALLBACK_INSTINCT_CONFIDENCE;
   }
   return instinct;
 }
@@ -108,8 +120,7 @@ function parseInstinctFile(content) {
         value = value.slice(1, -1);
       }
       if (key === 'confidence') {
-        const parsed = Number.parseFloat(value);
-        current[key] = Number.isFinite(parsed) ? parsed : 0.5;
+        current = { ...current, confidence: parseInstinctConfidence(value) };
       } else {
         current[key] = value;
       }
