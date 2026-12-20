@@ -95,9 +95,11 @@ function redactJwtsInChain(chain) {
 // `NPM_TOKEN`, `ACCESS_TOKENS`, `--access-token`). `tokenizer` is not one.
 const CREDENTIAL_WORD = /secret|token(?!iz)|api[_-]?key/i;
 // A plain number after a limit such as `max_tokens` or `MAX_THINKING_TOKENS`
-// is a token count, not a credential, unless the name also says secret or API key.
+// is a token count, not a credential. Only names that matched CREDENTIAL_WORD
+// get here, so once secret, API key and a single token are ruled out, as in
+// `MAX_TOKENS_BOT_TOKEN`, the name has a plural `tokens`.
 function isTokenCount(name, value) {
-  return /^\d+$/.test(value) && /max/i.test(name) && /tokens/i.test(name) && !/secret|api[_-]?key/i.test(name);
+  return /^\d+$/.test(value) && /max/i.test(name) && !/secret|api[_-]?key|token(?!s)/i.test(name);
 }
 // A whole name and its separator. A name starts only where a run of name
 // characters starts, so each run is scanned once and long commands stay linear.
