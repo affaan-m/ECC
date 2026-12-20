@@ -194,6 +194,16 @@ function runTests() {
     passed++;
   else failed++;
 
+  if (
+    test('summary skips Markdown dividers and alternate list markers in guardrails', () => {
+      const intro = '## Guardrails\n+ Follow policy.\n1) Stop.\n\n---\n\n* * *\n___\n# Role\n';
+      assert.strictEqual(extractSummary(intro + 'Extract specifications.'), 'Extract specifications.');
+      assert.strictEqual(extractSummary('**Review** code.'), '**Review** code.');
+    })
+  )
+    passed++;
+  else failed++;
+
   // --- loadAgent / loadAgents ---
 
   // Create a temp directory with test agent files

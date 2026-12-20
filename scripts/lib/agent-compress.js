@@ -77,9 +77,8 @@ function extractSummary(body, maxSentences = 1) {
     // Skip headings, list items (bold, plain, asterisk), numbered lists, table rows
     if (
       trimmed.startsWith('#') ||
-      trimmed.startsWith('- ') ||
-      trimmed.startsWith('* ') ||
-      /^\d+\.\s/.test(trimmed) ||
+      /^(?:[-*+]|\d{1,9}[.)])(?:\s|$)/.test(trimmed) ||
+      /^(?:-(?:\s*-){2,}|\*(?:\s*\*){2,}|_(?:\s*_){2,})$/.test(trimmed) ||
       trimmed.startsWith('|')
     ) {
       if (current.length > 0) {
