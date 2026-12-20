@@ -207,6 +207,12 @@ function main() {
   const existing = parsed.mcp_servers || {};
   const toAppend = [];
   const toRemoveLog = [];
+  const removedServerNames = new Set();
+  const replacementServerNames = new Set();
+  const removeServer = name => {
+    removedServerNames.add(name);
+    raw = removeServerFromText(raw, name);
+  };
 
   // Repair schema-invalid entries emitted by earlier ECC versions (#2224).
   for (const [name, invalidUrl] of Object.entries(RETIRED_INVALID_URL_SERVERS)) {
@@ -218,7 +224,7 @@ function main() {
       typeof entry.command !== 'string';
     if (isBrokenEccForm) {
       toRemoveLog.push(`mcp_servers.${name} (invalid url entry from earlier ECC versions)`);
-      raw = removeServerFromText(raw, name);
+      removeServer(name);
       log(`  [repair] mcp_servers.${name} — url is not valid for Codex stdio servers, removing`);
     }
   }
@@ -241,9 +247,9 @@ function main() {
     if (disabledServers.has(name)) {
       if (finalEntry) {
         toRemoveLog.push(`mcp_servers.${resolvedLabel} (disabled)`);
-        raw = removeServerFromText(raw, resolvedLabel);
+        removeServer(resolvedLabel);
         if (resolvedLabel !== name) {
-          raw = removeServerFromText(raw, name);
+          removeServer(name);
         }
       }
       log(`  [skip] mcp_servers.${name} (disabled)`);
@@ -254,14 +260,15 @@ function main() {
       if (updateMcp) {
         // --update-mcp: remove existing section (and legacy alias), will re-add below
         toRemoveLog.push(`mcp_servers.${resolvedLabel}`);
-        raw = removeServerFromText(raw, resolvedLabel);
+        removeServer(resolvedLabel);
         if (resolvedLabel !== name) {
-          raw = removeServerFromText(raw, name);
+          removeServer(name);
         }
         if (legacyName && hasCanonical) {
           toRemoveLog.push(`mcp_servers.${legacyName}`);
-          raw = removeServerFromText(raw, legacyName);
+          removeServer(legacyName);
         }
+        replacementServerNames.add(name);
         toAppend.push(spec.toml);
       } else {
         // Add-only mode: skip, but warn about drift
@@ -306,12 +313,21 @@ function main() {
     for (const label of toRemoveLog) log(`  [update] ${label}`);
     const cleaned = raw.replace(/\n+$/, '\n');
     const candidate = cleaned + (toAppend.length > 0 ? appendText : '');
+    let parsedCandidate;
     try {
-      TOML.parse(candidate);
+      parsedCandidate = TOML.parse(candidate);
     } catch (err) {
       console.error(`[ecc-mcp] Refusing to write invalid TOML: ${err.message}`);
       process.exitCode = 1;
       return;
+    }
+    const remainingServers = parsedCandidate.mcp_servers || {};
+    for (const name of removedServerNames) {
+      if (!replacementServerNames.has(name) && Object.hasOwn(remainingServers, name)) {
+        console.error(`[ecc-mcp] Refusing to write partial server removal: ${name}`);
+        process.exitCode = 1;
+        return;
+      }
     }
     fs.writeFileSync(configPath, candidate, 'utf8');
   } else {

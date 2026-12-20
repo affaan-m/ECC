@@ -246,6 +246,35 @@ function runTests() {
       });
     }),
 
+    test('preserves Read actions while redacting a tracked private key file', () => {
+      const row = recordToolCall({
+        relPath: 'deploy/service.pem',
+        committed: fiveLineKey('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'),
+        current: fiveLineKey('BBBBBBBBBBBBBBBBBBBBBBBBBBBBBB'),
+        toolName: 'Read',
+        toolInput: { file_path: 'deploy/service.pem' },
+      });
+      assert.strictEqual(row.file_events[0].action, 'read');
+      assert.strictEqual(row.file_events[0].patch_preview, '<REDACTED>');
+    }),
+
+    test('redacts an Edit that removes the private-key BEGIN marker', () => {
+      const row = recordToolCall({
+        relPath: 'deploy/service.pem',
+        committed: fiveLineKey('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'),
+        current: fiveLineKey('BBBBBBBBBBBBBBBBBBBBBBBBBBBBBB').replace('-----BEGIN PRIVATE KEY-----\n', ''),
+        toolName: 'Edit',
+        toolInput: {
+          file_path: 'deploy/service.pem',
+          old_string: '-----BEGIN PRIVATE KEY-----\n',
+          new_string: '',
+        },
+      });
+      assertLeavesOut(row, 'KEYBODY');
+      assert.strictEqual(row.file_events[0].patch_preview, '<REDACTED>');
+      assert.strictEqual(JSON.parse(row.input_params_json).redacted, 'private key file');
+    }),
+
     test('leaves out a quoted credential value that continues on the next line', () => {
       const service = value => `service:\n  api_key: "${value}-a\n    ${value}-b"\n  region: eu\n`;
       const row = recordToolCall({
@@ -275,6 +304,7 @@ function runTests() {
         toolInput: { file_path: 'src/generated.js', old_string: 'const retries = 3;', new_string: 'const retries = 4;' },
       });
       assert.strictEqual(row.file_events[0].patch_preview, '<REDACTED>');
+      assert.strictEqual(JSON.parse(row.input_params_json).redacted, 'content scan limit');
     }),
 
     test('does not wait on a tracked symlink that now points at a named pipe', () => {

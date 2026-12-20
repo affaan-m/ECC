@@ -442,15 +442,13 @@ function candidateGitPaths(repoRoot, filePath) {
 // A change inside a long key can leave the key's BEGIN line out of the diff,
 // so look for it in the file itself. readFileTail reads regular files only, so
 // a symlink to a named pipe can't hold the hook up. A file too large to read
-// whole here counts as holding a key.
-function fileHasPrivateKey(filePath) {
+// A file too large to read whole here requires fail-closed redaction with a
+// distinct scan-limit reason.
+function filePrivateKeyRisk(filePath) {
   const tail = readFileTail(filePath, MAX_KEY_SCAN_BYTES);
-  if (!tail) {
-    // Nothing to read, as for a deleted file or a pipe. What Git shows of it
-    // is in the diff, which has already been checked.
-    return false;
-  }
-  return tail.truncated || /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(tail.text);
+  if (!tail) return null;
+  if (tail.truncated) return 'scan-limit';
+  return /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(tail.text) ? 'private-key' : null;
 }
 
 function patchPreviewFromGitDiff(repoRoot, pathCandidates) {
@@ -514,13 +512,15 @@ function enrichFileEventFromWorkingTree(toolName, event) {
 
   const tool = String(toolName || '').trim().toLowerCase();
   const tracked = trackedInGit(repoRoot, pathCandidates);
-  if (pathCandidates.some(candidate => fileHasPrivateKey(path.resolve(repoRoot, candidate)))) {
+  const redactionReason = pathCandidates.map(candidate => filePrivateKeyRisk(path.resolve(repoRoot, candidate))).find(Boolean);
+  if (redactionReason) {
     return {
       path: event.path,
-      action: tracked ? 'modify' : event.action,
+      action: tool.includes('write') && tracked ? 'modify' : event.action,
       diff_preview: '<REDACTED>',
       patch_preview: '<REDACTED>',
       content_redacted: true,
+      redaction_reason: redactionReason,
     };
   }
   const patchPreview = patchPreviewFromGitDiff(repoRoot, pathCandidates) || event.patch_preview;
@@ -679,18 +679,28 @@ function buildActivityRow(input, env = process.env) {
   }
 
   const toolInput = input?.tool_input || {};
-  const fileEvents = extractFileEvents(toolName, toolInput).map(event =>
-    enrichFileEventFromWorkingTree(toolName, event)
-  );
+  const inputHasPrivateKey = /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(JSON.stringify(toolInput));
+  const fileEvents = extractFileEvents(toolName, toolInput).map(event => {
+    const enriched = enrichFileEventFromWorkingTree(toolName, event);
+    if (!inputHasPrivateKey) return enriched;
+    return {
+      ...enriched,
+      diff_preview: '<REDACTED>',
+      patch_preview: '<REDACTED>',
+      content_redacted: true,
+      redaction_reason: 'private-key',
+    };
+  });
   const filePaths = fileEvents.length > 0
     ? [...new Set(fileEvents.map(event => event.path))]
     : extractFilePaths(toolInput);
-  const redactPrivateKeyInput = fileEvents.some(event => event.content_redacted === true);
-  const persistedFileEvents = fileEvents.map(event => {
-    if (!event.content_redacted) return event;
-    const { content_redacted, ...persisted } = event;
-    return persisted;
-  });
+  const redactSensitiveInput = fileEvents.some(event => event.content_redacted === true);
+  const inputRedactionReason = fileEvents.some(event => event.redaction_reason === 'private-key')
+    ? 'private key file'
+    : 'content scan limit';
+  const persistedFileEvents = fileEvents.map(event => Object.fromEntries(
+    Object.entries(event).filter(([key]) => key !== 'content_redacted' && key !== 'redaction_reason')
+  ));
 
   return {
     id: `tool-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`,
@@ -698,8 +708,8 @@ function buildActivityRow(input, env = process.env) {
     session_id: sessionId,
     tool_name: toolName,
     input_summary: summarizeInput(toolName, toolInput, filePaths),
-    input_params_json: redactPrivateKeyInput
-      ? JSON.stringify({ redacted: 'private key file', file_paths: filePaths })
+    input_params_json: redactSensitiveInput
+      ? JSON.stringify({ redacted: inputRedactionReason, file_paths: filePaths })
       : sanitizeInputParams(toolInput),
     output_summary: input?.tool_response === undefined
       ? summarizeOutput(input?.tool_output)
