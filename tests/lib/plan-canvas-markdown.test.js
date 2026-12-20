@@ -100,6 +100,8 @@ function runTests() {
       '<p>Intro</p>\n<pre><code class="language-md">```js\n&lt;x&gt;\n```</code></pre>\n' +
       '<pre><code class="language-js">  example\n```</code></pre>\n<p>Done</p>');
     assert.strictEqual(renderMarkdown('~~~mermaid\na-->b\n~~~'), '<pre class="mermaid">a--&gt;b</pre>');
+    assert.strictEqual(renderMarkdown('  ```x```\n## Next'), '<p><code>x</code></p>\n<h2 id="next">Next</h2>');
+    assert.strictEqual(renderMarkdown('  ```js\nvalid\n  ```'), '<pre><code class="language-js">valid</code></pre>');
   })) passed++; else failed++;
 
   if (test('tables release headings, quotes and adjacent table headers containing pipes', () => {
@@ -108,6 +110,9 @@ function runTests() {
     assert.strictEqual((out.match(/<table>/g) || []).length, 3);
     assert.ok(out.includes('<h2 id="review-deploy">Review | Deploy</h2>'));
     assert.ok(out.includes('<blockquote>\n<p>A | B</p>'));
+    const numeric = renderMarkdown('A | B\n---|---\n1234567890. build | ready');
+    assert.strictEqual((numeric.match(/<table>/g) || []).length, 1);
+    assert.ok(!numeric.includes('<ol>'));
   })) passed++; else failed++;
 
   if (test('nested lists preserve literal replacement text and mixed siblings', () => {

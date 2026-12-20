@@ -16,8 +16,14 @@ const TOKEN_CLOSE = '\uE001';
 const TOKEN_RE = new RegExp(TOKEN_OPEN + '(\\d+)' + TOKEN_CLOSE, 'g');
 const STRIP_RE = new RegExp('[' + TOKEN_OPEN + TOKEN_CLOSE + ']', 'g');
 
-const LIST_ITEM_RE = /^(\s*)([-*]|\d+\.)\s+(.*)$/;
+const LIST_ITEM_RE = /^(\s*)([-*]|\d{1,9}\.)\s+(.*)$/;
 const FENCE_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
+
+function fenceOpening(line) {
+  const match = line.match(FENCE_RE);
+  if (match && match[2].startsWith('`') && match[3].includes('`')) return null;
+  return match;
+}
 const HR_RE = /^ {0,3}(-{3,}|\*{3,})\s*$/;
 
 function escapeHtml(value) {
@@ -187,7 +193,7 @@ function buildListBlock(items) {
 }
 
 function startsBlock(line, nextLine) {
-  return FENCE_RE.test(line) ||
+  return fenceOpening(line) !== null ||
     /^#{1,6}\s/.test(line) ||
     HR_RE.test(line) ||
     /^ {0,3}>/.test(line) ||
@@ -226,7 +232,7 @@ function renderBlocks(text, ids) {
       continue;
     }
 
-    const fence = line.match(FENCE_RE);
+    const fence = fenceOpening(line);
     if (fence) {
       const [, indent, marker, info] = fence;
       const closesFence = candidate => {
