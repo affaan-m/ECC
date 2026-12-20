@@ -174,6 +174,75 @@ function runTests() {
     passed++;
   else failed++;
 
+  if (
+    test('summary keeps dotted identifiers and query strings intact', () => {
+      const intro = 'Review .NET 8.0, Vue.js and https://example.org/path?q=1.';
+      assert.strictEqual(extractSummary(intro + ' Continue.'), intro);
+      assert.strictEqual(extractSummary('Check "done!" Then stop.'), 'Check "done!"');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('summary bounds translated prose and preserves unfinished final sentences', () => {
+      assert.strictEqual(extractSummary('检查代码。返回报告！'), '检查代码。');
+      assert.strictEqual(extractSummary('Review. Report findings', 2), 'Review. Report findings');
+      assert.strictEqual(extractSummary('Review. Report findings'), 'Review.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('summary skips Markdown dividers and alternate list markers in guardrails', () => {
+      const intro = '## Guardrails\n+ Follow policy.\n1) Stop.\n\n---\n\n* * *\n___\n# Role\n';
+      assert.strictEqual(extractSummary(intro + 'Extract specifications.'), 'Extract specifications.');
+      assert.strictEqual(extractSummary('**Review** code.'), '**Review** code.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('summary respects fence kind and length and breaks prose at code blocks', () => {
+      assert.strictEqual(extractSummary('~~~~md\n~~~\nSample.\n~~~~\nRole.'), 'Role.');
+      assert.strictEqual(extractSummary('````md\n```\nSample.\n````\nRole.'), 'Role.');
+      assert.strictEqual(extractSummary('First\n~~~js\ncode\n~~~\nAfter.'), 'First');
+      assert.strictEqual(extractSummary('~~~sh\nUnclosed.'), '');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('summary omits hidden HTML comments and respects visible text around them', () => {
+      const intro = '<!-- Hidden.\nDo not display. --> Review <!-- marker -->code.';
+      assert.strictEqual(extractSummary(intro), 'Review code.');
+      assert.strictEqual(extractSummary('<!-- No closing marker.\nHidden.'), '');
+      assert.strictEqual(extractSummary('~~~\n<!-- sample\n~~~\nRole.'), 'Role.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('summary stops reading lines after the first paragraph', () => {
+      const body = {
+        *matchAll() {
+          yield ['First line\n'];
+          yield ['second line.\n'];
+          yield ['\n'];
+          throw new Error('Unexpected read after first paragraph');
+        },
+      };
+      assert.strictEqual(extractSummary(body), 'First line second line.');
+      assert.strictEqual(extractSummary('First line\r\nsecond line.\r\n\r\nIgnored.'), 'First line second line.');
+    })
+  )
+    passed++;
+  else failed++;
+
   // --- loadAgent / loadAgents ---
 
   // Create a temp directory with test agent files

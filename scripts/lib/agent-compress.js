@@ -46,60 +46,89 @@ function parseFrontmatter(content) {
   return { frontmatter, body: match[2] || '' };
 }
 
+// Iterate just the prefix needed for a summary, even for long agent manuals.
+function* visibleLines(body) {
+  let fence = '';
+  let inComment = false;
+
+  for (const [line] of body.matchAll(/[^\n]*(?:\n|$)/g)) {
+    let trimmed = line.trim();
+    if (fence) {
+      if (trimmed.startsWith(fence) && /^(`+|~+)$/.test(trimmed)) fence = '';
+      continue;
+    }
+    if (inComment || trimmed.includes('<!--')) {
+      let visible = '';
+      let offset = 0;
+      while (offset < trimmed.length) {
+        if (inComment) {
+          const end = trimmed.indexOf('-->', offset);
+          if (end === -1) break;
+          offset = end + 3;
+          inComment = false;
+        } else {
+          const start = trimmed.indexOf('<!--', offset);
+          if (start === -1) {
+            visible += trimmed.slice(offset);
+            break;
+          }
+          visible += trimmed.slice(offset, start);
+          offset = start + 4;
+          inComment = true;
+        }
+      }
+      trimmed = visible.trim();
+      if (!trimmed) continue;
+    }
+    const opener = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (opener) {
+      yield '';
+      fence = opener[0];
+      continue;
+    }
+
+    yield trimmed;
+  }
+}
+
+function firstProse(body) {
+  const current = [];
+  for (const trimmed of visibleLines(body)) {
+    if (
+      !trimmed ||
+      trimmed.startsWith('#') ||
+      /^(?:[-*+]|\d{1,9}[.)])(?:\s|$)/.test(trimmed) ||
+      /^(?:-(?:\s*-){2,}|\*(?:\s*\*){2,}|_(?:\s*_){2,})$/.test(trimmed) ||
+      trimmed.startsWith('|')
+    ) {
+      if (current.length) break;
+      continue;
+    }
+    current.push(trimmed);
+  }
+  return current.join(' ');
+}
+
 /**
  * Extract the first meaningful paragraph from agent body as a summary.
  * Skips headings, list items, code blocks, and table rows.
  */
 function extractSummary(body, maxSentences = 1) {
-  const lines = body.split('\n');
-  const paragraphs = [];
-  let current = [];
-  let inCodeBlock = false;
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-
-    // Track fenced code blocks
-    if (trimmed.startsWith('```')) {
-      inCodeBlock = !inCodeBlock;
-      continue;
-    }
-    if (inCodeBlock) continue;
-
-    if (trimmed === '') {
-      if (current.length > 0) {
-        paragraphs.push(current.join(' '));
-        current = [];
-      }
-      continue;
-    }
-
-    // Skip headings, list items (bold, plain, asterisk), numbered lists, table rows
-    if (
-      trimmed.startsWith('#') ||
-      trimmed.startsWith('- ') ||
-      trimmed.startsWith('* ') ||
-      /^\d+\.\s/.test(trimmed) ||
-      trimmed.startsWith('|')
-    ) {
-      if (current.length > 0) {
-        paragraphs.push(current.join(' '));
-        current = [];
-      }
-      continue;
-    }
-
-    current.push(trimmed);
-  }
-  if (current.length > 0) {
-    paragraphs.push(current.join(' '));
-  }
-
-  const firstParagraph = paragraphs.find(p => p.length > 0);
+  const firstParagraph = firstProse(body);
   if (!firstParagraph) return '';
 
-  const sentences = firstParagraph.match(/[^.!?]+[.!?]+/g) || [firstParagraph];
-  return sentences.slice(0, maxSentences).map(s => s.trim()).join(' ').trim();
+  // Only break at token boundaries so .NET, Vue.js and URLs stay intact.
+  const sentences = [];
+  let start = 0;
+  for (const match of firstParagraph.matchAll(/[.!?]["'’”)\]]*(?=\s|$)|[。！？]+[”’」』]*/gu)) {
+    const end = match.index + match[0].length;
+    sentences.push(firstParagraph.slice(start, end).trim());
+    if (sentences.length === maxSentences) return sentences.join(' ');
+    start = end;
+  }
+  const tail = firstParagraph.slice(start).trim();
+  if (tail) sentences.push(tail);
+  return sentences.slice(0, maxSentences).join(' ');
 }
 
 /**
