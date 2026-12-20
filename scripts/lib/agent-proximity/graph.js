@@ -58,12 +58,66 @@ const SPEC_PATTERNS = [
   /export\s+(?:\*|\{[^}]*\})\s+from\s+['"](\.[^'"]+)['"]/g
 ];
 
+function maskComments(source) {
+  let masked = '';
+  let state = 'code';
+  let quote = '';
+  let escaped = false;
+  for (let index = 0; index < source.length; index += 1) {
+    const character = source[index];
+    const next = source[index + 1];
+    if (state === 'line-comment') {
+      if (character === '\n' || character === '\r') {
+        state = 'code';
+        masked += character;
+      } else {
+        masked += ' ';
+      }
+      continue;
+    }
+    if (state === 'block-comment') {
+      if (character === '*' && next === '/') {
+        masked += '  ';
+        index += 1;
+        state = 'code';
+      } else {
+        masked += character === '\n' || character === '\r' ? character : ' ';
+      }
+      continue;
+    }
+    if (state === 'string') {
+      masked += character;
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === quote) state = 'code';
+      continue;
+    }
+    if (character === '/' && next === '/') {
+      masked += '  ';
+      index += 1;
+      state = 'line-comment';
+    } else if (character === '/' && next === '*') {
+      masked += '  ';
+      index += 1;
+      state = 'block-comment';
+    } else {
+      masked += character;
+      if (character === '"' || character === "'" || character === '`') {
+        quote = character;
+        state = 'string';
+      }
+    }
+  }
+  return masked;
+}
+
 function extractRelativeSpecifiers(source) {
   const specs = new Set();
+  const scanned = maskComments(String(source || ''));
   for (const re of SPEC_PATTERNS) {
     re.lastIndex = 0;
     let m;
-    while ((m = re.exec(source)) !== null) {
+    while ((m = re.exec(scanned)) !== null) {
       specs.add(m[1]);
     }
   }

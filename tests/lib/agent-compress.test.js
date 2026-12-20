@@ -179,6 +179,7 @@ function runTests() {
       const intro = 'Review .NET 8.0, Vue.js and https://example.org/path?q=1.';
       assert.strictEqual(extractSummary(intro + ' Continue.'), intro);
       assert.strictEqual(extractSummary('Check "done!" Then stop.'), 'Check "done!"');
+      assert.strictEqual(extractSummary('**Review code.** Report findings.'), '**Review code.**');
     })
   )
     passed++;
@@ -221,6 +222,8 @@ function runTests() {
       assert.strictEqual(extractSummary(intro), 'Review code.');
       assert.strictEqual(extractSummary('<!-- No closing marker.\nHidden.'), '');
       assert.strictEqual(extractSummary('~~~\n<!-- sample\n~~~\nRole.'), 'Role.');
+      assert.strictEqual(extractSummary('Recognize `<!-- TODO -->` markers.'), 'Recognize `<!-- TODO -->` markers.');
+      assert.strictEqual(extractSummary('Recognize `<!--` markers and report errors.'), 'Recognize `<!--` markers and report errors.');
     })
   )
     passed++;

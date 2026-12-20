@@ -252,6 +252,19 @@ test('fix(proximity): recognize literal dynamic imports with options and spaced 
   ].join('\n'));
   assert.deepStrictEqual(specs, ['./data', './config.json', './lazy']);
 });
+test('fix(proximity): preserve semicolons inside import comments', () => {
+  const graph = buildDependencyGraphFromSources({
+    'main.js': "import { value /* ; */ } from './value';",
+    'value.js': '',
+  });
+  assert.deepStrictEqual(graph.adjacency['main.js'], ['value.js']);
+});
+test('perf(proximity): bound repeated import prefixes inside block comments', () => {
+  const source = '/*' + 'import{'.repeat(20000) + '*/';
+  const started = Date.now();
+  assert.deepStrictEqual(extractRelativeSpecifiers(source), []);
+  assert.ok(Date.now() - started < 1000, 'comment masking should complete in one linear pass');
+});
 test('graphDistance: direct edge is 1, two hops is 2, unreachable is Infinity', () => {
   const g = { adjacency: { 'a.js': ['b.js'], 'b.js': ['c.js'], 'c.js': [], 'z.js': [] } };
   assert.strictEqual(graphDistance(g, 'a.js', 'b.js'), 1);
