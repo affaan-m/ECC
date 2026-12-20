@@ -660,3 +660,15 @@ test('snapshot uses a non-creating read-only open and leaves source permissions 
     assert.equal(fs.existsSync(missing), false, 'reading cannot create a missing snapshot');
   } finally { fs.openSync = open; fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('BOM-prefixed plugin configuration and saved snapshots round trip', () => withFixture(repoRoot => {
+  const config = path.join(repoRoot, '.claude');
+  const plugin = path.join(repoRoot, 'plugin');
+  skill(plugin, 'skills/review', 'review', 'Review dependency updates.');
+  write(config, 'settings.json', '\uFEFF{"enabledPlugins":{"kit":true}}');
+  write(config, 'plugins/installed_plugins.json', '\uFEFF' + JSON.stringify({ plugins: { kit: [{ installPath: plugin }] } }));
+  const snapshot = discoverNeighborSkills({ repoRoot, target: 'claude', home: repoRoot, env: {} });
+  assert.deepEqual(snapshot.neighbors.map(item => item.name), ['review']);
+  write(repoRoot, 'neighbors.json', '\uFEFF' + JSON.stringify(snapshot));
+  assert.equal(readNeighborSnapshot(path.join(repoRoot, 'neighbors.json')).neighborsDigest, snapshot.neighborsDigest);
+}));
