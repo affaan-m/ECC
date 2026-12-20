@@ -1,5 +1,5 @@
 ---
-description: Run the orch-review native Workflow over a diff (local changes or a GitHub PR) and report blocking vs advisory findings. Surface for the orch-review workflow. Use for a native-Workflow, adversarially-verified multi-dimension review with fan-out and dedup; for the step-by-step checklist pass use /code-review, and for the multi-agent pass use /review-pr.
+description: Run the orch-review native Workflow over a diff (local changes or a GitHub PR) and report blocking vs advisory findings. Accepts blank (local uncommitted changes), a PR number, or a GitHub PR URL, and invokes workflows/orch-review.workflow.js with structured args { diff, changedFiles?, language? }. Use for a native-Workflow, adversarially-verified multi-dimension review with fan-out and dedup; for the step-by-step checklist pass use /code-review, and for the multi-agent pass use /review-pr.
 argument-hint: "[pr-number | pr-url | blank for local uncommitted changes]"
 ---
 
