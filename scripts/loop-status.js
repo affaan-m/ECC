@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { getDefaultClaudeAgentDataHome } = require('./lib/agent-data-home');
 
 const DEFAULT_BASH_TIMEOUT_SECONDS = 30 * 60;
 const DEFAULT_LIMIT = 10;
@@ -151,6 +152,15 @@ function getHomeDir(options = {}) {
   return process.env.HOME || process.env.USERPROFILE || os.homedir();
 }
 
+function getTranscriptRoot(options = {}) {
+  // An explicit --home is an override for inspecting another user's home.
+  // Otherwise follow Claude Code's launcher-selected config profile.
+  const configDir = options.home
+    ? path.join(getHomeDir(options), '.claude')
+    : getDefaultClaudeAgentDataHome();
+  return path.join(configDir, 'projects');
+}
+
 function getNow(options = {}) {
   if (!options.now) {
     return new Date();
@@ -207,8 +217,7 @@ function findTranscriptPaths(options = {}) {
     };
   }
 
-  const homeDir = getHomeDir(normalizedOptions);
-  const transcriptRoot = path.join(homeDir, '.claude', 'projects');
+  const transcriptRoot = getTranscriptRoot(normalizedOptions);
   const walkResult = walkJsonlFiles(transcriptRoot);
   const errors = [...walkResult.errors];
   const transcriptEntries = [];
@@ -566,7 +575,7 @@ function buildStatus(options = {}) {
       homeDir,
       limit: normalizedOptions.limit,
       transcriptCount: transcriptPaths.length,
-      transcriptRoot: path.join(homeDir, '.claude', 'projects'),
+      transcriptRoot: getTranscriptRoot(normalizedOptions),
       wakeGraceMultiplier: normalizedOptions.wakeGraceMultiplier,
     },
   };
