@@ -110,6 +110,15 @@ function runTests() {
     assert.ok(out.includes('<blockquote>\n<p>A | B</p>'));
   })) passed++; else failed++;
 
+  if (test('nested lists preserve literal replacement text and mixed siblings', () => {
+    const md = '- parent\n  - $&\n  1. $\x60\n  - [x] done\n- next';
+    assert.strictEqual(renderMarkdown(md),
+      '<ul>\n<li>parent\n<ul>\n<li>$&amp;</li>\n</ul>\n<ol>\n<li>$`</li>\n</ol>\n' +
+      '<ul>\n<li class="task"><input type="checkbox" disabled checked> done</li>\n</ul>\n</li>\n<li>next</li>\n</ul>');
+    const many = renderMarkdown('- one\n1. two\n'.repeat(2000));
+    assert.strictEqual((many.match(/<li>/g) || []).length, 4000);
+  })) passed++; else failed++;
+
   // Paragraph and inline tests
   console.log('\nParagraphs and Inline:');
 

@@ -123,56 +123,41 @@ function cellAlign(spec) {
   return '';
 }
 
-function renderListItem(text) {
+function openListItem(text) {
   const task = text.match(/^\[([ xX])\]\s+(.*)$/);
   if (task) {
     const checked = task[1].trim() ? ' checked' : '';
     return '<li class="task"><input type="checkbox" disabled' + checked + '> ' +
-      renderInline(task[2]) + '</li>';
+      renderInline(task[2]);
   }
-  return '<li>' + renderInline(text) + '</li>';
+  return '<li>' + renderInline(text);
 }
 
 function listTag(marker) {
   return /^\d/.test(marker) ? 'ol' : 'ul';
 }
 
-function buildList(items, start, indent) {
-  const tag = listTag(items[start].marker);
-  const parts = [];
-  let i = start;
-  while (i < items.length && items[i].indent >= indent) {
-    if (items[i].indent > indent) {
-      // Deeper item: nest a sublist inside the previous <li>
-      const nested = buildList(items, i, items[i].indent);
-      if (parts.length > 0) {
-        const last = parts.pop();
-        parts.push(last.replace(/<\/li>$/, '\n' + nested.html + '\n</li>'));
-      } else {
-        parts.push('<li>\n' + nested.html + '\n</li>');
-      }
-      i = nested.end;
-    } else {
-      // A marker-type change at the same indent starts a new list
-      // (CommonMark); stop here so the caller renders the next run with
-      // its own tag instead of absorbing it into this one.
-      if (listTag(items[i].marker) !== tag) break;
-      parts.push(renderListItem(items[i].text));
-      i += 1;
-    }
-  }
-  return { html: '<' + tag + '>\n' + parts.join('\n') + '\n</' + tag + '>', end: i };
-}
-
+// Each open list owns one pending <li>. Defer closing it until its
+// children have been emitted so nested content never needs re-substitution.
 function buildListBlock(items) {
-  let lists = [];
-  let i = 0;
-  while (i < items.length) {
-    const list = buildList(items, i, items[i].indent);
-    lists = [...lists, list.html];
-    i = list.end;
+  const stack = [];
+  const parts = [];
+  const closeList = () => parts.push('</li>\n</' + stack.pop().tag + '>\n');
+  for (const { indent, marker, text } of items) {
+    const tag = listTag(marker);
+    while (stack.length && stack.at(-1).indent > indent) closeList();
+    if (stack.at(-1)?.indent === indent && stack.at(-1).tag !== tag) closeList();
+    if (stack.at(-1)?.indent === indent) {
+      parts.push('</li>\n');
+    } else {
+      if (stack.length && !parts.at(-1).endsWith('\n')) parts.push('\n');
+      parts.push('<' + tag + '>\n');
+      stack.push({ indent, tag });
+    }
+    parts.push(openListItem(text));
   }
-  return lists.join('\n');
+  while (stack.length) closeList();
+  return parts.join('').trimEnd();
 }
 
 function startsBlock(line, nextLine) {
