@@ -70,10 +70,13 @@ function extractRelativeSpecifiers(source) {
  * extension and /index resolution like Node/TS would.
  */
 function resolveSpecifier(repoRoot, fromFile, spec, deps = {}) {
+  const baseDir = path.dirname(path.join(repoRoot, fromFile));
+  return resolveTarget(repoRoot, path.resolve(baseDir, spec), deps);
+}
+
+function resolveTarget(repoRoot, target, deps) {
   const exists = deps.existsSync || fs.existsSync;
   const stat = deps.statSync || fs.statSync;
-  const baseDir = path.dirname(path.join(repoRoot, fromFile));
-  const target = path.resolve(baseDir, spec);
   const candidates = resolutionCandidates(target, path);
   for (const cand of candidates) {
     try {
@@ -103,6 +106,8 @@ function buildDependencyGraph(repoRoot, files, deps = {}) {
   const read = deps.readFileSync || fs.readFileSync;
   const adjacency = {};
   const scanned = [];
+  // Keep misses local to this scan so new files are visible on the next tick.
+  const resolutions = new Map();
   for (const rel of files || []) {
     const normalized = String(rel).replace(/\\/g, '/');
     if (!isSourceFile(normalized)) continue;
@@ -115,8 +120,11 @@ function buildDependencyGraph(repoRoot, files, deps = {}) {
       continue;
     }
     const edges = new Set(adjacency[normalized] || []);
+    const baseDir = path.dirname(path.join(repoRoot, normalized));
     for (const spec of extractRelativeSpecifiers(source)) {
-      const resolved = resolveSpecifier(repoRoot, normalized, spec, deps);
+      const target = path.resolve(baseDir, spec);
+      if (!resolutions.has(target)) resolutions.set(target, resolveTarget(repoRoot, target, deps));
+      const resolved = resolutions.get(target);
       if (resolved && resolved !== normalized) edges.add(resolved);
     }
     adjacency[normalized] = [...edges];

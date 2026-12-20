@@ -186,6 +186,26 @@ test('fix(proximity): resolve dependency edges with the injected filesystem', ()
   const graph = buildDependencyGraph(root, ['entry.ts'], deps);
   assert.deepStrictEqual(graph.adjacency['entry.ts'], ['lib/index.ts']);
 });
+test('perf(proximity): reuse shared and missing module resolutions within a graph scan', () => {
+  const root = path.resolve('shared-target');
+  const shared = path.join(root, 'shared.js');
+  const probes = [];
+  let available = true;
+  const deps = {
+    readFileSync: () => "require('../shared'); require('../missing');",
+    existsSync(candidate) {
+      probes.push(candidate);
+      return available && candidate === shared;
+    },
+    statSync: () => ({ isFile: () => true }),
+  };
+  const entries = ['a/main.js', 'b/main.js'];
+  const graph = buildDependencyGraph(root, entries, deps);
+  for (const entry of entries) assert.deepStrictEqual(graph.adjacency[entry], ['shared.js']);
+  assert.strictEqual(probes.length, new Set(probes).size);
+  available = false;
+  assert.deepStrictEqual(buildDependencyGraph(root, entries, deps).adjacency[entries[0]], []);
+});
 test('graphDistance: direct edge is 1, two hops is 2, unreachable is Infinity', () => {
   const g = { adjacency: { 'a.js': ['b.js'], 'b.js': ['c.js'], 'c.js': [], 'z.js': [] } };
   assert.strictEqual(graphDistance(g, 'a.js', 'b.js'), 1);
