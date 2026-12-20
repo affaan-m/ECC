@@ -17,6 +17,7 @@ const TOKEN_RE = new RegExp(TOKEN_OPEN + '(\\d+)' + TOKEN_CLOSE, 'g');
 const STRIP_RE = new RegExp('[' + TOKEN_OPEN + TOKEN_CLOSE + ']', 'g');
 
 const LIST_ITEM_RE = /^(\s*)([-*]|\d+\.)\s+(.*)$/;
+const FENCE_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
 const HR_RE = /^ {0,3}(-{3,}|\*{3,})\s*$/;
 
 function escapeHtml(value) {
@@ -175,7 +176,7 @@ function buildListBlock(items) {
 }
 
 function startsBlock(line, nextLine) {
-  return /^```/.test(line) ||
+  return FENCE_RE.test(line) ||
     /^#{1,6}\s/.test(line) ||
     HR_RE.test(line) ||
     /^ {0,3}>/.test(line) ||
@@ -214,13 +215,18 @@ function renderBlocks(text, ids) {
       continue;
     }
 
-    const fence = line.match(/^```(.*)$/);
+    const fence = line.match(FENCE_RE);
     if (fence) {
-      const lang = fence[1].trim().split(/\s+/)[0].toLowerCase().replace(/[^a-z0-9-]/g, '');
+      const [, indent, marker, info] = fence;
+      const closesFence = candidate => {
+        const end = candidate.match(/^ {0,3}(`+|~+)\s*$/);
+        return end && end[1].startsWith(marker);
+      };
+      const lang = info.trim().split(/\s+/)[0].toLowerCase().replace(/[^a-z0-9-]/g, '');
       const body = [];
       i += 1;
-      while (i < lines.length && !/^```\s*$/.test(lines[i])) {
-        body.push(lines[i]);
+      while (i < lines.length && !closesFence(lines[i])) {
+        body.push(lines[i].slice(Math.min(indent.length, lines[i].match(/^ */)[0].length)));
         i += 1;
       }
       i += 1; // skip closing fence (or run off EOF)

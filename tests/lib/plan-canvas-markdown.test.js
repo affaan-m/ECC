@@ -94,6 +94,14 @@ function runTests() {
     assert.strictEqual(renderMarkdown('# 计划'), '<h1 id="计划">计划</h1>');
   })) passed++; else failed++;
 
+  if (test('longer fences preserve nested examples and tilde fences respect indentation', () => {
+    const md = 'Intro\n````md\n```js\n<x>\n```\n`````\n  ~~~js\n    example\n  ```\n  ~~~\nDone';
+    assert.strictEqual(renderMarkdown(md),
+      '<p>Intro</p>\n<pre><code class="language-md">```js\n&lt;x&gt;\n```</code></pre>\n' +
+      '<pre><code class="language-js">  example\n```</code></pre>\n<p>Done</p>');
+    assert.strictEqual(renderMarkdown('~~~mermaid\na-->b\n~~~'), '<pre class="mermaid">a--&gt;b</pre>');
+  })) passed++; else failed++;
+
   // Paragraph and inline tests
   console.log('\nParagraphs and Inline:');
 
