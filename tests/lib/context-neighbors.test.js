@@ -699,3 +699,16 @@ test('description previews never split a supplementary character at the size bou
   assert.deepEqual(snapshot.neighbors.map(item => item.description), [prefix, prefix.slice(1) + '🚀']);
   for (const { description } of snapshot.neighbors) assert.equal(Buffer.from(description).toString(), description);
 }));
+
+test('discovery validates raw fields before whitespace folding just like snapshot import', () => withFixture(repoRoot => {
+  const home = path.join(repoRoot, '.codex');
+  skill(home, 'skills/bad', 'bad', 'before\fafter');
+  skill(home, 'skills/good', 'good', 'before\t\nafter');
+  skill(home, 'skills/name', '"\\uFEFFhidden"', 'Name has an invisible prefix.');
+  const snapshot = discoverNeighborSkills({ repoRoot, home: repoRoot, env: {} });
+  assert.deepEqual(snapshot.neighbors, [{ source: 'codex:user', name: 'good', description: 'before after' }]);
+  assert.equal(snapshot.skipped, 2);
+  for (const description of ['before\fafter', 'before\uD800after']) {
+    assert.throws(() => normalizeNeighbors([{ name: 'bad', description }]), /description/);
+  }
+}));

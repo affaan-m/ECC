@@ -34,9 +34,9 @@ const SNAPSHOT_KEYS = new Set(['schemaVersion', 'target', 'neighbors', 'neighbor
   'excludedEccPlugins', 'skipped']);
 const TARGETS = ['claude', 'codex'];
 // C0/C1 controls (tab and line breaks are collapsed instead) and invisible format characters
-// (zero-width, bidi, tag characters) are rejected: this text is shown to models.
+// (zero-width, bidi, tag characters) and unpaired surrogates are rejected: this text is shown to models.
 // eslint-disable-next-line no-control-regex
-const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|\p{Cf}/u;
+const CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|\p{Cf}|\p{Cs}/u;
 
 function boundedString(value, label, maxBytes, index) {
   if (typeof value !== 'string' || !value.trim() || Buffer.byteLength(value) > maxBytes || CONTROL.test(value)) {
@@ -260,11 +260,11 @@ function readSkillSummary(directory, eccCopies) {
     if (error.code === 'ENOENT') return { kind: 'missing' };
     meta = null;
   }
-  const name = meta && typeof meta.name === 'string' && meta.name.trim() ? meta.name.trim() : path.basename(directory);
-  const description = meta && typeof meta.description === 'string' ? comparable(meta.description) : '';
-  if (!description || Buffer.byteLength(name) > MAX_NAME_BYTES || CONTROL.test(name) || CONTROL.test(description)) {
-    return { kind: 'skipped' };
-  }
+  if (!meta || typeof meta.description !== 'string' || CONTROL.test(meta.description)
+    || (typeof meta.name === 'string' && CONTROL.test(meta.name))) return { kind: 'skipped' };
+  const name = typeof meta.name === 'string' && meta.name.trim() ? meta.name.trim() : path.basename(directory);
+  const description = comparable(meta.description);
+  if (!description || Buffer.byteLength(name) > MAX_NAME_BYTES || CONTROL.test(name)) return { kind: 'skipped' };
   if (eccCopies.has(`${comparable(name)}\n${description}`)) return { kind: 'ecc' };
   // Keep the existing UTF-16 budget, backing up when the cut bisects a pair.
   const preview = description.slice(0, DISCOVERED_DESCRIPTION_CHARS).replace(/[\uD800-\uDBFF]$/, '');
