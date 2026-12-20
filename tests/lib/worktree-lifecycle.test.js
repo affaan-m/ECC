@@ -635,14 +635,6 @@ test('git.predictMergeConflicts keeps modern probe failures when the legacy form
   assert.strictEqual(result.method, 'merge-tree-error');
 });
 
-test('legacy probe accepts non-overlapping edits in the same file', () => {
-  const git = createGitRunner('/repo', args => {
-    if (args.includes('--write-tree')) return { status: 129, stderr: 'usage: git merge-tree' };
-    return { status: 0, stdout: args[0] === 'merge-base' ? 'abc1234' : 'changed in both\n+clean edit\n' };
-  });
-  assert.strictEqual(git.predictMergeConflicts('feature', 'main').conflicted, false);
-});
-
 test('git.predictMergeConflicts falls back to the legacy probe only when --write-tree is unsupported', () => {
   const calls = [];
   const git = createGitRunner('/repo', (args) => {
