@@ -701,6 +701,47 @@ async function runTests() {
   else failed++;
 
   if (
+    await asyncTest('uses the 0.5 fallback for missing or invalid instinct confidence before ranking', async () => {
+      const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-instinct-confidence-'));
+      const dir = path.join(home, 'instincts', 'personal');
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        const records = [
+          ['missing', null], ['empty', ''], ['high', '1.2'], ['negative', '-0.1'],
+          ['suffix', '0.95oops'], ['percent', '95%'], ['hex', '0x1'], ['overflow', '1e309'],
+          ['zero', '0'], ['decimal', '.8'], ['valid', '"0.95"'], ['full', '1e0'],
+        ];
+        fs.writeFileSync(path.join(dir, 'rules.md'), records.map(([id, score]) => [
+          '---', 'id: ' + id, score === null ? '' : 'confidence: ' + score,
+          '---', '## Action', 'Check ' + id + '.', '',
+        ].join('\n')).join('\n'));
+        const readAt = async threshold => {
+          const result = await runScript(path.join(scriptsDir, 'session-start.js'), '', {
+            HOME: home, USERPROFILE: home, CLV2_HOMUNCULUS_DIR: home,
+            ECC_INSTINCT_CONFIDENCE_THRESHOLD: threshold,
+            ECC_MAX_INJECTED_INSTINCTS: String(records.length),
+          });
+          assert.strictEqual(result.code, 0);
+          return getSessionStartAdditionalContext(result.stdout).split('\n').filter(line => line.startsWith('- [global '));
+        };
+        const trusted = ['- [global 100%] Check full.', '- [global 95%] Check valid.'];
+        assert.deepStrictEqual(await readAt('0.9'), trusted);
+        const aboveFallback = [...trusted, '- [global 80%] Check decimal.'];
+        assert.deepStrictEqual(await readAt('0.5001'), aboveFallback);
+        const atFallback = await readAt('0.5');
+        assert.deepStrictEqual(atFallback.slice(0, 3), aboveFallback);
+        assert.strictEqual(atFallback.length, records.length - 1);
+        assert.ok(atFallback.slice(3).every(line => line.startsWith('- [global 50%] ')));
+        assert.deepStrictEqual(await readAt('0'), [...atFallback, '- [global 0%] Check zero.']);
+      } finally {
+        fs.rmSync(home, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     await asyncTest('ranks stack-relevant instincts above higher-confidence unrelated ones (#2371)', async () => {
       const isoHome = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-instinct-relevance-'));
       const homunculusDir = path.join(isoHome, 'homunculus');
