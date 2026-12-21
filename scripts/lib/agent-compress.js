@@ -55,7 +55,7 @@ function codeSpanTracker(text) {
     if (start >= boundary) {
       lastRun.clear();
       boundary = text.length;
-      const runs = /`+|\n[^\S\n]*(?:\n|`{3,}(?!`)(?=[^`\n]*(?:\n|$))|~{3}|[#|]|(?:[-*+]|\d{1,9}[.)])(?:\s|$)|([-*_])(?:[ \t]*\1){2,}[ \t]*(?=\r?\n|$))/g;
+      const runs = /`+|\n[^\S\n]*(?:\n|`{3,}(?!`)(?=[^`\n]*(?:\n|$))|~{3}|[#|>]|(?:[-*+]|\d{1,9}[.)])(?:\s|$)|([-*_])(?:[ \t]*\1){2,}[ \t]*(?=\r?\n|$))/g;
       runs.lastIndex = start + width;
       for (const match of text.matchAll(runs)) {
         if (match[0][0] === '\n') {
@@ -71,68 +71,72 @@ function codeSpanTracker(text) {
 
 // A fence owns its entire info string. Inline code owns all characters
 // through the closing run of the same length, including comment markers.
+function scanLine(raw, lineStart, state, hasCloser) {
+  let visible = '';
+  for (let i = 0; i < raw.length;) {
+    if (state.inComment) {
+      const end = raw.indexOf('-->', i);
+      if (end < 0) break;
+      i = end + 3;
+      state.inComment = false;
+      continue;
+    }
+    if (!state.ticks && !visible && /^[`~]/.test(raw[i])) {
+      const opener = /^(`{3,}|~{3,})/.exec(raw.slice(i));
+      if (opener && (opener[0][0] !== '`' || !raw.includes('`', i + opener[0].length))) {
+        state.fence = opener[0];
+        return '';
+      }
+    }
+    if (!state.ticks && raw.startsWith('<!--', i)) {
+      state.inComment = true;
+      i += 4;
+    } else if (!state.ticks && raw[i] === '\\') {
+      visible += raw.slice(i, i + 2);
+      i += 2;
+    } else if (raw[i] === '`') {
+      const start = i;
+      while (raw[i] === '`') i++;
+      const width = i - start;
+      if (!state.ticks && hasCloser(lineStart + start, width)) state.ticks = width;
+      else if (width === state.ticks) state.ticks = 0;
+      visible += raw.slice(start, i);
+    } else if (!visible && /\s/.test(raw[i])) {
+      i++;
+    } else {
+      visible += raw[i++];
+    }
+  }
+  return visible;
+}
+
 function* visibleLines(body) {
-  let fence = '';
-  let inComment = false;
-  let ticks = 0;
+  const state = { fence: '', inComment: false, ticks: 0 };
   const hasCloser = codeSpanTracker(body);
   for (const { 0: line, index } of body.matchAll(/[^\n]*(?:\n|$)/g)) {
     const raw = line.trim();
-    if (fence) {
-      if (raw.startsWith(fence) && /^(`+|~+)$/.test(raw)) fence = '';
+    if (state.fence) {
+      if (raw.startsWith(state.fence) && /^(`+|~+)$/.test(raw)) state.fence = '';
       continue;
     }
     if (!raw) {
-      ticks = 0;
-      if (!inComment) yield '';
+      state.ticks = 0;
+      if (!state.inComment) yield '';
       continue;
     }
 
     const lineStart = index + line.indexOf(raw);
-    let visible = '';
-    for (let i = 0; i < raw.length;) {
-      if (inComment) {
-        const end = raw.indexOf('-->', i);
-        if (end < 0) break;
-        i = end + 3;
-        inComment = false;
-        continue;
-      }
-      if (!ticks && !visible && /^[`~]/.test(raw[i])) {
-        const opener = /^(`{3,}|~{3,})/.exec(raw.slice(i));
-        if (opener && (opener[0][0] !== '`' || !raw.includes('`', i + opener[0].length))) {
-          fence = opener[0];
-          yield '';
-          break;
-        }
-      }
-      if (!ticks && raw.startsWith('<!--', i)) {
-        inComment = true;
-        i += 4;
-      } else if (!ticks && raw[i] === '\\') {
-        visible += raw.slice(i, i + 2);
-        i += 2;
-      } else if (raw[i] === '`') {
-        const start = i;
-        while (raw[i] === '`') i++;
-        const width = i - start;
-        if (!ticks && hasCloser(lineStart + start, width)) ticks = width;
-        else if (width === ticks) ticks = 0;
-        visible += raw.slice(start, i);
-      } else if (!visible && /\s/.test(raw[i])) {
-        i++;
-      } else {
-        visible += raw[i++];
-      }
-    }
+    const visible = scanLine(raw, lineStart, state, hasCloser);
+    if (state.fence) yield '';
     if (visible) yield visible.trim();
   }
 }
 
 // Track matching delimiter runs outside code. A wildcard or unmatched
 // run is literal text and must not turn a dot into a sentence boundary.
-function emphasisClosers(text) {
+function sentenceMarkers(text) {
   const hasCloser = codeSpanTracker(text);
+  const spans = [];
   const open = new Set();
   const closers = new Set();
   let ticks = 0;
@@ -142,8 +146,13 @@ function emphasisClosers(text) {
     const token = match[0];
     const i = match.index;
     if (token[0] === '`') {
-      if (!ticks && hasCloser(i, token.length)) ticks = token.length;
-      else if (ticks === token.length) ticks = 0;
+      if (!ticks && hasCloser(i, token.length)) {
+        ticks = token.length;
+        spans.push([i]);
+      } else if (ticks === token.length) {
+        spans[spans.length - 1].push(i);
+        ticks = 0;
+      }
     } else if (!ticks && token[0] === '\\') {
       if (token.length % 2) delimiters.lastIndex++;
     } else if (!ticks) {
@@ -160,13 +169,18 @@ function emphasisClosers(text) {
       }
     }
   }
-  return closers;
+  return { closers, spans };
 }
 
 function firstProse(body) {
   const current = [];
   for (const trimmed of visibleLines(body)) {
+    if (current.length && !/[.!?。！？]$/.test(current[current.length - 1]) && /^(?:=+|-+)$/.test(trimmed)) {
+      current.length = 0;
+      continue;
+    }
     if (
+      trimmed.startsWith('>') ||
       !trimmed ||
       trimmed.startsWith('#') ||
       /^(?:[-*+]|\d{1,9}[.)])(?:\s|$)/.test(trimmed) ||
@@ -191,10 +205,14 @@ function extractSummary(body, maxSentences = 1) {
 
   // Only break at token boundaries so .NET, Vue.js and URLs stay intact.
   const sentences = [];
-  const closers = emphasisClosers(firstParagraph);
+  let span = 0;
+  const { closers, spans } = sentenceMarkers(firstParagraph);
   let start = 0;
-  for (const match of firstParagraph.matchAll(/[.!?]["'’”)\]]*(\*+|_+)?(?=\s|$)|[。！？]+[”’」』]*/gu)) {
-    const end = match.index + match[0].length;
+  for (const match of firstParagraph.matchAll(/[.!?]["'’”)\]]*(\*+|_+)?(?=\s|$)|[。！？]+[”’」』]*(\*+|_+)?/gu)) {
+    while (span < spans.length && spans[span][1] < match.index) span++;
+    if (span < spans.length && spans[span][0] < match.index) continue;
+    let end = match.index + match[0].length;
+    if (match[2] && !closers.has(end - match[2].length)) end -= match[2].length;
     if (match[1] && !closers.has(end - match[1].length)) continue;
     sentences.push(firstParagraph.slice(start, end).trim());
     if (sentences.length === maxSentences) return sentences.join(' ');

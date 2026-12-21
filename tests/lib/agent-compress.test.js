@@ -305,6 +305,27 @@ function runTests() {
     passed++;
   else failed++;
 
+  if (
+    test('summary skips quoted examples and setext headings', () => {
+      for (const intro of ['> quote\n\n', 'Title\n---\n', 'Title\n===\n']) {
+        assert.strictEqual(extractSummary(intro + 'Role.'), 'Role.');
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('summary respects inline code and CJK emphasis boundaries', () => {
+      assert.strictEqual(extractSummary('**完成。** Next.'), '**完成。**');
+      assert.strictEqual(extractSummary('完成。**下一句**'), '完成。');
+      assert.strictEqual(extractSummary('Use `。` as punctuation. More.'), 'Use `。` as punctuation.');
+      assert.strictEqual(extractSummary('Use `a. b` here. More.'), 'Use `a. b` here.');
+    })
+  )
+    passed++;
+  else failed++;
+
   // --- loadAgent / loadAgents ---
 
   // Create a temp directory with test agent files
