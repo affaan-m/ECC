@@ -178,7 +178,17 @@ function getPackageJsonDeps(projectDir) {
     const pkgPath = path.join(projectDir, 'package.json');
     if (!fs.existsSync(pkgPath)) return [];
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-    return [...Object.keys(pkg.dependencies || {}), ...Object.keys(pkg.devDependencies || {})];
+    const asMap = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    // npm lets optionalDependencies override dependencies under the same key.
+    const runtime = { ...asMap(pkg.dependencies), ...asMap(pkg.optionalDependencies) };
+    const names = new Set();
+    for (const group of [runtime, asMap(pkg.devDependencies), asMap(pkg.peerDependencies)]) {
+      for (const [name, spec] of Object.entries(group)) {
+        const alias = typeof spec === 'string' && spec.match(/^npm:((?:@[^/\s@]+\/)?[^/\s@]+)(?:@.*)?$/);
+        names.add(alias ? alias[1] : name);
+      }
+    }
+    return [...names];
   } catch {
     return [];
   }
