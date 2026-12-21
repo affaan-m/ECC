@@ -79,12 +79,16 @@ function redactArgs(args) {
   return result;
 }
 
-// A query param name and its `=`. The scan goes on right after the `=`, so a
-// URL inside another param's value is checked too.
-const QUERY_PARAM_NAME = /[?&]([^=&#?]+)=/g;
-// Userinfo after every //, also in a URL inside a param value: up to the last
-// @ before the host ends at a /, ? or #.
+// A query param: a ? or &, its name up to the next =, & or #, and the = if it
+// has one. A name can hold a ?, as in ?token?x=1. Every try matches and the
+// next one starts where it ended, so the scan stays linear. After an = it goes
+// on into the value, so a URL inside another param's value is checked too.
+const QUERY_PARAM = /[?&]([^=&#]*)=?/g;
+// Userinfo after a //: up to the last @ before the host ends at a /, ? or #.
+// The URL's own comes before its first ?, and a & in it is part of it. In a
+// URL inside a param value a & ends that value, so it ends the userinfo too.
 const USERINFO = /\/\/([^/?#]+)@/g;
+const NESTED_USERINFO = /\/\/([^/?#&]+)@/g;
 
 function decodeParamName(name) {
   try {
@@ -92,6 +96,12 @@ function decodeParamName(name) {
   } catch {
     return name;
   }
+}
+
+// Each part of a name between its ?s is decoded on its own, so a bad escape in
+// one part can't hide a secret name in the next.
+function isSecretParamName(name) {
+  return name.split('?').some(part => SECRET_KEY_PATTERN.test(decodeParamName(part)));
 }
 
 // Redact embedded credentials in a server URL (userinfo + token query params).
@@ -104,29 +114,37 @@ function redactUrl(url) {
 
   const spans = [];
   let match;
+  const query = url.indexOf('?');
   USERINFO.lastIndex = 0;
-  while ((match = USERINFO.exec(url))) {
+  while ((match = USERINFO.exec(url)) && (query === -1 || match.index < query)) {
     spans.push([match.index + 2, USERINFO.lastIndex - 1]);
   }
-  // The URL's own userinfo comes before its first ?, and a & in it belongs to
-  // the userinfo, not to a param. In a URL inside a param value a & ends that
-  // param, so there it still starts one.
-  const query = url.indexOf('?');
-  const ownUserinfo = spans.filter(([start]) => query === -1 || start < query);
+  const ownUserinfo = spans.slice();
+  if (query !== -1) {
+    NESTED_USERINFO.lastIndex = query;
+    while ((match = NESTED_USERINFO.exec(url))) {
+      spans.push([match.index + 2, NESTED_USERINFO.lastIndex - 1]);
+    }
+  }
   // A query param named like a secret env key: token, api_key, exaApiKey,
   // private_token, also when the name is percent-encoded. The value runs to
-  // the next & or #, so a fragment is kept.
-  QUERY_PARAM_NAME.lastIndex = 0;
-  while ((match = QUERY_PARAM_NAME.exec(url))) {
+  // the next & or #, so a fragment is kept; a name with no = has none.
+  QUERY_PARAM.lastIndex = 0;
+  while ((match = QUERY_PARAM.exec(url))) {
     const at = match.index;
-    if (ownUserinfo.some(([start, end]) => at >= start && at < end)) continue;
-    if (!SECRET_KEY_PATTERN.test(decodeParamName(match[1]))) continue;
+    const own = ownUserinfo.find(([start, end]) => at >= start && at < end);
+    if (own) {
+      // A & in the URL's own userinfo starts no param: go on from its @.
+      QUERY_PARAM.lastIndex = own[1];
+      continue;
+    }
+    if (!isSecretParamName(match[1])) continue;
     const start = match.index + match[0].length;
     let end = start;
     while (end < url.length && url[end] !== '&' && url[end] !== '#') end++;
     if (end === start) continue;
     spans.push([start, end]);
-    QUERY_PARAM_NAME.lastIndex = end;
+    QUERY_PARAM.lastIndex = end;
   }
 
   spans.sort((a, b) => a[0] - b[0]);

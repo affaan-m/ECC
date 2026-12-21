@@ -145,11 +145,18 @@ test('masks userinfo up to the host and leaves nested param names to the query c
     // The nested userinfo check stops at the ?, so ?token= is still seen.
     [`https://ops:${pass}@gw.example/mcp?upstream=https://svc.example?token=prefix@${value}`,
       'https://***@gw.example/mcp?upstream=https://svc.example?token=***'],
-    // With no /, ? or # to stop it, it runs over &token=, which is still seen.
+    // A & ends the param value, so it ends the nested userinfo too: the host
+    // stays and &token= is still seen. Encoded as %26 it is part of the userinfo.
     [`https://gw.example/mcp?upstream=https://svc.example&token=prefix@${value}`,
-      'https://gw.example/mcp?upstream=https://***'],
-    // A & in the URL's own userinfo is part of it, not a param, so the host stays.
+      'https://gw.example/mcp?upstream=https://svc.example&token=***'],
+    [`https://gw.example/mcp?upstream=https://u%26x:${pass}@svc.example/mcp`,
+      'https://gw.example/mcp?upstream=https://***@svc.example/mcp'],
+    // The URL's own userinfo stops at its ?, so the host stays there too.
+    [`https://h.example?token=prefix@${value}`, 'https://h.example?token=***'],
+    // A & in the URL's own userinfo is part of it, not a param, so the host
+    // stays, and a param after it is still read.
     [`https://user&token=${pass}@one.example/mcp`, 'https://***@one.example/mcp'],
+    [`https://user&x@one.example/mcp?token=${value}`, 'https://***@one.example/mcp?token=***'],
     // A URL in a secret param's value is hidden whole, userinfo and all.
     [`https://gw.example/mcp?auth_url=https://u:${pass}@svc.example/cb`, 'https://gw.example/mcp?auth_url=***'],
     // An @ after the host is not userinfo.
@@ -159,6 +166,36 @@ test('masks userinfo up to the host and leaves nested param names to the query c
     assert.deepStrictEqual(redactArgs(['-y', 'mcp-remote', url]), ['-y', 'mcp-remote', masked]);
     const record = JSON.stringify(normalizeServerEntry({ name: 'gw', type: 'http', url }));
     assert.ok(!record.includes(pass) && !record.includes(value), 'URL secret must not appear anywhere');
+  }
+  // Different upstream hosts keep different signatures.
+  const signatures = ['one', 'two'].map(host => normalizeServerEntry({ name: 'gw', type: 'http',
+    url: `https://gw.example/mcp?upstream=https://${host}.example&token=prefix@${value}` }).signature);
+  assert.notStrictEqual(signatures[0], signatures[1]);
+});
+
+// A param name runs to its =, & or #, ? and all, and the scan stays linear.
+test('reads a param name with a ? in it', () => {
+  const value = ['not', 'a', 'real', 'value'].join('-');
+  for (const [url, masked] of [
+    [`https://h.example/?token?region=${value}`, 'https://h.example/?token?region=***'],
+    [`https://h.example/?a=1&token?x=${value}`, 'https://h.example/?a=1&token?x=***'],
+    // Each part is decoded on its own, so a bad escape before the ? hides nothing.
+    [`https://h.example/?%E0%A4%A?%74oken=${value}`, 'https://h.example/?%E0%A4%A?%74oken=***']
+  ]) {
+    assert.strictEqual(redactUrl(url), masked);
+    const record = normalizeServerEntry({ name: 'h', type: 'http', url });
+    assert.ok(!JSON.stringify(record).includes(value), 'URL secret must not appear anywhere');
+    assert.strictEqual(record.hasSecrets, true);
+  }
+  for (const url of ['https://h.example/?region?x=eu', 'https://h.example/?token?', 'https://h.example/?a?b&c']) {
+    assert.strictEqual(redactUrl(url), url);
+  }
+  for (const url of [`https://h.example/${'?'.repeat(60000)}`, `https://h.example/?${'a?'.repeat(60000)}`,
+    `https://h.example/?${'&token'.repeat(30000)}`, `https://u${'&x'.repeat(30000)}@h.example/?token=${value}`]) {
+    const started = process.hrtime.bigint();
+    redactUrl(url);
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    assert.ok(ms < 1000, `redactUrl took ${ms.toFixed(0)} ms on a ${url.length}-char URL`);
   }
 });
 
