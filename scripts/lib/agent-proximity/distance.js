@@ -1,5 +1,7 @@
 'use strict';
 
+const path = require('path');
+
 /**
  * Agent-space distance metric + collision avoidance (ECC 2.0, Layer 4 v0).
  *
@@ -193,13 +195,18 @@ function overlapRisk(a, b) {
   return clamp01(r);
 }
 
+function graphKey(file) {
+  const key = normalizePath(file);
+  return key && path.posix.normalize(key);
+}
+
 /**
  * Shortest-path distance in a directed dependency graph, treated as undirected
  * for reachability (a depends-on edge couples both endpoints). BFS, capped.
  */
 function graphDistance(graph, from, to, cap = 6) {
-  const start = normalizePath(from);
-  const goal = normalizePath(to);
+  const start = graphKey(from);
+  const goal = graphKey(to);
   if (start === goal) return 0;
   const adj = graph && graph.adjacency ? graph.adjacency : graph || {};
   const seen = new Set([start]);
@@ -209,7 +216,7 @@ function graphDistance(graph, from, to, cap = 6) {
     for (const node of frontier) {
       const neighbours = adj[node] || [];
       for (const nb of neighbours) {
-        const n = normalizePath(nb);
+        const n = graphKey(nb);
         if (n === goal) return depth;
         if (!seen.has(n)) {
           seen.add(n);

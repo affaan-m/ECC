@@ -47,110 +47,126 @@ function toRepoRel(repoRoot, absPath) {
   return path.relative(repoRoot, absPath).split(path.sep).join('/');
 }
 
-// Walk forward once. Trivia is discarded before matching imports, so a
-// semicolon inside a comment cannot terminate an import declaration.
-function* moduleTokens(source, jsx) {
-  const typeParameters = /[A-Za-z_$][\w$]*\s*(?:,|extends\s|=)/y;
-  const word = /[\w$]+/y;
-  const contexts = [];
-  let mode = 'js';
-  let expression = true;
-  let i = 0;
+// Keep speculative TSX lookahead bounded even on repeated '<' prefixes.
+function genericArrow(source, start) {
+  const prefix = source.slice(start, start + 1024)
+    .replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, ' ');
+  return /^[A-Za-z_$][\w$]*\s*(?:,|extends\b|=)[^<>]*>\s*\([^()]*\)\s*=>/.test(prefix);
+}
+
+function skipRegex(source, i) {
+  let inClass = false;
   while (i < source.length) {
-    const ch = source[i++];
-    const next = source[i];
-    if (mode === 'template') {
-      if (ch === '\\') i++;
-      else if (ch === '`') {
-        mode = contexts.pop();
-        expression = false;
-      } else if (ch === '$' && next === '{') {
-        i++;
-        contexts.push(mode);
-        mode = 'js';
-        expression = true;
-      }
-      continue;
+    const c = source[i++];
+    if (c === '\\') i++;
+    else if (c === '[') inClass = true;
+    else if (c === ']') inClass = false;
+    else if ((c === '/' && !inClass) || c === '\n') break;
+  }
+  return i;
+}
+
+function scanString(state, quote) {
+  const start = state.i;
+  const { source } = state;
+  while (state.i < source.length && source[state.i] !== quote && !/[\r\n]/.test(source[state.i])) {
+    state.i += source[state.i] === '\\' ? 2 : 1;
+  }
+  state.expression = false;
+  if (source[state.i] !== quote) return;
+  state.i++;
+  if (state.mode === 'js') return source.slice(start - 1, state.i);
+}
+
+function enterExpression(state) {
+  state.contexts.push(state.mode);
+  state.mode = 'js';
+  state.expression = true;
+}
+
+function scanMarkup(state, ch, next) {
+  if (state.mode === 'template') {
+    if (ch === '\\') state.i++;
+    else if (ch === '`') {
+      state.mode = state.contexts.pop();
+      state.expression = false;
+    } else if (ch === '$' && next === '{') {
+      state.i++;
+      enterExpression(state);
     }
-    // A comma or constraint after the type parameter distinguishes TSX arrows from tags.
-    typeParameters.lastIndex = i;
-    const startsTag = jsx && mode === 'js' && expression && ch === '<' &&
-      next && /[A-Za-z>]/.test(next) && !typeParameters.test(source);
-    if (mode === 'text' || startsTag) {
-      if (ch === '<') {
-        if (next === '/') mode = 'closing';
-        else {
-          contexts.push(mode);
-          mode = 'tag';
-        }
-      } else if (ch === '{') {
-        contexts.push(mode);
-        mode = 'js';
-        expression = true;
-      }
-      continue;
+    return;
+  }
+  if (ch === '<') {
+    if (next === '/') state.mode = 'closing';
+    else {
+      state.contexts.push(state.mode);
+      state.mode = 'tag';
     }
-    if (mode !== 'js' && ch === '>') {
-      mode = mode === 'closing' || source[i - 2] === '/' ? contexts.pop() : 'text';
-      expression = false;
-      continue;
+  } else if (ch === '{') enterExpression(state);
+  else if (state.mode !== 'text') {
+    if (ch === '>') {
+      state.mode = state.mode === 'closing' || state.source[state.i - 2] === '/'
+        ? state.contexts.pop() : 'text';
+      state.expression = false;
+    } else if (ch === '"' || ch === "'") scanString(state, ch);
+  }
+}
+
+function scanScript(state, ch, next) {
+  const { source, contexts, word } = state;
+  if (ch === '{') enterExpression(state);
+  else if (ch === '}' && contexts.length) state.mode = contexts.pop();
+  else if (ch === '"' || ch === "'") return scanString(state, ch);
+  else if (/\s/.test(ch)) return;
+  else if (ch === '/' && next === '/') {
+    while (state.i < source.length && !/[\r\n\u2028\u2029]/.test(source[state.i])) state.i++;
+    return;
+  } else if (ch === '/' && next === '*') {
+    const end = source.indexOf('*/', state.i + 1);
+    state.i = end < 0 ? source.length : end + 2;
+    return;
+  } else if (ch === '`') {
+    contexts.push(state.mode);
+    state.mode = 'template';
+    return ch;
+  } else if (ch === '/' && state.expression) {
+    state.i = skipRegex(source, state.i);
+    state.expression = false;
+    return '/';
+  } else if (ch === '=' && next === '>') {
+    state.i++;
+    state.expression = true;
+    return '=>';
+  }
+  word.lastIndex = state.i - 1;
+  const match = word.exec(source);
+  if (match) state.i = word.lastIndex;
+  const token = match ? match[0] : ch;
+  // Division after a TS assertion such as "as Scalar<number> / 2".
+  if (ch === '<' && !state.expression && /[\w$]/.test(source[state.i - 2])) state.angles++;
+  const typeEnd = ch === '>' && state.angles > 0;
+  if (typeEnd) state.angles--;
+  if (/[;{}]/.test(ch)) state.angles = 0;
+  state.expression = !typeEnd && /^(?:return|throw|case|yield|default|await|[>=(:,;!?&|{}+*%-])$/.test(token);
+  return token;
+}
+
+// Discard trivia before matching imports, so a semicolon inside a comment
+// cannot terminate an import declaration.
+function* moduleTokens(source, jsx) {
+  const state = {
+    source, word: /[\w$]+/y, contexts: [], mode: 'js', expression: true, i: 0, angles: 0,
+  };
+  while (state.i < source.length) {
+    const ch = source[state.i++];
+    const next = source[state.i];
+    const startsTag = jsx && state.mode === 'js' && state.expression && ch === '<' &&
+      next && /[A-Za-z>]/.test(next) && !genericArrow(source, state.i);
+    if (state.mode !== 'js' || startsTag) scanMarkup(state, ch, next);
+    else {
+      const token = scanScript(state, ch, next);
+      if (token) yield token;
     }
-    if (ch === '{') {
-      contexts.push(mode);
-      mode = 'js';
-    } else if (ch === '}' && contexts.length) {
-      mode = contexts.pop();
-    } else if (ch === '"' || ch === "'") {
-      const start = i;
-      while (i < source.length && source[i] !== ch && !/[\r\n]/.test(source[i])) {
-        i += source[i] === '\\' ? 2 : 1;
-      }
-      if (source[i] === ch) {
-        if (mode === 'js') yield source.slice(start - 1, i + 1);
-        i++;
-      }
-      expression = false;
-      continue;
-    } else if (mode !== 'js' || /\s/.test(ch)) continue;
-    else if (ch === '/' && (next === '/' || next === '*')) {
-      if (next === '/') {
-        while (i < source.length && !/[\r\n\u2028\u2029]/.test(source[i])) i++;
-      } else {
-        const end = source.indexOf('*/', i + 1);
-        if (end < 0) return;
-        i = end + 2;
-      }
-      continue;
-    } else if (ch === '`') {
-      contexts.push(mode);
-      mode = 'template';
-      yield ch;
-      continue;
-    } else if (ch === '/' && expression) {
-      let inClass = false;
-      while (i < source.length) {
-        const c = source[i++];
-        if (c === '\\') i++;
-        else if (c === '[') inClass = true;
-        else if (c === ']') inClass = false;
-        else if ((c === '/' && !inClass) || c === '\n') break;
-      }
-      expression = false;
-      yield '/';
-      continue;
-    }
-    word.lastIndex = i - 1;
-    const match = word.exec(source);
-    if (match) i = word.lastIndex;
-    const token = match ? match[0] : ch;
-    if (ch === '=' && next === '>') {
-      i++;
-      expression = true;
-      yield '=>';
-      continue;
-    }
-    expression = /^(?:return|throw|case|yield|default|await|[=(:,;!?&|{}+*%-])$/.test(token);
-    yield token;
   }
 }
 

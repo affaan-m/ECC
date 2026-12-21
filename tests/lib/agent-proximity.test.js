@@ -288,6 +288,24 @@ test('type arguments, TSX arrows and line breaks retain module boundaries', () =
   const calls = "module.require('./a'); other.module.require('./b');";
   assert.deepStrictEqual(extractRelativeSpecifiers(calls), ['./a']);
 });
+test('comparisons allow regex literals while type arguments allow division', () => {
+  for (const pattern of ["/'/", "/`/"]) {
+    const source = `const ok = value > ${pattern}.test(text); import './dep';`;
+    assert.deepStrictEqual(extractRelativeSpecifiers(source, 'a.ts'), ['./dep']);
+  }
+});
+test('TSX arrow comments and JSX boolean attributes keep separate lexical contexts', () => {
+  for (const params of ['T /*c*/,', 'T /* c */, U', 'T extends U']) {
+    const source = `const f = <${params}>(x: T) => import('./b');`;
+    assert.deepStrictEqual(extractRelativeSpecifiers(source, 'a.tsx'), ['./b']);
+  }
+  const node = "const node = <Box extends model>import './fake'</Box>; import './real';";
+  assert.deepStrictEqual(extractRelativeSpecifiers(node, 'a.tsx'), ['./real']);
+});
+test('graph distance accepts the same internal dot segments as source keys', () => {
+  const graph = buildDependencyGraphFromSources({ 'src/../main.js': "import './lib';", 'lib.js': '' });
+  assert.strictEqual(graphDistance(graph, 'src/../main.js', 'lib.js'), 1);
+});
 test('repeated import prefixes complete within the child process timeout', () => {
   const result = spawnSync(process.execPath, ['-e', `
     const { extractRelativeSpecifiers } = require(process.argv[1]);
