@@ -1,0 +1,39 @@
+{
+  "encoding": "cl100k_base",
+  "tokenizer": "gpt-tokenizer@4.1.2",
+  "serverDirectory": {
+    "servers": 38,
+    "fields": [
+      "name",
+      "description"
+    ],
+    "tokens": 1623,
+    "bytes": 7823,
+    "sha256": "125c1e5495c14b4538cf551f53a3a6cf29f91b9da59e4f34bf62a8887c6b868f"
+  },
+  "fixture": "One illustrative typed tool per configured server. No live provider schemas.",
+  "static": {
+    "tools": 38,
+    "tokens": 1623,
+    "bytes": 8000,
+    "sha256": "62298d515ce77739525fcd06ad19c55e6f74cfc0b50376ac86cb4b068927c1da"
+  },
+  "gateway": {
+    "tools": 2,
+    "tokens": 288,
+    "bytes": 1133,
+    "sha256": "3ccef589347dbfe7969a0b04028b12c28e514bef03aba6b0bd846a0739c074df"
+  },
+  "savedTokens": 1335,
+  "savedPercent": 82.26,
+  "firstSearch": {
+    "query": {
+      "intent": "deduplicate",
+      "limit": 1
+    },
+    "payload": "structuredContent",
+    "tokens": 53,
+    "bytes": 229,
+    "sha256": "bfe96f691405e43c3ae4f07f4fdec3c216bb2fe19e84ae91fbff0bc0d48329b9"
+  }
+}
