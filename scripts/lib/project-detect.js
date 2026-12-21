@@ -444,7 +444,7 @@ function getRustDeps(projectDir) {
     const cargoPath = path.join(projectDir, 'Cargo.toml');
     if (!fs.existsSync(cargoPath)) return [];
     const content = fs.readFileSync(cargoPath, 'utf8');
-    const deps = [];
+    const deps = new Set();
     let inDependencySection = false;
     for (const rawLine of stripTomlMultilineStrings(content).split(/\r?\n/)) {
       const line = rawLine.trimStart();
@@ -452,13 +452,14 @@ function getRustDeps(projectDir) {
         const table = line.match(/^\[[ \t]*(?<sectionQuote>["']?)(?:dev-)?dependencies\k<sectionQuote>(?:[ \t]*\.[ \t]*(?<crateQuote>["']?)(?<crate>[a-zA-Z0-9_-]+)\k<crateQuote>)?[ \t]*\][ \t]*(?:#.*)?$/);
         const crate = table?.groups.crate;
         inDependencySection = Boolean(table && !crate);
-        if (crate) deps.push(crate);
+        if (crate) deps.add(crate);
       } else if (inDependencySection) {
-        const assignment = line.match(/^([a-zA-Z0-9_-]+)\s*=/);
-        if (assignment) deps.push(assignment[1]);
+        // Cargo workspace members often set several fields (axum.workspace, axum.features) on one crate.
+        const assignment = line.match(/^(?<quote>["']?)(?<crate>[a-zA-Z0-9_-]+)\k<quote>(?:[ \t]*\.[ \t]*(?<fieldQuote>["']?)[a-zA-Z0-9_-]+\k<fieldQuote>)?[ \t]*=/);
+        if (assignment) deps.add(assignment.groups.crate);
       }
     }
-    return deps;
+    return [...deps];
   } catch {
     return [];
   }
