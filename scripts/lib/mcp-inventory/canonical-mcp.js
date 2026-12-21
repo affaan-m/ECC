@@ -108,11 +108,18 @@ function redactUrl(url) {
   while ((match = USERINFO.exec(url))) {
     spans.push([match.index + 2, USERINFO.lastIndex - 1]);
   }
+  // The URL's own userinfo comes before its first ?, and a & in it belongs to
+  // the userinfo, not to a param. In a URL inside a param value a & ends that
+  // param, so there it still starts one.
+  const query = url.indexOf('?');
+  const ownUserinfo = spans.filter(([start]) => query === -1 || start < query);
   // A query param named like a secret env key: token, api_key, exaApiKey,
   // private_token, also when the name is percent-encoded. The value runs to
   // the next & or #, so a fragment is kept.
   QUERY_PARAM_NAME.lastIndex = 0;
   while ((match = QUERY_PARAM_NAME.exec(url))) {
+    const at = match.index;
+    if (ownUserinfo.some(([start, end]) => at >= start && at < end)) continue;
     if (!SECRET_KEY_PATTERN.test(decodeParamName(match[1]))) continue;
     const start = match.index + match[0].length;
     let end = start;

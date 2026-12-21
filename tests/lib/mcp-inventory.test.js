@@ -148,6 +148,8 @@ test('masks userinfo up to the host and leaves nested param names to the query c
     // With no /, ? or # to stop it, it runs over &token=, which is still seen.
     [`https://gw.example/mcp?upstream=https://svc.example&token=prefix@${value}`,
       'https://gw.example/mcp?upstream=https://***'],
+    // A & in the URL's own userinfo is part of it, not a param, so the host stays.
+    [`https://user&token=${pass}@one.example/mcp`, 'https://***@one.example/mcp'],
     // A URL in a secret param's value is hidden whole, userinfo and all.
     [`https://gw.example/mcp?auth_url=https://u:${pass}@svc.example/cb`, 'https://gw.example/mcp?auth_url=***'],
     // An @ after the host is not userinfo.
