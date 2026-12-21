@@ -128,13 +128,14 @@ function skipQuoted(text, start) {
 // so `'prefix-'suffix`, `a"b c"` and `first\ second` are each one value.
 function wordEnd(text, start) {
   let i = start;
-  let depth = 0;
+  const delimiters = [];
   while (i < text.length) {
     if (isQuoteStart(text, i)) i = skipQuoted(text, i);
     else if (text[i] === '\\') i += 2;
-    else if (text[i] === '(' || text[i] === '{') { depth++; i++; }
-    else if ((text[i] === ')' || text[i] === '}') && depth > 0) { depth--; i++; }
-    else if (depth === 0 && (/\s/.test(text[i]) || /[;|&]/.test(text[i]))) break;
+    else if (text[i] === '(') { delimiters.push(')'); i++; }
+    else if (text[i] === '{' && text[i - 1] === '$') { delimiters.push('}'); i++; }
+    else if (delimiters.length > 0 && text[i] === delimiters[delimiters.length - 1]) { delimiters.pop(); i++; }
+    else if (delimiters.length === 0 && (/\s/.test(text[i]) || /[;|&]/.test(text[i]))) break;
     else i++;
   }
   return Math.min(i, text.length);
@@ -173,9 +174,11 @@ function redactAssignments(text) {
   let match;
   while ((match = ASSIGNMENT_KEY.exec(text))) {
     if (!CREDENTIAL_WORD.test(match[1])) continue;
-    if (match[1].toLowerCase() === 'auth' && !match[0].includes(':')) continue;
+    if (match[1].toLowerCase() === 'auth' && !match[0].includes('=') && !match[0].includes(':')) continue;
     if (!match[0].includes('=') && !match[0].includes(':') && !/password|token|authorization/i.test(match[1])) continue;
-    const authScheme = /^(?:bearer|basic|token|bot)\s+/i.exec(text.slice(match.index + match[0].length));
+    const authScheme = match[1].toLowerCase() === 'authorization'
+      ? /^\S+\s+/.exec(text.slice(match.index + match[0].length))
+      : /^(?:bearer|basic|token|bot)(?:\s+|[-_](?=<REDACTED>))/i.exec(text.slice(match.index + match[0].length));
     const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
     while (scan < valueStart) {
       if (open === null) {

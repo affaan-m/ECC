@@ -204,6 +204,13 @@ function runTests() {
     }
   }) ? passed++ : failed++);
 
+  (test('redacts AUTH assignments and arbitrary authorization schemes', () => {
+    assert.strictEqual(summarizeOutput('AUTH=dXNlcjpwYXNz ./client'), 'AUTH=<REDACTED> ./client');
+    assert.strictEqual(summarizeOutput('curl -H "Authorization: Negotiate opaque-canary-value" https://x.test'),
+      'curl -H "Authorization:<REDACTED> https://x.test');
+    assert.strictEqual(summarizeOutput('echo AKIAIOSFODNN7EXAMPLE ASIAIOSFODNN7EXAMPLE'), 'echo <REDACTED> <REDACTED>');
+  }) ? passed++ : failed++);
+
   (test('saves no part of a structured tool result in activity history', () => {
     const tmpHome = makeTempDir();
     const marker = 'S3CR3T-MARK';

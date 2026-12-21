@@ -83,6 +83,8 @@ function redactArgs(args) {
 // URL inside another param's value is checked too.
 const QUERY_PARAM_NAME = /[?&]([^=&#?]+)=/g;
 
+const QUERY_SECRET_KEY_PATTERN = /^(?:token|key|api[_-]?key|access[_-]?token|secret|password|passwd|auth|credential|apiKey|accessKey|private(?:_token)?|.*(?:ApiKey|AccessKey|Secret|Token|Password|Auth|Credential))$/i;
+
 function decodeParamName(name) {
   try {
     return decodeURIComponent(name);
@@ -98,7 +100,7 @@ function redactUrl(url) {
   }
 
   // Userinfo in every URL, also one inside a param value.
-  const safe = url.replace(/\/\/[^/@]+@/g, `//${REDACTED}@`);
+  const safe = url.replace(/\/\/[^/@?#]+@/g, `//${REDACTED}@`);
   // A query param named like a secret env key: token, api_key, exaApiKey,
   // private_token, also when the name is percent-encoded. The value runs to
   // the next & or #, so a fragment is kept.
@@ -107,7 +109,7 @@ function redactUrl(url) {
   QUERY_PARAM_NAME.lastIndex = 0;
   let match;
   while ((match = QUERY_PARAM_NAME.exec(safe))) {
-    if (!SECRET_KEY_PATTERN.test(decodeParamName(match[1]))) continue;
+    if (!QUERY_SECRET_KEY_PATTERN.test(decodeParamName(match[1]))) continue;
     const start = match.index + match[0].length;
     let end = start;
     while (end < safe.length && safe[end] !== '&' && safe[end] !== '#') end++;

@@ -51,9 +51,11 @@ function redactCredentialValues(text) {
   ASSIGNMENT.lastIndex = 0;
   for (let match = ASSIGNMENT.exec(text); match; match = ASSIGNMENT.exec(text)) {
     if (!CREDENTIAL_WORD.test(match[1])) continue;
-    if (match[1].toLowerCase() === 'auth' && match[3] !== ':') continue;
+    if (match[1].toLowerCase() === 'auth' && !match[0].includes('=') && !match[0].includes(':')) continue;
     if (!match[0].includes('=') && !match[0].includes(':') && !/password|token|authorization/i.test(match[1])) continue;
-    const authScheme = /^(?:bearer|basic|token|bot)\s+/i.exec(text.slice(match.index + match[0].length));
+    const authScheme = match[1].toLowerCase() === 'authorization'
+      ? /^\S+\s+/.exec(text.slice(match.index + match[0].length))
+      : /^(?:bearer|basic|token|bot)\s+/i.exec(text.slice(match.index + match[0].length));
     const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
     const valuePattern = match[2] && match[3] === ':' ? JSON_FIELD_VALUE : TEXT_VALUE;
     valuePattern.lastIndex = valueStart;
@@ -91,7 +93,9 @@ function redactSecrets(value) {
   // as its value, and the key pattern would then no longer match.
   return redactCredentialValues(String(value || '')
     .replace(LINE_BREAK, ' ')
-    .replace(PRIVATE_KEY_BLOCK, '<REDACTED>'))
+    .replace(PRIVATE_KEY_BLOCK, '<REDACTED>')
+    .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
+    .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>'))
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '<REDACTED>')
     .replace(/\bgh[pousr]_[A-Za-z0-9_]+\b/g, '<REDACTED>')
     .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>');

@@ -535,8 +535,8 @@ _SECRET_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
     r"""(["'"'"'\s:=\\]{1,8})"""
     r"((?:bearer|basic|token|bot)\s+)?"
-    r"""((?:(?![;&,|][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?["'"'"'\s:=\\])"""
-    r"""[^\s"'"'"'\\]){8,})"""
+    r"""((?:(?![;&,|)(]+[\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?["'"'"'\s:=\\])"""
+    r"""(?!\)(?=$|[\s;&,|)(\\\x22\x27]))[^\s"'"'"'\\]){8,})"""
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
 # end of the truncated text), GitHub tokens, AWS key IDs, Anthropic and OpenAI
@@ -613,8 +613,8 @@ _SECRET_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
     r"""(["'"'"'\s:=\\]{1,8})"""
     r"((?:bearer|basic|token|bot)\s+)?"
-    r"""((?:(?![;&,|][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?["'"'"'\s:=\\])"""
-    r"""[^\s"'"'"'\\]){8,})"""
+    r"""((?:(?![;&,|)(]+[\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?["'"'"'\s:=\\])"""
+    r"""(?!\)(?=$|[\s;&,|)(\\\x22\x27]))[^\s"'"'"'\\]){8,})"""
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
 # end of the truncated text), GitHub tokens, AWS key IDs, Anthropic and OpenAI

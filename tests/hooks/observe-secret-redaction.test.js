@@ -232,7 +232,7 @@ if (process.platform === 'win32') {
     const query = `curl "https://x.test/?token=CANARYfirst&client_secret_key=${password}"`;
     const spaced = `TOKEN=CANARYfirst,PASSWORD = '${password}'`;
     const whitespaceSeparated = `TOKEN=CANARYfirst;PASSWORD ${password}`;
-    test(`redacts a labeled value with symbols whole: ${password.replace(/\w/g, '')}`, () => {
+    test('redacts a labeled value with shell symbols whole', () => {
       for (const [command, expected] of [[quoted, "PASSWORD='[REDACTED]' ./migrate.sh"],
         [`export PASSWORD=${password}`, 'export PASSWORD=[REDACTED]'],
         [joined, "TOKEN=[REDACTED];PASSWORD='[REDACTED]' ./migrate.sh"],
@@ -274,6 +274,11 @@ if (process.platform === 'win32') {
     }
     const fallback = capture('post', JSON.stringify(commands), 'parse_error');
     assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
+    const parenthesized = '(token=CANARYfirst)(password: CANARYsecond)';
+    const input = capture('pre', { tool_name: 'Bash', tool_input: { command: parenthesized } });
+    assert.equal(capturedField(input, 'command'), '(token=[REDACTED])(password: [REDACTED])');
+    const fallbackParenthesized = capture('post', JSON.stringify([parenthesized]), 'parse_error');
+    assert.ok(!fallbackParenthesized.includes('CANARY'), 'parenthesized label value persisted in the parse-error fallback');
   });
   // A labeled JWT cut inside a payload longer than 256 chars at the capture limit.
   test('redacts a keyword-labeled JWT cut inside a long payload', () => {

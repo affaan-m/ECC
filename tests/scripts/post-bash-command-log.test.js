@@ -298,6 +298,8 @@ if (
       // An expansion joined after the quote is part of the word, whatever it holds.
       ['curl -H "x-api-key: prefix"${KEY:-left&right} https://x.test', 'curl -H "x-api-key: <REDACTED> https://x.test'],
       ['curl -H "X-Auth-Token: prefix"$(echo${IFS}private-value) https://x.test', 'curl -H "X-Auth-Token: <REDACTED> https://x.test'],
+      ['echo --secret=abc{def --verbose; whoami', 'echo --secret=<REDACTED> --verbose; whoami'],
+      ['echo --secret=${KEY:-left)middle&right}', 'echo --secret=<REDACTED>'],
     ];
     for (const [command, expected] of cases) {
       assert.strictEqual(sanitizeCommand(command), expected);
