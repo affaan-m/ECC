@@ -59,6 +59,15 @@ test('does not select a dependency declaration inside a quoted value',
 test('does not match the suffix of a hyphenated dependency key',
   '[tool.uv]\ndev-dependencies = ["pytest"]\n[project]\ndependencies = ["flask"]\n',
   ['flask'], ['flask']);
+test('decodes an escaped project table name before selecting dependencies',
+  '["proj\\u0065ct"]\ndependencies = ["fastapi"]\n',
+  ['fastapi'], ['fastapi']);
+test('decodes quoted keys in dotted project dependencies',
+  '"pro\\U0000006Aect" . "depend\\u0065ncies" = ["flask"]\n',
+  ['flask'], ['flask']);
+test('decodes inline project keys without treating literal keys as escaped',
+  "'proj\\u0065ct' = { dependencies = ['django'] }\n\"proj\\u0065ct\" = { \"depend\\u0065ncies\" = ['flask'] }\n",
+  ['flask'], ['flask']);
 test('ignores Hatch environment dependencies before the project table',
   '[tool.hatch.envs.test]\r\ndependencies = ["pytest"]\r\n[project]\r\ndependencies = ["fastapi[standard]"]\r\n',
   ['fastapi'], ['fastapi']);
