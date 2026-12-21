@@ -2116,28 +2116,24 @@ file.ts
     assert.strictEqual(lowerResult.shortId, 'abcd1234');
   })) passed++; else failed++;
 
-  // ── Round 111: parseSessionMetadata context with nested triple backticks — lazy regex truncation ──
-  console.log('\nRound 111: parseSessionMetadata (nested ``` in context — lazy \\S*? stops at first ```):");');
-  if (test('parseSessionMetadata context capture truncated by nested triple backticks', () => {
-    // The regex: /### Context to Load\s*\n```\n([\s\S]*?)```/
-    // The lazy [\s\S]*? matches as few chars as possible, so it stops at the
-    // FIRST ``` it encounters — even if that's inside the code block content.
+  // ── Round 111: parseSessionMetadata context with nested triple backticks ──
+  console.log('\nRound 111: parseSessionMetadata (nested ``` in context):');
+  if (test('parseSessionMetadata preserves inline triple backticks inside Context fence', () => {
     const content = [
       '# Session',
       '',
       '### Context to Load',
       '```',
       'const x = 1;',
-      '```nested code block```',  // Inner ``` causes premature match end
+      '```nested code block```',
       'const y = 2;',
       '```'
     ].join('\n');
     const meta = sessionManager.parseSessionMetadata(content);
-    // Lazy regex stops at the inner ```, so context only captures "const x = 1;\n"
     assert.ok(meta.context.includes('const x = 1'),
       'Context should contain text before the inner backticks');
-    assert.ok(!meta.context.includes('const y = 2'),
-      'Context should NOT contain text after inner ``` (lazy regex stops early)');
+    assert.ok(meta.context.includes('const y = 2'),
+      'Context should keep text after inline triple backticks inside the fence');
     // Without nested backticks, full content is captured
     const cleanContent = [
       '# Session',
@@ -2723,6 +2719,356 @@ file.ts
     const meta6 = sessionManager.parseSessionMetadata(tabTitle);
     assert.strictEqual(meta6.title, 'Tab Title',
       'Tab after # matches \\s+ (\\s includes \\t)');
+  })) passed++; else failed++;
+
+  if (test('keeps headings and ignores checklist items inside fenced code blocks', () => {
+    for (const newline of ['\n', '\r\n']) {
+      const content = [
+        '# Fenced Session',
+        '',
+        '### Completed',
+        '- [x] Real task 1',
+        '````markdown',
+        '```md',
+        '### Fake Heading Inside Code Block',
+        '- [x] Example task inside fence',
+        '```',
+        '````',
+        '- [x] Real task 2',
+        '',
+        '### In Progress',
+        '- [ ] Pending task 1',
+        '~~~text',
+        '## Not a boundary',
+        '- [ ] Example pending inside fence',
+        '~~~',
+        '- [ ] Pending task 2',
+        '',
+        '### Notes for Next Session',
+        'Before snippet:',
+        '```bash',
+        '# shell comment',
+        'npm test',
+        '```',
+        'Inline ```fence``` marker stays prose.',
+        'After snippet.',
+        '',
+        '### Context to Load',
+        '```text',
+        'src/index.ts',
+        'docs/architecture.md',
+        '```',
+        '',
+        '### Appendix',
+        '```',
+        'should-not-leak.txt',
+        '```',
+      ].join(newline);
+      const meta = sessionManager.parseSessionMetadata(content);
+      assert.deepStrictEqual(meta.completed, ['Real task 1', 'Real task 2']);
+      assert.deepStrictEqual(meta.inProgress, ['Pending task 1', 'Pending task 2']);
+      assert.strictEqual(meta.notes, [
+        'Before snippet:',
+        '```bash',
+        '# shell comment',
+        'npm test',
+        '```',
+        'Inline ```fence``` marker stays prose.',
+        'After snippet.',
+      ].join(newline));
+      assert.strictEqual(meta.context, ['src/index.ts', 'docs/architecture.md'].join(newline));
+    }
+  })) passed++; else failed++;
+
+  if (test('does not leak a later code block into an empty Context to Load section', () => {
+    const content = [
+      '# Session',
+      '',
+      '### Context to Load',
+      'No fenced block here.',
+      '',
+      '### Appendix',
+      '```text',
+      'unrelated.ts',
+      '```',
+    ].join('\n');
+    assert.strictEqual(sessionManager.parseSessionMetadata(content).context, '');
+  })) passed++; else failed++;
+
+  if (test('extracts tilde-fenced Context to Load blocks with info strings', () => {
+    const content = [
+      '# Session',
+      '',
+      '### Context to Load',
+      '~~~bash',
+      'scripts/lib/session-manager.js',
+      '~~~',
+    ].join('\n');
+    assert.strictEqual(
+      sessionManager.parseSessionMetadata(content).context,
+      'scripts/lib/session-manager.js'
+    );
+  })) passed++; else failed++;
+
+  if (test('ignores checklist examples inside fences indented under list items', () => {
+    const content = [
+      '# Session',
+      '',
+      '### Completed',
+      '- [x] Real completed item',
+      '    ```markdown',
+      '    - [x] Example completed inside indented fence',
+      '    ```',
+      '- [x] Second completed item',
+      '',
+      '### In Progress',
+      '- [ ] Real pending item',
+      '    ~~~markdown',
+      '    - [ ] Example pending inside indented fence',
+      '    ~~~',
+      '- [ ] Second pending item',
+    ].join('\n');
+    const meta = sessionManager.parseSessionMetadata(content);
+    assert.deepStrictEqual(meta.completed, ['Real completed item', 'Second completed item']);
+    assert.deepStrictEqual(meta.inProgress, ['Real pending item', 'Second pending item']);
+  })) passed++; else failed++;
+
+  if (test('recovers later metadata sections after an unclosed fence while keeping closed fences protected', () => {
+    const content = [
+      '# Session',
+      '',
+      '### Notes for Next Session',
+      'Unfinished snippet:',
+      '````bash',
+      'echo "forgot to close outer fence"',
+      '```markdown',
+      '### Fake Heading Inside Inner Closed Fence',
+      '- [x] Fake task',
+      '```',
+      '',
+      '### Completed',
+      '- [x] Real task after unclosed fence',
+      '',
+      '### In Progress',
+      '- [ ] Pending task after unclosed fence',
+      '',
+      '### Context to Load',
+      '```text',
+      'scripts/lib/session-manager.js',
+      '```',
+    ].join('\n');
+    const meta = sessionManager.parseSessionMetadata(content);
+    assert.deepStrictEqual(meta.completed, ['Real task after unclosed fence']);
+    assert.deepStrictEqual(meta.inProgress, ['Pending task after unclosed fence']);
+    assert.strictEqual(meta.context, 'scripts/lib/session-manager.js');
+  })) passed++; else failed++;
+
+  if (test('does not let a 4-space indented fence close a top-level code block', () => {
+    const content = [
+      '# Session',
+      '',
+      '### Completed',
+      '- [x] Real task',
+      '```markdown',
+      '    ```',
+      '- [x] Example task inside top-level fence',
+      '```',
+      '- [x] Second real task',
+    ].join('\n');
+    const meta = sessionManager.parseSessionMetadata(content);
+    assert.deepStrictEqual(meta.completed, ['Real task', 'Second real task']);
+  })) passed++; else failed++;
+
+  if (test('handles repeated unclosed fence openers in linear time', () => {
+    const unclosed = Array.from({ length: 1500 }, () => '```text').join('\n');
+    const content = [
+      '# Session',
+      '',
+      '### Notes for Next Session',
+      unclosed,
+      '',
+      '### Completed',
+      '- [x] Parsed after unclosed openers',
+    ].join('\n');
+    const meta = sessionManager.parseSessionMetadata(content);
+    assert.deepStrictEqual(meta.completed, ['Parsed after unclosed openers']);
+  })) passed++; else failed++;
+
+  if (test('distinguishes standalone and list-contained fence indentation', () => {
+    for (const newline of ['\n', '\r\n']) {
+      for (const [heading, marker, field] of [
+        ['Completed', '[x]', 'completed'],
+        ['In Progress', '[ ]', 'inProgress'],
+      ]) {
+        for (const indent of [0, 1, 2, 3]) {
+          // Standalone fence (preceded by paragraph, no list container):
+          // 4-space closer must NOT close the fence.
+          const standalone = [
+            `### ${heading}`,
+            'Standalone snippet:',
+            '',
+            `${' '.repeat(indent)}\`\`\`markdown`,
+            '    ```',
+            `- ${marker} Example inside standalone fence`,
+            '```',
+            `- ${marker} Real after standalone fence`,
+          ].join(newline);
+          assert.deepStrictEqual(
+            sessionManager.parseSessionMetadata(standalone)[field],
+            ['Real after standalone fence'],
+            `standalone ${heading}, indent ${indent}, newline ${JSON.stringify(newline)}`
+          );
+        }
+
+        // 1-space opener directly after a `- ` item exits the list container
+        // (col 1 < content col 2), so a 4-space closer must NOT close it.
+        const exitedList = [
+          `### ${heading}`,
+          `- ${marker} Before exited fence`,
+          ' ```markdown',
+          '    ```',
+          `- ${marker} Example inside exited fence`,
+          '```',
+          `- ${marker} After exited fence`,
+        ].join(newline);
+        assert.deepStrictEqual(
+          sessionManager.parseSessionMetadata(exitedList)[field],
+          ['Before exited fence', 'After exited fence'],
+          `exitedList ${heading}, newline ${JSON.stringify(newline)}`
+        );
+
+        // List-contained 2-space opener inside `- ` (content col 2):
+        // a 4-space closer (2 spaces relative to container <= 3) DOES close it.
+        const listContained = [
+          `### ${heading}`,
+          `- ${marker} Before list fence`,
+          '  ```markdown',
+          '  - [x] Example checked inside list fence',
+          '  - [ ] Example unchecked inside list fence',
+          '    ```',
+          `- ${marker} After list fence`,
+        ].join(newline);
+        assert.deepStrictEqual(
+          sessionManager.parseSessionMetadata(listContained)[field],
+          ['Before list fence', 'After list fence'],
+          `listContained ${heading}, newline ${JSON.stringify(newline)}`
+        );
+
+        // Nested 4-space list container (`  - ` -> content col 4):
+        // a 6-space closer (2 spaces relative to container <= 3) DOES close it.
+        const nestedListContained = [
+          `### ${heading}`,
+          `- ${marker} Outer task`,
+          `  - ${marker} Nested task`,
+          '    ```markdown',
+          '    - [x] Example checked inside nested fence',
+          '    - [ ] Example unchecked inside nested fence',
+          '      ```',
+          `- ${marker} Final task`,
+        ].join(newline);
+        assert.deepStrictEqual(
+          sessionManager.parseSessionMetadata(nestedListContained)[field],
+          ['Outer task', 'Nested task', 'Final task'],
+          `nestedListContained ${heading}, newline ${JSON.stringify(newline)}`
+        );
+      }
+    }
+  })) passed++; else failed++;
+
+  if (test('ignores fake headings inside list-contained indented fences', () => {
+    const content = [
+      '# Session',
+      '',
+      '### Completed',
+      '- [x] Before indented fence',
+      '    ```markdown',
+      '    ### Fake Heading Inside List Fence',
+      '    - [x] Example task inside list fence',
+      '    ```',
+      '- [x] After indented fence',
+    ].join('\n');
+    assert.deepStrictEqual(
+      sessionManager.parseSessionMetadata(content).completed,
+      ['Before indented fence', 'After indented fence']
+    );
+  })) passed++; else failed++;
+
+  if (test('recovers the first closed context block after an unclosed longer opener', () => {
+    const content = [
+      '# Session',
+      '',
+      '### Context to Load',
+      '````text',
+      'unfinished outer snippet',
+      '```text',
+      'scripts/lib/session-manager.js',
+      '```',
+      '',
+      '### Appendix',
+      '```text',
+      'should-not-leak.js',
+      '```',
+    ].join('\n');
+    assert.strictEqual(
+      sessionManager.parseSessionMetadata(content).context,
+      'scripts/lib/session-manager.js'
+    );
+
+    const noClosedInContext = [
+      '# Session',
+      '',
+      '### Context to Load',
+      '````text',
+      'still unclosed',
+      '',
+      '### Appendix',
+      '```text',
+      'should-not-leak.js',
+      '```',
+    ].join('\n');
+    assert.strictEqual(sessionManager.parseSessionMetadata(noClosedInContext).context, '');
+  })) passed++; else failed++;
+
+  if (test('stops an unclosed list-contained fence before later unindented sections', () => {
+    const content = [
+      '# Session',
+      '',
+      '### Completed',
+      '- [x] Task with unfinished snippet',
+      '    ```markdown',
+      '    ### Fake Heading Inside List Fence',
+      '    - [x] Example task inside list fence',
+      '',
+      '### In Progress',
+      '- [ ] Real pending task',
+      '',
+      '### Context to Load',
+      '```text',
+      'scripts/lib/session-manager.js',
+      '```',
+    ].join('\n');
+    const meta = sessionManager.parseSessionMetadata(content);
+    assert.deepStrictEqual(meta.completed, ['Task with unfinished snippet']);
+    assert.deepStrictEqual(meta.inProgress, ['Real pending task']);
+    assert.strictEqual(meta.context, 'scripts/lib/session-manager.js');
+  })) passed++; else failed++;
+
+  if (test('skips repeated unclosed top-level openers even with a trailing indented closer', () => {
+    const unclosed = Array.from({ length: 1500 }, () => '```text').join('\n');
+    const content = [
+      '# Session',
+      '',
+      '### Notes for Next Session',
+      unclosed,
+      '    ```',
+      '',
+      '### Completed',
+      '- [x] Parsed after unclosed openers',
+    ].join('\n');
+    const start = Date.now();
+    const meta = sessionManager.parseSessionMetadata(content);
+    assert.deepStrictEqual(meta.completed, ['Parsed after unclosed openers']);
+    assert.ok(Date.now() - start < 2000, 'parser should skip unclosed top-level openers in linear time');
   })) passed++; else failed++;
 
   // Summary
