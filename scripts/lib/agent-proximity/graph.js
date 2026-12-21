@@ -47,27 +47,125 @@ function toRepoRel(repoRoot, absPath) {
   return path.relative(repoRoot, absPath).split(path.sep).join('/');
 }
 
-// Match relative specifiers only (./ or ../). Bare specifiers are node_modules
-// and never the target of an in-repo collision.
-// Consume import whitespace once; a word boundary before `from` avoids
-// overlapping whitespace quantifiers on incomplete import statements.
-const SPEC_PATTERNS = [
-  /\brequire\s*\(\s*['"](\.[^'"]+)['"]\s*\)/g,
-  /\bimport\b\s*(?![\s(.])(?:[^;'"]*?\bfrom\s*)?['"](\.[^'"]+)['"]/g,
-  /\bimport\s*\(\s*['"](\.[^'"]+)['"]\s*[,)]/g,
-  /export\s+(?:\*|\{[^}]*\})\s+from\s+['"](\.[^'"]+)['"]/g
-];
+// Walk forward once. Trivia is discarded before matching imports, so a
+// semicolon inside a comment cannot terminate an import declaration.
+function* moduleTokens(source, jsx) {
+  const word = /[\w$]+/y;
+  const contexts = [];
+  let mode = 'js';
+  let expression = true;
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i++];
+    const next = source[i];
+    if (mode === 'template') {
+      if (ch === '\\') i++;
+      else if (ch === '`') {
+        mode = contexts.pop();
+        expression = false;
+      } else if (ch === '$' && next === '{') {
+        i++;
+        contexts.push(mode);
+        mode = 'js';
+        expression = true;
+      }
+      continue;
+    }
+    if (mode === 'text' || (jsx && mode === 'js' && expression && ch === '<' && next && /[A-Za-z>]/.test(next))) {
+      if (ch === '<') {
+        if (next === '/') mode = 'closing';
+        else {
+          contexts.push(mode);
+          mode = 'tag';
+        }
+      } else if (ch === '{') {
+        contexts.push(mode);
+        mode = 'js';
+        expression = true;
+      }
+      continue;
+    }
+    if (mode !== 'js' && ch === '>') {
+      mode = mode === 'closing' || source[i - 2] === '/' ? contexts.pop() : 'text';
+      expression = false;
+      continue;
+    }
+    if (ch === '{') {
+      contexts.push(mode);
+      mode = 'js';
+    } else if (ch === '}' && contexts.length) {
+      mode = contexts.pop();
+    } else if (ch === '"' || ch === "'") {
+      const start = i;
+      while (i < source.length && source[i] !== ch && !/[\r\n]/.test(source[i])) {
+        i += source[i] === '\\' ? 2 : 1;
+      }
+      if (source[i] === ch) {
+        if (mode === 'js') yield source.slice(start - 1, i + 1);
+        i++;
+      }
+      expression = false;
+      continue;
+    } else if (mode !== 'js' || /\s/.test(ch)) continue;
+    else if (ch === '/' && (next === '/' || next === '*')) {
+      const end = source.indexOf(next === '/' ? '\n' : '*/', i + 1);
+      if (end < 0) return;
+      i = end + (next === '/' ? 1 : 2);
+      continue;
+    } else if (ch === '`') {
+      contexts.push(mode);
+      mode = 'template';
+      yield ch;
+      continue;
+    } else if (ch === '/' && expression) {
+      let inClass = false;
+      while (i < source.length) {
+        const c = source[i++];
+        if (c === '\\') i++;
+        else if (c === '[') inClass = true;
+        else if (c === ']') inClass = false;
+        else if ((c === '/' && !inClass) || c === '\n') break;
+      }
+      expression = false;
+      yield '/';
+      continue;
+    }
+    word.lastIndex = i - 1;
+    const match = word.exec(source);
+    if (match) i = word.lastIndex;
+    const token = match ? match[0] : ch;
+    expression = /^(?:return|throw|case|yield|default|await|[=(:,;!?&|{}+*-])$/.test(token);
+    yield token;
+  }
+}
 
-function extractRelativeSpecifiers(source) {
-  const specs = new Set();
-  for (const re of SPEC_PATTERNS) {
-    re.lastIndex = 0;
-    let m;
-    while ((m = re.exec(source)) !== null) {
-      specs.add(m[1]);
+function extractRelativeSpecifiers(source, file = '') {
+  const required = new Set();
+  const imports = new Set();
+  // Type assertions in non-JSX TypeScript are not opening tags.
+  const jsx = !/\.[cm]?ts$/i.test(file);
+  const tokens = [...moduleTokens(source, jsx)];
+  let declaration = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    const next = tokens[i + 1];
+    if (token === ';') declaration = false;
+    if (token === 'import' || token === 'export') {
+      declaration = next !== '(' && next !== '.' && tokens[i - 1] !== '.';
+    }
+    if (!/^['"]\.\.?\//.test(token)) continue;
+    const spec = token.slice(1, -1);
+    const prev = tokens[i - 1];
+    if (prev === '(' && tokens[i - 3] !== '.') {
+      const call = tokens[i - 2];
+      if (call === 'require' && next === ')') required.add(spec);
+      if (call === 'import' && (next === ')' || next === ',')) imports.add(spec);
+    } else if (declaration && (prev === 'from' || prev === 'import')) {
+      imports.add(spec);
+      declaration = false;
     }
   }
-  return [...specs];
+  return [...new Set([...required, ...imports])];
 }
 
 /**
@@ -128,7 +226,7 @@ function buildDependencyGraph(repoRoot, files, deps = {}) {
     }
     const edges = new Set(adjacency[normalized] || []);
     const baseDir = path.dirname(path.join(repoRoot, normalized));
-    for (const spec of extractRelativeSpecifiers(source)) {
+    for (const spec of extractRelativeSpecifiers(source, normalized)) {
       const target = path.resolve(baseDir, spec);
       if (!resolutions.has(target)) resolutions.set(target, resolveTarget(repoRoot, target, deps));
       const resolved = resolutions.get(target);
@@ -158,7 +256,7 @@ function buildDependencyGraphFromSources(sources = {}) {
   };
   for (const file of fileList) {
     const edges = new Set();
-    for (const spec of extractRelativeSpecifiers(String(files.get(file) || ''))) {
+    for (const spec of extractRelativeSpecifiers(String(files.get(file) || ''), file)) {
       const resolved = tryResolve(file, spec);
       if (resolved && resolved !== file) edges.add(resolved);
     }

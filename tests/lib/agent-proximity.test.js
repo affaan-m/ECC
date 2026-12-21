@@ -252,6 +252,29 @@ test('fix(proximity): recognize literal dynamic imports with options and spaced 
   ].join('\n'));
   assert.deepStrictEqual(specs, ['./data', './config.json', './lazy']);
 });
+test('scan skips comment punctuation and distinguishes regex, template and JSX contexts', () => {
+  const source = [
+    "import/*; ' */{a}/* ; */from/*;*/'./a';",
+    "const pattern = /[/*]import '.\\/fake'/;",
+    "const n = 10 / 2; import './b';",
+    "const t = `import './fake' ${`inner ${import('./c')}`}`;",
+    "const node = <div>don't /* import './fake' <b>{import('./d')}</b></div>;",
+    "export{e}from'./e';",
+  ].join('\n');
+  assert.deepStrictEqual(extractRelativeSpecifiers(source), ['./a', './b', './c', './d', './e']);
+});
+test('TypeScript assertions do not hide subsequent imports', () => {
+  assert.deepStrictEqual(extractRelativeSpecifiers("const x = <T>y; import './dep';", 'a.ts'), ['./dep']);
+});
+test('repeated import prefixes complete within the child process timeout', () => {
+  const result = spawnSync(process.execPath, ['-e', `
+    const { extractRelativeSpecifiers } = require(process.argv[1]);
+    const source = '/*' + 'import '.repeat(20000) + "*/ import './real';";
+    console.log(JSON.stringify(extractRelativeSpecifiers(source)));
+  `, require.resolve('../../scripts/lib/agent-proximity/graph')], { timeout: 3000, encoding: 'utf8' });
+  assert.strictEqual(result.status, 0, String(result.error || result.stderr));
+  assert.deepStrictEqual(JSON.parse(result.stdout), ['./real']);
+});
 test('graphDistance: direct edge is 1, two hops is 2, unreachable is Infinity', () => {
   const g = { adjacency: { 'a.js': ['b.js'], 'b.js': ['c.js'], 'c.js': [], 'z.js': [] } };
   assert.strictEqual(graphDistance(g, 'a.js', 'b.js'), 1);
