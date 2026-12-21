@@ -294,6 +294,17 @@ function runTests() {
     passed++;
   else failed++;
 
+  if (
+    test('summary respects inline triple runs, mixed markers and punctuation flanking', () => {
+      assert.strictEqual(extractSummary('Use `<!--\n_*_\nend` safely.'), 'Use `<!-- _*_ end` safely.');
+      assert.strictEqual(extractSummary('```code``` explains X.\n\nNext.'), '```code``` explains X.');
+      const first = '*Review README.*files carefully.*';
+      assert.strictEqual(extractSummary(first + ' More.'), first);
+    })
+  )
+    passed++;
+  else failed++;
+
   // --- loadAgent / loadAgents ---
 
   // Create a temp directory with test agent files

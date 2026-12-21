@@ -55,7 +55,7 @@ function codeSpanTracker(text) {
     if (start >= boundary) {
       lastRun.clear();
       boundary = text.length;
-      const runs = /`+|\n[^\S\n]*(?:\n|`{3}|~{3}|[#|]|(?:[-*+]|\d{1,9}[.)])(?:\s|$)|(?:[-*_][ \t]*){3,}(?=\r?\n|$))/g;
+      const runs = /`+|\n[^\S\n]*(?:\n|`{3,}(?!`)(?=[^`\n]*(?:\n|$))|~{3}|[#|]|(?:[-*+]|\d{1,9}[.)])(?:\s|$)|([-*_])(?:[ \t]*\1){2,}[ \t]*(?=\r?\n|$))/g;
       runs.lastIndex = start + width;
       for (const match of text.matchAll(runs)) {
         if (match[0][0] === '\n') {
@@ -100,7 +100,7 @@ function* visibleLines(body) {
       }
       if (!ticks && !visible && /^[`~]/.test(raw[i])) {
         const opener = /^(`{3,}|~{3,})/.exec(raw.slice(i));
-        if (opener) {
+        if (opener && (opener[0][0] !== '`' || !raw.includes('`', i + opener[0].length))) {
           fence = opener[0];
           yield '';
           break;
@@ -149,7 +149,10 @@ function emphasisClosers(text) {
     } else if (!ticks) {
       const before = text[i - 1] || ' ';
       const after = text[i + token.length] || ' ';
-      if (open.has(token) && /\S/.test(before) && (token[0] === '*' || /[\s\p{P}]/u.test(after))) {
+      const boundaryAfter = /[\s\p{P}\p{S}]/u.test(after);
+      const canClose = /\S/.test(before) &&
+        (boundaryAfter || (token[0] === '*' && !/[\p{P}\p{S}]/u.test(before)));
+      if (open.has(token) && canClose) {
         closers.add(i);
         open.delete(token);
       } else if (/[\s([{“"']/.test(before) && /\S/.test(after)) {
