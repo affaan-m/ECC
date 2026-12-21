@@ -281,6 +281,19 @@ function runTests() {
     passed++;
   else failed++;
 
+  if (
+    test('summary ends code lookahead at block boundaries and consumes intraword closers', () => {
+      for (const block of ['# Heading', '- List', '| Cell', '1. Item', '---\nNext']) {
+        assert.strictEqual(extractSummary('Use ` here<!-- hidden -->.\n' + block + ' `'), 'Use ` here.');
+      }
+      assert.strictEqual(extractSummary('Use `a\\` *Review code.* More.'), 'Use `a\\` *Review code.*');
+      const literal = 'Use *bold*text with README.* files.';
+      assert.strictEqual(extractSummary(literal), literal);
+    })
+  )
+    passed++;
+  else failed++;
+
   // --- loadAgent / loadAgents ---
 
   // Create a temp directory with test agent files
