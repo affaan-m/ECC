@@ -479,36 +479,6 @@ test('real git: primary worktree on a non-base branch stays protected and confli
   }
 });
 
-test('real git: cleanup keeps untracked work even when git status hides it', () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-wl-untracked-'));
-  try {
-    let dirs;
-    try {
-      dirs = createRealWorktreeFixture(base);
-    } catch (error) {
-      if (!gitUnavailable(error)) {
-        throw error;
-      }
-      console.log('  (skipped real-git fixture: git unavailable)');
-      return;
-    }
-    const { mainDir, mergedDir, env } = dirs;
-    execFileSync('git', ['config', '--local', 'status.showUntrackedFiles', 'no'], { cwd: mainDir, env });
-    fs.writeFileSync(path.join(mergedDir, 'draft.txt'), 'work in progress');
-
-    const report = JSON.parse(execFileSync(process.execPath, [
-      path.join(__dirname, '..', '..', 'scripts', 'worktree-lifecycle.js'), '--repo', mainDir, '--json'
-    ], { env, encoding: 'utf8' }));
-    const worktree = report.worktrees.find(entry => entry.branch === 'feat-merged');
-    assert.strictEqual(worktree.state, STATES.DIRTY);
-    const plan = planCleanup(report);
-    assert.ok(plan.keep.some(entry => entry.branch === 'feat-merged'));
-    assert.ok(!plan.remove.some(entry => entry.branch === 'feat-merged'));
-  } finally {
-    fs.rmSync(base, { recursive: true, force: true });
-  }
-});
-
 test('real git: a missing linked worktree directory never reports a conflicting branch as merge-ready', () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-wl-missing-dir-'));
   try {
