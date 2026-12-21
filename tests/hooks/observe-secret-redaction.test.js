@@ -231,16 +231,18 @@ if (process.platform === 'win32') {
     const joined = `TOKEN=CANARYpasswordless;${quoted}`;
     const query = `curl "https://x.test/?token=CANARYfirst&client_secret_key=${password}"`;
     const spaced = `TOKEN=CANARYfirst,PASSWORD = '${password}'`;
+    const whitespaceSeparated = `TOKEN=CANARYfirst;PASSWORD ${password}`;
     test(`redacts a labeled value with symbols whole: ${password.replace(/\w/g, '')}`, () => {
       for (const [command, expected] of [[quoted, "PASSWORD='[REDACTED]' ./migrate.sh"],
         [`export PASSWORD=${password}`, 'export PASSWORD=[REDACTED]'],
         [joined, "TOKEN=[REDACTED];PASSWORD='[REDACTED]' ./migrate.sh"],
         [query, 'curl "https://x.test/?token=[REDACTED]&client_secret_key=[REDACTED]"'],
-        [spaced, "TOKEN=[REDACTED],PASSWORD = '[REDACTED]'"]]) {
+        [spaced, "TOKEN=[REDACTED],PASSWORD = '[REDACTED]'"],
+        [whitespaceSeparated, 'TOKEN=[REDACTED];PASSWORD [REDACTED]']]) {
         const records = capture('pre', { tool_name: 'Bash', tool_input: { command } });
         assert.equal(capturedField(records, 'command'), expected);
       }
-      const fallback = capture('post', JSON.stringify([quoted, joined, query, spaced]), 'parse_error');
+      const fallback = capture('post', JSON.stringify([quoted, joined, query, spaced, whitespaceSeparated]), 'parse_error');
       assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
     });
   }

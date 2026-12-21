@@ -534,7 +534,7 @@ _SECRET_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
     r"""(["'"'"'\s:=\\]{1,8})"""
     r"((?:bearer|basic|token|bot)\s+)?"
-    r"((?:(?![;&,|][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?\s*[:=])"
+    r"((?:(?![;&,|][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?(?:\s*[:=]|\s))"
     r"""[^\s"'"'"'\\]){8,})"""
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
@@ -611,7 +611,7 @@ _SECRET_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
     r"""(["'"'"'\s:=\\]{1,8})"""
     r"((?:bearer|basic|token|bot)\s+)?"
-    r"((?:(?![;&,|][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?\s*[:=])"
+    r"((?:(?![;&,|][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?(?:\s*[:=]|\s))"
     r"""[^\s"'"'"'\\]){8,})"""
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
