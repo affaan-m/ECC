@@ -368,7 +368,7 @@ function runStopWithFakeTsc(fakeTscSource, extraEnv = {}, waitForExit = false) {
       while (!fs.existsSync(exitMarker) && Date.now() < deadline) Atomics.wait(pause, 0, 0, 50);
       assert.ok(fs.existsSync(exitMarker), 'fake tsc must exit before fixture cleanup');
     }
-    fs.rmSync(projectDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    fs.rmSync(projectDir, { recursive: true, force: true, maxRetries: 60, retryDelay: 250 });
   }
 }
 
