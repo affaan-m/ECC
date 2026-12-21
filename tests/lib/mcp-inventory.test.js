@@ -98,6 +98,22 @@ test('redactArgs strips secrets in args (value, --flag value, --flag=value forms
   assert.ok(out.includes('--modelApiKey'), 'must keep the flag name itself');
 });
 
+test('redactArgs strips credential headers and keeps other colon arguments', () => {
+  assert.deepStrictEqual(redactArgs([
+    '--header', 'Authorization: Bearer fixture-secret',
+    '--header=Authorization: Bearer fixture-secret',
+    '-H', 'X-Api-Key:fixture-secret',
+    'Cookie: session=fixture-secret',
+  ]), [
+    '--header', 'Authorization: ***',
+    '--header=Authorization: ***',
+    '-H', 'X-Api-Key:***',
+    'Cookie: ***',
+  ]);
+  const plain = ['--header', 'Accept: text/event-stream', 'auth-server:latest', 'C:\\tools\\server.js', 'https://mcp.example.com/sse'];
+  assert.deepStrictEqual(redactArgs(plain), plain);
+});
+
 test('redactUrl strips userinfo and token query params', () => {
   assert.strictEqual(redactUrl('https://user:pass@mcp.example.com/sse'), 'https://***@mcp.example.com/sse');
   assert.ok(!redactUrl('https://mcp.example.com/sse?token=ghp_FAKEFAKEFAKEFAKEFAKE').includes('ghp_abcdef'));
@@ -424,9 +440,11 @@ function captureStdout(fn) {
 
 test('JSON readers accept configs saved with a UTF-8 BOM', () => {
   const home = tmpHome();
-  fs.writeFileSync(path.join(home, '.claude.json'), '\uFEFF' + JSON.stringify({ mcpServers: { a: { command: 'x' } } }), 'utf8');
+  fs.writeFileSync(path.join(home, '.claude.json'), '\uFEFF' + JSON.stringify({ mcpServers: { a: { command: 'x', args: ['--header', 'Authorization: Bearer fixture-secret'] } } }), 'utf8');
   fs.writeFileSync(path.join(home, '.opencode.json'), '\uFEFF' + JSON.stringify({ mcp: { b: { type: 'local', command: ['y'] } } }), 'utf8');
-  assert.deepStrictEqual(readClaudeCodeMcp({ homeDir: home }).map(r => r.name), ['a']);
+  const [claude] = readClaudeCodeMcp({ homeDir: home });
+  assert.strictEqual(claude.name, 'a');
+  assert.ok(!JSON.stringify(normalizeServerEntry(claude)).includes('fixture-secret'));
   assert.deepStrictEqual(readOpencodeMcp({ homeDir: home }).map(r => r.name), ['b']);
 });
 

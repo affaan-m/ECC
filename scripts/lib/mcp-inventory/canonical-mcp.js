@@ -23,6 +23,10 @@ const SECRET_VALUE_PATTERNS = [
 // A CLI flag whose following value is a secret (e.g. --modelApiKey sk-...).
 const SECRET_FLAG_PATTERN = /(^|[-_])(api[-_]?key|apikey|token|secret|password|passwd|auth|credential|access[-_]?key|private[-_]?key)$/i;
 
+// A header argument, alone or inline: "Authorization: x", --header=X-Api-Key:x.
+const HEADER_ARG_PATTERN = /^((?:--?[A-Za-z0-9_-]+=)?([A-Za-z0-9_-]+):\s*)(?!\/\/)\S/;
+const SECRET_HEADER_PATTERN = /(authorization|cookie)$/i;
+
 function looksLikeSecretValue(value) {
   if (typeof value !== 'string') {
     return false;
@@ -52,6 +56,12 @@ function redactArgs(args) {
   for (let index = 0; index < list.length; index += 1) {
     const current = list[index];
     if (typeof current !== 'string') {
+      continue;
+    }
+
+    const header = current.match(HEADER_ARG_PATTERN);
+    if (header && (SECRET_HEADER_PATTERN.test(header[2]) || SECRET_FLAG_PATTERN.test(header[2]))) {
+      result.push(`${header[1]}${REDACTED}`);
       continue;
     }
 
