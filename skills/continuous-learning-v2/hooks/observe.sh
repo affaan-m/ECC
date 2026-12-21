@@ -551,11 +551,19 @@ _SECRET_SYMBOLS_RE = re.compile(
     r"""["'"'"'\s:=\\]{1,8}(?:(?:bearer|basic|token|bot)\s+)?[^\s"'"'"'\\]{8})"""
     r"""[^\s"'"'"'\\]){8,})"""
 )
-# A quoted value after an = or : is also hidden whole up to its closing quote,
-# spaces and all, so text in it that looks like another credential, as in
-# abc def{TOKEN=abcdefgh} in quotes, cannot cut it short. The value stops at
-# that quote, a backslash or a line break.
+# Inside quotes a value can hold text that looks like another credential, as
+# in abc;TOKEN=abcdefgh. _SECRET_QUOTED_RE hides a quoted value up to the next
+# space, quote or backslash, so that text cannot cut it short. When an = or :
+# follows the label and the quote follows that, each within 3 spaces,
+# _SECRET_PHRASE_RE hides the value up to its closing quote, spaces and all,
+# as in abc def{TOKEN=abcdefgh}, and stops at a backslash or a line break.
 _SECRET_QUOTED_RE = re.compile(
+    r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
+    r"""(["'"'"'\s:=\\]{0,7}["'"'"'])"""
+    r"((?:bearer|basic|token|bot)\s+)?"
+    r"""([^\s"'"'"'\\]{8,})"""
+)
+_SECRET_PHRASE_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
     r"""([\s"'"'"'\\]{0,3}[:=][\s\\]{0,3}(["'"'"']))"""
     r"(?:(?:bearer|basic|token|bot)\s+)?"
@@ -588,8 +596,8 @@ _CUT_TAIL_RE = re.compile(
 )
 
 def _hide_labeled(text):
-    spans = sorted(m.span(4) for pattern in (_SECRET_RE, _SECRET_SYMBOLS_RE, _SECRET_QUOTED_RE)
-                   for m in pattern.finditer(text))
+    patterns = (_SECRET_RE, _SECRET_SYMBOLS_RE, _SECRET_QUOTED_RE, _SECRET_PHRASE_RE)
+    spans = sorted(m.span(4) for pattern in patterns for m in pattern.finditer(text))
     pieces, end = [], 0
     for start, stop in spans:
         if start >= end:
@@ -665,11 +673,19 @@ _SECRET_SYMBOLS_RE = re.compile(
     r"""["'"'"'\s:=\\]{1,8}(?:(?:bearer|basic|token|bot)\s+)?[^\s"'"'"'\\]{8})"""
     r"""[^\s"'"'"'\\]){8,})"""
 )
-# A quoted value after an = or : is also hidden whole up to its closing quote,
-# spaces and all, so text in it that looks like another credential, as in
-# abc def{TOKEN=abcdefgh} in quotes, cannot cut it short. The value stops at
-# that quote, a backslash or a line break.
+# Inside quotes a value can hold text that looks like another credential, as
+# in abc;TOKEN=abcdefgh. _SECRET_QUOTED_RE hides a quoted value up to the next
+# space, quote or backslash, so that text cannot cut it short. When an = or :
+# follows the label and the quote follows that, each within 3 spaces,
+# _SECRET_PHRASE_RE hides the value up to its closing quote, spaces and all,
+# as in abc def{TOKEN=abcdefgh}, and stops at a backslash or a line break.
 _SECRET_QUOTED_RE = re.compile(
+    r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
+    r"""(["'"'"'\s:=\\]{0,7}["'"'"'])"""
+    r"((?:bearer|basic|token|bot)\s+)?"
+    r"""([^\s"'"'"'\\]{8,})"""
+)
+_SECRET_PHRASE_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
     r"""([\s"'"'"'\\]{0,3}[:=][\s\\]{0,3}(["'"'"']))"""
     r"(?:(?:bearer|basic|token|bot)\s+)?"
@@ -702,8 +718,8 @@ _CUT_TAIL_RE = re.compile(
 )
 
 def _hide_labeled(text):
-    spans = sorted(m.span(4) for pattern in (_SECRET_RE, _SECRET_SYMBOLS_RE, _SECRET_QUOTED_RE)
-                   for m in pattern.finditer(text))
+    patterns = (_SECRET_RE, _SECRET_SYMBOLS_RE, _SECRET_QUOTED_RE, _SECRET_PHRASE_RE)
+    spans = sorted(m.span(4) for pattern in patterns for m in pattern.finditer(text))
     pieces, end = [], 0
     for start, stop in spans:
         if start >= end:
