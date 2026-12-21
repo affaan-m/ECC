@@ -254,13 +254,16 @@ if (process.platform === 'win32') {
     const ending = `PASSWORD='${['CANARY', 'TOKEN'].join(';')}'`;
     const braced = `PASSWORD='${['CANARY{TOKEN', 'CANARYinside}'].join('=')}'`;
     const inside = `PASSWORD='${['CANARY;TOKEN', 'CANARYinside'].join('=')}'`;
+    const withSpace = `PASSWORD='${['CANARY two{TOKEN', 'CANARYinside}'].join('=')}'`;
     for (const [command, expected] of [[quoted, "PASSWORD='[REDACTED]' ./migrate.sh"],
       [bare, 'export PASSWORD=[REDACTED]'], [bareEnding, 'export PASSWORD=[REDACTED]'],
-      [ending, "PASSWORD='[REDACTED]'"], [braced, "PASSWORD='[REDACTED]'"], [inside, "PASSWORD='[REDACTED]'"]]) {
+      [ending, "PASSWORD='[REDACTED]'"], [braced, "PASSWORD='[REDACTED]'"], [inside, "PASSWORD='[REDACTED]'"],
+      [withSpace, "PASSWORD='[REDACTED]'"]]) {
       const records = capture('pre', { tool_name: 'Bash', tool_input: { command } });
       assert.equal(capturedField(records, 'command'), expected);
     }
-    const fallback = capture('post', JSON.stringify([quoted, bare, bareEnding, ending, braced, inside]), 'parse_error');
+    const fallback = capture('post', JSON.stringify([quoted, bare, bareEnding, ending, braced, inside, withSpace]),
+      'parse_error');
     assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
   });
   // A label after ;, &, comma or | starts a new value with any separator the
@@ -297,13 +300,30 @@ if (process.platform === 'win32') {
   // that label, and a shorter match inside a longer one keeps the longer end.
   test('hides what any pattern finds when a value holds another label', () => {
     for (const [command, expected] of [
-      [`export SECRET='#${['CANARYtoken', 'CANARYplain2'].join(' ')}'`, "export SECRET='[REDACTED] [REDACTED]'"],
+      [`export SECRET=#${['CANARYtoken', 'CANARYplain2'].join(' ')}`, 'export SECRET=[REDACTED] [REDACTED]'],
       [`export PASSWORD=x@token=${['CANARYinner', 'CANARYtail'].join('@')}`, 'export PASSWORD=[REDACTED]']]) {
       const records = capture('pre', { tool_name: 'Bash', tool_input: { command } });
       assert.equal(capturedField(records, 'command'), expected);
       const fallback = capture('post', JSON.stringify([command]), 'parse_error');
       assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
     }
+  });
+  // A quoted value is hidden whole up to its closing quote, spaces and all.
+  test('hides a quoted value with spaces whole', () => {
+    const phrase = ['CANARY', 'horse', 'battery', 'staple'].join(' ');
+    for (const [command, expected] of [[`PASSWORD='${phrase}' ./migrate.sh`, "PASSWORD='[REDACTED]' ./migrate.sh"],
+      [`export PASSWORD="${phrase}"`, 'export PASSWORD="[REDACTED]"']]) {
+      const records = capture('pre', { tool_name: 'Bash', tool_input: { command } });
+      assert.equal(capturedField(records, 'command'), expected);
+    }
+    // An apostrophe inside double quotes does not end the value, and an auth
+    // scheme before it stays readable.
+    const content = `{"password": "${phrase}'s", "Authorization": "Bearer ${phrase}"}`;
+    const records = capture('pre', { tool_name: 'Write', tool_input: { file_path: '/tmp/cfg.json', content } });
+    assert.equal(capturedField(records, 'content'),
+      '{"password": "[REDACTED]", "Authorization": "Bearer [REDACTED]"}');
+    const fallback = capture('post', JSON.stringify([`PASSWORD='${phrase}'`, content]), 'parse_error');
+    assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
   });
   // A labeled JWT cut inside a payload longer than 256 chars at the capture limit.
   test('redacts a keyword-labeled JWT cut inside a long payload', () => {
@@ -368,6 +388,8 @@ if (process.platform === 'win32') {
     'max_tokens_per_request = 4096',
     'token_count = countTokens(text)',
     'password_hash = hashlib.sha256(pw)',
+    // A key's closing quote is not a quoted value.
+    "{'auth': True, 'region': 'eu-west-1'}",
     'fetch(http://localhost:8080/api/v1)',
     'git clone git@github.com:org/repo.git',
     'https://user@example.com/path',
@@ -420,6 +442,7 @@ cases = {
     "labels after brackets": "token=a" + ",{password" * (n // 10),
     "bracket runs": "token=a" + "},{" * (n // 3),
     "quoted labels": "password='" * (n // 10),
+    "unclosed quote": "password='" + "a b " * (n // 4),
 }
 for name, text in cases.items():
     start = time.perf_counter()
@@ -432,7 +455,7 @@ for name, text in cases.items():
       { input: copies[0], encoding: 'utf8', timeout: 60000 });
     assert.equal(result.status, 0, result.stderr || 'timed out');
     const timings = result.stdout.trim().split('\n');
-    assert.equal(timings.length, 14);
+    assert.equal(timings.length, 15);
     for (const line of timings) {
       const [name, seconds] = line.split('\t');
       assert.ok(Number(seconds) < 2, `${name} took ${seconds}s`);

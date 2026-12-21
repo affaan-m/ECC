@@ -551,14 +551,15 @@ _SECRET_SYMBOLS_RE = re.compile(
     r"""["'"'"'\s:=\\]{1,8}(?:(?:bearer|basic|token|bot)\s+)?[^\s"'"'"'\\]{8})"""
     r"""[^\s"'"'"'\\]){8,})"""
 )
-# A quoted value is also hidden whole up to its closing quote, so text in it
-# that looks like another credential, as in abc{TOKEN=abcdefgh} or
-# abc;TOKEN=abcdefgh in quotes, cannot cut it short.
+# A quoted value after an = or : is also hidden whole up to its closing quote,
+# spaces and all, so text in it that looks like another credential, as in
+# abc def{TOKEN=abcdefgh} in quotes, cannot cut it short. The value stops at
+# that quote, a backslash or a line break.
 _SECRET_QUOTED_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
-    r"""(["'"'"'\s:=\\]{0,7}["'"'"'])"""
-    r"((?:bearer|basic|token|bot)\s+)?"
-    r"""([^\s"'"'"'\\]{8,})"""
+    r"""([\s"'"'"'\\]{0,3}[:=][\s\\]{0,3}(["'"'"']))"""
+    r"(?:(?:bearer|basic|token|bot)\s+)?"
+    r"((?:(?!\3)[^\\\n]){8,})"
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
 # end of the truncated text), GitHub tokens, AWS key IDs, Anthropic and OpenAI
@@ -664,14 +665,15 @@ _SECRET_SYMBOLS_RE = re.compile(
     r"""["'"'"'\s:=\\]{1,8}(?:(?:bearer|basic|token|bot)\s+)?[^\s"'"'"'\\]{8})"""
     r"""[^\s"'"'"'\\]){8,})"""
 )
-# A quoted value is also hidden whole up to its closing quote, so text in it
-# that looks like another credential, as in abc{TOKEN=abcdefgh} or
-# abc;TOKEN=abcdefgh in quotes, cannot cut it short.
+# A quoted value after an = or : is also hidden whole up to its closing quote,
+# spaces and all, so text in it that looks like another credential, as in
+# abc def{TOKEN=abcdefgh} in quotes, cannot cut it short. The value stops at
+# that quote, a backslash or a line break.
 _SECRET_QUOTED_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
-    r"""(["'"'"'\s:=\\]{0,7}["'"'"'])"""
-    r"((?:bearer|basic|token|bot)\s+)?"
-    r"""([^\s"'"'"'\\]{8,})"""
+    r"""([\s"'"'"'\\]{0,3}[:=][\s\\]{0,3}(["'"'"']))"""
+    r"(?:(?:bearer|basic|token|bot)\s+)?"
+    r"((?:(?!\3)[^\\\n]){8,})"
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
 # end of the truncated text), GitHub tokens, AWS key IDs, Anthropic and OpenAI
