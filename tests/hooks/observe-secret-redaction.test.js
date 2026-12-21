@@ -225,7 +225,7 @@ if (process.platform === 'win32') {
   // password with @, # or $ in its first eight characters was kept whole, and
   // one with ! after them kept its tail.
   for (const password of [['P', 'CANARYhead'].join('@'), ['CANARYbody', 'CANARYtail'].join('!'),
-    ['C', 'CANARYhash'].join('#'), ['C', 'CANARYdollar'].join('$')]) {
+    ['C', 'CANARYhash'].join('#'), ['C', 'CANARYdollar'].join('$'), 'Ab12))Cd34Ef56']) {
     const quoted = `PASSWORD='${password}' ./migrate.sh`;
     // A value that runs into the next assignment leaves its label alone.
     const joined = `TOKEN=CANARYpasswordless;${quoted}`;

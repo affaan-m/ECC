@@ -110,6 +110,10 @@ test('redacts query params named like a secret, in url fields and URL args', () 
     'https://git.example.com/mcp?scope=read&private_token=***');
   assert.strictEqual(redactUrl('https://mcp.example.com/sse?region=eu'), 'https://mcp.example.com/sse?region=eu');
   assert.strictEqual(redactUrl('https://example.test/mcp?author=alice'), 'https://example.test/mcp?author=alice');
+  for (const name of ['access_key', 'secret_key', 'private_key', 'credentials']) {
+    assert.strictEqual(redactUrl(`https://example.test/mcp?${name}=plain-canary-value`),
+      `https://example.test/mcp?${name}=***`);
+  }
   assert.strictEqual(redactUrl('https://ops:secret@gw.example/mcp?upstream=https://svc.example?token=prefix@suffix'),
     'https://***@gw.example/mcp?upstream=https://svc.example?token=***');
   // A URL in another param's value, a fragment and a percent-encoded name.

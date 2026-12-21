@@ -83,7 +83,7 @@ function redactArgs(args) {
 // URL inside another param's value is checked too.
 const QUERY_PARAM_NAME = /[?&]([^=&#?]+)=/g;
 
-const QUERY_SECRET_KEY_PATTERN = /^(?:token|key|api[_-]?key|access[_-]?token|secret|password|passwd|auth|credential|apiKey|accessKey|private(?:_token)?|.*(?:ApiKey|AccessKey|Secret|Token|Password|Auth|Credential))$/i;
+const QUERY_SECRET_KEY_PATTERN = /^(?:token|key|api[_-]?key|access[_-]?(?:token|key)|secret(?:_key)?|password|passwd|auth|credentials?|apiKey|accessKey|private(?:_(?:token|key))?|.*(?:ApiKey|AccessKey|Secret|Token|Password|Auth|Credential))$/i;
 
 function decodeParamName(name) {
   try {
