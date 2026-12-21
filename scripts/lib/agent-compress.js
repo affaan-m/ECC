@@ -71,35 +71,34 @@ function codeSpanTracker(text) {
 
 // A fence owns its entire info string. Inline code owns all characters
 // through the closing run of the same length, including comment markers.
-function scanLine(raw, lineStart, state, hasCloser) {
+function scanLine(raw, lineStart, { inComment, ticks }, hasCloser) {
   let visible = '';
   for (let i = 0; i < raw.length;) {
-    if (state.inComment) {
+    if (inComment) {
       const end = raw.indexOf('-->', i);
       if (end < 0) break;
       i = end + 3;
-      state.inComment = false;
+      inComment = false;
       continue;
     }
-    if (!state.ticks && !visible && /^[`~]/.test(raw[i])) {
+    if (!ticks && !visible && /^[`~]/.test(raw[i])) {
       const opener = /^(`{3,}|~{3,})/.exec(raw.slice(i));
       if (opener && (opener[0][0] !== '`' || !raw.includes('`', i + opener[0].length))) {
-        state.fence = opener[0];
-        return '';
+        return { visible: '', fence: opener[0], inComment, ticks };
       }
     }
-    if (!state.ticks && raw.startsWith('<!--', i)) {
-      state.inComment = true;
+    if (!ticks && raw.startsWith('<!--', i)) {
+      inComment = true;
       i += 4;
-    } else if (!state.ticks && raw[i] === '\\') {
+    } else if (!ticks && raw[i] === '\\') {
       visible += raw.slice(i, i + 2);
       i += 2;
     } else if (raw[i] === '`') {
       const start = i;
       while (raw[i] === '`') i++;
       const width = i - start;
-      if (!state.ticks && hasCloser(lineStart + start, width)) state.ticks = width;
-      else if (width === state.ticks) state.ticks = 0;
+      if (!ticks && hasCloser(lineStart + start, width)) ticks = width;
+      else if (width === ticks) ticks = 0;
       visible += raw.slice(start, i);
     } else if (!visible && /\s/.test(raw[i])) {
       i++;
@@ -107,29 +106,29 @@ function scanLine(raw, lineStart, state, hasCloser) {
       visible += raw[i++];
     }
   }
-  return visible;
+  return { visible, fence: '', inComment, ticks };
 }
 
 function* visibleLines(body) {
-  const state = { fence: '', inComment: false, ticks: 0 };
+  let state = { fence: '', inComment: false, ticks: 0 };
   const hasCloser = codeSpanTracker(body);
   for (const { 0: line, index } of body.matchAll(/[^\n]*(?:\n|$)/g)) {
     const raw = line.trim();
     if (state.fence) {
-      if (raw.startsWith(state.fence) && /^(`+|~+)$/.test(raw)) state.fence = '';
+      if (raw.startsWith(state.fence) && /^(`+|~+)$/.test(raw)) state = { ...state, fence: '' };
       continue;
     }
     if (!raw) {
-      state.ticks = 0;
+      state = { ...state, ticks: 0 };
       if (!state.inComment) yield '';
       continue;
     }
 
     const lineStart = index + line.indexOf(raw);
     if (!state.ticks && !state.inComment && raw.startsWith('<!--')) yield '';
-    const visible = scanLine(raw, lineStart, state, hasCloser);
+    state = scanLine(raw, lineStart, state, hasCloser);
     if (state.fence) yield '';
-    if (visible) yield visible.trim();
+    if (state.visible) yield state.visible.trim();
   }
 }
 
