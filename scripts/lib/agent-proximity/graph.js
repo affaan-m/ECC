@@ -38,45 +38,213 @@ function resolutionCandidates(target, pathApi) {
   ];
 }
 
+// Lexical scope only. A graph scan does not sandbox filesystem symlinks.
+function isRepoPath(file) {
+  return file !== '..' && !file.startsWith('../') && !path.isAbsolute(file);
+}
+
 function toRepoRel(repoRoot, absPath) {
   return path.relative(repoRoot, absPath).split(path.sep).join('/');
 }
 
-// Match relative specifiers only (./ or ../). Bare specifiers are node_modules
-// and never the target of an in-repo collision.
-// Consume import whitespace once; a word boundary before `from` avoids
-// overlapping whitespace quantifiers on incomplete import statements.
-const SPEC_PATTERNS = [
-  /require\(\s*['"](\.[^'"]+)['"]\s*\)/g,
-  /import\s+(?!\s)(?:[^'"]*?\bfrom\s+)?['"](\.[^'"]+)['"]/g,
-  /import\(\s*['"](\.[^'"]+)['"]\s*\)/g,
-  /export\s+(?:\*|\{[^}]*\})\s+from\s+['"](\.[^'"]+)['"]/g
-];
-
-function extractRelativeSpecifiers(source) {
-  const specs = new Set();
-  for (const re of SPEC_PATTERNS) {
-    re.lastIndex = 0;
-    let m;
-    while ((m = re.exec(source)) !== null) {
-      specs.add(m[1]);
+// Keep speculative TSX lookahead bounded even on repeated '<' prefixes.
+function genericArrow(source, start) {
+  const prefix = source.slice(start, start + 1024)
+    .replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, ' ');
+  const params = /^[A-Za-z_$][\w$]*\s*(?:,|extends\b|=)[^<>]*>\s*\(/.exec(prefix);
+  if (!params) return false;
+  let depth = 1;
+  for (let i = params[0].length; i < prefix.length; i++) {
+    if (prefix[i] === '(') depth++;
+    if (prefix[i] === ')' && --depth === 0) {
+      return /^\s*(?::[^;=]+)?=>/.test(prefix.slice(i + 1));
     }
   }
-  return [...specs];
+  return false;
+}
+
+function skipRegex(source, i) {
+  let inClass = false;
+  while (i < source.length) {
+    const c = source[i++];
+    if (c === '\\') i++;
+    else if (c === '[') inClass = true;
+    else if (c === ']') inClass = false;
+    else if ((c === '/' && !inClass) || c === '\n') break;
+  }
+  return i;
+}
+
+function scanString(state, quote) {
+  const start = state.i;
+  const { source } = state;
+  while (state.i < source.length && source[state.i] !== quote && !/[\r\n]/.test(source[state.i])) {
+    state.i += source[state.i] === '\\' ? 2 : 1;
+  }
+  state.expression = false;
+  if (source[state.i] !== quote) return;
+  state.i++;
+  if (state.mode === 'js') return source.slice(start - 1, state.i);
+}
+
+function enterExpression(state) {
+  state.contexts.push(state.mode);
+  state.mode = 'js';
+  state.expression = true;
+}
+
+function scanMarkup(state, ch, next) {
+  if (state.mode === 'template') {
+    if (ch === '\\') state.i++;
+    else if (ch === '`') {
+      state.mode = state.contexts.pop();
+      state.expression = false;
+    } else if (ch === '$' && next === '{') {
+      state.i++;
+      enterExpression(state);
+    }
+    return;
+  }
+  if (ch === '<') {
+    if (next === '/') state.mode = 'closing';
+    else {
+      state.contexts.push(state.mode);
+      state.mode = 'tag';
+    }
+  } else if (ch === '{') enterExpression(state);
+  else if (state.mode !== 'text') {
+    if (ch === '>') {
+      state.mode = state.mode === 'closing' || state.source[state.i - 2] === '/'
+        ? state.contexts.pop() : 'text';
+      state.expression = false;
+    } else if (ch === '"' || ch === "'") scanString(state, ch);
+  }
+}
+
+function scanScript(state, ch, next) {
+  const { source, contexts } = state;
+  if (ch === '{') enterExpression(state);
+  else if (ch === '}' && contexts.length) state.mode = contexts.pop();
+  else if (ch === '"' || ch === "'") return scanString(state, ch);
+  else if (/\s/.test(ch)) return;
+  else if (ch === '/' && next === '/') {
+    while (state.i < source.length && !/[\r\n\u2028\u2029]/.test(source[state.i])) state.i++;
+    return;
+  } else if (ch === '/' && next === '*') {
+    const end = source.indexOf('*/', state.i + 1);
+    state.i = end < 0 ? source.length : end + 2;
+    return;
+  } else if (ch === '`') {
+    contexts.push(state.mode);
+    state.mode = 'template';
+    return ch;
+  } else if (ch === '/' && state.expression) {
+    state.i = skipRegex(source, state.i);
+    state.expression = false;
+    return '/';
+  } else if ((ch === '+' || ch === '-') && next === ch) {
+    // A postfix update ends an expression, a prefix update still needs one.
+    state.i++;
+    return ch + ch;
+  } else if (ch === '=' && next === '>') {
+    state.i++;
+    state.expression = true;
+    return '=>';
+  }
+  return scanOperatorOrWord(state, ch);
+}
+
+function scanOperatorOrWord(state, ch) {
+  const { word, source } = state;
+  word.lastIndex = state.i - 1;
+  const match = word.exec(source);
+  if (match) state.i = word.lastIndex;
+  const token = match ? match[0] : ch;
+  // Division after a TS assertion such as "as Scalar<number> / 2".
+  if (ch === '<' && !state.expression) state.angles++;
+  const typeEnd = ch === '>' && state.angles > 0;
+  if (typeEnd) state.angles--;
+  if (/[;{}]/.test(ch)) state.angles = 0;
+  if (ch === '(') state.headers.push(/^(?:if|while|for|with)$/.test(state.previous));
+  const afterHeader = ch === ')' && state.headers.pop();
+  state.expression = afterHeader || (!typeEnd && /^(?:return|throw|case|yield|default|await|[>=(:,;!?&|{}+*%-])$/.test(token));
+  return token;
+}
+
+// Discard trivia before matching imports, so a semicolon inside a comment
+// cannot terminate an import declaration.
+function* moduleTokens(source, jsx) {
+  const state = {
+    previous: '', headers: [],
+    source, word: /[\w$]+/y, contexts: [], mode: 'js', expression: true, i: 0, angles: 0,
+  };
+  while (state.i < source.length) {
+    const ch = source[state.i++];
+    const next = source[state.i];
+    const startsTag = jsx && state.mode === 'js' && state.expression && ch === '<' &&
+      next && /[A-Za-z>]/.test(next) && !genericArrow(source, state.i);
+    if (state.mode !== 'js' || startsTag) scanMarkup(state, ch, next);
+    else {
+      const token = scanScript(state, ch, next);
+      if (token) {
+        state.previous = token;
+        yield token;
+      }
+    }
+  }
+}
+
+function extractRelativeSpecifiers(source, file = '') {
+  const required = new Set();
+  const imports = new Set();
+  // Type assertions in non-JSX TypeScript are not opening tags.
+  const jsx = !/\.[cm]?ts$/i.test(file);
+  const tokens = [...moduleTokens(source, jsx)];
+  let declaration = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i];
+    const next = tokens[i + 1];
+    if (token === ';') declaration = false;
+    if (token === 'import' || token === 'export') {
+      declaration = next !== '(' && next !== '.' && tokens[i - 1] !== '.';
+    }
+    if (!/^['"]/.test(token)) continue;
+    const spec = token.slice(1, -1);
+    const prev = tokens[i - 1];
+    const isStatic = declaration && (prev === 'from' || prev === 'import');
+    if (isStatic) declaration = false;
+    if (!/^\.\.?(?:\/|$)/.test(spec)) continue;
+    const moduleRequire = tokens[i - 5] !== '.' && tokens[i - 4] === 'module' && tokens[i - 2] === 'require';
+    if (prev === '(' && (tokens[i - 3] !== '.' || moduleRequire)) {
+      const call = tokens[i - 2];
+      if (call === 'require' && next === ')') required.add(spec);
+      if (call === 'import' && (next === ')' || next === ',')) imports.add(spec);
+    } else if (isStatic) {
+      imports.add(spec);
+    }
+  }
+  return [...new Set([...required, ...imports])];
 }
 
 /**
  * Resolve a relative specifier from `fromFile` to a repo-relative path, trying
  * extension and /index resolution like Node/TS would.
  */
-function resolveSpecifier(repoRoot, fromFile, spec) {
+function resolveSpecifier(repoRoot, fromFile, spec, deps = {}) {
   const baseDir = path.dirname(path.join(repoRoot, fromFile));
-  const target = path.resolve(baseDir, spec);
+  return resolveTarget(repoRoot, path.resolve(baseDir, spec), deps);
+}
+
+function resolveTarget(repoRoot, target, deps) {
+  const exists = deps.existsSync || fs.existsSync;
+  const stat = deps.statSync || fs.statSync;
   const candidates = resolutionCandidates(target, path);
   for (const cand of candidates) {
+    const relative = toRepoRel(repoRoot, cand);
+    if (!isRepoPath(relative)) continue;
     try {
-      if (fs.existsSync(cand) && fs.statSync(cand).isFile()) {
-        return toRepoRel(repoRoot, cand);
+      if (exists(cand) && stat(cand).isFile()) {
+        return relative;
       }
     } catch {
       /* ignore unreadable candidate */
@@ -101,9 +269,11 @@ function buildDependencyGraph(repoRoot, files, deps = {}) {
   const read = deps.readFileSync || fs.readFileSync;
   const adjacency = {};
   const scanned = [];
+  // Keep misses local to this scan so new files are visible on the next tick.
+  const resolutions = new Map();
   for (const rel of files || []) {
-    const normalized = String(rel).replace(/\\/g, '/');
-    if (!isSourceFile(normalized)) continue;
+    const normalized = path.posix.normalize(String(rel).replace(/\\/g, '/'));
+    if (!isRepoPath(normalized) || !isSourceFile(normalized)) continue;
     scanned.push(normalized);
     let source = '';
     try {
@@ -113,8 +283,11 @@ function buildDependencyGraph(repoRoot, files, deps = {}) {
       continue;
     }
     const edges = new Set(adjacency[normalized] || []);
-    for (const spec of extractRelativeSpecifiers(source)) {
-      const resolved = resolveSpecifier(repoRoot, normalized, spec);
+    const baseDir = path.dirname(path.join(repoRoot, normalized));
+    for (const spec of extractRelativeSpecifiers(source, normalized)) {
+      const target = path.resolve(baseDir, spec);
+      if (!resolutions.has(target)) resolutions.set(target, resolveTarget(repoRoot, target, deps));
+      const resolved = resolutions.get(target);
       if (resolved && resolved !== normalized) edges.add(resolved);
     }
     adjacency[normalized] = [...edges];
@@ -129,17 +302,19 @@ function buildDependencyGraph(repoRoot, files, deps = {}) {
  */
 function buildDependencyGraphFromSources(sources = {}) {
   const adjacency = {};
-  const fileList = Object.keys(sources).map(f => f.replace(/\\/g, '/'));
-  const fileSet = new Set(fileList);
+  const files = new Map(Object.entries(sources).map(([file, source]) => [
+    path.posix.normalize(file.replace(/\\/g, '/')), source,
+  ]).filter(([file]) => isRepoPath(file)));
+  const fileList = [...files.keys()];
   const tryResolve = (fromFile, spec) => {
     const base = path.posix.dirname(fromFile);
     const target = path.posix.normalize(path.posix.join(base, spec));
     const candidates = resolutionCandidates(target, path.posix);
-    return candidates.find(c => fileSet.has(c)) || null;
+    return candidates.find(c => files.has(c)) || null;
   };
   for (const file of fileList) {
     const edges = new Set();
-    for (const spec of extractRelativeSpecifiers(String(sources[file] || ''))) {
+    for (const spec of extractRelativeSpecifiers(String(files.get(file) || ''), file)) {
       const resolved = tryResolve(file, spec);
       if (resolved && resolved !== file) edges.add(resolved);
     }

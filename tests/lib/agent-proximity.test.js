@@ -166,6 +166,182 @@ test('TypeScript source fallback preserves literal files and unrelated extension
   });
   assert.deepStrictEqual(graph.adjacency['main.ts'], ['ready.js', 'types.d.ts']);
 });
+test('fix(proximity): retain source bodies when normalizing Windows graph keys', () => {
+  const graph = buildDependencyGraphFromSources({
+    'src\\main.js': "require('./lib');",
+    'src\\lib.js': "require('../config');",
+    'config.js': '',
+  });
+  assert.deepStrictEqual(graph.files, ['src/main.js', 'src/lib.js', 'config.js']);
+  assert.strictEqual(graphDistance(graph, 'src/main.js', 'config.js'), 2);
+});
+test('fix(proximity): resolve dependency edges with the injected filesystem', () => {
+  const root = path.resolve('virtual-graph');
+  const file = path.join(root, 'lib', 'index.ts');
+  const deps = {
+    readFileSync: () => "import './lib';",
+    existsSync: candidate => candidate === file,
+    statSync: candidate => ({ isFile: () => candidate === file }),
+  };
+  const graph = buildDependencyGraph(root, ['entry.ts'], deps);
+  assert.deepStrictEqual(graph.adjacency['entry.ts'], ['lib/index.ts']);
+});
+test('perf(proximity): reuse shared and missing module resolutions within a graph scan', () => {
+  const root = path.resolve('shared-target');
+  const shared = path.join(root, 'shared.js');
+  const probes = [];
+  let available = true;
+  const deps = {
+    readFileSync: () => "require('../shared'); require('../missing');",
+    existsSync(candidate) {
+      probes.push(candidate);
+      return available && candidate === shared;
+    },
+    statSync: () => ({ isFile: () => true }),
+  };
+  const entries = ['a/main.js', 'b/main.js'];
+  const graph = buildDependencyGraph(root, entries, deps);
+  for (const entry of entries) assert.deepStrictEqual(graph.adjacency[entry], ['shared.js']);
+  assert.strictEqual(probes.length, new Set(probes).size);
+  available = false;
+  assert.deepStrictEqual(buildDependencyGraph(root, entries, deps).adjacency[entries[0]], []);
+});
+test('fix(proximity): exclude paths outside the repository from dependency scans', () => {
+  const root = path.resolve('repo');
+  const reads = [];
+  const probes = [];
+  const graph = buildDependencyGraph(root, ['../other.js', 'src/main.js'], {
+    readFileSync(file) {
+      reads.push(file);
+      return "import '../../outside.js'; import '../inside.js';";
+    },
+    existsSync(file) {
+      probes.push(file);
+      return true;
+    },
+    statSync: () => ({ isFile: () => true }),
+  });
+  assert.deepStrictEqual(reads, [path.join(root, 'src/main.js')]);
+  assert.deepStrictEqual(probes, [path.join(root, 'inside.js')]);
+  assert.deepStrictEqual(graph.adjacency['src/main.js'], ['inside.js']);
+  const memory = buildDependencyGraphFromSources({
+    'src/main.js': "import '../../outside.js';",
+    '../outside.js': '',
+  });
+  assert.deepStrictEqual(memory.files, ['src/main.js']);
+  assert.deepStrictEqual(memory.adjacency['src/main.js'], []);
+});
+test('fix(proximity): capture compact static module imports without crossing statements', () => {
+  const graph = buildDependencyGraphFromSources({
+    'main.ts': "import{api}from'./api'; import'./setup';",
+    'api.ts': "import*as lib from'./lib';",
+    'setup.ts': '',
+    'lib.ts': '',
+  });
+  assert.deepStrictEqual(graph.adjacency['main.ts'], ['api.ts', 'setup.ts']);
+  assert.strictEqual(graphDistance(graph, 'main.ts', 'lib.ts'), 2);
+  assert.deepStrictEqual(extractRelativeSpecifiers("import.meta.url; const from = './skip';"), []);
+});
+test('fix(proximity): recognize literal dynamic imports with options and spaced calls', () => {
+  const specs = extractRelativeSpecifiers([
+    "const settings = await import ('./config.json', { with: { type: 'json' } });",
+    "const data = require ('./data');",
+    "const lazy = import('./lazy',);",
+    "const runtime = import('./prefix/' + name);",
+    "preload_import('./fake'); customrequire('./fake');",
+  ].join('\n'));
+  assert.deepStrictEqual(specs, ['./data', './config.json', './lazy']);
+});
+test('scan skips comment punctuation and distinguishes regex, template and JSX contexts', () => {
+  const source = [
+    "import/*; ' */{a}/* ; */from/*;*/'./a';",
+    "const pattern = /[/*]import '.\\/fake'/;",
+    "const n = 10 / 2; import './b';",
+    "const t = `import './fake' ${`inner ${import('./c')}`}`;",
+    "const node = <div>don't /* import './fake' <b>{import('./d')}</b></div>;",
+    "export{e}from'./e';",
+  ].join('\n');
+  assert.deepStrictEqual(extractRelativeSpecifiers(source), ['./a', './b', './c', './d', './e']);
+});
+test('TypeScript assertions do not hide subsequent imports', () => {
+  assert.deepStrictEqual(extractRelativeSpecifiers("const x = <T>y; import './dep';", 'a.ts'), ['./dep']);
+});
+test('arrow regexes, bare package boundaries and module.require', () => {
+  const source = [
+    "const matches = value => /`/.test(value);",
+    "import './dep';",
+    "import pkg from 'pkg'",
+    "const x = from",
+    "'./skip'",
+    "module.require('./local'); other.require('./skip');",
+  ].join('\n');
+  assert.deepStrictEqual(extractRelativeSpecifiers(source), ['./local', './dep']);
+});
+test('type arguments, TSX arrows and line breaks retain module boundaries', () => {
+  for (const end of ['\n', '\r', '\r\n', '\u2028', '\u2029']) {
+    assert.deepStrictEqual(extractRelativeSpecifiers("// ignored" + end + "import './dep';"), ['./dep']);
+  }
+  const source = "const n = value as Scalar<number> / 2; import './dep';";
+  assert.deepStrictEqual(extractRelativeSpecifiers(source, 'a.ts'), ['./dep']);
+  for (const gap of [' ', ' /* note */ ']) {
+    const typed = "const n = value as Scalar" + gap + "<number> / 2; import './dep';";
+    assert.deepStrictEqual(extractRelativeSpecifiers(typed, 'a.ts'), ['./dep']);
+  }
+  const callback = "const f = <T,>(cb: () => void) => import('./b');";
+  assert.deepStrictEqual(extractRelativeSpecifiers(callback, 'a.tsx'), ['./b']);
+  const identity = "const identity = <T,>(x: T): T => x; import './dep';";
+  assert.deepStrictEqual(extractRelativeSpecifiers(identity, 'a.tsx'), ['./dep']);
+  const tsx = "const load = <T,>() => import('./dep'); const tag = <b>import './no'</b>;";
+  assert.deepStrictEqual(extractRelativeSpecifiers(tsx, 'a.tsx'), ['./dep']);
+  const calls = "module.require('./a'); other.module.require('./b');";
+  assert.deepStrictEqual(extractRelativeSpecifiers(calls), ['./a']);
+});
+test('postfix updates retain division and parent directory dependencies', () => {
+  for (const op of ['++', '--']) {
+    const source = "const half = count" + op + " / 2; const load = import('./dep');";
+    assert.deepStrictEqual(extractRelativeSpecifiers(source), ['./dep']);
+  }
+  for (const source of ["require('..')", "import api from '..'"]) {
+    const graph = buildDependencyGraphFromSources({ 'child/a.js': source, 'index.js': '' });
+    assert.deepStrictEqual(graph.adjacency['child/a.js'], ['index.js']);
+  }
+});
+test('comparisons allow regex literals while type arguments allow division', () => {
+  for (const pattern of ["/'/", "/`/"]) {
+    const source = `const ok = value > ${pattern}.test(text); import './dep';`;
+    assert.deepStrictEqual(extractRelativeSpecifiers(source, 'a.ts'), ['./dep']);
+  }
+});
+test('TSX arrow comments and JSX boolean attributes keep separate lexical contexts', () => {
+  for (const params of ['T /*c*/,', 'T /* c */, U', 'T extends U']) {
+    const source = `const f = <${params}>(x: T) => import('./b');`;
+    assert.deepStrictEqual(extractRelativeSpecifiers(source, 'a.tsx'), ['./b']);
+  }
+  const node = "const node = <Box extends model>import './fake'</Box>; import './real';";
+  assert.deepStrictEqual(extractRelativeSpecifiers(node, 'a.tsx'), ['./real']);
+});
+test('control headers allow regex while call and grouping parentheses allow division', () => {
+  for (const header of ['if (ok(x))', 'while (x)', 'for (;x;)', 'with (x)']) {
+    assert.deepStrictEqual(extractRelativeSpecifiers(header + " /`/.test(s); import('./b');"), ['./b']);
+  }
+  assert.deepStrictEqual(extractRelativeSpecifiers("f(a) / 2; (a) / 2; import './b';"), ['./b']);
+});
+test('graph distance accepts the same internal dot segments as source keys', () => {
+  const graph = buildDependencyGraphFromSources({ 'src/../main.js': "import './lib';", 'lib.js': '' });
+  assert.strictEqual(graphDistance(graph, 'src/../main.js', 'lib.js'), 1);
+  const raw = { adjacency: { 'src/../a.js': ['b.js'], 'sub/../b.js': ['c.js'] } };
+  assert.strictEqual(graphDistance(raw, 'src/../a.js', 'b.js'), 1);
+  assert.strictEqual(graphDistance(raw, 'a.js', 'c.js'), 2);
+});
+test('repeated import prefixes complete within the child process timeout', () => {
+  const result = spawnSync(process.execPath, ['-e', `
+    const { extractRelativeSpecifiers } = require(process.argv[1]);
+    const source = '/*' + 'import '.repeat(20000) + "*/ import './real';";
+    console.log(JSON.stringify(extractRelativeSpecifiers(source)));
+  `, require.resolve('../../scripts/lib/agent-proximity/graph')], { timeout: 3000, encoding: 'utf8' });
+  assert.strictEqual(result.status, 0, String(result.error || result.stderr));
+  assert.deepStrictEqual(JSON.parse(result.stdout), ['./real']);
+});
 test('graphDistance: direct edge is 1, two hops is 2, unreachable is Infinity', () => {
   const g = { adjacency: { 'a.js': ['b.js'], 'b.js': ['c.js'], 'c.js': [], 'z.js': [] } };
   assert.strictEqual(graphDistance(g, 'a.js', 'b.js'), 1);
