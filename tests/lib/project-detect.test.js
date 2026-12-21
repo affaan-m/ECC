@@ -219,6 +219,25 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('detects frameworks supplied by peers or optional dependencies', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'package.json', JSON.stringify({
+        peerDependencies: { react: '^18 || ^19' },
+        peerDependenciesMeta: { vue: { optional: true } },
+        optionalDependencies: { express: '^5' },
+        dependencies: { tslib: '^2' },
+        devDependencies: { tslib: '^2' }
+      }));
+      assert.deepStrictEqual(getPackageJsonDeps(dir).sort(), ['express', 'react', 'tslib']);
+      const result = detectProjectType(dir);
+      assert.deepStrictEqual(result.frameworks, ['react', 'express']);
+      assert.strictEqual(result.primary, 'fullstack');
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   if (test('detects react from package.json', () => {
     const dir = createTempDir();
     try {
