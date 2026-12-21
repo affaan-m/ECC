@@ -13,6 +13,7 @@ It is usable as an alpha for local experimentation, but it is **not** the finish
 - observability and risk-scoring primitives
 - worktree-aware session scaffolding
 - basic multi-session state and output tracking
+- offline compilation and verification of typed rule bundles
 
 Dashboard output is hydrated from SQLite at startup and after recovery, then
 synchronized with a monotonic database cursor. Because session runners are
@@ -75,6 +76,57 @@ cargo run -- resume <session-id>
 # Run the daemon loop
 cargo run -- daemon
 ```
+
+## Typed rule compiler
+
+From `ecc2/`, compile the [example bundle](examples/rules.json) or check it
+against a pinned SHA-256. Both commands run without loading `ecc2.toml` or
+opening the session database.
+
+```bash
+cargo run -- compile-rules examples/rules.json > policy.json
+cargo run -- verify-rules examples/rules.json \
+  --expect-sha256 1fde2ba1cbe4975419be9faebc83911d10590764ecd6ff7fa6629c432cb1b36a
+cargo run -- compile-rules examples/rules.json --format rust > policy.rs
+cargo run -- verify-rules examples/rules.json --format rust
+```
+
+`compile-rules` writes the artifact to stdout and `sha256:<hex>` to stderr.
+`verify-rules` recompiles the spec and prints just the digest on success.
+Invalid input or a mismatched digest returns a nonzero exit status with a
+diagnostic on stderr and no artifact on stdout.
+
+### Authoring a bundle
+
+The [v1 JSON Schema](src/rules/rules.schema.json) describes a nonempty
+`rules` array with `schema_version` set to `1`. Each rule has a unique
+lowercase `id`, a `source` such as `rules/common/testing.md`, a `severity`
+of `error` or `warning`, and a `require` object with exactly one operator.
+
+| Operator | Value | Violation |
+| --- | --- | --- |
+| `min_coverage_percent` | Integer from 1 to 100 | Observed coverage is lower |
+| `max_file_lines` | Integer from 1 to 4,294,967,295 | A file exceeds the limit |
+| `required_tests` | Nonempty subset of `unit`, `integration`, `e2e` | A required test type is missing from the passing set |
+
+The compiler accepts one regular JSON file up to 1 MiB. It rejects unknown
+fields, duplicate keys, repeated IDs or test types, and fractional or
+exponent notation for integers. Source paths are provenance labels. The
+compiler never opens them or infers policy from Markdown.
+
+### Artifact contract
+
+The v1 IR sorts invariants by ASCII ID and test types in `unit`,
+`integration`, `e2e` order. JSON uses compact UTF-8 with fixed field order.
+The Rust module exposes `IR_VERSION` and `invariants()` using the
+`ecc_tui::rules` types. Each digest covers the exact bytes of its selected
+format, including one final LF. Paths to input files, clocks and host state
+do not enter the output.
+
+Rust callers can use `ecc_tui::rules::compile` and pass an `Evidence` snapshot
+to `CompiledPolicy::violations`. Each trace includes the violated invariant
+and the relevant observation. The CLI checks the bundle and artifact identity
+only. It does not collect evidence, run tests or enforce policy on sessions.
 
 ## Bounded Harness Evaluation
 
