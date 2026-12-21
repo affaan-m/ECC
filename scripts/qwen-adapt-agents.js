@@ -125,6 +125,17 @@ function yamlLoadsToolValue(line, expected) {
   }
 }
 
+// YAML separates tokens with a space or a tab only. Every other character,
+// no-break spaces included, is ordinary scalar content, so value matching and
+// comment tails must not use the wider JS `\s` or `trim()`.
+function trimYamlSpace(value) {
+  return value.replace(/^[ \t]+/, '').replace(/[ \t]+$/, '');
+}
+
+function trimYamlStart(value) {
+  return value.replace(/^[ \t]+/, '');
+}
+
 // A quote opens a YAML scalar only where a scalar may begin: at the start of
 // the value, directly after a flow collection opener or separator, after a
 // `:`/`?` mapping indicator that is followed by whitespace, or after a node
@@ -161,41 +172,48 @@ function isYamlQuoteBoundary(state) {
   return state.precededBySpace && (state.previous === ':' || state.previous === '?');
 }
 
+// The scan state is a value, not scratch space: every helper returns the state
+// that follows from the character it was given, and the caller carries that
+// value forward. Nothing here writes into the state it received.
 function closeYamlScalar(state) {
-  state.quote = null;
-  state.scalarStart = false;
-  state.nodeProperty = false;
-  state.nodePropertySeparated = false;
+  return {
+    ...state,
+    quote: null,
+    scalarStart: false,
+    nodeProperty: false,
+    nodePropertySeparated: false
+  };
 }
 
-// Advances the state for one character inside a quoted scalar. Returns true
-// when the next character is the second half of a doubled single quote.
+// Advances the state for one character inside a quoted scalar. `skipNext` is
+// true when the next character is the second half of a doubled single quote.
 function advanceQuotedYamlCharacter(character, nextCharacter, state) {
   if (state.quote === '"') {
     if (state.escaped) {
-      state.escaped = false;
-    } else if (character === '\\') {
-      state.escaped = true;
-    } else if (character === '"') {
-      closeYamlScalar(state);
+      return { state: { ...state, escaped: false }, skipNext: false };
     }
-    return false;
+    if (character === '\\') {
+      return { state: { ...state, escaped: true }, skipNext: false };
+    }
+    if (character === '"') {
+      return { state: closeYamlScalar(state), skipNext: false };
+    }
+    return { state, skipNext: false };
   }
   if (character === "'" && nextCharacter === "'") {
-    return true;
+    return { state, skipNext: true };
   }
   if (character === "'") {
-    closeYamlScalar(state);
+    return { state: closeYamlScalar(state), skipNext: false };
   }
-  return false;
+  return { state, skipNext: false };
 }
 
-// Advances the state for one unquoted non-space character. Returns true when
-// the character opened a quoted scalar.
+// Advances the state for one unquoted non-space character. `openedQuote` is
+// true when the character opened a quoted scalar.
 function advanceUnquotedYamlCharacter(character, nextCharacter, state) {
   if ((character === '"' || character === "'") && isYamlQuoteBoundary(state)) {
-    state.quote = character;
-    return true;
+    return { state: { ...state, quote: character }, openedQuote: true };
   }
   if (character === '!'
     && state.scalarStart
@@ -204,91 +222,101 @@ function advanceUnquotedYamlCharacter(character, nextCharacter, state) {
     // `!<tag:yaml.org,2002:str> ` is one tag token: the URI may hold commas
     // and brackets, and none of them are flow syntax. `&a!<b` is an anchor
     // name, not a tag, so this only starts where a node property may begin.
-    state.verbatimTag = true;
-    state.nodeProperty = true;
-    state.nodePropertySeparated = false;
-    return false;
+    return {
+      state: { ...state, verbatimTag: true, nodeProperty: true, nodePropertySeparated: false },
+      openedQuote: false
+    };
   }
   if (character === '[' || character === '{') {
-    state.depth += 1;
-    state.scalarStart = true;
-    state.nodeProperty = false;
-    state.nodePropertySeparated = false;
-  } else if (character === ']' || character === '}') {
-    state.depth -= 1;
-    state.scalarStart = false;
-    state.nodeProperty = false;
-    state.nodePropertySeparated = false;
-  } else if (character === ',') {
-    state.scalarStart = true;
-    state.nodeProperty = false;
-    state.nodePropertySeparated = false;
-  } else if ((character === '!' || character === '&') && state.scalarStart) {
+    return {
+      state: { ...state, depth: state.depth + 1, scalarStart: true, nodeProperty: false, nodePropertySeparated: false },
+      openedQuote: false
+    };
+  }
+  if (character === ']' || character === '}') {
+    return {
+      state: { ...state, depth: state.depth - 1, scalarStart: false, nodeProperty: false, nodePropertySeparated: false },
+      openedQuote: false
+    };
+  }
+  if (character === ',') {
+    return {
+      state: { ...state, scalarStart: true, nodeProperty: false, nodePropertySeparated: false },
+      openedQuote: false
+    };
+  }
+  if ((character === '!' || character === '&') && state.scalarStart) {
     // `!!str`, `!tag`, `&anchor`: the quoted scalar after it still starts a
     // scalar, but a `!`/`&` inside an existing plain scalar does not.
-    state.nodeProperty = true;
-    state.nodePropertySeparated = false;
-  } else if (!state.nodeProperty || state.nodePropertySeparated) {
+    return { state: { ...state, nodeProperty: true, nodePropertySeparated: false }, openedQuote: false };
+  }
+  if (!state.nodeProperty || state.nodePropertySeparated) {
     // The rest of a node property token leaves `nodeProperty` set; any other
     // character belongs to a plain scalar.
-    state.scalarStart = false;
-    state.nodeProperty = false;
-    state.nodePropertySeparated = false;
+    return {
+      state: { ...state, scalarStart: false, nodeProperty: false, nodePropertySeparated: false },
+      openedQuote: false
+    };
   }
-  return false;
+  return { state, openedQuote: false };
 }
 
-// Walks one line of YAML outside quoted scalars and updates the scan state.
-// Returns the index of an unquoted comment marker, or -1 when the line has no
-// comment. Depth, quote and node-property state carry over between lines.
+// Walks one line of YAML outside quoted scalars. Returns the state to carry
+// into the next line together with the index of an unquoted comment marker
+// (-1 when the line has no comment). Depth, quote and node-property state
+// carry over between lines through the returned state.
 function scanYamlLine(line, state) {
   // A line break separates tokens and ends any escape sequence: a backslash at
   // the end of a line escapes the line break, not the next line's first
   // character.
-  state.precededBySpace = true;
-  state.escaped = false;
-  if (state.nodeProperty) {
-    state.nodePropertySeparated = true;
-  }
+  let current = {
+    ...state,
+    precededBySpace: true,
+    escaped: false,
+    nodePropertySeparated: state.nodeProperty ? true : state.nodePropertySeparated
+  };
 
   for (let index = 0; index < line.length; index += 1) {
     const character = line[index];
-    if (state.quote !== null) {
-      if (advanceQuotedYamlCharacter(character, line[index + 1], state)) {
+    if (current.quote !== null) {
+      const advanced = advanceQuotedYamlCharacter(character, line[index + 1], current);
+      current = advanced.state;
+      if (advanced.skipNext) {
         index += 1;
       }
       continue;
     }
-    if (state.verbatimTag) {
+    if (current.verbatimTag) {
       if (character === '>') {
-        state.verbatimTag = false;
-        state.previous = '>';
+        current = { ...current, verbatimTag: false, previous: '>' };
       }
       continue;
     }
-    if (character === '#' && (index === 0 || /\s/.test(line[index - 1]))) {
-      return index;
+    if (character === '#' && (index === 0 || /[ \t]/.test(line[index - 1]))) {
+      return { state: current, commentIndex: index };
     }
-    if (/\s/.test(character)) {
-      state.precededBySpace = true;
-      if (state.nodeProperty) {
-        state.nodePropertySeparated = true;
-      }
+    if (/[ \t]/.test(character)) {
+      current = {
+        ...current,
+        precededBySpace: true,
+        nodePropertySeparated: current.nodeProperty ? true : current.nodePropertySeparated
+      };
       continue;
     }
-    if (advanceUnquotedYamlCharacter(character, line[index + 1], state)) {
+    const advanced = advanceUnquotedYamlCharacter(character, line[index + 1], current);
+    if (advanced.openedQuote) {
+      current = advanced.state;
       continue;
     }
-    state.precededBySpace = false;
-    state.previous = character;
+    current = { ...advanced.state, precededBySpace: false, previous: character };
   }
 
-  return -1;
+  return { state: current, commentIndex: -1 };
 }
 
 function stripUnquotedYamlComment(value) {
-  const commentIndex = scanYamlLine(value, createYamlScanState());
-  return (commentIndex >= 0 ? value.slice(0, commentIndex) : value).trim();
+  const { commentIndex } = scanYamlLine(value, createYamlScanState());
+  return trimYamlSpace(commentIndex >= 0 ? value.slice(0, commentIndex) : value);
 }
 
 function unquoteYamlScalar(rawValue) {
@@ -303,7 +331,7 @@ function unquoteYamlScalar(rawValue) {
 }
 
 function adaptModel(line) {
-  const match = line.match(/^model\s*:\s*(.*)$/);
+  const match = line.match(/^model[ \t]*:[ \t]*(.*)$/);
   if (!match) {
     return null;
   }
@@ -315,9 +343,9 @@ function adaptModel(line) {
 }
 
 function adaptColor(line) {
-  const trimmed = line.trimStart();
+  const trimmed = trimYamlStart(line);
   const colon = trimmed.indexOf(':');
-  if (colon < 0 || trimmed.slice(0, colon).trimEnd() !== 'color') {
+  if (colon < 0 || trimYamlSpace(trimmed.slice(0, colon)) !== 'color') {
     return null;
   }
   const rawValue = stripUnquotedYamlComment(trimmed.slice(colon + 1));
@@ -339,15 +367,14 @@ function adaptColor(line) {
 function findToolsBlockEnd(lines, startIndex) {
   const line = lines[startIndex];
   const afterColon = stripUnquotedYamlComment(line.slice(line.indexOf(':') + 1));
-  const valuePart = afterColon.replace(/^(?:(?:&|!)[^\s]+\s*)+/, '');
+  const valuePart = afterColon.replace(/^(?:(?:&|!)[^ \t]+[ \t]*)+/, '');
 
   if (valuePart.startsWith('[')) {
-    const state = createYamlScanState();
-    scanYamlLine(valuePart, state);
+    let scan = scanYamlLine(valuePart, createYamlScanState());
     let end = startIndex;
-    while ((state.depth > 0 || state.quote !== null) && end + 1 < lines.length) {
+    while ((scan.state.depth > 0 || scan.state.quote !== null) && end + 1 < lines.length) {
       end += 1;
-      scanYamlLine(lines[end], state);
+      scan = scanYamlLine(lines[end], scan.state);
     }
     return end;
   }
@@ -357,9 +384,9 @@ function findToolsBlockEnd(lines, startIndex) {
   let lookahead = startIndex;
   while (lookahead + 1 < lines.length) {
     const nextLine = lines[lookahead + 1];
-    const isBlankOrComment = /^\s*(?:#|$)/.test(nextLine);
-    const isIndentedContent = /^[ \t]+[^#\s]/.test(nextLine);
-    const isSequenceItem = allowIndentlessSequence && /^-(?:\s|$)/.test(nextLine);
+    const isBlankOrComment = /^[ \t]*(?:#|$)/.test(nextLine);
+    const isIndentedContent = /^[ \t]+[^# \t]/.test(nextLine);
+    const isSequenceItem = allowIndentlessSequence && /^-(?:[ \t]|$)/.test(nextLine);
     if (!isBlankOrComment && !isIndentedContent && !isSequenceItem) {
       break;
     }
@@ -387,8 +414,11 @@ function buildAdaptedToolsLine(sourceTools) {
 }
 
 function parseSourceTools(rawFrontmatter) {
-  const firstMappingLine = rawFrontmatter.split('\n').find(line => line.trim() && !line.trimStart().startsWith('#'));
-  if (firstMappingLine && /^\s/.test(firstMappingLine)) {
+  const firstMappingLine = rawFrontmatter.split('\n').find(line => {
+    const trimmed = trimYamlSpace(line);
+    return trimmed && !trimmed.startsWith('#');
+  });
+  if (firstMappingLine && /^[ \t]/.test(firstMappingLine)) {
     throw new Error('Unsupported indented Qwen agent frontmatter: use unindented root mapping keys');
   }
 
@@ -402,7 +432,7 @@ function parseSourceTools(rawFrontmatter) {
     throw new Error('Unsupported empty tools allowlist: Qwen Code inherits all tools for an empty agent list; omit tools only when inheritance is intended');
   }
 
-  if (hasTools && !/^tools\s*:/m.test(rawFrontmatter)) {
+  if (hasTools && !/^tools[ \t]*:/m.test(rawFrontmatter)) {
     throw new Error('Unsupported Qwen tools key format: use an unquoted root tools key');
   }
 
@@ -415,15 +445,16 @@ function parseSourceTools(rawFrontmatter) {
 // carried through the whole value, so a `#` inside a quoted tool name is not
 // mistaken for one.
 function toolsBlockTail(lines, startIndex, endIndex) {
-  const state = createYamlScanState();
+  let state = createYamlScanState();
   let commentIndex = -1;
   for (let index = startIndex; index <= endIndex; index += 1) {
-    const found = scanYamlLine(lines[index], state);
-    commentIndex = index === endIndex ? found : -1;
+    const scan = scanYamlLine(lines[index], state);
+    state = scan.state;
+    commentIndex = index === endIndex ? scan.commentIndex : -1;
   }
   const closingLine = lines[endIndex];
   const codePart = commentIndex >= 0 ? closingLine.slice(0, commentIndex) : closingLine;
-  return closingLine.slice(codePart.replace(/\s+$/, '').length);
+  return closingLine.slice(codePart.replace(/[ \t]+$/, '').length);
 }
 
 function rewriteFrontmatterLines(lines, hasTools, sourceTools) {
@@ -438,13 +469,13 @@ function rewriteFrontmatterLines(lines, hasTools, sourceTools) {
       changed = true;
       continue;
     }
-    const color = line === line.trimStart() ? adaptColor(line) : null;
+    const color = line === trimYamlStart(line) ? adaptColor(line) : null;
     if (color) {
       if (color.changed) changed = true;
       if (color.line !== null) updatedLines.push(color.line);
       continue;
     }
-    if (/^tools\s*:/.test(line) && hasTools) {
+    if (/^tools[ \t]*:/.test(line) && hasTools) {
       const endIndex = findToolsBlockEnd(lines, index);
       const singleLine = endIndex === index;
       const tail = toolsBlockTail(lines, index, endIndex);
@@ -552,4 +583,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { adaptFrontmatter };
+module.exports = { adaptFrontmatter, createYamlScanState, scanYamlLine };

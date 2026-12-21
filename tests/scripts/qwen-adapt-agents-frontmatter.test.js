@@ -410,6 +410,58 @@ function runTests() {
     } finally { cleanupTempDir(tempDir); }
   })) passed++; else failed++;
 
+  if (test('returns the next scanner state instead of writing into the state it was given', () => {
+    const { createYamlScanState, scanYamlLine } = require(SCRIPT);
+    const initial = createYamlScanState();
+    const initialSnapshot = JSON.stringify(initial);
+
+    const opened = scanYamlLine('tools: [Read,', initial);
+    assert.strictEqual(JSON.stringify(initial), initialSnapshot, 'the caller state was written to');
+    assert.strictEqual(opened.state.depth, 1);
+
+    const openedSnapshot = JSON.stringify(opened.state);
+    const closed = scanYamlLine('  Grep]', opened.state);
+    assert.strictEqual(JSON.stringify(opened.state), openedSnapshot, 'the carried state was written to');
+    assert.strictEqual(closed.state.depth, 0);
+    assert.strictEqual(closed.commentIndex, -1);
+
+    const quoted = scanYamlLine('tools: [Read, "custom[tool', createYamlScanState());
+    assert.strictEqual(quoted.state.quote, '"');
+    assert.strictEqual(quoted.state.depth, 1);
+
+    const commented = scanYamlLine('tools: read_file # note', createYamlScanState());
+    assert.strictEqual(commented.commentIndex, 17);
+  })) passed++; else failed++;
+
+  if (test('keeps a value followed by a non-breaking space byte for byte', () => {
+    const { adaptFrontmatter } = require(SCRIPT);
+    const source = [
+      '---', 'name: nbsp', 'tools: read_file', 'model: sonnet\u00a0', '---', 'BODY_SENTINEL',
+    ].join('\n');
+    const result = adaptFrontmatter(source);
+    assert.strictEqual(result.changed, false);
+    assert.strictEqual(result.text, source);
+
+    // A no-break space also keeps `#` from starting a YAML comment, so the
+    // value there is the whole tail and not `sonnet`.
+    const hashInValue = [
+      '---', 'name: nbsp-hash', 'tools: read_file', 'model: sonnet\u00a0# note', '---', 'BODY_SENTINEL',
+    ].join('\n');
+    const hashResult = adaptFrontmatter(hashInValue);
+    assert.strictEqual(hashResult.changed, false);
+    assert.strictEqual(hashResult.text, hashInValue);
+
+    // Separation spaces still end the value and keep an inline comment.
+    const commented = adaptFrontmatter([
+      '---', 'name: space-comment', 'tools: Read # note', 'model: sonnet # tier',
+      'color: teal # palette', '---', 'BODY_SENTINEL',
+    ].join('\n'));
+    assert.strictEqual(commented.changed, true);
+    assert.ok(commented.text.includes('tools: read_file # note\n'), commented.text);
+    assert.ok(commented.text.includes('model: inherit\n'), commented.text);
+    assert.ok(commented.text.includes('color: cyan\n'), commented.text);
+  })) passed++; else failed++;
+
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);
 }
