@@ -20,7 +20,7 @@ const { getClaudeDir } = require('./utils');
 
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
 const DEFAULT_TASK_FAMILY = 'session';
-const BUSY_RETRIES = 20;
+const BUSY_RETRIES = 200;
 const BUSY_WAIT_MS = 25;
 const WORD_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 const ENABLED_VALUES = new Set(['1', 'true', 'yes', 'on']);
