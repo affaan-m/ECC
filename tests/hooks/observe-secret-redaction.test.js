@@ -279,6 +279,13 @@ if (process.platform === 'win32') {
     assert.equal(capturedField(input, 'command'), '(token=[REDACTED])(password: [REDACTED])');
     const fallbackParenthesized = capture('post', JSON.stringify([parenthesized]), 'parse_error');
     assert.ok(!fallbackParenthesized.includes('CANARY'), 'parenthesized label value persisted in the parse-error fallback');
+    for (const [command, expected] of [
+      ['curl "https://x.test/?token=CANARYfirst&region=eu"', 'curl "https://x.test/?token=[REDACTED]&region=eu"'],
+      ['TOKEN=CANARYfirst; echo harmless', 'TOKEN=[REDACTED]; echo harmless'],
+    ]) {
+      const records = capture('pre', { tool_name: 'Bash', tool_input: { command } });
+      assert.equal(capturedField(records, 'command'), expected);
+    }
   });
   // A labeled JWT cut inside a payload longer than 256 chars at the capture limit.
   test('redacts a keyword-labeled JWT cut inside a long payload', () => {
@@ -388,6 +395,7 @@ cases = {
     "repeated eyJ dots": "eyJ." * (n // 4),
     "label then hyphens": "token=" + "-" * n,
     "repeated labels": "token:" * (n // 6),
+    "semicolon run": ";" * n,
     "escaped newline before sk-": "\\nsk-" * (n // 5),
     "unfinished DSNs": "a://b:" * (n // 6),
     "unterminated PEM": "-----BEGIN RSA PRIV" + "ATE KEY-----" + "A" * n,
@@ -402,7 +410,7 @@ for name, text in cases.items():
       { input: copies[0], encoding: 'utf8', timeout: 60000 });
     assert.equal(result.status, 0, result.stderr || 'timed out');
     const timings = result.stdout.trim().split('\n');
-    assert.equal(timings.length, 11);
+    assert.equal(timings.length, 12);
     for (const line of timings) {
       const [name, seconds] = line.split('\t');
       assert.ok(Number(seconds) < 2, `${name} took ${seconds}s`);

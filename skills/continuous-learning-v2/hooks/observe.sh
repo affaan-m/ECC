@@ -526,17 +526,17 @@ observation = {
 # Linear-time secret matcher. Bounded quantifiers and a fixed set of auth
 # schemes (instead of a generic [A-Za-z]+\s+ that overlapped the value class)
 # prevent the catastrophic backtracking that pegged python at 100% CPU (#2278).
-# The value runs to the next space, quote or backslash, so a long labeled key
-# or a password with symbols is redacted whole instead of leaving its tail. It
-# stops before a ;, &, comma or | that starts another label and its separator
-# (space, quote, backslash, : or =), so in TOKEN=x;PASSWORD=y or
-# TOKEN=x;PASSWORD y the first value cannot take the second label with it.
+# Quoted values keep punctuation through their closing quote. Unquoted values
+# stop at shell operators, URL query parameters, and a following credential
+# label, so command structure and non-secret parameters survive redaction.
+# Each boundary check is constant-width to keep delimiter runs linear.
 _SECRET_RE = re.compile(
-    r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
-    r"""(["'"'"'\s:=\\]{1,8})"""
+    r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)(?![\w.-])"
+    r"""(?:(["'"'"'\s:=\\]{0,8})(?P<quote>["'"'"'])([\s:=\\]{0,8})|(["'"'"'\s:=\\]{1,8}))"""
     r"((?:bearer|basic|token|bot)\s+)?"
-    r"""((?:(?![;&,|)(]+[\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?["'"'"'\s:=\\])"""
-    r"""(?!\)(?=$|[\s;&,|(\\\x22\x27]))[^\s"'"'"'\\]){8,})"""
+    r"""((?(quote)[^\\]{8,}?(?P=quote)|(?:(?![;|])(?!&(?=\s|[\w.-]+=))"""
+    r"""(?![;&,|)(][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?["'"'"'\s:=\\])"""
+    r"""(?!\)(?=$|[\s;&,|(\\\x22\x27]))[^\s"'"'"'\\]){8,}))"""
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
 # end of the truncated text), GitHub tokens, AWS key IDs, Anthropic and OpenAI
@@ -571,7 +571,7 @@ def scrub(val):
     # Tool I/O is cut to 5000 chars before it reaches this process.
     cut = len(val) >= 5000
     val = _PEM_RE.sub("[REDACTED]", val)
-    val = _SECRET_RE.sub(lambda m: m.group(1) + m.group(2) + (m.group(3) or "") + "[REDACTED]", val)
+    val = _SECRET_RE.sub(lambda m: m.group(1) + (m.group(2) or "") + (m.group(3) or "") + (m.group(4) or "") + (m.group(5) or "") + (m.group(6) or "") + "[REDACTED]" + (m.group(3) or ""), val)
     val = _SECRET_VALUE_RE.sub(lambda m: (m.group(2) or "") + "[REDACTED]", val)
     return _CUT_TAIL_RE.sub("[REDACTED]", val) if cut else val
 
@@ -604,17 +604,17 @@ import json, sys, os, re
 # Linear-time secret matcher. Bounded quantifiers and a fixed set of auth
 # schemes (instead of a generic [A-Za-z]+\s+ that overlapped the value class)
 # prevent the catastrophic backtracking that pegged python at 100% CPU (#2278).
-# The value runs to the next space, quote or backslash, so a long labeled key
-# or a password with symbols is redacted whole instead of leaving its tail. It
-# stops before a ;, &, comma or | that starts another label and its separator
-# (space, quote, backslash, : or =), so in TOKEN=x;PASSWORD=y or
-# TOKEN=x;PASSWORD y the first value cannot take the second label with it.
+# Quoted values keep punctuation through their closing quote. Unquoted values
+# stop at shell operators, URL query parameters, and a following credential
+# label, so command structure and non-secret parameters survive redaction.
+# Each boundary check is constant-width to keep delimiter runs linear.
 _SECRET_RE = re.compile(
-    r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
-    r"""(["'"'"'\s:=\\]{1,8})"""
+    r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)(?![\w.-])"
+    r"""(?:(["'"'"'\s:=\\]{0,8})(?P<quote>["'"'"'])([\s:=\\]{0,8})|(["'"'"'\s:=\\]{1,8}))"""
     r"((?:bearer|basic|token|bot)\s+)?"
-    r"""((?:(?![;&,|)(]+[\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?["'"'"'\s:=\\])"""
-    r"""(?!\)(?=$|[\s;&,|(\\\x22\x27]))[^\s"'"'"'\\]){8,})"""
+    r"""((?(quote)[^\\]{8,}?(?P=quote)|(?:(?![;|])(?!&(?=\s|[\w.-]+=))"""
+    r"""(?![;&,|)(][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?["'"'"'\s:=\\])"""
+    r"""(?!\)(?=$|[\s;&,|(\\\x22\x27]))[^\s"'"'"'\\]){8,}))"""
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
 # end of the truncated text), GitHub tokens, AWS key IDs, Anthropic and OpenAI
@@ -655,7 +655,7 @@ except Exception:
 raw_full = sys.stdin.read()
 raw = raw_full[:2000]
 raw = _PEM_RE.sub("[REDACTED]", raw)
-raw = _SECRET_RE.sub(lambda m: m.group(1) + m.group(2) + (m.group(3) or "") + "[REDACTED]", raw)
+raw = _SECRET_RE.sub(lambda m: m.group(1) + (m.group(2) or "") + (m.group(3) or "") + (m.group(4) or "") + (m.group(5) or "") + (m.group(6) or "") + "[REDACTED]" + (m.group(3) or ""), raw)
 raw = _SECRET_VALUE_RE.sub(lambda m: (m.group(2) or "") + "[REDACTED]", raw)
 if len(raw_full) > 2000:
     raw = _CUT_TAIL_RE.sub("[REDACTED]", raw)
