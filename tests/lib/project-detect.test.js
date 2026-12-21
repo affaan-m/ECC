@@ -238,6 +238,20 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('uses npm alias targets instead of local names for framework detection', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'package.json', JSON.stringify({
+        dependencies: { react: 'npm:preact@10', ui: 'npm:@angular/core@^17', vue: '^3' },
+        optionalDependencies: { vue: 'npm:preact@10' },
+        devDependencies: { server: 'npm:express', mock: 'file:../npm:vue' }
+      }));
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['angular', 'express']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   if (test('detects react from package.json', () => {
     const dir = createTempDir();
     try {
