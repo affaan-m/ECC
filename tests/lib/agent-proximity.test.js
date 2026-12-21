@@ -277,6 +277,17 @@ test('arrow regexes, bare package boundaries and module.require', () => {
   ].join('\n');
   assert.deepStrictEqual(extractRelativeSpecifiers(source), ['./local', './dep']);
 });
+test('type arguments, TSX arrows and line breaks retain module boundaries', () => {
+  for (const end of ['\n', '\r', '\r\n', '\u2028', '\u2029']) {
+    assert.deepStrictEqual(extractRelativeSpecifiers("// ignored" + end + "import './dep';"), ['./dep']);
+  }
+  const source = "const n = value as Scalar<number> / 2; import './dep';";
+  assert.deepStrictEqual(extractRelativeSpecifiers(source, 'a.ts'), ['./dep']);
+  const tsx = "const load = <T,>() => import('./dep'); const tag = <b>import './no'</b>;";
+  assert.deepStrictEqual(extractRelativeSpecifiers(tsx, 'a.tsx'), ['./dep']);
+  const calls = "module.require('./a'); other.module.require('./b');";
+  assert.deepStrictEqual(extractRelativeSpecifiers(calls), ['./a']);
+});
 test('repeated import prefixes complete within the child process timeout', () => {
   const result = spawnSync(process.execPath, ['-e', `
     const { extractRelativeSpecifiers } = require(process.argv[1]);

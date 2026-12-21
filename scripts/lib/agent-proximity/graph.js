@@ -50,6 +50,7 @@ function toRepoRel(repoRoot, absPath) {
 // Walk forward once. Trivia is discarded before matching imports, so a
 // semicolon inside a comment cannot terminate an import declaration.
 function* moduleTokens(source, jsx) {
+  const typeParameters = /[A-Za-z_$][\w$]*\s*(?:,|extends\s|=)/y;
   const word = /[\w$]+/y;
   const contexts = [];
   let mode = 'js';
@@ -71,7 +72,11 @@ function* moduleTokens(source, jsx) {
       }
       continue;
     }
-    if (mode === 'text' || (jsx && mode === 'js' && expression && ch === '<' && next && /[A-Za-z>]/.test(next))) {
+    // A comma or constraint after the type parameter distinguishes TSX arrows from tags.
+    typeParameters.lastIndex = i;
+    const startsTag = jsx && mode === 'js' && expression && ch === '<' &&
+      next && /[A-Za-z>]/.test(next) && !typeParameters.test(source);
+    if (mode === 'text' || startsTag) {
       if (ch === '<') {
         if (next === '/') mode = 'closing';
         else {
@@ -108,9 +113,13 @@ function* moduleTokens(source, jsx) {
       continue;
     } else if (mode !== 'js' || /\s/.test(ch)) continue;
     else if (ch === '/' && (next === '/' || next === '*')) {
-      const end = source.indexOf(next === '/' ? '\n' : '*/', i + 1);
-      if (end < 0) return;
-      i = end + (next === '/' ? 1 : 2);
+      if (next === '/') {
+        while (i < source.length && !/[\r\n\u2028\u2029]/.test(source[i])) i++;
+      } else {
+        const end = source.indexOf('*/', i + 1);
+        if (end < 0) return;
+        i = end + 2;
+      }
       continue;
     } else if (ch === '`') {
       contexts.push(mode);
@@ -134,7 +143,13 @@ function* moduleTokens(source, jsx) {
     const match = word.exec(source);
     if (match) i = word.lastIndex;
     const token = match ? match[0] : ch;
-    expression = /^(?:return|throw|case|yield|default|await|[=(:,;!?&|{}+*>%-])$/.test(token);
+    if (ch === '=' && next === '>') {
+      i++;
+      expression = true;
+      yield '=>';
+      continue;
+    }
+    expression = /^(?:return|throw|case|yield|default|await|[=(:,;!?&|{}+*%-])$/.test(token);
     yield token;
   }
 }
@@ -159,7 +174,7 @@ function extractRelativeSpecifiers(source, file = '') {
     const isStatic = declaration && (prev === 'from' || prev === 'import');
     if (isStatic) declaration = false;
     if (!/^\.\.?\//.test(spec)) continue;
-    const moduleRequire = tokens[i - 4] === 'module' && tokens[i - 2] === 'require';
+    const moduleRequire = tokens[i - 5] !== '.' && tokens[i - 4] === 'module' && tokens[i - 2] === 'require';
     if (prev === '(' && (tokens[i - 3] !== '.' || moduleRequire)) {
       const call = tokens[i - 2];
       if (call === 'require' && next === ')') required.add(spec);
