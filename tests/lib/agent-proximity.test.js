@@ -370,6 +370,7 @@ test('comments, regex defaults, long types and loop contexts preserve imports', 
   for (const source of [
     "const half = value as Scalar<number /* don't round */> / 2; import './dep';",
     "const half = value as ns.Scalar<'https://example.com'> / 2; import './dep';",
+    `const label = value as 'x';\nfoo < /*${'x'.repeat(300)}*/ limit ? true : count > /\`/.source.length; import './dep';`,
     `as\nfoo < ${'x+'.repeat(140)} > /\`/.test(s); import './dep';`,
     "const half = value as Scalar<number /* ; */> / 2; import './dep';",
     "const f = <T,>(x = /'/) => x; import './dep';",

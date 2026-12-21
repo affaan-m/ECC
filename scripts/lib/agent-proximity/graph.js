@@ -109,6 +109,7 @@ function skipRegex(source, i) {
 function scanString(state, quote) {
   const start = state.i;
   const { source } = state;
+  state.assertion = 0;
   while (state.i < source.length && source[state.i] !== quote && !/[\r\n]/.test(source[state.i])) {
     state.i += source[state.i] === '\\' && source[state.i + 1] === '\r' && source[state.i + 2] === '\n' ? 3 : source[state.i] === '\\' ? 2 : 1;
   }
