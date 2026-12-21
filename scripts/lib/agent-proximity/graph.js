@@ -186,10 +186,21 @@ function scanScript(state, ch, next) {
 }
 
 function looksLikeTypeArgument(source, start) {
-  const text = source.slice(start, start + 256)
-    .replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, ' ');
+  const text = source.slice(start, start + 256);
   let angle = 1;
   for (let i = 0; i < text.length; i++) {
+    if (text.startsWith('/*', i)) {
+      const end = text.indexOf('*/', i + 2);
+      if (end < 0) return null;
+      i = end + 1;
+      continue;
+    }
+    if (text.startsWith('//', i)) {
+      const end = text.slice(i + 2).search(/[\r\n]/);
+      if (end < 0) return null;
+      i += end + 1;
+      continue;
+    }
     if (text[i] === '"' || text[i] === "'" || text[i] === '`') {
       const quote = text[i];
       for (i++; i < text.length && text[i] !== quote; i++) {
@@ -215,10 +226,12 @@ function scanOperatorOrWord(state, ch) {
   const token = match ? match[0] : ch;
   // Division after a TS assertion such as "as Scalar<number> / 2".
   const typeArgument = ch === '<' && !state.expression ? looksLikeTypeArgument(source, state.i) : false;
-  if (typeArgument || (typeArgument === null && state.beforePrevious === 'as')) state.angles++;
+  if (typeArgument || (typeArgument === null && state.assertion > 0)) state.angles++;
   const typeEnd = ch === '>' && state.angles > 0;
   if (typeEnd) state.angles--;
   if (/[;{}]/.test(ch)) state.angles = 0;
+  if (token === 'as') state.assertion = state.previous !== '.' && !state.expression ? 2 : 0;
+  else if (ch !== '<' && state.assertion > 0) state.assertion--;
   if (ch === '(') {
     const headerType = state.previous === 'await' && state.beforePrevious === 'for' ? 'for' : state.previous;
     state.headers.push(state.beforePrevious !== '.' && /^(?:if|while|for|with)$/.test(headerType));
@@ -237,7 +250,7 @@ function scanOperatorOrWord(state, ch) {
 function* moduleTokens(source, jsx) {
   const state = {
     previous: '', beforePrevious: '', headers: [], headerTypes: [],
-    source, word: /[\w$]+/y, contexts: [], mode: 'js', expression: true, i: 0, angles: 0,
+    source, word: /[\w$]+/y, contexts: [], mode: 'js', expression: true, i: 0, angles: 0, assertion: 0,
   };
   while (state.i < source.length) {
     const ch = source[state.i++];

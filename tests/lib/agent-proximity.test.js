@@ -369,6 +369,8 @@ test('comments, regex defaults, long types and loop contexts preserve imports', 
   const longUnion = Array.from({ length: 40 }, () => 'number').join(' | ');
   for (const source of [
     "const half = value as Scalar<number /* don't round */> / 2; import './dep';",
+    "const half = value as ns.Scalar<'https://example.com'> / 2; import './dep';",
+    `as\nfoo < ${'x+'.repeat(140)} > /\`/.test(s); import './dep';`,
     "const half = value as Scalar<number /* ; */> / 2; import './dep';",
     "const f = <T,>(x = /'/) => x; import './dep';",
     `const half = value as Scalar<${longUnion}> / 2; import './dep';`,
@@ -383,6 +385,12 @@ test('comments, regex defaults, long types and loop contexts preserve imports', 
   ];
   const embedded = embedAgents(agents, { adjacency: { 'src/../main.js': ['lib.js'] } });
   assert.notDeepStrictEqual(embedded.fileCoordinates['main.js'], fileCoordinate('main.js'));
+  const weightedAgents = ['main.js', 'b.js', 'c.js'].map((file, index) => ({ agentId: String(index), files: [{ path: file }] }));
+  assert.deepStrictEqual(
+    embedAgents(weightedAgents, { adjacency: { 'main.js': ['b.js', 'c.js'], 'src/../main.js': ['b.js'] } }),
+    embedAgents(weightedAgents, { adjacency: { 'main.js': ['b.js', 'c.js'] } })
+  );
+  assert.doesNotThrow(() => embedAgents([], buildDependencyGraphFromSources({ constructor: '' })));
 });
 test('graph distance accepts the same internal dot segments as source keys', () => {
   const graph = buildDependencyGraphFromSources({ 'src/../main.js': "import './lib';", 'lib.js': '' });
