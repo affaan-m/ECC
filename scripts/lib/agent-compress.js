@@ -126,6 +126,7 @@ function* visibleLines(body) {
     }
 
     const lineStart = index + line.indexOf(raw);
+    if (!state.ticks && !state.inComment && raw.startsWith('<!--')) yield '';
     const visible = scanLine(raw, lineStart, state, hasCloser);
     if (state.fence) yield '';
     if (visible) yield visible.trim();

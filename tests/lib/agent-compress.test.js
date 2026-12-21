@@ -217,6 +217,7 @@ function runTests() {
 
   if (
     test('summary omits hidden HTML comments and respects visible text around them', () => {
+      assert.strictEqual(extractSummary('Review without punctuation\n<!-- hidden -->\nDetails.'), 'Review without punctuation');
       const intro = '<!-- Hidden.\nDo not display. --> Review <!-- marker -->code.';
       assert.strictEqual(extractSummary(intro), 'Review code.');
       assert.strictEqual(extractSummary('<!-- No closing marker.\nHidden.'), '');
