@@ -258,6 +258,17 @@ function runTests() {
   else failed++;
 
   if (
+    test('unmatched backticks do not hide comment delimiters or emphasis', () => {
+      assert.strictEqual(extractSummary('Review the ` character <!-- internal note -->carefully.'), 'Review the ` character carefully.');
+      assert.strictEqual(extractSummary('Use `` or ` <!-- note -->here.\n\nLater `` and `.'), 'Use `` or ` here.');
+      assert.strictEqual(extractSummary('Use ` then **continue.** Next.'), 'Use ` then **continue.**');
+      assert.strictEqual(extractSummary('Use ` <!-- note -->here.\n```\n`\n```'), 'Use ` here.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('only matched emphasis can close a sentence', () => {
       for (const role of ['*Review code.*', '**Review code.**', '_Review code._']) {
         assert.strictEqual(extractSummary(role + ' More.'), role);

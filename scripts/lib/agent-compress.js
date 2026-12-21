@@ -46,13 +46,37 @@ function parseFrontmatter(content) {
   return { frontmatter, body: match[2] || '' };
 }
 
+// An unmatched run is literal. Index possible closers lazily, stopping
+// at a paragraph break or fence so later examples cannot close a span.
+function codeSpanTracker(text) {
+  const lastRun = new Map();
+  let boundary = 0;
+  return (start, width) => {
+    if (start >= boundary) {
+      lastRun.clear();
+      boundary = text.length;
+      const runs = /`+|\n[^\S\n]*(?:\n|`{3}|~{3})/g;
+      runs.lastIndex = start + width;
+      for (const match of text.matchAll(runs)) {
+        if (match[0][0] === '\n') {
+          boundary = match.index;
+          break;
+        }
+        lastRun.set(match[0].length, match.index);
+      }
+    }
+    return lastRun.get(width) > start;
+  };
+}
+
 // A fence owns its entire info string. Inline code owns all characters
 // through the closing run of the same length, including comment markers.
 function* visibleLines(body) {
   let fence = '';
   let inComment = false;
   let ticks = 0;
-  for (const [line] of body.matchAll(/[^\n]*(?:\n|$)/g)) {
+  const hasCloser = codeSpanTracker(body);
+  for (const { 0: line, index } of body.matchAll(/[^\n]*(?:\n|$)/g)) {
     const raw = line.trim();
     if (fence) {
       if (raw.startsWith(fence) && /^(`+|~+)$/.test(raw)) fence = '';
@@ -64,6 +88,7 @@ function* visibleLines(body) {
       continue;
     }
 
+    const lineStart = index + line.indexOf(raw);
     let visible = '';
     for (let i = 0; i < raw.length;) {
       if (inComment) {
@@ -91,7 +116,7 @@ function* visibleLines(body) {
         const start = i;
         while (raw[i] === '`') i++;
         const width = i - start;
-        if (!ticks) ticks = width;
+        if (!ticks && hasCloser(lineStart + start, width)) ticks = width;
         else if (width === ticks) ticks = 0;
         visible += raw.slice(start, i);
       } else if (!visible && /\s/.test(raw[i])) {
@@ -107,6 +132,7 @@ function* visibleLines(body) {
 // Track matching delimiter runs outside code. A wildcard or unmatched
 // run is literal text and must not turn a dot into a sentence boundary.
 function emphasisClosers(text) {
+  const hasCloser = codeSpanTracker(text);
   const open = new Set();
   const closers = new Set();
   let ticks = 0;
@@ -114,7 +140,7 @@ function emphasisClosers(text) {
     const token = match[0];
     const i = match.index;
     if (token[0] === '`') {
-      if (!ticks) ticks = token.length;
+      if (!ticks && hasCloser(i, token.length)) ticks = token.length;
       else if (ticks === token.length) ticks = 0;
     } else if (!ticks && token[0] !== '\\') {
       const before = text[i - 1] || ' ';
