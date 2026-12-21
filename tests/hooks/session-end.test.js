@@ -70,7 +70,8 @@ function withTranscript(uuid, lines, fn) {
     fs.writeFileSync(transcript, lines.join('\n') + '\n');
     const res = runHook(home, transcript, { ECC_SKIP_LLM_SUMMARY: '1' });
     assert.strictEqual(res.status || 0, 0, `hook exited ${res.status}: ${res.stderr}`);
-    fn(fs.readFileSync(sessionFileFor(home, uuid), 'utf8'));
+    const sessionFile = sessionFileFor(home, uuid);
+    fn(fs.readFileSync(sessionFile, 'utf8'), { home, transcript, sessionFile });
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -147,7 +148,36 @@ function testKeepsMessageQuotingCompactionText() {
   });
 }
 
-function runClassifierNoticeTests() {
+function testFirstSummaryPreservesEdits() {
+  withTranscript('c0c0aaaa-bbbb-4ccc-8ddd-eeeeeeeef111', [], (template, { home, transcript, sessionFile }) => {
+    assert.ok(template.includes('[Session context goes here]'));
+    const edited = template
+      .replace('[Session context goes here]', 'Billing [Session context goes here]')
+      .replace('### Completed\n- [ ]', '### Completed\n- [x] Updated schema')
+      .replace('### Notes for Next Session\n-', '### Notes for Next Session\n- Resume migration')
+      .replace('[relevant files]', 'src/invoice.js');
+    fs.writeFileSync(sessionFile, edited);
+
+    for (const task of ['Add a billing test', 'Check the invoice total']) {
+      fs.appendFileSync(transcript, JSON.stringify({ type: 'user', content: task }) + '\n');
+      const result = runHook(home, transcript, { ECC_SKIP_LLM_SUMMARY: '1' });
+      assert.strictEqual(result.status, 0, result.stderr);
+      const out = fs.readFileSync(sessionFile, 'utf8');
+      assert.ok(out.includes(`- ${task}`));
+      assert.ok(!out.includes('[Session context goes here]'));
+      const saved = out.slice(out.indexOf(END));
+      assert.ok(saved.includes('Billing'));
+      assert.ok(saved.includes('\n### Completed\n- [x] Updated schema'));
+      assert.ok(saved.includes('- Resume migration'));
+      assert.ok(saved.includes('src/invoice.js'));
+      assert.strictEqual(countOccurrences(out, '### Notes for Next Session'), 1);
+      assert.strictEqual(countOccurrences(out, START), 1);
+      assert.strictEqual(countOccurrences(out, END), 1);
+    }
+  });
+}
+
+function runTranscriptTests() {
   const results = [
     test('drops safety-classifier notices from summary tasks', testDropsClassifierNotice),
     test('drops the longer classifier notice from summary tasks', testDropsLongClassifierNotice),
@@ -156,6 +186,7 @@ function runClassifierNoticeTests() {
     test('keeps a user message that only mentions the classifier notice', testKeepsMessageQuotingNotice),
     test('drops the compaction summary Claude Code records as a user entry', testDropsCompactionSummary),
     test('keeps a user message that quotes the compaction summary text', testKeepsMessageQuotingCompactionText),
+    test('preserves edits to the empty template across the first and later summaries', testFirstSummaryPreservesEdits),
   ];
   const passed = results.filter(Boolean).length;
   return { passed, failed: results.length - passed };
@@ -249,9 +280,9 @@ function runTests() {
     }
   }) ? passed++ : failed++);
 
-  const noticeResults = runClassifierNoticeTests();
-  passed += noticeResults.passed;
-  failed += noticeResults.failed;
+  const transcriptResults = runTranscriptTests();
+  passed += transcriptResults.passed;
+  failed += transcriptResults.failed;
 
   (test('writes a session for one user message with tool activity', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-session-end-'));

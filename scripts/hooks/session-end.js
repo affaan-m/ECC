@@ -22,7 +22,8 @@ const SESSION_SEPARATOR = '\n---\n';
 const HARNESS_NOISE = /^<(local-command-caveat|local-command-stdout|command-name|command-message|command-args|system-reminder|task-notification)/i;
 const TRANSCRIPT_UUID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 const NEXT_SESSION_FOOTER = '\n\n### Notes for Next Session\n-\n\n### Context to Load\n```\n[relevant files]\n```';
-const EMPTY_SESSION_BODY = '## Current State\n\n[Session context goes here]\n\n### Completed\n- [ ]\n\n### In Progress\n- [ ]\n\n### Notes for Next Session\n-\n\n### Context to Load\n```\n[relevant files]\n```';
+const SESSION_PLACEHOLDER = '[Session context goes here]';
+const EMPTY_SESSION_BODY = `## Current State\n\n${SESSION_PLACEHOLDER}\n\n### Completed\n- [ ]\n\n### In Progress\n- [ ]${NEXT_SESSION_FOOTER}`;
 
 /**
  * Text of a user turn, or '' when the entry is not a user ask worth keeping.
@@ -267,11 +268,16 @@ function replaceSummaryBlock(content, summaryBlock) {
   if (content.includes(SUMMARY_START_MARKER) && content.includes(SUMMARY_END_MARKER)) {
     return content.replace(new RegExp(`${escapeRegExp(SUMMARY_START_MARKER)}[\\s\\S]*?${escapeRegExp(SUMMARY_END_MARKER)}`), () => summaryBlock);
   }
-  // Migration path for files created before summary markers existed.
-  return content.replace(
-    /## (?:Session Summary|Current State)[\s\S]*?$/,
-    () => `${summaryBlock}${NEXT_SESSION_FOOTER}\n`
-  );
+  // A Stop without user turns writes an editable Current State template.
+  // Only discard it if untouched. SessionStart skips files with the placeholder.
+  return content.replace(/^## (Current State|Session Summary)[ \t]*$[\s\S]*/m, (body, heading) => {
+    if (heading === 'Current State' && body.replace(/\r\n/g, '\n').trimEnd() !== EMPTY_SESSION_BODY) {
+      const edited = body.replace(SESSION_PLACEHOLDER, '');
+      return `${summaryBlock}\n\n${edited}`;
+    }
+    // Migrate a blank template or a legacy summary without markers.
+    return `${summaryBlock}${NEXT_SESSION_FOOTER}\n`;
+  });
 }
 
 function updateSessionFile(sessionFile, { today, currentTime, metadata, summary, llmSummary }) {
