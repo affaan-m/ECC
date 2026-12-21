@@ -526,13 +526,16 @@ observation = {
 # Linear-time secret matcher. Bounded quantifiers and a fixed set of auth
 # schemes (instead of a generic [A-Za-z]+\s+ that overlapped the value class)
 # prevent the catastrophic backtracking that pegged python at 100% CPU (#2278).
-# The value class is disjoint from the separators, so it runs to the end of the
-# token: a long labeled key is redacted whole instead of leaving its tail.
+# The value runs to the next space, quote or backslash, so a long labeled key
+# or a password with symbols is redacted whole instead of leaving its tail. It
+# stops before a ;, &, comma or | that starts another labeled assignment, so in
+# TOKEN=x;PASSWORD=y the first value cannot take the second label with it.
 _SECRET_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
     r"""(["'"'"'\s:=\\]{1,8})"""
     r"((?:bearer|basic|token|bot)\s+)?"
-    r"([A-Za-z0-9_\-/.+=]{8,})"
+    r"((?:(?![;&,|][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?\s*[:=])"
+    r"""[^\s"'"'"'\\]){8,})"""
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
 # end of the truncated text), GitHub tokens, AWS key IDs, Anthropic and OpenAI
@@ -600,13 +603,16 @@ import json, sys, os, re
 # Linear-time secret matcher. Bounded quantifiers and a fixed set of auth
 # schemes (instead of a generic [A-Za-z]+\s+ that overlapped the value class)
 # prevent the catastrophic backtracking that pegged python at 100% CPU (#2278).
-# The value class is disjoint from the separators, so it runs to the end of the
-# token: a long labeled key is redacted whole instead of leaving its tail.
+# The value runs to the next space, quote or backslash, so a long labeled key
+# or a password with symbols is redacted whole instead of leaving its tail. It
+# stops before a ;, &, comma or | that starts another labeled assignment, so in
+# TOKEN=x;PASSWORD=y the first value cannot take the second label with it.
 _SECRET_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
     r"""(["'"'"'\s:=\\]{1,8})"""
     r"((?:bearer|basic|token|bot)\s+)?"
-    r"([A-Za-z0-9_\-/.+=]{8,})"
+    r"((?:(?![;&,|][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?\s*[:=])"
+    r"""[^\s"'"'"'\\]){8,})"""
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
 # end of the truncated text), GitHub tokens, AWS key IDs, Anthropic and OpenAI

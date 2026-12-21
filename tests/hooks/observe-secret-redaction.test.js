@@ -221,6 +221,41 @@ if (process.platform === 'win32') {
       });
     }
   }
+  // A labeled value runs to the end of its token even when it holds symbols. A
+  // password with @, # or $ in its first eight characters was kept whole, and
+  // one with ! after them kept its tail.
+  for (const password of [['P', 'CANARYhead'].join('@'), ['CANARYbody', 'CANARYtail'].join('!'),
+    ['C', 'CANARYhash'].join('#'), ['C', 'CANARYdollar'].join('$')]) {
+    const quoted = `PASSWORD='${password}' ./migrate.sh`;
+    // A value that runs into the next assignment leaves its label alone.
+    const joined = `TOKEN=CANARYpasswordless;${quoted}`;
+    const query = `curl "https://x.test/?token=CANARYfirst&client_secret_key=${password}"`;
+    const spaced = `TOKEN=CANARYfirst,PASSWORD = '${password}'`;
+    test(`redacts a labeled value with symbols whole: ${password.replace(/\w/g, '')}`, () => {
+      for (const [command, expected] of [[quoted, "PASSWORD='[REDACTED]' ./migrate.sh"],
+        [`export PASSWORD=${password}`, 'export PASSWORD=[REDACTED]'],
+        [joined, "TOKEN=[REDACTED];PASSWORD='[REDACTED]' ./migrate.sh"],
+        [query, 'curl "https://x.test/?token=[REDACTED]&client_secret_key=[REDACTED]"'],
+        [spaced, "TOKEN=[REDACTED],PASSWORD = '[REDACTED]'"]]) {
+        const records = capture('pre', { tool_name: 'Bash', tool_input: { command } });
+        assert.equal(capturedField(records, 'command'), expected);
+      }
+      const fallback = capture('post', JSON.stringify([quoted, joined, query, spaced]), 'parse_error');
+      assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
+    });
+  }
+  // A label word inside a value ends it only where a new assignment starts.
+  test('keeps a value whole when it holds or ends with a label word', () => {
+    const quoted = `PASSWORD='${['CANARY', 'token'].join('')}' ./migrate.sh`;
+    const bare = `export PASSWORD=${['CANARY', 'secret:tail'].join('')}`;
+    for (const [command, expected] of [[quoted, "PASSWORD='[REDACTED]' ./migrate.sh"],
+      [bare, 'export PASSWORD=[REDACTED]']]) {
+      const records = capture('pre', { tool_name: 'Bash', tool_input: { command } });
+      assert.equal(capturedField(records, 'command'), expected);
+    }
+    const fallback = capture('post', JSON.stringify([quoted, bare]), 'parse_error');
+    assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
+  });
   // A labeled JWT cut inside a payload longer than 256 chars at the capture limit.
   test('redacts a keyword-labeled JWT cut inside a long payload', () => {
     const labeled = `Authorization: Bearer ${'eyJ'}hbGciOiJIUzI1NiJ9.eyJ${'p'.repeat(600)}${longTail}`;
