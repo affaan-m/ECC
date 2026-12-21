@@ -91,7 +91,19 @@ function redactJwtsInChain(chain) {
   return out.join('.');
 }
 
-const ASSIGNMENT_KEY = /(\b|_)(secret|api[_-]?key)(\s*[:=]\s*)/gi;
+// A name that carries a credential word anywhere (`AWS_SECRET_ACCESS_KEY`,
+// `NPM_TOKEN`, `ACCESS_TOKENS`, `--access-token`). `tokenizer` is not one.
+const CREDENTIAL_WORD = /secret|token(?!iz)|api[_-]?key/i;
+// A plain number after a limit such as `max_tokens` or `MAX_THINKING_TOKENS`
+// is a token count, not a credential. Only names that matched CREDENTIAL_WORD
+// get here, so once secret, API key and a single token are ruled out, as in
+// `MAX_TOKENS_BOT_TOKEN`, the name has a plural `tokens`.
+function isTokenCount(name, value) {
+  return /^\d+$/.test(value) && /max/i.test(name) && !/secret|api[_-]?key|token(?!s)/i.test(name);
+}
+// A whole name and its separator. A name starts only where a run of name
+// characters starts, so each run is scanned once and long commands stay linear.
+const ASSIGNMENT_KEY = /(?<![\w.-])([\w.-]+)(\s*[:=]\s*)/g;
 
 function isQuoteStart(text, i) {
   return text[i] === '"' || text[i] === "'" || (text[i] === '$' && text[i + 1] === "'");
@@ -138,10 +150,16 @@ function enclosedEnd(text, start, open) {
   }
   let i = start;
   while (i < text.length && text[i] !== close) i += escapes && text[i] === '\\' ? 2 : 1;
-  return Math.min(i, text.length);
+  if (i >= text.length) return text.length;
+  // Bash joins what follows the closing quote to the same word, as in
+  // `-H "X-Auth-Token: password="VALUE`, so the value runs on through it to
+  // the next space, like an unquoted value. An operator does not end it there:
+  // inside `${...}` or `$(...)` it is still part of the word.
+  const joined = wordEnd(text, i + 1);
+  return joined > i + 1 ? joined : i;
 }
 
-// Redact secret=/api_key= values in one pass, tracking the enclosing quote.
+// Redact credential values in one pass, tracking the enclosing quote.
 function redactAssignments(text) {
   let out = '';
   let copied = 0;
@@ -150,6 +168,7 @@ function redactAssignments(text) {
   ASSIGNMENT_KEY.lastIndex = 0;
   let match;
   while ((match = ASSIGNMENT_KEY.exec(text))) {
+    if (!CREDENTIAL_WORD.test(match[1])) continue;
     const valueStart = match.index + match[0].length;
     while (scan < valueStart) {
       if (open === null) {
@@ -164,7 +183,7 @@ function redactAssignments(text) {
       }
     }
     const end = open === null ? wordEnd(text, valueStart) : enclosedEnd(text, valueStart, open);
-    if (end > valueStart) {
+    if (end > valueStart && !isTokenCount(match[1], text.slice(valueStart, end))) {
       out += `${text.slice(copied, valueStart)}<REDACTED>`;
       copied = end;
       ASSIGNMENT_KEY.lastIndex = end;
