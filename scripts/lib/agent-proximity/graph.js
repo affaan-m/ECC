@@ -133,6 +133,10 @@ function scanScript(state, ch, next) {
     state.i = skipRegex(source, state.i);
     state.expression = false;
     return '/';
+  } else if ((ch === '+' || ch === '-') && next === ch) {
+    // A postfix update ends an expression, a prefix update still needs one.
+    state.i++;
+    return ch + ch;
   } else if (ch === '=' && next === '>') {
     state.i++;
     state.expression = true;
@@ -189,7 +193,7 @@ function extractRelativeSpecifiers(source, file = '') {
     const prev = tokens[i - 1];
     const isStatic = declaration && (prev === 'from' || prev === 'import');
     if (isStatic) declaration = false;
-    if (!/^\.\.?\//.test(spec)) continue;
+    if (!/^\.\.?(?:\/|$)/.test(spec)) continue;
     const moduleRequire = tokens[i - 5] !== '.' && tokens[i - 4] === 'module' && tokens[i - 2] === 'require';
     if (prev === '(' && (tokens[i - 3] !== '.' || moduleRequire)) {
       const call = tokens[i - 2];

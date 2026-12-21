@@ -288,6 +288,16 @@ test('type arguments, TSX arrows and line breaks retain module boundaries', () =
   const calls = "module.require('./a'); other.module.require('./b');";
   assert.deepStrictEqual(extractRelativeSpecifiers(calls), ['./a']);
 });
+test('postfix updates retain division and parent directory dependencies', () => {
+  for (const op of ['++', '--']) {
+    const source = "const half = count" + op + " / 2; const load = import('./dep');";
+    assert.deepStrictEqual(extractRelativeSpecifiers(source), ['./dep']);
+  }
+  for (const source of ["require('..')", "import api from '..'"]) {
+    const graph = buildDependencyGraphFromSources({ 'child/a.js': source, 'index.js': '' });
+    assert.deepStrictEqual(graph.adjacency['child/a.js'], ['index.js']);
+  }
+});
 test('comparisons allow regex literals while type arguments allow division', () => {
   for (const pattern of ["/'/", "/`/"]) {
     const source = `const ok = value > ${pattern}.test(text); import './dep';`;
