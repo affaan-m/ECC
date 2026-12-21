@@ -103,7 +103,7 @@ function isTokenCount(name, value) {
 }
 // A whole name and its separator. A name starts only where a run of name
 // characters starts, so each run is scanned once and long commands stay linear.
-const ASSIGNMENT_KEY = /(?<![\w.-])([\w.-]+)(\s*[:=]\s*)/g;
+const ASSIGNMENT_KEY = /(?<![\w.-])([\w.-]+)(?:\s*[:=]\s*|\s+)/g;
 
 function isQuoteStart(text, i) {
   return text[i] === '"' || text[i] === "'" || (text[i] === '$' && text[i + 1] === "'");
@@ -128,9 +128,13 @@ function skipQuoted(text, start) {
 // so `'prefix-'suffix`, `a"b c"` and `first\ second` are each one value.
 function wordEnd(text, start) {
   let i = start;
-  while (i < text.length && !/\s/.test(text[i])) {
+  let depth = 0;
+  while (i < text.length) {
     if (isQuoteStart(text, i)) i = skipQuoted(text, i);
     else if (text[i] === '\\') i += 2;
+    else if (text[i] === '(') { depth++; i++; }
+    else if (text[i] === ')' && depth > 0) { depth--; i++; }
+    else if (depth === 0 && (/\s/.test(text[i]) || /[;|&]/.test(text[i]))) break;
     else i++;
   }
   return Math.min(i, text.length);
@@ -169,7 +173,8 @@ function redactAssignments(text) {
   let match;
   while ((match = ASSIGNMENT_KEY.exec(text))) {
     if (!CREDENTIAL_WORD.test(match[1])) continue;
-    const valueStart = match.index + match[0].length;
+    const authScheme = /^(?:bearer|basic|token|bot)\s+/i.exec(text.slice(match.index + match[0].length));
+    const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
     while (scan < valueStart) {
       if (open === null) {
         if (isQuoteStart(text, scan)) {
@@ -199,8 +204,6 @@ function sanitizeCommand(command) {
     .replace(/\bsk-[A-Za-z0-9_-]{20,}/g, '<REDACTED>')
     .replace(/[A-Za-z0-9_.-]+/g, redactJwtsInChain);
   return redactAssignments(masked)
-    .replace(/--token[= ][^ ]*/g, '--token=<REDACTED>')
-    .replace(/Authorization:[: ]*[^ ]*[: ]*[^ ]*/gi, 'Authorization:<REDACTED>')
     .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/password[= ][^ ]*/gi, 'password=<REDACTED>')

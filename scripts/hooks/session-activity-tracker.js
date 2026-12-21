@@ -37,7 +37,7 @@ const CREDENTIAL_WORD = /secret|token(?!s|iz)|passw(?:or)?d|api[_-]?key|access[_
 // A whole name and its separator. A name starts only where a run of name
 // characters starts, so each run is scanned once and long output stays linear
 // however long the name is.
-const ASSIGNMENT = /(?<![\w.-])([\w.-]+)(["']?)\s*([:=])\s*/g;
+const ASSIGNMENT = /(?<![\w.-])([\w.-]+)(["']?)\s*([:=]|\s)\s*/g;
 // A quoted value may hold escaped quotes, and one that opens with { or [ is JSON
 // that can hold spaces, so it is redacted to the end. A bare value after a quoted
 // JSON key ends at the next field; any other (`NAME=a,b`, `secret: a,b`) runs to
@@ -51,7 +51,8 @@ function redactCredentialValues(text) {
   ASSIGNMENT.lastIndex = 0;
   for (let match = ASSIGNMENT.exec(text); match; match = ASSIGNMENT.exec(text)) {
     if (!CREDENTIAL_WORD.test(match[1])) continue;
-    const valueStart = match.index + match[0].length;
+    const authScheme = /^(?:bearer|basic|token|bot)\s+/i.exec(text.slice(match.index + match[0].length));
+    const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
     const valuePattern = match[2] && match[3] === ':' ? JSON_FIELD_VALUE : TEXT_VALUE;
     valuePattern.lastIndex = valueStart;
     const value = valuePattern.exec(text);
@@ -81,12 +82,7 @@ function redactSecrets(value) {
   // as its value, and the key pattern would then no longer match.
   return redactCredentialValues(String(value || '')
     .replace(LINE_BREAK, ' ')
-    .replace(PRIVATE_KEY_BLOCK, '<REDACTED>')
-    .replace(/--token[= ][^ ]*/g, '--token=<REDACTED>')
-    .replace(/Authorization:[: ]*[^ ]*[: ]*[^ ]*/gi, 'Authorization:<REDACTED>')
-    .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
-    .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
-    .replace(/password[= ][^ ]*/gi, 'password=<REDACTED>'))
+    .replace(PRIVATE_KEY_BLOCK, '<REDACTED>'))
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '<REDACTED>')
     .replace(/\bgh[pousr]_[A-Za-z0-9_]+\b/g, '<REDACTED>')
     .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>');

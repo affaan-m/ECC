@@ -174,13 +174,14 @@ function summarizeEnv(env) {
 // A stable identity for de-duplication across harnesses. Two server configs
 // with the same transport + command + args + url collapse to one logical
 // server even if their names differ slightly.
-function buildSignature({ transport, command, args, url }) {
+function buildSignature({ transport, command, args, url, hasSecrets }) {
+  const secretIdentity = `secrets:${hasSecrets ? 1 : 0}`;
   if (transport === 'http' || transport === 'sse') {
-    return `${transport}:${url || ''}`;
+    return `${transport}:${url || ''}|${secretIdentity}`;
   }
 
   const argString = asStringArray(args).join(' ');
-  return `stdio:${[command, argString].filter(Boolean).join(' ')}`.trim();
+  return `stdio:${[command, argString].filter(Boolean).join(' ')}|${secretIdentity}`.trim();
 }
 
 // Normalize a single raw server entry (from any reader) to ecc.mcp.v1 shape.
@@ -213,7 +214,7 @@ function normalizeServerEntry(rawServer) {
     envKeys,
     hasSecrets: hasSecrets || argsCarrySecret || urlCarriesSecret,
     enabled: rawServer.enabled === false ? false : true,
-    signature: buildSignature({ transport, command, args, url }),
+    signature: buildSignature({ transport, command, args, url, hasSecrets: hasSecrets || argsCarrySecret || urlCarriesSecret }),
     sources: [{
       harness: asNonEmptyString(source.harness) || 'unknown',
       scope: asNonEmptyString(source.scope) || 'user',
