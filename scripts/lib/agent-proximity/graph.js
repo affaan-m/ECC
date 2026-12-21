@@ -51,14 +51,19 @@ function toRepoRel(repoRoot, absPath) {
 function genericArrow(source, start) {
   const prefix = source.slice(start, start + 1024)
     .replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, ' ');
-  const params = /^[A-Za-z_$][\w$]*\s*(?:,|extends\b|=)[^<>]*>\s*\(/.exec(prefix);
-  if (!params) return false;
-  let depth = 1;
-  for (let i = params[0].length; i < prefix.length; i++) {
-    if (prefix[i] === '(') depth++;
-    if (prefix[i] === ')' && --depth === 0) {
-      return /^\s*(?::[^;=]+)?=>/.test(prefix.slice(i + 1));
+  let angle = 1;
+  for (let i = 0; i < prefix.length && angle > 0; i++) {
+    if (prefix[i] === '<') angle++;
+    if (prefix[i] === '>') angle--;
+    if (angle !== 0) continue;
+    let depth = 0;
+    for (let j = i + 1; j < prefix.length; j++) {
+      if (prefix[j] === '(') depth++;
+      if (prefix[j] === ')' && --depth === 0) {
+        return /^\s*(?::[^;=]+)?=>/.test(prefix.slice(j + 1));
+      }
     }
+    return false;
   }
   return false;
 }
@@ -79,7 +84,7 @@ function scanString(state, quote) {
   const start = state.i;
   const { source } = state;
   while (state.i < source.length && source[state.i] !== quote && !/[\r\n]/.test(source[state.i])) {
-    state.i += source[state.i] === '\\' ? 2 : 1;
+    state.i += source[state.i] === '\\' && source[state.i + 1] === '\r' && source[state.i + 2] === '\n' ? 3 : source[state.i] === '\\' ? 2 : 1;
   }
   state.expression = false;
   if (source[state.i] !== quote) return;
@@ -161,13 +166,14 @@ function scanOperatorOrWord(state, ch) {
   if (match) state.i = word.lastIndex;
   const token = match ? match[0] : ch;
   // Division after a TS assertion such as "as Scalar<number> / 2".
-  if (ch === '<' && !state.expression) state.angles++;
+  if (ch === '<' && !state.expression && /^\s*(?:[A-Z_$]|number\b|string\b|boolean\b|unknown\b|any\b|void\b|never\b)/.test(source.slice(state.i))) state.angles++;
   const typeEnd = ch === '>' && state.angles > 0;
   if (typeEnd) state.angles--;
   if (/[;{}]/.test(ch)) state.angles = 0;
   if (ch === '(') state.headers.push(state.beforePrevious !== '.' && /^(?:if|while|for|with)$/.test(state.previous));
   const afterHeader = ch === ')' && state.headers.pop();
-  state.expression = afterHeader || (!typeEnd && /^(?:return|throw|case|yield|default|await|[>=(:,;!?&|{}+*%-])$/.test(token));
+  const keyword = state.previous !== '.' && /^(?:return|throw|case|yield|default|await|else|do|void|typeof|instanceof|in|of|new|delete)$/.test(token);
+  state.expression = afterHeader || keyword || (!typeEnd && /^(?:[>=(:,;!?&|{}+*%<-])$/.test(token));
   return token;
 }
 

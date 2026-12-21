@@ -203,7 +203,7 @@ function graphKey(file) {
 function graphAdjacency(graph) {
   const adj = graph && graph.adjacency ? graph.adjacency : graph || {};
   // Both builders already canonicalize every key. Avoid a full scan per BFS.
-  if (graph && graph.adjacency && Array.isArray(graph.files)) return adj;
+  if (graph && graph.adjacency && Array.isArray(graph.files) && graph.files.every(file => graphKey(file) === file)) return adj;
   const indexed = Object.create(null);
   for (const [file, edges] of Object.entries(adj)) {
     const key = graphKey(file);

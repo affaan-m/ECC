@@ -329,6 +329,22 @@ test('control headers allow regex while call and grouping parentheses allow divi
     assert.deepStrictEqual(extractRelativeSpecifiers(`value.${method}(a) / 2; import './b';`), ['./b']);
   }
 });
+test('nested generics, regex prefixes, CRLF and external graphs preserve boundaries', () => {
+  assert.deepStrictEqual(extractRelativeSpecifiers("const load = <T extends Record<string, unknown>>(x: T) => import('./dep');", 'main.tsx'), ['./dep']);
+  for (const source of [
+    "if (ok) work(); else /`/.test(s); import './dep';",
+    "do /`/.test(s); while (ok); import './dep';",
+    "void /`/.test(s); import './dep';",
+    "const half = value.default / 2; import './dep';",
+    "const half = value.return / 2; import './dep';",
+    "const ok = a < b && c > /`/.test(text); import './dep';",
+    "const text = 'alpha\\\r\nbeta'; import './dep';",
+  ]) {
+    assert.deepStrictEqual(extractRelativeSpecifiers(source, 'main.js'), ['./dep'], source);
+  }
+  const external = { files: ['src/../a.js', 'b.js'], adjacency: { 'src/../a.js': ['b.js'] } };
+  assert.strictEqual(graphDistance(external, 'src/../a.js', 'b.js'), 1);
+});
 test('graph distance accepts the same internal dot segments as source keys', () => {
   const graph = buildDependencyGraphFromSources({ 'src/../main.js': "import './lib';", 'lib.js': '' });
   assert.strictEqual(graphDistance(graph, 'src/../main.js', 'lib.js'), 1);
