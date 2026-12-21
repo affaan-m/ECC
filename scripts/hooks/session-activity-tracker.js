@@ -33,7 +33,7 @@ const FILE_PATH_KEYS = new Set([
 // A name that carries a credential word anywhere (`AWS_SECRET_ACCESS_KEY`,
 // `DOCKER_AUTH_CONFIG`, Docker's `"auth":`), but not `max_tokens`, `tokenizer`
 // or `author`.
-const CREDENTIAL_WORD = /secret|token(?!s|iz)|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential|auth\b|auth[_-]?config/i;
+const CREDENTIAL_WORD = /secret|token(?!s|iz)|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|auth\b|auth[_-]?config/i;
 // A whole name and its separator. A name starts only where a run of name
 // characters starts, so each run is scanned once and long output stays linear
 // however long the name is.
@@ -51,13 +51,22 @@ function redactCredentialValues(text) {
   ASSIGNMENT.lastIndex = 0;
   for (let match = ASSIGNMENT.exec(text); match; match = ASSIGNMENT.exec(text)) {
     if (!CREDENTIAL_WORD.test(match[1])) continue;
+    if (match[1].toLowerCase() === 'auth' && match[3] !== ':') continue;
+    if (!match[0].includes('=') && !match[0].includes(':') && !/password|token|authorization/i.test(match[1])) continue;
     const authScheme = /^(?:bearer|basic|token|bot)\s+/i.exec(text.slice(match.index + match[0].length));
     const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
     const valuePattern = match[2] && match[3] === ':' ? JSON_FIELD_VALUE : TEXT_VALUE;
     valuePattern.lastIndex = valueStart;
     const value = valuePattern.exec(text);
     if (!value) continue;
-    redacted += `${text.slice(copied, valueStart)}<REDACTED>`;
+    const prefix = match[1].toLowerCase() === 'authorization'
+      ? `${text.slice(copied, match.index)}Authorization:`
+      : match[1].toLowerCase() === '--token'
+        ? `${text.slice(copied, match.index)}--token=`
+      : /password/i.test(match[1])
+        ? `${text.slice(copied, match.index)}${match[1].replace(/password/i, 'password')}${match[0].slice(match[1].length)}`
+        : text.slice(copied, valueStart);
+    redacted += `${prefix}<REDACTED>`;
     copied = valueStart + value[0].length;
     ASSIGNMENT.lastIndex = copied;
   }

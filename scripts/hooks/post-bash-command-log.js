@@ -93,7 +93,7 @@ function redactJwtsInChain(chain) {
 
 // A name that carries a credential word anywhere (`AWS_SECRET_ACCESS_KEY`,
 // `NPM_TOKEN`, `ACCESS_TOKENS`, `--access-token`). `tokenizer` is not one.
-const CREDENTIAL_WORD = /secret|token(?!iz)|api[_-]?key/i;
+const CREDENTIAL_WORD = /secret|token(?!iz)|api[_-]?key|authorization|credentials?|auth\b|auth[_-]?config/i;
 // A plain number after a limit such as `max_tokens` or `MAX_THINKING_TOKENS`
 // is a token count, not a credential. Only names that matched CREDENTIAL_WORD
 // get here, so once secret, API key and a single token are ruled out, as in
@@ -132,8 +132,8 @@ function wordEnd(text, start) {
   while (i < text.length) {
     if (isQuoteStart(text, i)) i = skipQuoted(text, i);
     else if (text[i] === '\\') i += 2;
-    else if (text[i] === '(') { depth++; i++; }
-    else if (text[i] === ')' && depth > 0) { depth--; i++; }
+    else if (text[i] === '(' || text[i] === '{') { depth++; i++; }
+    else if ((text[i] === ')' || text[i] === '}') && depth > 0) { depth--; i++; }
     else if (depth === 0 && (/\s/.test(text[i]) || /[;|&]/.test(text[i]))) break;
     else i++;
   }
@@ -173,6 +173,8 @@ function redactAssignments(text) {
   let match;
   while ((match = ASSIGNMENT_KEY.exec(text))) {
     if (!CREDENTIAL_WORD.test(match[1])) continue;
+    if (match[1].toLowerCase() === 'auth' && !match[0].includes(':')) continue;
+    if (!match[0].includes('=') && !match[0].includes(':') && !/password|token|authorization/i.test(match[1])) continue;
     const authScheme = /^(?:bearer|basic|token|bot)\s+/i.exec(text.slice(match.index + match[0].length));
     const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
     while (scan < valueStart) {
@@ -189,7 +191,14 @@ function redactAssignments(text) {
     }
     const end = open === null ? wordEnd(text, valueStart) : enclosedEnd(text, valueStart, open);
     if (end > valueStart && !isTokenCount(match[1], text.slice(valueStart, end))) {
-      out += `${text.slice(copied, valueStart)}<REDACTED>`;
+      const prefix = match[1].toLowerCase() === 'authorization'
+        ? `${text.slice(copied, match.index)}Authorization:`
+        : match[1].toLowerCase() === '--token'
+          ? `${text.slice(copied, match.index)}--token=`
+        : /password/i.test(match[1])
+          ? `${text.slice(copied, match.index)}${match[1].replace(/password/i, 'password')}${match[0].slice(match[1].length)}`
+          : text.slice(copied, valueStart);
+      out += `${prefix}<REDACTED>`;
       copied = end;
       ASSIGNMENT_KEY.lastIndex = end;
     }

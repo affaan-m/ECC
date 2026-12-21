@@ -14,6 +14,7 @@ const {
   redactArgs,
   redactUrl,
   normalizeServerEntry,
+  mergeServers,
   buildInventory
 } = require('../../scripts/lib/mcp-inventory/canonical-mcp');
 const { readClaudeCodeMcp } = require('../../scripts/lib/mcp-inventory/readers/claude-code');
@@ -122,8 +123,8 @@ test('redacts query params named like a secret, in url fields and URL args', () 
   const record = normalizeServerEntry({ name: 'exa', type: 'http', url: `https://mcp.exa.ai/mcp?exaApiKey=${value}` });
   assert.ok(!JSON.stringify(record).includes(value), 'URL secret must not appear anywhere');
   assert.strictEqual(record.hasSecrets, true);
-  const withSecret = normalizeServerEntry({ name: 'same', type: 'http', url: 'https://user:pass@example.test/mcp', env: { TOKEN: 'fake' }, source: { harness: 'h0' } });
-  const withoutSecret = normalizeServerEntry({ name: 'same', type: 'http', url: 'https://user:pass@example.test/mcp', source: { harness: 'h1' } });
+  const withSecret = normalizeServerEntry({ name: 'same', type: 'http', url: 'https://example.test/mcp', env: { TOKEN: 'fake' }, source: { harness: 'h0' } });
+  const withoutSecret = normalizeServerEntry({ name: 'same', type: 'http', url: 'https://example.test/mcp', source: { harness: 'h1' } });
   assert.strictEqual(mergeServers([withSecret, withoutSecret])[0].consistent, false);
 });
 
