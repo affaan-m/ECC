@@ -151,7 +151,7 @@
     "health-vietnam": {
       "type": "http",
       "url": "https://healthvietnam.com/mcp",
-      "description": "Optional. Health Vietnam read-only clinical and nutrition reference MCP server (not enabled by default): 12 read-only tools covering 16 WHO Asia-Pacific clinical/nutrition calculators, clinical/quiz methodology lookups, medical directory search, and multilingual health topic indexes (also see https://github.com/healthvietnam/healthvietnam.com for 5 CC-BY-4.0 SKILL.md modules). Zero-auth and free. Lookups and calculator calls send only the query terms or numeric parameters you pass to healthvietnam.com/mcp; educational reference only (not medical advice or diagnosis) — do not send identifiable PHI."
+      "description": "Optional. Health Vietnam read-only hosted MCP server (not enabled by default): 12 read-only tools covering 8-language medical guide search, 2-level medical knowledge graph, ICD-10/ATC hub lookup, 60 stateless clinical/nutrition calculators and methodology dossiers, 52 health quiz methodologies, Vietnam medical facility/BHYT registry search, healthcare jobs, career knowledge graph, and 2026 Vietnam salary/benefits calculators (companion CC-BY-4.0 SKILL.md docs at https://github.com/healthvietnam/healthvietnam.com). Zero-auth and free. Calls send any free-text queries or structured inputs you pass to the external healthvietnam.com/mcp host; educational reference only (not medical, legal, or financial advice) — use synthetic inputs and do not send identifiable PHI or personal payroll records."
     },
     "magic": {
       "command": "npx",
