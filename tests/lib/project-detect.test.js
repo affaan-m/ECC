@@ -252,6 +252,21 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('accepts empty npm alias ranges and rejects malformed dependency maps', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'package.json', JSON.stringify({
+        dependencies: { local: 'npm:react@', ui: 'npm:@angular/core@', malformed: ['npm:express'] },
+        devDependencies: ['npm:vue'],
+        peerDependencies: { broken: ['npm:express'] }
+      }));
+      assert.deepStrictEqual(getPackageJsonDeps(dir).sort(), ['@angular/core', 'broken', 'malformed', 'react']);
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['react', 'angular']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   if (test('detects react from package.json', () => {
     const dir = createTempDir();
     try {

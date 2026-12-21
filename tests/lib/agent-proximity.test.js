@@ -325,6 +325,9 @@ test('control headers allow regex while call and grouping parentheses allow divi
     assert.deepStrictEqual(extractRelativeSpecifiers(header + " /`/.test(s); import('./b');"), ['./b']);
   }
   assert.deepStrictEqual(extractRelativeSpecifiers("f(a) / 2; (a) / 2; import './b';"), ['./b']);
+  for (const method of ['if', 'while', 'for', 'with']) {
+    assert.deepStrictEqual(extractRelativeSpecifiers(`value.${method}(a) / 2; import './b';`), ['./b']);
+  }
 });
 test('graph distance accepts the same internal dot segments as source keys', () => {
   const graph = buildDependencyGraphFromSources({ 'src/../main.js': "import './lib';", 'lib.js': '' });

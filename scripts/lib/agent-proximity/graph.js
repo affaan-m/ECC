@@ -165,7 +165,7 @@ function scanOperatorOrWord(state, ch) {
   const typeEnd = ch === '>' && state.angles > 0;
   if (typeEnd) state.angles--;
   if (/[;{}]/.test(ch)) state.angles = 0;
-  if (ch === '(') state.headers.push(/^(?:if|while|for|with)$/.test(state.previous));
+  if (ch === '(') state.headers.push(state.beforePrevious !== '.' && /^(?:if|while|for|with)$/.test(state.previous));
   const afterHeader = ch === ')' && state.headers.pop();
   state.expression = afterHeader || (!typeEnd && /^(?:return|throw|case|yield|default|await|[>=(:,;!?&|{}+*%-])$/.test(token));
   return token;
@@ -175,7 +175,7 @@ function scanOperatorOrWord(state, ch) {
 // cannot terminate an import declaration.
 function* moduleTokens(source, jsx) {
   const state = {
-    previous: '', headers: [],
+    previous: '', beforePrevious: '', headers: [],
     source, word: /[\w$]+/y, contexts: [], mode: 'js', expression: true, i: 0, angles: 0,
   };
   while (state.i < source.length) {
@@ -187,6 +187,7 @@ function* moduleTokens(source, jsx) {
     else {
       const token = scanScript(state, ch, next);
       if (token) {
+        state.beforePrevious = state.previous;
         state.previous = token;
         yield token;
       }
