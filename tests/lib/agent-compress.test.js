@@ -284,7 +284,7 @@ function runTests() {
 
   if (
     test('summary ends code lookahead at block boundaries and consumes intraword closers', () => {
-      for (const block of ['# Heading', '- List', '| Cell', '1. Item', '---\nNext']) {
+      for (const block of ['# Heading', '- List', '| Cell', '1. Item', '- - -\nNext']) {
         assert.strictEqual(extractSummary('Use ` here<!-- hidden -->.\n' + block + ' `'), 'Use ` here.');
       }
       assert.strictEqual(extractSummary('Use `a\\` *Review code.* More.'), 'Use `a\\` *Review code.*');
@@ -322,6 +322,31 @@ function runTests() {
       assert.strictEqual(extractSummary('完成。**下一句**'), '完成。');
       assert.strictEqual(extractSummary('Use `。` as punctuation. More.'), 'Use `。` as punctuation.');
       assert.strictEqual(extractSummary('Use `a. b` here. More.'), 'Use `a. b` here.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('raw setext boundaries end code lookahead even after punctuation', () => {
+      for (const rule of ['===', '---', '=', '--']) {
+        assert.strictEqual(extractSummary('Title!\n' + rule + '\nRole.'), 'Role.');
+        assert.strictEqual(extractSummary('Title `a\n' + rule + '\nRole <!-- hidden -->`b`.'), 'Role `b`.');
+      }
+      assert.strictEqual(extractSummary('Review code\n=<!-- note -->==\nDetails.'), 'Review code === Details.');
+      assert.strictEqual(extractSummary('Use `a\nb` here.'), 'Use `a b` here.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('lazy quote continuations end at blanks and interrupting blocks', () => {
+      for (const end of ['\n', '# Heading\n', '---\n', '~~~\nexample\n~~~\n']) {
+        assert.strictEqual(extractSummary('> quoted\nlazy continuation\n' + end + 'Role.'), 'Role.');
+      }
+      assert.strictEqual(extractSummary('> quoted\nlazy\n> quoted again\nlazy again'), '');
+      assert.strictEqual(extractSummary('First\n> quote\nlazy\n\nRole.'), 'First');
     })
   )
     passed++;

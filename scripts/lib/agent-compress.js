@@ -55,7 +55,7 @@ function codeSpanTracker(text) {
     if (start >= boundary) {
       lastRun.clear();
       boundary = text.length;
-      const runs = /`+|\n[^\S\n]*(?:\n|`{3,}(?!`)(?=[^`\n]*(?:\n|$))|~{3}|[#|>]|(?:[-*+]|\d{1,9}[.)])(?:\s|$)|([-*_])(?:[ \t]*\1){2,}[ \t]*(?=\r?\n|$))/g;
+      const runs = /`+|\n[^\S\n]*(?:\n|`{3,}(?!`)(?=[^`\n]*(?:\n|$))|~{3}|(?:=+|-+)[ \t]*(?=\r?\n|$)|[#|>]|(?:[-*+]|\d{1,9}[.)])(?:\s|$)|([-*_])(?:[ \t]*\1){2,}[ \t]*(?=\r?\n|$))/g;
       runs.lastIndex = start + width;
       for (const match of text.matchAll(runs)) {
         if (match[0][0] === '\n') {
@@ -109,7 +109,14 @@ function scanLine(raw, lineStart, { inComment, ticks }, hasCloser) {
   return { visible, fence: '', inComment, ticks };
 }
 
+const SETEXT = Symbol('setext underline');
+
+function interruptsQuote(raw) {
+  return /^(?:#{1,6}(?:\s|$)|`{3,}[^`]*$|~{3,}|<!--|(?:[-*+]|\d{1,9}[.)])(?:\s|$)|([-*_])(?:[ \t]*\1){2,}$)/.test(raw);
+}
+
 function* visibleLines(body) {
+  let quoted = false;
   let state = { fence: '', inComment: false, ticks: 0 };
   const hasCloser = codeSpanTracker(body);
   for (const { 0: line, index } of body.matchAll(/[^\n]*(?:\n|$)/g)) {
@@ -119,11 +126,27 @@ function* visibleLines(body) {
       continue;
     }
     if (!raw) {
+      quoted = false;
       state = { ...state, ticks: 0 };
       if (!state.inComment) yield '';
       continue;
     }
 
+    if (!state.inComment && raw.startsWith('>')) {
+      quoted = raw.slice(1).trim().length > 0;
+      state = { ...state, ticks: 0 };
+      yield '';
+      continue;
+    }
+    if (quoted && !interruptsQuote(raw)) continue;
+    quoted = false;
+
+    // Block syntax belongs to the source line, before inline comments disappear.
+    if (!state.inComment && /^(?:=+|-+)$/.test(raw)) {
+      state = { ...state, ticks: 0 };
+      yield SETEXT;
+      continue;
+    }
     const lineStart = index + line.indexOf(raw);
     if (!state.ticks && !state.inComment && raw.startsWith('<!--')) yield '';
     state = scanLine(raw, lineStart, state, hasCloser);
@@ -175,7 +198,7 @@ function sentenceMarkers(text) {
 function firstProse(body) {
   const current = [];
   for (const trimmed of visibleLines(body)) {
-    if (current.length && !/[.!?。！？]$/.test(current[current.length - 1]) && /^(?:=+|-+)$/.test(trimmed)) {
+    if (trimmed === SETEXT) {
       current.length = 0;
       continue;
     }
