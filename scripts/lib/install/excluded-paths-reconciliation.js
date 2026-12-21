@@ -161,27 +161,25 @@ function restoreQuarantinedFileNoClobber(quarantinePath, safePath, fileSystem) {
   }
 }
 
-/**
- * Remove a previously verified excluded file via atomic quarantine so any
- * intervening edit or replacement is detected before deletion and restored
- * without overwriting a newer file at `safePath`.
- */
 function removeVerifiedExcludedFile(destinationPath, verified, targetRoot, fileSystem = fs) {
-  const safePath = assertWithinTrustedRoot(
-    destinationPath,
+  const safeParent = assertWithinTrustedRoot(
+    path.dirname(destinationPath),
     targetRoot,
     'remove verified excluded install file'
   );
+  // Keep the final path component unresolved so a replacement symlink is
+  // quarantined or rejected instead of moving its referent.
+  const safePath = path.join(safeParent, path.basename(destinationPath));
   const quarantineDir = fileSystem.mkdtempSync(path.join(
-    path.dirname(targetRoot),
+    safeParent,
     '.ecc-excluded-remove-'
   ));
   const quarantinePath = path.join(quarantineDir, path.basename(safePath));
+  let deleted = false;
   try {
     fileSystem.renameSync(safePath, quarantinePath);
     const quarantinedStat = fileSystem.lstatSync(quarantinePath, { bigint: true });
-    // renameSync updates ctime on POSIX and Windows NTFS, so compare
-    // identity, size, and mtime here and re-hash the quarantined bytes below.
+    // renameSync updates ctime on POSIX and NTFS; re-hash bytes below to catch in-place edits.
     const identityMatches = !quarantinedStat.isSymbolicLink()
       && quarantinedStat.isFile()
       && sameFileIdentity(quarantinedStat, verified.stat)
@@ -202,12 +200,33 @@ function removeVerifiedExcludedFile(destinationPath, verified, targetRoot, fileS
       throw changedError;
     }
     fileSystem.rmSync(quarantinePath);
-    fileSystem.rmdirSync(quarantineDir);
-    return true;
+    deleted = true;
+    try {
+      fileSystem.rmdirSync(quarantineDir);
+    } catch (cleanupError) {
+      return {
+        removed: true,
+        cleanupWarning: `Removed ${safePath}, but could not remove quarantine directory ${quarantineDir}: ${cleanupError.message}`,
+      };
+    }
+    return { removed: true, cleanupWarning: null };
   } catch (error) {
+    if (deleted) {
+      return {
+        removed: true,
+        cleanupWarning: `Removed ${safePath}, but could not remove quarantine directory ${quarantineDir}: ${error.message}`,
+      };
+    }
     let restoreError = null;
     try {
-      if (pathExistsWith(fileSystem, quarantinePath)) {
+      let quarantineExists = false;
+      try {
+        quarantineExists = pathExistsWith(fileSystem, quarantinePath);
+      } catch (probeError) {
+        probeError.retainedPath = quarantinePath;
+        throw probeError;
+      }
+      if (quarantineExists) {
         restoreQuarantinedFileNoClobber(quarantinePath, safePath, fileSystem);
       }
       if (
@@ -306,16 +325,25 @@ function completeExcludedPathsReconciliation(migration, plan) {
       continue;
     }
 
+    let removal;
     try {
-      removeVerifiedExcludedFile(safePath, verified, plan.targetRoot);
+      removal = removeVerifiedExcludedFile(safePath, verified, plan.targetRoot);
     } catch (error) {
       const retainedNote = error.retainedPath
         ? ` (quarantined copy retained at ${error.retainedPath})`
         : '';
-      warnings.push(`Preserved previously managed file ${safePath}: ${error.message}${retainedNote}`);
+      const causeNote = error.cause && error.cause.message
+        ? `; original reason: ${error.cause.message}`
+        : '';
+      warnings.push(
+        `Preserved previously managed file ${safePath}: ${error.message}${causeNote}${retainedNote}`
+      );
       continue;
     }
     removedPaths.push(safePath);
+    if (removal && removal.cleanupWarning) {
+      warnings.push(removal.cleanupWarning);
+    }
     removeEmptyParents(safePath, plan.targetRoot);
   }
 

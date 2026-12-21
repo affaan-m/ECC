@@ -226,5 +226,165 @@ test('completeExcludedPathsReconciliation warns and preserves modified files', (
   }
 });
 
+test('creates quarantine dir beside destination and rejects a replacement symlink without deleting its target', () => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-excluded-symlink-'));
+  const targetRoot = path.join(homeDir, '.claude');
+  const destinationDir = path.join(targetRoot, '.agents', 'rules');
+  const destinationPath = path.join(destinationDir, 'legacy.md');
+  const movedTarget = path.join(targetRoot, 'relocated.md');
+  const content = 'keep-me\n';
+  let observedQuarantineParent = null;
+  try {
+    fs.mkdirSync(destinationDir, { recursive: true });
+    fs.writeFileSync(movedTarget, content);
+    const originalStat = fs.lstatSync(movedTarget, { bigint: true });
+    try {
+      fs.symlinkSync(movedTarget, destinationPath);
+    } catch (error) {
+      if (process.platform === 'win32' && error.code === 'EPERM') {
+        console.log('    (symlink unsupported on this platform; skipping)');
+        return;
+      }
+      throw error;
+    }
+
+    const fileSystem = new Proxy(fs, {
+      get(target, property) {
+        if (property === 'mkdtempSync') {
+          return prefix => {
+            observedQuarantineParent = path.dirname(prefix);
+            return fs.mkdtempSync(prefix);
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    assert.throws(
+      () => removeVerifiedExcludedFile(
+        destinationPath,
+        { digest: sha256(content), stat: originalStat },
+        targetRoot,
+        fileSystem
+      ),
+      error => error.code === 'ESTALE'
+    );
+    assert.strictEqual(observedQuarantineParent, fs.realpathSync(destinationDir));
+    assert.strictEqual(fs.readFileSync(movedTarget, 'utf8'), content);
+    assert.ok(fs.lstatSync(destinationPath).isSymbolicLink());
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test('reports committed removal separately when quarantine directory cleanup fails', () => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-excluded-rmdir-'));
+  const targetRoot = path.join(homeDir, '.claude');
+  const destinationPath = path.join(targetRoot, '.agents', 'legacy.md');
+  const content = 'managed\n';
+  let quarantineDir = null;
+  try {
+    fs.mkdirSync(path.dirname(destinationPath), { recursive: true });
+    fs.writeFileSync(destinationPath, content);
+    const originalStat = fs.lstatSync(destinationPath, { bigint: true });
+    const fileSystem = new Proxy(fs, {
+      get(target, property) {
+        if (property === 'mkdtempSync') {
+          return prefix => {
+            quarantineDir = fs.mkdtempSync(prefix);
+            return quarantineDir;
+          };
+        }
+        if (property === 'rmdirSync') {
+          return dir => {
+            if (dir === quarantineDir) {
+              throw Object.assign(new Error('directory busy'), { code: 'EBUSY' });
+            }
+            return fs.rmdirSync(dir);
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    const outcome = removeVerifiedExcludedFile(
+      destinationPath,
+      { digest: sha256(content), stat: originalStat },
+      targetRoot,
+      fileSystem
+    );
+    assert.strictEqual(outcome.removed, true);
+    assert.match(outcome.cleanupWarning, /could not remove quarantine directory/i);
+    assert.strictEqual(fs.existsSync(destinationPath), false);
+    assert.strictEqual(fs.readdirSync(quarantineDir).length, 0);
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test('attaches retainedPath and preserves cause when recovery quarantine probe fails', () => {
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-excluded-probe-'));
+  const targetRoot = path.join(homeDir, '.claude');
+  const destinationPath = path.join(targetRoot, '.agents', 'legacy.md');
+  const content = 'managed\n';
+  let quarantinePath = null;
+  let lstatCalls = 0;
+  try {
+    fs.mkdirSync(path.dirname(destinationPath), { recursive: true });
+    fs.writeFileSync(destinationPath, content);
+    const originalStat = fs.lstatSync(destinationPath, { bigint: true });
+    const fileSystem = new Proxy(fs, {
+      get(target, property) {
+        if (property === 'renameSync') {
+          return (sourcePath, targetPath) => {
+            fs.renameSync(sourcePath, targetPath);
+            quarantinePath = targetPath;
+          };
+        }
+        if (property === 'lstatSync') {
+          return (filePath, options) => {
+            if (quarantinePath && filePath === quarantinePath) {
+              lstatCalls += 1;
+              if (lstatCalls === 1) {
+                const stat = fs.lstatSync(filePath, options);
+                return new Proxy(stat, {
+                  get(statTarget, statProperty) {
+                    if (statProperty === 'ino') return statTarget.ino + 1n;
+                    const value = Reflect.get(statTarget, statProperty, statTarget);
+                    return typeof value === 'function' ? value.bind(statTarget) : value;
+                  },
+                });
+              }
+              throw Object.assign(new Error('probe denied'), { code: 'EACCES' });
+            }
+            return fs.lstatSync(filePath, options);
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    assert.throws(
+      () => removeVerifiedExcludedFile(
+        destinationPath,
+        { digest: sha256(content), stat: originalStat },
+        targetRoot,
+        fileSystem
+      ),
+      error => {
+        assert.strictEqual(error.code, 'EACCES');
+        assert.strictEqual(error.retainedPath, quarantinePath);
+        assert.match(error.cause.message, /changed during quarantine/i);
+        return true;
+      }
+    );
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
 process.exit(failed > 0 ? 1 : 0);
