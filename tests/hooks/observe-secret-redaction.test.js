@@ -258,6 +258,23 @@ if (process.platform === 'win32') {
     const fallback = capture('post', JSON.stringify([quoted, bare]), 'parse_error');
     assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
   });
+  // A label after ;, &, comma or | starts a new value with any separator the
+  // matcher takes, not only = or :. A space or quote there used to end the
+  // first value right after it had taken the label, leaving the second exposed.
+  test('redacts a second labeled value after ;, &, comma or | with any separator', () => {
+    const commands = [';', '&', ',', '|'].map(stop => `TOKEN=CANARYfirst${stop}PASSWORD CANARYsecond`)
+      .concat(['TOKEN=CANARYfirst;PASSWORD"CANARYdouble"', "TOKEN=CANARYfirst;PASSWORD'CANARYsingle'",
+        'TOKEN=CANARYfirst;PASSWORD:CANARYcolon']);
+    for (const command of commands) {
+      const expected = command.replace(/CANARY\w+/g, '[REDACTED]');
+      const input = capture('pre', { tool_name: 'Bash', tool_input: { command } });
+      assert.equal(capturedField(input, 'command'), expected);
+      const output = capture('post', { tool_name: 'Bash', tool_input: { command: 'env' }, tool_response: command });
+      assert.equal(JSON.parse(output).output, expected);
+    }
+    const fallback = capture('post', JSON.stringify(commands), 'parse_error');
+    assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
+  });
   // A labeled JWT cut inside a payload longer than 256 chars at the capture limit.
   test('redacts a keyword-labeled JWT cut inside a long payload', () => {
     const labeled = `Authorization: Bearer ${'eyJ'}hbGciOiJIUzI1NiJ9.eyJ${'p'.repeat(600)}${longTail}`;

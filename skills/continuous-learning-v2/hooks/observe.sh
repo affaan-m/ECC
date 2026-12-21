@@ -528,13 +528,14 @@ observation = {
 # prevent the catastrophic backtracking that pegged python at 100% CPU (#2278).
 # The value runs to the next space, quote or backslash, so a long labeled key
 # or a password with symbols is redacted whole instead of leaving its tail. It
-# stops before a ;, &, comma or | that starts another labeled assignment, so in
-# TOKEN=x;PASSWORD=y the first value cannot take the second label with it.
+# stops before a ;, &, comma or | that starts another label and its separator
+# (space, quote, backslash, : or =), so in TOKEN=x;PASSWORD=y or
+# TOKEN=x;PASSWORD y the first value cannot take the second label with it.
 _SECRET_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
     r"""(["'"'"'\s:=\\]{1,8})"""
     r"((?:bearer|basic|token|bot)\s+)?"
-    r"((?:(?![;&,|][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?(?:\s*[:=]|\s))"
+    r"""((?:(?![;&,|][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?["'"'"'\s:=\\])"""
     r"""[^\s"'"'"'\\]){8,})"""
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
@@ -605,13 +606,14 @@ import json, sys, os, re
 # prevent the catastrophic backtracking that pegged python at 100% CPU (#2278).
 # The value runs to the next space, quote or backslash, so a long labeled key
 # or a password with symbols is redacted whole instead of leaving its tail. It
-# stops before a ;, &, comma or | that starts another labeled assignment, so in
-# TOKEN=x;PASSWORD=y the first value cannot take the second label with it.
+# stops before a ;, &, comma or | that starts another label and its separator
+# (space, quote, backslash, : or =), so in TOKEN=x;PASSWORD=y or
+# TOKEN=x;PASSWORD y the first value cannot take the second label with it.
 _SECRET_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
     r"""(["'"'"'\s:=\\]{1,8})"""
     r"((?:bearer|basic|token|bot)\s+)?"
-    r"((?:(?![;&,|][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?(?:\s*[:=]|\s))"
+    r"""((?:(?![;&,|][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?["'"'"'\s:=\\])"""
     r"""[^\s"'"'"'\\]){8,})"""
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
