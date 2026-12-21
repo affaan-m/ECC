@@ -287,6 +287,16 @@ if (process.platform === 'win32') {
       assert.equal(capturedField(records, 'command'), expected);
     }
   });
+  test('redacts later credentials after a short quoted value and literal password punctuation', () => {
+    const short = capture('post', { tool_name: 'Read', tool_input: { file_path: '/tmp/x' },
+      tool_response: '{"token":"short","password":"CANARYsecondsecret"}' });
+    assert.equal(JSON.parse(short).output, '{"token":"short","password":"[REDACTED]"}');
+    for (const content of ['PASSWORD=abc;defghijklmnop', 'PASSWORD=abc|defghijklmnop']) {
+      const records = capture('post', { tool_name: 'Read', tool_input: { file_path: '/tmp/x' },
+        tool_response: { content } });
+      assert.equal(capturedField(records, 'content'), 'PASSWORD=[REDACTED]');
+    }
+  });
   // A labeled JWT cut inside a payload longer than 256 chars at the capture limit.
   test('redacts a keyword-labeled JWT cut inside a long payload', () => {
     const labeled = `Authorization: Bearer ${'eyJ'}hbGciOiJIUzI1NiJ9.eyJ${'p'.repeat(600)}${longTail}`;

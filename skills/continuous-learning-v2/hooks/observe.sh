@@ -534,7 +534,7 @@ _SECRET_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)(?![\w.-])"
     r"""(?:(["'"'"'\s:=\\]{0,8})(?P<quote>["'"'"'])([\s:=\\]{0,8})|(["'"'"'\s:=\\]{1,8}))"""
     r"((?:bearer|basic|token|bot)\s+)?"
-    r"""((?(quote)[^\\]{8,}?(?P=quote)|(?:(?![;|])(?!&(?=\s|[\w.-]+=))"""
+    r"""((?(quote)(?:(?!(?P=quote))[^\\]){8,}?(?P=quote)|(?:(?![;|](?=\s))(?!\|\|)(?!&(?=\s|[\w.-]+=))"""
     r"""(?![;&,|)(][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?["'"'"'\s:=\\])"""
     r"""(?!\)(?=$|[\s;&,|(\\\x22\x27]))[^\s"'"'"'\\]){8,}))"""
 )
@@ -612,7 +612,7 @@ _SECRET_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)(?![\w.-])"
     r"""(?:(["'"'"'\s:=\\]{0,8})(?P<quote>["'"'"'])([\s:=\\]{0,8})|(["'"'"'\s:=\\]{1,8}))"""
     r"((?:bearer|basic|token|bot)\s+)?"
-    r"""((?(quote)[^\\]{8,}?(?P=quote)|(?:(?![;|])(?!&(?=\s|[\w.-]+=))"""
+    r"""((?(quote)(?:(?!(?P=quote))[^\\]){8,}?(?P=quote)|(?:(?![;|](?=\s))(?!\|\|)(?!&(?=\s|[\w.-]+=))"""
     r"""(?![;&,|)(][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?["'"'"'\s:=\\])"""
     r"""(?!\)(?=$|[\s;&,|(\\\x22\x27]))[^\s"'"'"'\\]){8,}))"""
 )

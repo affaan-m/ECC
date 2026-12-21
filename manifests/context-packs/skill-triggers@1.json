@@ -3,14 +3,14 @@
     "skills": 329,
     "withTriggers": 43
   },
-  "generatedAt": "2026-12-21T11:42:22.897Z",
+  "generatedAt": "2026-12-21T12:11:19.440Z",
   "id": "skill-triggers@1",
   "model": {
     "effort": null,
     "id": "hand-seeded",
     "source": "manual-curation-pending-regeneration"
   },
-  "registryDigest": "68943aab6f10d3923a75209baa3e3ccb196246644c3c43ac72502939e3c2776a",
+  "registryDigest": "784d1edeead15e3b16df0bb28b6f1d19346e83e71272c41b0261f19cca2e2f42",
   "schemaVersion": 1,
   "triggers": {
     "skill:agent-runtime-gateway-smoke-test": [
