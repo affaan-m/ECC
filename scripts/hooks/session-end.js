@@ -279,7 +279,12 @@ function replaceSummaryBlock(content, summaryBlock) {
         prefix + line.replace(placeholder, '$1'));
       return `${summaryBlock}\n\n${edited}`;
     }
-    // Migrate a blank template or a legacy summary without markers.
+    if (heading === 'Session Summary') {
+      // Legacy summaries have no end marker. Keep the editable footer, a
+      // following section, or a compaction record instead of resetting it.
+      const tail = body.search(/\n {0,3}(?:#{1,2}[ \t]|### (?:Notes for Next Session|Context to Load)\b|---\r?\n\*\*\[Compaction\b)/);
+      if (tail !== -1) return `${summaryBlock}\n${body.slice(tail)}`;
+    }
     return `${summaryBlock}${NEXT_SESSION_FOOTER}\n`;
   });
 }

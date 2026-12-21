@@ -159,7 +159,9 @@ function startContext(home) {
   const result = spawnSync(process.execPath, [path.join(path.dirname(script), 'session-start.js')], {
     input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup' }),
     env: {
-      ...isolatedHomeEnv(home), ECC_HOMUNCULUS_DIR: path.join(home, 'homunculus'),
+      ...isolatedHomeEnv(home),
+      CLV2_HOMUNCULUS_DIR: path.resolve(home, 'homunculus'),
+      ECC_SESSION_ID: '', CLAUDE_SESSION_ID: '',
       ECC_SESSION_START_CONTEXT: 'true', ECC_SESSION_START_MAX_CHARS: '8000'
     },
     encoding: 'utf8', timeout: 10000,
@@ -202,6 +204,28 @@ function testLegacySummaryHeading() {
   });
 }
 
+function testLegacySummaryPreservesSections() {
+  withTranscript('f011aaaa-bbbb-4ccc-8ddd-eeeeeeeee333', [], (template, session) => {
+    const summary = '## Session Summary\r\n\r\n### Tasks\r\n- Old task\r\n\r\n---\r\n### Stats\r\n- Total user messages: 5\r\n\r\n';
+    const notes = '### Notes for Next Session\r\n- Keep $& verbatim\r\n\r\n### Context to Load\r\n```\r\nsrc/invoice.js\r\n```\r\n';
+    const handoff = `## Handoff\r\n- Check totals\r\n\r\n${notes}`;
+    const compaction = '---\r\n**[Compaction at 09:30]**\r\n\r\nKeep this record\r\n';
+    for (const tail of [handoff, notes, compaction]) {
+      fs.writeFileSync(session.transcript, '');
+      const legacy = template.replace(/## Current State[\s\S]*/, () => summary + tail);
+      fs.writeFileSync(session.sessionFile, legacy);
+      for (const task of ['Check invoices', 'Update the guide']) {
+        const saved = appendTask(session, task);
+        assert.ok(saved.includes(`- ${task}`));
+        assert.ok(!saved.includes('Old task'));
+        assert.strictEqual(countOccurrences(saved, '### Stats'), 1);
+        assert.strictEqual(countOccurrences(saved, END), 1);
+        assert.strictEqual(saved.slice(saved.indexOf(END) + END.length).trimStart(), tail);
+      }
+    }
+  });
+}
+
 function testFirstSummaryPreservesEdits() {
   withTranscript('c0c0aaaa-bbbb-4ccc-8ddd-eeeeeeeef111', [], (template, session) => {
     assert.ok(template.includes('[Session context goes here]'));
@@ -240,6 +264,7 @@ function runTranscriptTests() {
     test('drops the compaction summary Claude Code records as a user entry', testDropsCompactionSummary),
     test('keeps a user message that quotes the compaction summary text', testKeepsMessageQuotingCompactionText),
     test('refreshes a legacy summary with closing heading hashes', testLegacySummaryHeading),
+    test('preserves handoff sections and notes after a legacy summary', testLegacySummaryPreservesSections),
     test('loads summaries when a note quotes the template placeholder', testQuotedPlaceholder),
     test('preserves edits to the empty template across the first and later summaries', testFirstSummaryPreservesEdits),
   ];
