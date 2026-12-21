@@ -86,8 +86,8 @@ test('validates closed argument types and ignores no adapter failures', async ()
 test('filters before truncation and never splits UTF-8 or exceeds the serialized value budget', async () => {
   const gateway = host();
   const run = (code: string) => gateway.execute({ code, capabilities: [] });
-  const first = await run('return {z: "💙".repeat(2000), a: 1, headers: {authorization: "synthetic"}}');
-  const second = await run('return {a: 1, headers: {authorization: "synthetic"}, z: "💙".repeat(2000)}');
+  const first = await run('return {z: String.fromCodePoint(0x1f499).repeat(2000), a: 1, headers: {authorization: "synthetic"}}');
+  const second = await run('return {a: 1, headers: {authorization: "synthetic"}, z: String.fromCodePoint(0x1f499).repeat(2000)}');
   assert.ok(first.ok && first.truncated);
   assert.deepEqual(first, second);
   assert.equal(typeof first.value, 'string');
