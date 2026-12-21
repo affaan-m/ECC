@@ -200,15 +200,18 @@ function graphKey(file) {
   return key && path.posix.normalize(key);
 }
 
+const graphIndexCache = new WeakMap();
+
 function graphAdjacency(graph) {
   const adj = graph && graph.adjacency ? graph.adjacency : graph || {};
-  // Both builders already canonicalize every key. Avoid a full scan per BFS.
-  if (graph && graph.adjacency && Array.isArray(graph.files) && graph.files.every(file => graphKey(file) === file)) return adj;
+  const cached = graph && typeof graph === 'object' ? graphIndexCache.get(graph) : null;
+  if (cached && cached.adjacency === adj && cached.files === graph.files) return cached.index;
   const indexed = Object.create(null);
   for (const [file, edges] of Object.entries(adj)) {
     const key = graphKey(file);
     indexed[key] = indexed[key] ? indexed[key].concat(edges) : edges;
   }
+  if (graph && typeof graph === 'object') graphIndexCache.set(graph, { adjacency: adj, files: graph.files, index: indexed });
   return indexed;
 }
 

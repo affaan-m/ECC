@@ -51,13 +51,29 @@ function toRepoRel(repoRoot, absPath) {
 function genericArrow(source, start) {
   const prefix = source.slice(start, start + 1024)
     .replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, ' ');
+  const skipQuote = index => {
+    const quote = prefix[index];
+    for (index++; index < prefix.length && prefix[index] !== quote; index++) {
+      if (prefix[index] === '\\') index++;
+    }
+    return index;
+  };
   let angle = 1;
   for (let i = 0; i < prefix.length && angle > 0; i++) {
+    if (prefix[i] === '"' || prefix[i] === "'" || prefix[i] === '`') {
+      i = skipQuote(i);
+      continue;
+    }
     if (prefix[i] === '<') angle++;
-    if (prefix[i] === '>') angle--;
+    if (prefix[i] === '>' && prefix[i - 1] !== '=') angle--;
     if (angle !== 0) continue;
+    if (!/^\s*\(/.test(prefix.slice(i + 1))) return false;
     let depth = 0;
     for (let j = i + 1; j < prefix.length; j++) {
+      if (prefix[j] === '"' || prefix[j] === "'" || prefix[j] === '`') {
+        j = skipQuote(j);
+        continue;
+      }
       if (prefix[j] === '(') depth++;
       if (prefix[j] === ')' && --depth === 0) {
         return /^\s*(?::[^;=]+)?=>/.test(prefix.slice(j + 1));
@@ -159,6 +175,27 @@ function scanScript(state, ch, next) {
   return scanOperatorOrWord(state, ch);
 }
 
+function looksLikeTypeArgument(source, start) {
+  const text = source.slice(start, start + 256);
+  let angle = 1;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '"' || text[i] === "'" || text[i] === '`') {
+      const quote = text[i];
+      for (i++; i < text.length && text[i] !== quote; i++) {
+        if (text[i] === '\\') i++;
+      }
+      continue;
+    }
+    if (text.startsWith('&&', i) || text.startsWith('||', i) || text[i] === ';') return false;
+    if (text[i] === '<') angle++;
+    if (text[i] === '>' && text[i - 1] !== '=') {
+      angle--;
+      if (angle === 0) return true;
+    }
+  }
+  return false;
+}
+
 function scanOperatorOrWord(state, ch) {
   const { word, source } = state;
   word.lastIndex = state.i - 1;
@@ -166,13 +203,18 @@ function scanOperatorOrWord(state, ch) {
   if (match) state.i = word.lastIndex;
   const token = match ? match[0] : ch;
   // Division after a TS assertion such as "as Scalar<number> / 2".
-  if (ch === '<' && !state.expression && /^\s*(?:[A-Z_$]|number\b|string\b|boolean\b|unknown\b|any\b|void\b|never\b)/.test(source.slice(state.i))) state.angles++;
+  if (ch === '<' && !state.expression && looksLikeTypeArgument(source, state.i)) state.angles++;
   const typeEnd = ch === '>' && state.angles > 0;
   if (typeEnd) state.angles--;
   if (/[;{}]/.test(ch)) state.angles = 0;
-  if (ch === '(') state.headers.push(state.beforePrevious !== '.' && /^(?:if|while|for|with)$/.test(state.previous));
+  if (ch === '(') {
+    state.headers.push(state.beforePrevious !== '.' && /^(?:if|while|for|with)$/.test(state.previous));
+    state.headerTypes.push(state.previous);
+  }
   const afterHeader = ch === ')' && state.headers.pop();
-  const keyword = state.previous !== '.' && /^(?:return|throw|case|yield|default|await|else|do|void|typeof|instanceof|in|of|new|delete)$/.test(token);
+  if (ch === ')') state.headerTypes.pop();
+  const keyword = (state.previous !== '.' && /^(?:return|throw|case|yield|default|await|else|do|void|typeof|instanceof|in|new|delete)$/.test(token))
+    || (token === 'of' && state.headerTypes[state.headerTypes.length - 1] === 'for');
   state.expression = afterHeader || keyword || (!typeEnd && /^(?:[>=(:,;!?&|{}+*%<-])$/.test(token));
   return token;
 }
@@ -181,7 +223,7 @@ function scanOperatorOrWord(state, ch) {
 // cannot terminate an import declaration.
 function* moduleTokens(source, jsx) {
   const state = {
-    previous: '', beforePrevious: '', headers: [],
+    previous: '', beforePrevious: '', headers: [], headerTypes: [],
     source, word: /[\w$]+/y, contexts: [], mode: 'js', expression: true, i: 0, angles: 0,
   };
   while (state.i < source.length) {

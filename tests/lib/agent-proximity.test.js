@@ -11,7 +11,7 @@ const path = require('path');
 
 const { treeDistance, lineRangeOverlap, graphDistance, collisionRisk, advise, closureRate } = require('../../scripts/lib/agent-proximity/distance');
 const { buildDependencyGraph, buildDependencyGraphFromSources, extractRelativeSpecifiers } = require('../../scripts/lib/agent-proximity/graph');
-const { scanAirspace, embedAgents } = require('../../scripts/lib/agent-proximity');
+const { scanAirspace, embedAgents, fileCoordinate } = require('../../scripts/lib/agent-proximity');
 
 let passed = 0;
 let failed = 0;
@@ -344,6 +344,26 @@ test('nested generics, regex prefixes, CRLF and external graphs preserve boundar
   }
   const external = { files: ['src/../a.js', 'b.js'], adjacency: { 'src/../a.js': ['b.js'] } };
   assert.strictEqual(graphDistance(external, 'src/../a.js', 'b.js'), 1);
+});
+test('JSX, lowercase types, loop identifiers and canonical proximity consumers', () => {
+  for (const source of [
+    "const node = <div>hello</div>; const f = (x) => x; import './dep';",
+    "const half = value as Scalar<scalar> / 2; import './dep';",
+    "const half = value as Scalar<42> / 2; import './dep';",
+    "const half = value as Scalar<bigint> / 2n; import './dep';",
+    "const of = 4; const n = of / 2; import './dep';",
+    "const f = <T extends '>' | ((a: string) => void)>(x: T) => x; import './dep';",
+  ]) {
+    assert.deepStrictEqual(extractRelativeSpecifiers(source, 'main.tsx'), ['./dep'], source);
+  }
+  const graph = buildDependencyGraphFromSources({ 'src/../main.js': "import './lib';", 'lib.js': '' });
+  const agents = [
+    { agentId: 'a', files: [{ path: 'src/../main.js' }] },
+    { agentId: 'b', files: [{ path: 'lib.js' }] },
+  ];
+  const embedded = embedAgents(agents, graph);
+  assert.ok(embedded.fileCoordinates['main.js']);
+  assert.notDeepStrictEqual(embedded.fileCoordinates['main.js'], fileCoordinate('main.js'));
 });
 test('graph distance accepts the same internal dot segments as source keys', () => {
   const graph = buildDependencyGraphFromSources({ 'src/../main.js': "import './lib';", 'lib.js': '' });
