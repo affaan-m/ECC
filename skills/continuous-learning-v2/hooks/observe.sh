@@ -526,16 +526,29 @@ observation = {
 # Linear-time secret matcher. Bounded quantifiers and a fixed set of auth
 # schemes (instead of a generic [A-Za-z]+\s+ that overlapped the value class)
 # prevent the catastrophic backtracking that pegged python at 100% CPU (#2278).
-# The value runs to the next space, quote or backslash, so a long labeled key
-# or a password with symbols is redacted whole instead of leaving its tail. It
-# stops before a ;, &, comma or | that starts another label and its separator
-# (space, quote, backslash, : or =), so in TOKEN=x;PASSWORD=y or
-# TOKEN=x;PASSWORD y the first value cannot take the second label with it.
+# The value class is disjoint from the separators, so it runs to the end of the
+# token: a long labeled key is redacted whole instead of leaving its tail.
 _SECRET_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
     r"""(["'"'"'\s:=\\]{1,8})"""
     r"((?:bearer|basic|token|bot)\s+)?"
-    r"""((?:(?![;&,|][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?["'"'"'\s:=\\])"""
+    r"([A-Za-z0-9_\-/.+=]{8,})"
+)
+# That value class ends at the first symbol, so a password with @, #, $ or !
+# in its first 8 characters was kept, and one with a symbol later kept its
+# tail. This pattern takes a labeled value up to the next space, quote or
+# backslash, and _hide_labeled hides what either pattern finds, so it can only
+# add to what the one above hides. The value stops before a ;, &, comma, | or
+# bracket that starts another credential (a label, its separator and 8 value
+# characters), so in TOKEN=x;PASSWORD=y both values are hidden and both labels
+# stay, while a quoted value such as abc;TOKEN is hidden whole.
+_SECRET_SYMBOLS_RE = re.compile(
+    r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
+    r"""(["'"'"'\s:=\\]{1,8})"""
+    r"((?:bearer|basic|token|bot)\s+)?"
+    r"""((?:(?![;&,|{}()\[\]][^\w\s"'"'"'\\]{0,3}[\w.-]*"""
+    r"(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?"
+    r"""["'"'"'\s:=\\]{1,8}(?:(?:bearer|basic|token|bot)\s+)?[^\s"'"'"'\\]{8})"""
     r"""[^\s"'"'"'\\]){8,})"""
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
@@ -564,6 +577,19 @@ _CUT_TAIL_RE = re.compile(
     r"(?:(?<![A-Za-z0-9_-])|(?<=\\[bfnrt])|(?<=\\u[0-9a-fA-F]{4}))(?:sk-[A-Za-z0-9_-]*|eyJ[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]*)?)\Z"
 )
 
+def _hide_labeled(text):
+    spans = sorted(m.span(4) for pattern in (_SECRET_RE, _SECRET_SYMBOLS_RE)
+                   for m in pattern.finditer(text))
+    pieces, end = [], 0
+    for start, stop in spans:
+        if start >= end:
+            pieces += [text[end:start], "[REDACTED]"]
+            end = stop
+        else:
+            end = max(end, stop)
+    pieces.append(text[end:])
+    return "".join(pieces)
+
 def scrub(val):
     if val is None:
         return None
@@ -571,7 +597,7 @@ def scrub(val):
     # Tool I/O is cut to 5000 chars before it reaches this process.
     cut = len(val) >= 5000
     val = _PEM_RE.sub("[REDACTED]", val)
-    val = _SECRET_RE.sub(lambda m: m.group(1) + m.group(2) + (m.group(3) or "") + "[REDACTED]", val)
+    val = _hide_labeled(val)
     val = _SECRET_VALUE_RE.sub(lambda m: (m.group(2) or "") + "[REDACTED]", val)
     return _CUT_TAIL_RE.sub("[REDACTED]", val) if cut else val
 
@@ -604,16 +630,29 @@ import json, sys, os, re
 # Linear-time secret matcher. Bounded quantifiers and a fixed set of auth
 # schemes (instead of a generic [A-Za-z]+\s+ that overlapped the value class)
 # prevent the catastrophic backtracking that pegged python at 100% CPU (#2278).
-# The value runs to the next space, quote or backslash, so a long labeled key
-# or a password with symbols is redacted whole instead of leaving its tail. It
-# stops before a ;, &, comma or | that starts another label and its separator
-# (space, quote, backslash, : or =), so in TOKEN=x;PASSWORD=y or
-# TOKEN=x;PASSWORD y the first value cannot take the second label with it.
+# The value class is disjoint from the separators, so it runs to the end of the
+# token: a long labeled key is redacted whole instead of leaving its tail.
 _SECRET_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
     r"""(["'"'"'\s:=\\]{1,8})"""
     r"((?:bearer|basic|token|bot)\s+)?"
-    r"""((?:(?![;&,|][\w.-]*(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?["'"'"'\s:=\\])"""
+    r"([A-Za-z0-9_\-/.+=]{8,})"
+)
+# That value class ends at the first symbol, so a password with @, #, $ or !
+# in its first 8 characters was kept, and one with a symbol later kept its
+# tail. This pattern takes a labeled value up to the next space, quote or
+# backslash, and _hide_labeled hides what either pattern finds, so it can only
+# add to what the one above hides. The value stops before a ;, &, comma, | or
+# bracket that starts another credential (a label, its separator and 8 value
+# characters), so in TOKEN=x;PASSWORD=y both values are hidden and both labels
+# stay, while a quoted value such as abc;TOKEN is hidden whole.
+_SECRET_SYMBOLS_RE = re.compile(
+    r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
+    r"""(["'"'"'\s:=\\]{1,8})"""
+    r"((?:bearer|basic|token|bot)\s+)?"
+    r"""((?:(?![;&,|{}()\[\]][^\w\s"'"'"'\\]{0,3}[\w.-]*"""
+    r"(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?"
+    r"""["'"'"'\s:=\\]{1,8}(?:(?:bearer|basic|token|bot)\s+)?[^\s"'"'"'\\]{8})"""
     r"""[^\s"'"'"'\\]){8,})"""
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
@@ -642,6 +681,19 @@ _CUT_TAIL_RE = re.compile(
     r"(?:(?<![A-Za-z0-9_-])|(?<=\\[bfnrt])|(?<=\\u[0-9a-fA-F]{4}))(?:sk-[A-Za-z0-9_-]*|eyJ[A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]*)?)\Z"
 )
 
+def _hide_labeled(text):
+    spans = sorted(m.span(4) for pattern in (_SECRET_RE, _SECRET_SYMBOLS_RE)
+                   for m in pattern.finditer(text))
+    pieces, end = [], 0
+    for start, stop in spans:
+        if start >= end:
+            pieces += [text[end:start], "[REDACTED]"]
+            end = stop
+        else:
+            end = max(end, stop)
+    pieces.append(text[end:])
+    return "".join(pieces)
+
 import signal
 def _clv2_bail(*_):
     print("[observe] SIGALRM timeout: parse-error fallback observation dropped before write (#2300)", file=sys.stderr)
@@ -655,7 +707,7 @@ except Exception:
 raw_full = sys.stdin.read()
 raw = raw_full[:2000]
 raw = _PEM_RE.sub("[REDACTED]", raw)
-raw = _SECRET_RE.sub(lambda m: m.group(1) + m.group(2) + (m.group(3) or "") + "[REDACTED]", raw)
+raw = _hide_labeled(raw)
 raw = _SECRET_VALUE_RE.sub(lambda m: (m.group(2) or "") + "[REDACTED]", raw)
 if len(raw_full) > 2000:
     raw = _CUT_TAIL_RE.sub("[REDACTED]", raw)

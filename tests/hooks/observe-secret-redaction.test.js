@@ -248,12 +248,14 @@ if (process.platform === 'win32') {
   test('keeps a value whole when it holds or ends with a label word', () => {
     const quoted = `PASSWORD='${['CANARY', 'token'].join('')}' ./migrate.sh`;
     const bare = `export PASSWORD=${['CANARY', 'secret:tail'].join('')}`;
+    // A label word after a ; at the end of a quoted value starts nothing.
+    const ending = `PASSWORD='${['CANARY', 'TOKEN'].join(';')}'`;
     for (const [command, expected] of [[quoted, "PASSWORD='[REDACTED]' ./migrate.sh"],
-      [bare, 'export PASSWORD=[REDACTED]']]) {
+      [bare, 'export PASSWORD=[REDACTED]'], [ending, "PASSWORD='[REDACTED]'"]]) {
       const records = capture('pre', { tool_name: 'Bash', tool_input: { command } });
       assert.equal(capturedField(records, 'command'), expected);
     }
-    const fallback = capture('post', JSON.stringify([quoted, bare]), 'parse_error');
+    const fallback = capture('post', JSON.stringify([quoted, bare, ending]), 'parse_error');
     assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
   });
   // A label after ;, &, comma or | starts a new value with any separator the
@@ -272,6 +274,31 @@ if (process.platform === 'win32') {
     }
     const fallback = capture('post', JSON.stringify(commands), 'parse_error');
     assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
+  });
+  // Labels after a bracket stay apart too. A value only the first pattern
+  // hides, like the plain password here, stays hidden whatever the second does.
+  test('keeps labels apart across object brackets', () => {
+    const contents = ['CANARYplain1', ['P', 'CANARYpass'].join('@')].map(password =>
+      `const cfg=[{token:CANARYobject},{password:'${password}'}];`);
+    for (const content of contents) {
+      const records = capture('pre', { tool_name: 'Write', tool_input: { file_path: '/tmp/cfg.js', content } });
+      assert.equal(capturedField(records, 'content'), "const cfg=[{token:[REDACTED]},{password:'[REDACTED]'}];");
+    }
+    const fallback = capture('post', JSON.stringify(contents), 'parse_error');
+    assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
+  });
+  // What gets hidden is everything either pattern finds. When the second takes
+  // a label word into its value, the first still hides the value after that
+  // label, and a shorter match inside a longer one keeps the longer end.
+  test('hides what either pattern finds when a value holds another label', () => {
+    for (const [command, expected] of [
+      [`export SECRET='#${['CANARYtoken', 'CANARYplain2'].join(' ')}'`, "export SECRET='[REDACTED] [REDACTED]'"],
+      [`export PASSWORD=x@token=${['CANARYinner', 'CANARYtail'].join('@')}`, 'export PASSWORD=[REDACTED]']]) {
+      const records = capture('pre', { tool_name: 'Bash', tool_input: { command } });
+      assert.equal(capturedField(records, 'command'), expected);
+      const fallback = capture('post', JSON.stringify([command]), 'parse_error');
+      assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
+    }
   });
   // A labeled JWT cut inside a payload longer than 256 chars at the capture limit.
   test('redacts a keyword-labeled JWT cut inside a long payload', () => {
@@ -370,7 +397,7 @@ if (process.platform === 'win32') {
 import re, sys, time
 ns = {"re": re}
 exec(sys.stdin.read(), ns)
-patterns = [ns[n] for n in ("_PEM_RE", "_SECRET_RE", "_SECRET_VALUE_RE", "_CUT_TAIL_RE")]
+patterns = [ns[n] for n in ("_PEM_RE", "_SECRET_RE", "_SECRET_SYMBOLS_RE", "_SECRET_VALUE_RE", "_CUT_TAIL_RE")]
 n = 300000
 cases = {
     "hyphen run": "a-" * (n // 2),
@@ -384,18 +411,21 @@ cases = {
     "escaped newline before sk-": "\\nsk-" * (n // 5),
     "unfinished DSNs": "a://b:" * (n // 6),
     "unterminated PEM": "-----BEGIN RSA PRIV" + "ATE KEY-----" + "A" * n,
+    "labels after brackets": "token=a" + ",{password" * (n // 10),
+    "bracket runs": "token=a" + "},{" * (n // 3),
 }
 for name, text in cases.items():
     start = time.perf_counter()
     for pattern in patterns:
         pattern.sub("X", text)
+    ns["_hide_labeled"](text)
     print("%s\t%.3f" % (name, time.perf_counter() - start))
 `;
     const result = spawnSync('python3', ['-c', driver],
       { input: copies[0], encoding: 'utf8', timeout: 60000 });
     assert.equal(result.status, 0, result.stderr || 'timed out');
     const timings = result.stdout.trim().split('\n');
-    assert.equal(timings.length, 11);
+    assert.equal(timings.length, 13);
     for (const line of timings) {
       const [name, seconds] = line.split('\t');
       assert.ok(Number(seconds) < 2, `${name} took ${seconds}s`);
