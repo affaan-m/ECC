@@ -51,7 +51,7 @@ function toRepoRel(repoRoot, absPath) {
 function genericArrow(source, start) {
   const prefix = source.slice(start, start + 1024)
     .replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, ' ');
-  return /^[A-Za-z_$][\w$]*\s*(?:,|extends\b|=)[^<>]*>\s*\([^()]*\)\s*=>/.test(prefix);
+  return /^[A-Za-z_$][\w$]*\s*(?:,|extends\b|=)[^<>]*>\s*\([^()]*\)\s*(?::[^;=]+)?=>/.test(prefix);
 }
 
 function skipRegex(source, i) {
@@ -147,7 +147,7 @@ function scanScript(state, ch, next) {
   if (match) state.i = word.lastIndex;
   const token = match ? match[0] : ch;
   // Division after a TS assertion such as "as Scalar<number> / 2".
-  if (ch === '<' && !state.expression && /[\w$]/.test(source[state.i - 2])) state.angles++;
+  if (ch === '<' && !state.expression) state.angles++;
   const typeEnd = ch === '>' && state.angles > 0;
   if (typeEnd) state.angles--;
   if (/[;{}]/.test(ch)) state.angles = 0;

@@ -283,6 +283,12 @@ test('type arguments, TSX arrows and line breaks retain module boundaries', () =
   }
   const source = "const n = value as Scalar<number> / 2; import './dep';";
   assert.deepStrictEqual(extractRelativeSpecifiers(source, 'a.ts'), ['./dep']);
+  for (const gap of [' ', ' /* note */ ']) {
+    const typed = "const n = value as Scalar" + gap + "<number> / 2; import './dep';";
+    assert.deepStrictEqual(extractRelativeSpecifiers(typed, 'a.ts'), ['./dep']);
+  }
+  const identity = "const identity = <T,>(x: T): T => x; import './dep';";
+  assert.deepStrictEqual(extractRelativeSpecifiers(identity, 'a.tsx'), ['./dep']);
   const tsx = "const load = <T,>() => import('./dep'); const tag = <b>import './no'</b>;";
   assert.deepStrictEqual(extractRelativeSpecifiers(tsx, 'a.tsx'), ['./dep']);
   const calls = "module.require('./a'); other.module.require('./b');";
