@@ -96,6 +96,10 @@ temp/
 # Rust build artifacts
 ecc2/target/
 
+# Lean 4 / Lake build artifacts
+formal/lean4/.lake/
+
+
 # Bootstrap pipeline outputs
 # Generated lock files in tool subdirectories
 .opencode/package-lock.json
