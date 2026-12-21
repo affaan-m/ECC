@@ -290,14 +290,17 @@ function advanceContainerStack(stack, line) {
  * @returns {{char: string, length: number, containerIndent: number}|null}
  */
 function updateFenceState(fence, line, containerIndent = 0) {
-  const match = line.match(/^([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?)(`{3,}|~{3,})(.*)$/);
+  const match = line.match(fence
+    ? /^([ \t]*)(`{3,}|~{3,})(.*)$/
+    : /^([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?)(`{3,}|~{3,})(.*)$/);
   if (!match) return fence;
   const [, leading, marker, rest] = match;
   const leadingCols = leadingColumnWidth(leading);
   if (!fence) {
     if (leadingCols > containerIndent + 3) return null;
     if (marker[0] === '`' && rest.includes('`')) return null;
-    return { char: marker[0], length: marker.length, containerIndent };
+    const inlineList = /^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+$/.test(leading);
+    return { char: marker[0], length: marker.length, containerIndent: inlineList ? leadingCols : containerIndent };
   }
   if (
     marker[0] === fence.char &&
@@ -333,22 +336,26 @@ function buildMaxTopLevelCloseLengths(lineCount, getLine) {
  * at the last line before a non-blank line exits its list container.
  */
 function findFenceCloseIndex(opener, startIndex, lineCount, getLine) {
+  let recoveryIndex = -1;
+  const recovered = () => recoveryIndex < 0 ? null : {
+    closeIndex: recoveryIndex - 1, exitedList: true, recoveredSection: true,
+  };
   for (let cursor = startIndex + 1; cursor < lineCount; cursor += 1) {
     const line = getLine(cursor);
-    if (/^ {0,3}#{1,3}[ \t]+(?:Completed|In Progress|Notes for Next Session|Context to Load)[ \t]*$/.test(line)) {
-      return { closeIndex: cursor - 1, exitedList: true, recoveredSection: true };
-    }
-    if (!updateFenceState(opener, line)) {
-      return { closeIndex: cursor, exitedList: false };
+    if (recoveryIndex < 0 && /^ {0,3}#{1,3}[ \t]+(?:Completed|In Progress|Notes for Next Session|Context to Load)[ \t]*$/.test(line)) {
+      recoveryIndex = cursor;
     }
     if (opener.containerIndent > 0 && line.trim() !== '') {
       const leadingCols = leadingColumnWidth(line.match(/^[ \t]*/)[0]);
       if (leadingCols < opener.containerIndent) {
-        return { closeIndex: cursor - 1, exitedList: true };
+        return recovered() || { closeIndex: cursor - 1, exitedList: true };
       }
     }
+    if (!updateFenceState(opener, line)) {
+      return { closeIndex: cursor, exitedList: false };
+    }
   }
-  return { closeIndex: opener.containerIndent > 0 ? lineCount - 1 : -1, exitedList: false, unclosed: opener.containerIndent > 0 };
+  return recovered() || { closeIndex: opener.containerIndent > 0 ? lineCount - 1 : -1, exitedList: false, unclosed: opener.containerIndent > 0 };
 }
 
 /**

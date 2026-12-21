@@ -3071,6 +3071,52 @@ file.ts
     assert.ok(Date.now() - start < 2000, 'parser should skip unclosed top-level openers in linear time');
   })) passed++; else failed++;
 
+  if (test('preserves closed examples and inline list fence boundaries', () => {
+    const closedExample = [
+      '### Notes for Next Session',
+      '```markdown',
+      '### Completed',
+      '- [x] Example',
+      '```',
+      '### Completed',
+      '- [x] Real',
+    ].join('\n');
+    assert.deepStrictEqual(sessionManager.parseSessionMetadata(closedExample).completed, ['Real']);
+
+    const listMarkerContent = [
+      '### Completed',
+      '```text',
+      '- ```',
+      '- [x] Example',
+      '```',
+      '- [x] Real',
+    ].join('\n');
+    assert.deepStrictEqual(sessionManager.parseSessionMetadata(listMarkerContent).completed, ['Real']);
+
+    const inlineListFence = [
+      '### Completed',
+      '- ```text',
+      '  example',
+      '- [x] Real',
+      '```text',
+      'other',
+      '```',
+    ].join('\n');
+    assert.deepStrictEqual(sessionManager.parseSessionMetadata(inlineListFence).completed, ['Real']);
+
+    const listExit = [
+      '### Completed',
+      '- snippet',
+      '  ```text',
+      '  inner',
+      '```',
+      '- [x] Fake',
+      '```',
+      '- [x] Real',
+    ].join('\n');
+    assert.deepStrictEqual(sessionManager.parseSessionMetadata(listExit).completed, ['Real']);
+  })) passed++; else failed++;
+
   // Summary
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);
