@@ -365,6 +365,25 @@ test('JSX, lowercase types, loop identifiers and canonical proximity consumers',
   assert.ok(embedded.fileCoordinates['main.js']);
   assert.notDeepStrictEqual(embedded.fileCoordinates['main.js'], fileCoordinate('main.js'));
 });
+test('comments, regex defaults, long types and loop contexts preserve imports', () => {
+  const longUnion = Array.from({ length: 40 }, () => 'number').join(' | ');
+  for (const source of [
+    "const half = value as Scalar<number /* don't round */> / 2; import './dep';",
+    "const half = value as Scalar<number /* ; */> / 2; import './dep';",
+    "const f = <T,>(x = /'/) => x; import './dep';",
+    `const half = value as Scalar<${longUnion}> / 2; import './dep';`,
+    "async function f(){for await (const x of /`/.source) {}} import './dep';",
+    "for(let x=obj.of / 2;false;){} import './dep';",
+  ]) {
+    assert.deepStrictEqual(extractRelativeSpecifiers(source, 'main.tsx'), ['./dep'], source);
+  }
+  const agents = [
+    { agentId: 'a', files: [{ path: 'src/../main.js' }] },
+    { agentId: 'b', files: [{ path: 'lib.js' }] },
+  ];
+  const embedded = embedAgents(agents, { adjacency: { 'src/../main.js': ['lib.js'] } });
+  assert.notDeepStrictEqual(embedded.fileCoordinates['main.js'], fileCoordinate('main.js'));
+});
 test('graph distance accepts the same internal dot segments as source keys', () => {
   const graph = buildDependencyGraphFromSources({ 'src/../main.js': "import './lib';", 'lib.js': '' });
   assert.strictEqual(graphDistance(graph, 'src/../main.js', 'lib.js'), 1);

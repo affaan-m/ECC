@@ -58,6 +58,12 @@ function genericArrow(source, start) {
     }
     return index;
   };
+  const startsRegex = index => {
+    let previous = index - 1;
+    while (previous >= 0 && /\s/.test(prefix[previous])) previous--;
+    return previous < 0 || /[=(,:[!&|?{};]/.test(prefix[previous])
+      || (prefix[previous] === '>' && prefix[previous - 1] === '=');
+  };
   let angle = 1;
   for (let i = 0; i < prefix.length && angle > 0; i++) {
     if (prefix[i] === '"' || prefix[i] === "'" || prefix[i] === '`') {
@@ -72,6 +78,10 @@ function genericArrow(source, start) {
     for (let j = i + 1; j < prefix.length; j++) {
       if (prefix[j] === '"' || prefix[j] === "'" || prefix[j] === '`') {
         j = skipQuote(j);
+        continue;
+      }
+      if (prefix[j] === '/' && startsRegex(j)) {
+        j = skipRegex(prefix, j + 1) - 1;
         continue;
       }
       if (prefix[j] === '(') depth++;
@@ -176,7 +186,8 @@ function scanScript(state, ch, next) {
 }
 
 function looksLikeTypeArgument(source, start) {
-  const text = source.slice(start, start + 256);
+  const text = source.slice(start, start + 256)
+    .replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, ' ');
   let angle = 1;
   for (let i = 0; i < text.length; i++) {
     if (text[i] === '"' || text[i] === "'" || text[i] === '`') {
@@ -193,7 +204,7 @@ function looksLikeTypeArgument(source, start) {
       if (angle === 0) return true;
     }
   }
-  return false;
+  return null;
 }
 
 function scanOperatorOrWord(state, ch) {
@@ -203,18 +214,20 @@ function scanOperatorOrWord(state, ch) {
   if (match) state.i = word.lastIndex;
   const token = match ? match[0] : ch;
   // Division after a TS assertion such as "as Scalar<number> / 2".
-  if (ch === '<' && !state.expression && looksLikeTypeArgument(source, state.i)) state.angles++;
+  const typeArgument = ch === '<' && !state.expression ? looksLikeTypeArgument(source, state.i) : false;
+  if (typeArgument || (typeArgument === null && state.beforePrevious === 'as')) state.angles++;
   const typeEnd = ch === '>' && state.angles > 0;
   if (typeEnd) state.angles--;
   if (/[;{}]/.test(ch)) state.angles = 0;
   if (ch === '(') {
-    state.headers.push(state.beforePrevious !== '.' && /^(?:if|while|for|with)$/.test(state.previous));
-    state.headerTypes.push(state.previous);
+    const headerType = state.previous === 'await' && state.beforePrevious === 'for' ? 'for' : state.previous;
+    state.headers.push(state.beforePrevious !== '.' && /^(?:if|while|for|with)$/.test(headerType));
+    state.headerTypes.push(headerType);
   }
   const afterHeader = ch === ')' && state.headers.pop();
   if (ch === ')') state.headerTypes.pop();
   const keyword = (state.previous !== '.' && /^(?:return|throw|case|yield|default|await|else|do|void|typeof|instanceof|in|new|delete)$/.test(token))
-    || (token === 'of' && state.headerTypes[state.headerTypes.length - 1] === 'for');
+    || (token === 'of' && state.previous !== '.' && state.headerTypes[state.headerTypes.length - 1] === 'for');
   state.expression = afterHeader || keyword || (!typeEnd && /^(?:[>=(:,;!?&|{}+*%<-])$/.test(token));
   return token;
 }

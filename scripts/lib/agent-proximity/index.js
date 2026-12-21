@@ -64,7 +64,11 @@ function fileCoordinate(filePath, dims = 3) {
  * closer in space — the dependency channel made visible.
  */
 function smoothByDependency(coords, graph, alpha = 0.35) {
-  const adj = (graph && graph.adjacency) || {};
+  const adj = {};
+  for (const [file, edges] of Object.entries((graph && graph.adjacency) || {})) {
+    const key = canonicalPath(file);
+    adj[key] = adj[key] ? adj[key].concat(edges) : edges;
+  }
   const out = {};
   for (const file of Object.keys(coords)) {
     const base = coords[file];
