@@ -46,49 +46,88 @@ function parseFrontmatter(content) {
   return { frontmatter, body: match[2] || '' };
 }
 
-// Iterate just the prefix needed for a summary, even for long agent manuals.
+// A fence owns its entire info string. Inline code owns all characters
+// through the closing run of the same length, including comment markers.
 function* visibleLines(body) {
   let fence = '';
   let inComment = false;
-
+  let ticks = 0;
   for (const [line] of body.matchAll(/[^\n]*(?:\n|$)/g)) {
-    let trimmed = line.trim();
+    const raw = line.trim();
     if (fence) {
-      if (trimmed.startsWith(fence) && /^(`+|~+)$/.test(trimmed)) fence = '';
+      if (raw.startsWith(fence) && /^(`+|~+)$/.test(raw)) fence = '';
       continue;
     }
-    if (inComment || trimmed.includes('<!--')) {
-      let visible = '';
-      let offset = 0;
-      while (offset < trimmed.length) {
-        if (inComment) {
-          const end = trimmed.indexOf('-->', offset);
-          if (end === -1) break;
-          offset = end + 3;
-          inComment = false;
-        } else {
-          const start = trimmed.indexOf('<!--', offset);
-          if (start === -1) {
-            visible += trimmed.slice(offset);
-            break;
-          }
-          visible += trimmed.slice(offset, start);
-          offset = start + 4;
-          inComment = true;
+    if (!raw) {
+      ticks = 0;
+      if (!inComment) yield '';
+      continue;
+    }
+
+    let visible = '';
+    for (let i = 0; i < raw.length;) {
+      if (inComment) {
+        const end = raw.indexOf('-->', i);
+        if (end < 0) break;
+        i = end + 3;
+        inComment = false;
+        continue;
+      }
+      if (!ticks && !visible && /^[`~]/.test(raw[i])) {
+        const opener = /^(`{3,}|~{3,})/.exec(raw.slice(i));
+        if (opener) {
+          fence = opener[0];
+          yield '';
+          break;
         }
       }
-      trimmed = visible.trim();
-      if (!trimmed) continue;
+      if (!ticks && raw.startsWith('<!--', i)) {
+        inComment = true;
+        i += 4;
+      } else if (!ticks && raw[i] === '\\') {
+        visible += raw.slice(i, i + 2);
+        i += 2;
+      } else if (raw[i] === '`') {
+        const start = i;
+        while (raw[i] === '`') i++;
+        const width = i - start;
+        if (!ticks) ticks = width;
+        else if (width === ticks) ticks = 0;
+        visible += raw.slice(start, i);
+      } else if (!visible && /\s/.test(raw[i])) {
+        i++;
+      } else {
+        visible += raw[i++];
+      }
     }
-    const opener = /^(`{3,}|~{3,})/.exec(trimmed);
-    if (opener) {
-      yield '';
-      fence = opener[0];
-      continue;
-    }
-
-    yield trimmed;
+    if (visible) yield visible.trim();
   }
+}
+
+// Track matching delimiter runs outside code. A wildcard or unmatched
+// run is literal text and must not turn a dot into a sentence boundary.
+function emphasisClosers(text) {
+  const open = new Set();
+  const closers = new Set();
+  let ticks = 0;
+  for (const match of text.matchAll(/`+|\\.|[*]+|_+/g)) {
+    const token = match[0];
+    const i = match.index;
+    if (token[0] === '`') {
+      if (!ticks) ticks = token.length;
+      else if (ticks === token.length) ticks = 0;
+    } else if (!ticks && token[0] !== '\\') {
+      const before = text[i - 1] || ' ';
+      const after = text[i + token.length] || ' ';
+      if (open.has(token) && /\S/.test(before) && /[\s\p{P}]/u.test(after)) {
+        closers.add(i);
+        open.delete(token);
+      } else if (/[\s([{“"']/.test(before) && /\S/.test(after)) {
+        open.add(token);
+      }
+    }
+  }
+  return closers;
 }
 
 function firstProse(body) {
@@ -119,9 +158,11 @@ function extractSummary(body, maxSentences = 1) {
 
   // Only break at token boundaries so .NET, Vue.js and URLs stay intact.
   const sentences = [];
+  const closers = emphasisClosers(firstParagraph);
   let start = 0;
-  for (const match of firstParagraph.matchAll(/[.!?]["'’”)\]]*(?=\s|$)|[。！？]+[”’」』]*/gu)) {
+  for (const match of firstParagraph.matchAll(/[.!?]["'’”)\]]*(\*+|_+)?(?=\s|$)|[。！？]+[”’」』]*/gu)) {
     const end = match.index + match[0].length;
+    if (match[1] && !closers.has(end - match[1].length)) continue;
     sentences.push(firstParagraph.slice(start, end).trim());
     if (sentences.length === maxSentences) return sentences.join(' ');
     start = end;

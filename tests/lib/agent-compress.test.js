@@ -243,6 +243,33 @@ function runTests() {
     passed++;
   else failed++;
 
+  if (
+    test('summary distinguishes escaped markers, code spans, comments and fences', () => {
+      for (const role of ['Use `<!--` here.', 'Use ``a ` <!--`` here.', 'Use \\<!-- here.']) {
+        assert.strictEqual(extractSummary(role + ' Next.'), role);
+      }
+      assert.strictEqual(extractSummary('Use ``a\n<!-- ` b`` <!-- hidden -->here.'), 'Use ``a <!-- ` b`` here.');
+      assert.strictEqual(extractSummary('```js <!--\nSample.\n```\nRole.'), 'Role.');
+      assert.strictEqual(extractSummary('<!-- `\n~~~ --> `<!--` Role.'), '`<!--` Role.');
+      assert.strictEqual(extractSummary('\\` <!-- hidden -->Role.'), '\\` Role.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('only matched emphasis can close a sentence', () => {
+      for (const role of ['*Review code.*', '**Review code.**', '_Review code._']) {
+        assert.strictEqual(extractSummary(role + ' More.'), role);
+      }
+      for (const literal of ['README.* files.', 'Review.** More.', '*Review.** More.', '\\*Review.* More.']) {
+        assert.strictEqual(extractSummary(literal), literal);
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
   // --- loadAgent / loadAgents ---
 
   // Create a temp directory with test agent files
