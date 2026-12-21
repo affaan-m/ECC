@@ -134,7 +134,7 @@ function* moduleTokens(source, jsx) {
     const match = word.exec(source);
     if (match) i = word.lastIndex;
     const token = match ? match[0] : ch;
-    expression = /^(?:return|throw|case|yield|default|await|[=(:,;!?&|{}+*-])$/.test(token);
+    expression = /^(?:return|throw|case|yield|default|await|[=(:,;!?&|{}+*>%-])$/.test(token);
     yield token;
   }
 }
@@ -153,16 +153,19 @@ function extractRelativeSpecifiers(source, file = '') {
     if (token === 'import' || token === 'export') {
       declaration = next !== '(' && next !== '.' && tokens[i - 1] !== '.';
     }
-    if (!/^['"]\.\.?\//.test(token)) continue;
+    if (!/^['"]/.test(token)) continue;
     const spec = token.slice(1, -1);
     const prev = tokens[i - 1];
-    if (prev === '(' && tokens[i - 3] !== '.') {
+    const isStatic = declaration && (prev === 'from' || prev === 'import');
+    if (isStatic) declaration = false;
+    if (!/^\.\.?\//.test(spec)) continue;
+    const moduleRequire = tokens[i - 4] === 'module' && tokens[i - 2] === 'require';
+    if (prev === '(' && (tokens[i - 3] !== '.' || moduleRequire)) {
       const call = tokens[i - 2];
       if (call === 'require' && next === ')') required.add(spec);
       if (call === 'import' && (next === ')' || next === ',')) imports.add(spec);
-    } else if (declaration && (prev === 'from' || prev === 'import')) {
+    } else if (isStatic) {
       imports.add(spec);
-      declaration = false;
     }
   }
   return [...new Set([...required, ...imports])];

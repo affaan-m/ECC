@@ -266,6 +266,17 @@ test('scan skips comment punctuation and distinguishes regex, template and JSX c
 test('TypeScript assertions do not hide subsequent imports', () => {
   assert.deepStrictEqual(extractRelativeSpecifiers("const x = <T>y; import './dep';", 'a.ts'), ['./dep']);
 });
+test('arrow regexes, bare package boundaries and module.require', () => {
+  const source = [
+    "const matches = value => /`/.test(value);",
+    "import './dep';",
+    "import pkg from 'pkg'",
+    "const x = from",
+    "'./skip'",
+    "module.require('./local'); other.require('./skip');",
+  ].join('\n');
+  assert.deepStrictEqual(extractRelativeSpecifiers(source), ['./local', './dep']);
+});
 test('repeated import prefixes complete within the child process timeout', () => {
   const result = spawnSync(process.execPath, ['-e', `
     const { extractRelativeSpecifiers } = require(process.argv[1]);
