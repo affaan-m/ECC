@@ -290,7 +290,7 @@ function advanceContainerStack(stack, line) {
  * @returns {{char: string, length: number, containerIndent: number}|null}
  */
 function updateFenceState(fence, line, containerIndent = 0) {
-  const match = line.match(/^([ \t]*)(`{3,}|~{3,})(.*)$/);
+  const match = line.match(/^([ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?)(`{3,}|~{3,})(.*)$/);
   if (!match) return fence;
   const [, leading, marker, rest] = match;
   const leadingCols = leadingColumnWidth(leading);
@@ -335,6 +335,9 @@ function buildMaxTopLevelCloseLengths(lineCount, getLine) {
 function findFenceCloseIndex(opener, startIndex, lineCount, getLine) {
   for (let cursor = startIndex + 1; cursor < lineCount; cursor += 1) {
     const line = getLine(cursor);
+    if (/^ {0,3}#{1,3}[ \t]+(?:Completed|In Progress|Notes for Next Session|Context to Load)[ \t]*$/.test(line)) {
+      return { closeIndex: cursor - 1, exitedList: true, recoveredSection: true };
+    }
     if (!updateFenceState(opener, line)) {
       return { closeIndex: cursor, exitedList: false };
     }
@@ -345,7 +348,7 @@ function findFenceCloseIndex(opener, startIndex, lineCount, getLine) {
       }
     }
   }
-  return { closeIndex: opener.containerIndent > 0 ? lineCount - 1 : -1, exitedList: false };
+  return { closeIndex: opener.containerIndent > 0 ? lineCount - 1 : -1, exitedList: false, unclosed: opener.containerIndent > 0 };
 }
 
 /**
@@ -380,7 +383,7 @@ function findClosedFenceRanges(lineCount, getLine) {
       index += 1;
       continue;
     }
-    ranges.push({ start: index, end: closeIndex });
+    ranges.push({ start: index, end: closeIndex, unclosed: closeIndex >= 0 && updateFenceState(opener, getLine(closeIndex)) !== null });
     if (exitedList) {
       containerStack = popContainersForLine(openerStack, getLine(closeIndex + 1));
       index = closeIndex + 1;
@@ -477,8 +480,9 @@ function extractContextCodeBlock(sectionBody) {
   const lineCount = Math.ceil(lines.length / 2);
   const ranges = findClosedFenceRanges(lineCount, idx => lines[idx * 2]);
   if (ranges.length === 0) return '';
-  const { start, end } = ranges[0];
-  return lines.slice((start + 1) * 2, end * 2).join('').trim();
+  const { start, end, unclosed } = ranges[0];
+  const contentEnd = unclosed || end === lines.length / 2 - 1 ? end + 1 : end;
+  return lines.slice((start + 1) * 2, contentEnd * 2).join('').trim();
 }
 
 /**
