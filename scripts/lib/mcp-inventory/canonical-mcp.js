@@ -82,6 +82,9 @@ function redactArgs(args) {
 // A query param name and its `=`. The scan goes on right after the `=`, so a
 // URL inside another param's value is checked too.
 const QUERY_PARAM_NAME = /[?&]([^=&#?]+)=/g;
+// Userinfo after every //, also in a URL inside a param value: up to the last
+// @ before the host ends at a /, ? or #.
+const USERINFO = /\/\/([^/?#]+)@/g;
 
 function decodeParamName(name) {
   try {
@@ -92,31 +95,45 @@ function decodeParamName(name) {
 }
 
 // Redact embedded credentials in a server URL (userinfo + token query params).
+// Both checks read the original URL and every span either finds is hidden, so
+// neither can take away the @ or the param name the other one looks for.
 function redactUrl(url) {
   if (typeof url !== 'string' || url.length === 0) {
     return url;
   }
 
-  // Userinfo in every URL, also one inside a param value.
-  const safe = url.replace(/\/\/[^/@]+@/g, `//${REDACTED}@`);
+  const spans = [];
+  let match;
+  USERINFO.lastIndex = 0;
+  while ((match = USERINFO.exec(url))) {
+    spans.push([match.index + 2, USERINFO.lastIndex - 1]);
+  }
   // A query param named like a secret env key: token, api_key, exaApiKey,
   // private_token, also when the name is percent-encoded. The value runs to
   // the next & or #, so a fragment is kept.
-  let out = '';
-  let copied = 0;
   QUERY_PARAM_NAME.lastIndex = 0;
-  let match;
-  while ((match = QUERY_PARAM_NAME.exec(safe))) {
+  while ((match = QUERY_PARAM_NAME.exec(url))) {
     if (!SECRET_KEY_PATTERN.test(decodeParamName(match[1]))) continue;
     const start = match.index + match[0].length;
     let end = start;
-    while (end < safe.length && safe[end] !== '&' && safe[end] !== '#') end++;
+    while (end < url.length && url[end] !== '&' && url[end] !== '#') end++;
     if (end === start) continue;
-    out += `${safe.slice(copied, start)}${REDACTED}`;
-    copied = end;
+    spans.push([start, end]);
     QUERY_PARAM_NAME.lastIndex = end;
   }
-  return out + safe.slice(copied);
+
+  spans.sort((a, b) => a[0] - b[0]);
+  let out = '';
+  let copied = 0;
+  for (const [start, end] of spans) {
+    if (start >= copied) {
+      out += `${url.slice(copied, start)}${REDACTED}`;
+      copied = end;
+    } else {
+      copied = Math.max(copied, end);
+    }
+  }
+  return out + url.slice(copied);
 }
 
 function isObject(value) {

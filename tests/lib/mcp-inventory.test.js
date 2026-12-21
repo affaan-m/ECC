@@ -134,6 +134,32 @@ test('masks userinfo in a URL inside a param value too', () => {
   assert.ok(!JSON.stringify(record).includes(pass), 'nested userinfo must not appear anywhere');
 });
 
+// Userinfo runs to the last @ before the host ends, and both checks read the
+// original URL, so the userinfo check never takes a param name from the other.
+test('masks userinfo up to the host and leaves nested param names to the query check', () => {
+  const pass = ['not', 'a', 'real', 'pass'].join('-');
+  const value = ['not', 'a', 'real', 'value'].join('-');
+  for (const [url, masked] of [
+    // A raw @ in the password.
+    [`https://user:${pass}@x@mcp.example.com/sse`, 'https://***@mcp.example.com/sse'],
+    // The nested userinfo check stops at the ?, so ?token= is still seen.
+    [`https://ops:${pass}@gw.example/mcp?upstream=https://svc.example?token=prefix@${value}`,
+      'https://***@gw.example/mcp?upstream=https://svc.example?token=***'],
+    // With no /, ? or # to stop it, it runs over &token=, which is still seen.
+    [`https://gw.example/mcp?upstream=https://svc.example&token=prefix@${value}`,
+      'https://gw.example/mcp?upstream=https://***'],
+    // A URL in a secret param's value is hidden whole, userinfo and all.
+    [`https://gw.example/mcp?auth_url=https://u:${pass}@svc.example/cb`, 'https://gw.example/mcp?auth_url=***'],
+    // An @ after the host is not userinfo.
+    ['https://h.example#ops@team', 'https://h.example#ops@team']
+  ]) {
+    assert.strictEqual(redactUrl(url), masked);
+    assert.deepStrictEqual(redactArgs(['-y', 'mcp-remote', url]), ['-y', 'mcp-remote', masked]);
+    const record = JSON.stringify(normalizeServerEntry({ name: 'gw', type: 'http', url }));
+    assert.ok(!record.includes(pass) && !record.includes(value), 'URL secret must not appear anywhere');
+  }
+});
+
 test('normalizeServerEntry redacts secrets hidden in args, not just env, and flags hasSecrets', () => {
   const record = normalizeServerEntry({
     name: 'browserbase', type: 'stdio', command: 'npx',
