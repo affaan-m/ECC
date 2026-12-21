@@ -422,6 +422,14 @@ function captureStdout(fn) {
   return lines.join('\n');
 }
 
+test('JSON readers accept configs saved with a UTF-8 BOM', () => {
+  const home = tmpHome();
+  fs.writeFileSync(path.join(home, '.claude.json'), '\uFEFF' + JSON.stringify({ mcpServers: { a: { command: 'x' } } }), 'utf8');
+  fs.writeFileSync(path.join(home, '.opencode.json'), '\uFEFF' + JSON.stringify({ mcp: { b: { type: 'local', command: ['y'] } } }), 'utf8');
+  assert.deepStrictEqual(readClaudeCodeMcp({ homeDir: home }).map(r => r.name), ['a']);
+  assert.deepStrictEqual(readOpencodeMcp({ homeDir: home }).map(r => r.name), ['b']);
+});
+
 test('readers return [] for missing files, malformed JSON, and missing blocks', () => {
   const home = tmpHome();
   assert.deepStrictEqual(readClaudeCodeMcp({ homeDir: home }), []);
