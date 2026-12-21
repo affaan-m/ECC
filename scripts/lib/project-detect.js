@@ -281,32 +281,52 @@ function* tomlKeyStarts(content) {
   }
 }
 
+function skipTomlSpaces(content, index) {
+  while (content[index] === ' ' || content[index] === '\t') index++;
+  return index;
+}
+
+/** Match a key segment and return the position of the following delimiter. */
+function tomlKeyEnd(content, index, name) {
+  index = skipTomlSpaces(content, index);
+  const quote = content[index];
+  if (quote !== '"' && quote !== "'") {
+    return content.startsWith(name, index) ? skipTomlSpaces(content, index + name.length) : -1;
+  }
+  const quoted = readTomlQuotedValue(content, index);
+  if (!quoted) return -1;
+  // Only ASCII escapes can spell these names. Literal keys never decode escapes.
+  const value = quote === '"' ? quoted.value.replace(
+    /\\(?:u00|U000000|x)([0-7][0-9a-fA-F])/g,
+    (_, hex) => String.fromCharCode(parseInt(hex, 16))
+  ) : quoted.value;
+  return value === name ? skipTomlSpaces(content, quoted.end) : -1;
+}
+
 /** Only project.dependencies describes runtime requirements, even when a tool
  * environment or optional group declares a dependencies array first. */
 function projectDependencyArrayStart(content) {
-  const header = /\[[ \t]*(?:project|"project"|'project')[ \t]*\]/y;
-  const inline = /(?:project|"project"|'project')[ \t]*=[ \t]*\{/y;
-  const dotted = /(?:project|"project"|'project')[ \t]*\.[ \t]*/y;
-  const key = /(?:dependencies|"dependencies"|'dependencies')[ \t]*=[ \t]*\[/y;
   let table = 'root';
   let inlineProject = false;
   for (const { index, depth } of tomlKeyStarts(content)) {
-    if (depth === 0) {
-      if (content[index] === '[') {
-        header.lastIndex = index;
-        table = header.test(content) ? 'project' : 'other';
-      }
-      inline.lastIndex = index;
-      inlineProject = table === 'root' && inline.test(content);
+    let key = index;
+    if (depth === 0 && content[index] === '[') {
+      const end = tomlKeyEnd(content, index + 1, 'project');
+      table = content[end] === ']' ? 'project' : 'other';
+      inlineProject = false;
+      continue;
+    }
+    if (depth === 0 && table === 'root') {
+      const end = tomlKeyEnd(content, index, 'project');
+      inlineProject = content[end] === '=' && content[skipTomlSpaces(content, end + 1)] === '{';
+      if (content[end] !== '.') continue;
+      key = end + 1;
     }
     if (table === 'other' || depth !== (inlineProject ? 1 : 0)) continue;
-    key.lastIndex = index;
-    if (table === 'root' && !inlineProject) {
-      dotted.lastIndex = index;
-      if (!dotted.test(content)) continue;
-      key.lastIndex = dotted.lastIndex;
-    }
-    if (key.test(content)) return key.lastIndex;
+    const end = tomlKeyEnd(content, key, 'dependencies');
+    if (content[end] !== '=') continue;
+    const array = skipTomlSpaces(content, end + 1);
+    if (content[array] === '[') return array + 1;
   }
   return -1;
 }
