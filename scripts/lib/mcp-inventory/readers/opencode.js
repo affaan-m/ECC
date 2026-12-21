@@ -59,7 +59,7 @@ function readOpencodeMcp(options = {}) {
 
   let parsed;
   try {
-    parsed = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    parsed = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
   } catch {
     return [];
   }

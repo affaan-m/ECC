@@ -849,6 +849,15 @@ test('marketplace verification failure prevents plugin installation', () => {
   });
 });
 
+test('user settings saved with a UTF-8 BOM are accepted and preserved', () => {
+  withFixture({}, fixture => {
+    fs.writeFileSync(fixture.settingsPath, '\uFEFF' + JSON.stringify({ theme: 'dark' }));
+    setupClaudePlugin(setupOptions(fixture, { scope: 'user' }));
+    const saved = fs.readFileSync(fixture.settingsPath, 'utf8').replace(/^\uFEFF/, '');
+    assert.strictEqual(JSON.parse(saved).theme, 'dark');
+  });
+});
+
 test('CLAUDE_CONFIG_DIR and paths containing spaces are honored', () => {
   withFixture({}, fixture => {
     const result = setupClaudePlugin(setupOptions(fixture, {
