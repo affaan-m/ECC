@@ -269,10 +269,14 @@ function replaceSummaryBlock(content, summaryBlock) {
     return content.replace(new RegExp(`${escapeRegExp(SUMMARY_START_MARKER)}[\\s\\S]*?${escapeRegExp(SUMMARY_END_MARKER)}`), () => summaryBlock);
   }
   // A Stop without user turns writes an editable Current State template.
-  // Only discard it if untouched. SessionStart skips files with the placeholder.
-  return content.replace(/^## (Current State|Session Summary)[ \t]*$[\s\S]*/m, (body, heading) => {
+  // Only discard it if untouched. Older headings may have a suffix or closing hashes.
+  return content.replace(/^## (Current State|Session Summary)\b[\s\S]*/m, (body, heading) => {
     if (heading === 'Current State' && body.replace(/\r\n/g, '\n').trimEnd() !== EMPTY_SESSION_BODY) {
-      const edited = body.replace(SESSION_PLACEHOLDER, '');
+      // Only remove a standalone placeholder on the first context line.
+      // A user may quote it there or in the notes below.
+      const placeholder = new RegExp(`(^|\\s)${escapeRegExp(SESSION_PLACEHOLDER)}(?=\\s|$)`);
+      const edited = body.replace(/^([^\n]*\n\s*)(.*)/, (_, prefix, line) =>
+        prefix + line.replace(placeholder, '$1'));
       return `${summaryBlock}\n\n${edited}`;
     }
     // Migrate a blank template or a legacy summary without markers.
