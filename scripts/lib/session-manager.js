@@ -253,30 +253,37 @@ function leadingColumnWidth(text) {
 }
 
 /**
- * Advance a stack of active CommonMark list-item content indents for one line
- * outside a fenced code block. Blank lines keep the current container open.
+ * Return a copy of `stack` with containers closed by `line`'s indentation removed.
  */
-function advanceContainerStack(stack, line) {
-  if (line.trim() === '') return stack;
-  const leadingMatch = line.match(/^[ \t]*/);
-  const leadingCols = leadingColumnWidth(leadingMatch[0]);
-  while (stack.length > 0 && leadingCols < stack[stack.length - 1]) {
-    stack.pop();
+function popContainersForLine(stack, line) {
+  if (line.trim() === '') return stack.slice();
+  const leadingCols = leadingColumnWidth(line.match(/^[ \t]*/)[0]);
+  let keep = stack.length;
+  while (keep > 0 && leadingCols < stack[keep - 1]) {
+    keep -= 1;
   }
-  const currentIndent = stack.length > 0 ? stack[stack.length - 1] : 0;
-  const listMatch = line.match(/^([ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)/);
-  if (listMatch && leadingCols <= currentIndent + 3) {
-    stack.push(leadingColumnWidth(listMatch[1]));
-  }
-  return stack;
+  return stack.slice(0, keep);
 }
 
 /**
- * Advance fenced-code-block state for one line using CommonMark fence rules
- * relative to the active list-container indentation (`containerIndent`):
- * up to 3 spaces beyond `containerIndent`, 3+ backticks or tildes; closing
- * fence uses the same marker char, at least opening length, at most 3 spaces
- * beyond the opener's `containerIndent`, and only trailing whitespace.
+ * Return an updated stack of active list-item content indents for one line
+ * outside a fenced code block. Blank lines keep the current container open.
+ */
+function advanceContainerStack(stack, line) {
+  if (line.trim() === '') return stack.slice();
+  const next = popContainersForLine(stack, line);
+  const leadingCols = leadingColumnWidth(line.match(/^[ \t]*/)[0]);
+  const currentIndent = next.length > 0 ? next[next.length - 1] : 0;
+  const listMatch = line.match(/^([ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)/);
+  if (listMatch && leadingCols <= currentIndent + 3) {
+    return [...next, leadingColumnWidth(listMatch[1])];
+  }
+  return next;
+}
+
+/**
+ * Advance fenced-code-block state for one line using CommonMark rules relative
+ * to `containerIndent`.
  * @param {{char: string, length: number, containerIndent: number}|null} fence
  * @param {string} line
  * @param {number} [containerIndent]
@@ -304,83 +311,83 @@ function updateFenceState(fence, line, containerIndent = 0) {
 }
 
 /**
- * Find `{ start, end }` line ranges belonging to properly closed fenced code
- * blocks, tracking list-container indentation. Unclosed fences do not swallow
- * the rest of the document, so an unfinished snippet cannot hide later
- * headings, tasks, or closed context blocks.
+ * Precompute suffix max closing-fence lengths for top-level (`0..3` cols)
+ * lines so unclosed top-level openers skip in O(1).
  */
-function findClosedFenceRanges(lineCount, getLine) {
-  const maxCloseBacktick = new Array(lineCount + 1).fill(0);
-  const maxCloseTilde = new Array(lineCount + 1).fill(0);
+function buildMaxTopLevelCloseLengths(lineCount, getLine) {
+  const table = { '`': new Array(lineCount + 1).fill(0), '~': new Array(lineCount + 1).fill(0) };
   for (let idx = lineCount - 1; idx >= 0; idx -= 1) {
-    maxCloseBacktick[idx] = maxCloseBacktick[idx + 1];
-    maxCloseTilde[idx] = maxCloseTilde[idx + 1];
-    const match = getLine(idx).match(/^[ \t]*(`{3,}|~{3,})[ \t]*$/);
-    if (!match) continue;
-    const marker = match[1];
-    if (marker[0] === '`') {
-      maxCloseBacktick[idx] = Math.max(maxCloseBacktick[idx], marker.length);
-    } else {
-      maxCloseTilde[idx] = Math.max(maxCloseTilde[idx], marker.length);
+    table['`'][idx] = table['`'][idx + 1];
+    table['~'][idx] = table['~'][idx + 1];
+    const match = getLine(idx).match(/^([ \t]*)(`{3,}|~{3,})[ \t]*$/);
+    if (!match || leadingColumnWidth(match[1]) > 3) continue;
+    const marker = match[2];
+    const char = marker[0];
+    table[char][idx] = Math.max(table[char][idx], marker.length);
+  }
+  return table;
+}
+
+/**
+ * Find the closing line index for `opener`, stopping a list-contained fence
+ * at the last line before a non-blank line exits its list container.
+ */
+function findFenceCloseIndex(opener, startIndex, lineCount, getLine) {
+  for (let cursor = startIndex + 1; cursor < lineCount; cursor += 1) {
+    const line = getLine(cursor);
+    if (!updateFenceState(opener, line)) {
+      return { closeIndex: cursor, exitedList: false };
+    }
+    if (opener.containerIndent > 0 && line.trim() !== '') {
+      const leadingCols = leadingColumnWidth(line.match(/^[ \t]*/)[0]);
+      if (leadingCols < opener.containerIndent) {
+        return { closeIndex: cursor - 1, exitedList: true };
+      }
     }
   }
+  return { closeIndex: opener.containerIndent > 0 ? lineCount - 1 : -1, exitedList: false };
+}
 
+/**
+ * Find `{ start, end }` line ranges belonging to closed fenced code blocks.
+ */
+function findClosedFenceRanges(lineCount, getLine) {
+  const topLevelCloseLengths = buildMaxTopLevelCloseLengths(lineCount, getLine);
   const ranges = [];
-  const containerStack = [];
+  let containerStack = [];
   let index = 0;
 
   while (index < lineCount) {
     const line = getLine(index);
-    const openerStack = containerStack.slice();
-    if (line.trim() !== '') {
-      const leadingCols = leadingColumnWidth(line.match(/^[ \t]*/)[0]);
-      while (openerStack.length > 0 && leadingCols < openerStack[openerStack.length - 1]) {
-        openerStack.pop();
-      }
-    }
-    const openerContainerIndent = openerStack.length > 0
-      ? openerStack[openerStack.length - 1]
-      : 0;
-
-    const opener = updateFenceState(null, line, openerContainerIndent);
+    const openerStack = popContainersForLine(containerStack, line);
+    const containerIndent = openerStack.length > 0 ? openerStack[openerStack.length - 1] : 0;
+    const opener = updateFenceState(null, line, containerIndent);
     if (!opener) {
-      advanceContainerStack(containerStack, line);
+      containerStack = advanceContainerStack(containerStack, line);
       index += 1;
       continue;
     }
 
-    const maxClose = opener.char === '`'
-      ? maxCloseBacktick[index + 1]
-      : maxCloseTilde[index + 1];
-    if (maxClose < opener.length) {
-      containerStack.length = 0;
-      containerStack.push(...openerStack);
+    if (opener.containerIndent === 0 && topLevelCloseLengths[opener.char][index + 1] < opener.length) {
+      containerStack = openerStack;
       index += 1;
       continue;
     }
 
-    let fence = opener;
-    let closeIndex = -1;
-    for (let cursor = index + 1; cursor < lineCount; cursor += 1) {
-      fence = updateFenceState(fence, getLine(cursor));
-      if (!fence) {
-        closeIndex = cursor;
-        break;
-      }
-    }
-
-    containerStack.length = 0;
-    containerStack.push(...openerStack);
+    const { closeIndex, exitedList } = findFenceCloseIndex(opener, index, lineCount, getLine);
     if (closeIndex === -1) {
+      containerStack = openerStack;
       index += 1;
       continue;
-    }
-    const closeLeadingCols = leadingColumnWidth(getLine(closeIndex).match(/^[ \t]*/)[0]);
-    while (containerStack.length > 0 && closeLeadingCols < containerStack[containerStack.length - 1]) {
-      containerStack.pop();
     }
     ranges.push({ start: index, end: closeIndex });
-    index = closeIndex + 1;
+    if (exitedList) {
+      containerStack = popContainersForLine(openerStack, getLine(closeIndex + 1));
+      index = closeIndex + 1;
+    } else {
+      containerStack = popContainersForLine(openerStack, getLine(closeIndex));
+      index = closeIndex + 1;
+    }
   }
 
   return ranges;

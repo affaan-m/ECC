@@ -3029,6 +3029,48 @@ file.ts
     assert.strictEqual(sessionManager.parseSessionMetadata(noClosedInContext).context, '');
   })) passed++; else failed++;
 
+  if (test('stops an unclosed list-contained fence before later unindented sections', () => {
+    const content = [
+      '# Session',
+      '',
+      '### Completed',
+      '- [x] Task with unfinished snippet',
+      '    ```markdown',
+      '    ### Fake Heading Inside List Fence',
+      '    - [x] Example task inside list fence',
+      '',
+      '### In Progress',
+      '- [ ] Real pending task',
+      '',
+      '### Context to Load',
+      '```text',
+      'scripts/lib/session-manager.js',
+      '```',
+    ].join('\n');
+    const meta = sessionManager.parseSessionMetadata(content);
+    assert.deepStrictEqual(meta.completed, ['Task with unfinished snippet']);
+    assert.deepStrictEqual(meta.inProgress, ['Real pending task']);
+    assert.strictEqual(meta.context, 'scripts/lib/session-manager.js');
+  })) passed++; else failed++;
+
+  if (test('skips repeated unclosed top-level openers even with a trailing indented closer', () => {
+    const unclosed = Array.from({ length: 1500 }, () => '```text').join('\n');
+    const content = [
+      '# Session',
+      '',
+      '### Notes for Next Session',
+      unclosed,
+      '    ```',
+      '',
+      '### Completed',
+      '- [x] Parsed after unclosed openers',
+    ].join('\n');
+    const start = Date.now();
+    const meta = sessionManager.parseSessionMetadata(content);
+    assert.deepStrictEqual(meta.completed, ['Parsed after unclosed openers']);
+    assert.ok(Date.now() - start < 2000, 'parser should skip unclosed top-level openers in linear time');
+  })) passed++; else failed++;
+
   // Summary
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);
