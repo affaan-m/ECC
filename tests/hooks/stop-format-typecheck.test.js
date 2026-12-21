@@ -325,6 +325,7 @@ function runStopWithFakeTsc(fakeTscSource, extraEnv = {}, waitForExit = false) {
   const { spawnSync } = require('child_process');
   const projectDir = fs.mkdtempSync(path.join(accumulatorTempRoot, 'ts-fake-tsc-'));
   const exitMarker = path.join(projectDir, 'tsc-exited');
+  const pidMarker = path.join(projectDir, 'tsc-pid');
   const binDir = path.join(projectDir, 'bin');
   fs.mkdirSync(path.join(projectDir, 'src'));
   fs.mkdirSync(binDir);
@@ -334,6 +335,7 @@ function runStopWithFakeTsc(fakeTscSource, extraEnv = {}, waitForExit = false) {
   const fakeTsc = path.join(binDir, 'fake-tsc.js');
   const exitHook = waitForExit
     ? `const markTscExit = () => require('fs').writeFileSync(${JSON.stringify(exitMarker)}, 'done');\n` +
+      `require('fs').writeFileSync(${JSON.stringify(pidMarker)}, String(process.pid));\n` +
       `process.on('SIGTERM', () => { markTscExit(); process.exit(0); });\nprocess.on('exit', markTscExit);\n`
     : '';
   fs.writeFileSync(fakeTsc, exitHook + fakeTscSource);
@@ -367,6 +369,13 @@ function runStopWithFakeTsc(fakeTscSource, extraEnv = {}, waitForExit = false) {
       const pause = new Int32Array(new SharedArrayBuffer(4));
       while (!fs.existsSync(exitMarker) && Date.now() < deadline) Atomics.wait(pause, 0, 0, 50);
       assert.ok(fs.existsSync(exitMarker), 'fake tsc must exit before fixture cleanup');
+      const pid = Number(fs.readFileSync(pidMarker, 'utf8'));
+      const alive = () => {
+        try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
+      };
+      const processDeadline = Date.now() + 15000;
+      while (alive() && Date.now() < processDeadline) Atomics.wait(pause, 0, 0, 50);
+      assert.ok(!alive(), 'fake tsc process must release its working directory');
     }
     fs.rmSync(projectDir, { recursive: true, force: true, maxRetries: 60, retryDelay: 250 });
   }
