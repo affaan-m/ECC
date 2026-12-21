@@ -648,7 +648,7 @@ test('dry-run reads inventory only and never writes settings', () => {
   });
 });
 
-test('dry-run snapshots local-scope inventory into isolated Claude and project roots', () => {
+test('dry-run snapshots BOM-prefixed local-scope inventory into isolated Claude and project roots', () => {
   withFixture({}, fixture => {
     const projectConfigDir = path.join(fixture.projectRoot, '.claude');
     const projectSettingsPath = path.join(projectConfigDir, 'settings.local.json');
@@ -660,7 +660,7 @@ test('dry-run snapshots local-scope inventory into isolated Claude and project r
     fs.mkdirSync(pluginsDir, { recursive: true });
     fs.writeFileSync(projectSettingsPath, '{"enabledPlugins":{"ecc@ecc":true}}\n');
     fs.writeFileSync(providerStatePath, '{"projects":{}}\n');
-    fs.writeFileSync(installedPluginsPath, `${JSON.stringify({
+    fs.writeFileSync(installedPluginsPath, `\uFEFF${JSON.stringify({
       version: 2,
       plugins: {
         'ecc@ecc': [{
