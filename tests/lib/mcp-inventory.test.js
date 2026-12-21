@@ -103,15 +103,25 @@ test('redactArgs strips credential headers and keeps other colon arguments', () 
     '--header', 'Authorization: Bearer fixture-secret',
     '--header=Authorization: Bearer fixture-secret',
     '-H', 'X-Api-Key:fixture-secret',
+    '-HAuthorization: Bearer fixture-secret',
+    '--header', 'Ocp-Apim-Subscription-Key: fixture-secret',
     'Cookie: session=fixture-secret',
   ]), [
     '--header', 'Authorization: ***',
     '--header=Authorization: ***',
     '-H', 'X-Api-Key:***',
+    '-HAuthorization: ***',
+    '--header', 'Ocp-Apim-Subscription-Key: ***',
     'Cookie: ***',
   ]);
   const plain = ['--header', 'Accept: text/event-stream', 'auth-server:latest', 'C:\\tools\\server.js', 'https://mcp.example.com/sse'];
   assert.deepStrictEqual(redactArgs(plain), plain);
+  const images = ['run', 'auth:latest', '--image=auth:stable'];
+  assert.deepStrictEqual(redactArgs(images), images);
+  assert.deepStrictEqual(
+    redactArgs(['--password', 'backup-auth:part-two', '--password=backup-auth:part-two', '--password', 'Cookie: part-two']),
+    ['--password', '***', '--password=***', '--password', '***']
+  );
 });
 
 test('redactUrl strips userinfo and token query params', () => {

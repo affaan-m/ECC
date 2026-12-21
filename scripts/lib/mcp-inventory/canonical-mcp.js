@@ -24,8 +24,20 @@ const SECRET_VALUE_PATTERNS = [
 const SECRET_FLAG_PATTERN = /(^|[-_])(api[-_]?key|apikey|token|secret|password|passwd|auth|credential|access[-_]?key|private[-_]?key)$/i;
 
 // A header argument, alone or inline: "Authorization: x", --header=X-Api-Key:x.
-const HEADER_ARG_PATTERN = /^((?:--?[A-Za-z0-9_-]+=)?([A-Za-z0-9_-]+):\s*)(?!\/\/)\S/;
-const SECRET_HEADER_PATTERN = /(authorization|cookie)$/i;
+// Without a space after the colon it needs a header flag: auth:latest is an image.
+const HEADER_FLAG_PATTERN = /^(?:-H|--(?:[a-z0-9-]+-)?headers?)$/i;
+const HEADER_ARG_PATTERN = /^(-H=?|--?[A-Za-z0-9_-]+=)?([A-Za-z0-9_-]+):(\s*)\S/;
+const SECRET_HEADER_PATTERN = /(authorization|cookie|key)$/i;
+
+function redactHeaderArg(arg, previous) {
+  const match = arg.match(HEADER_ARG_PATTERN);
+  if (!match) return null;
+  const [, prefix = '', name, space] = match;
+  const flag = prefix ? prefix.replace(/=$/, '') : previous;
+  if (!space && !HEADER_FLAG_PATTERN.test(flag || '')) return null;
+  if (!SECRET_HEADER_PATTERN.test(name) && !SECRET_FLAG_PATTERN.test(name)) return null;
+  return `${prefix}${name}:${space}${REDACTED}`;
+}
 
 function looksLikeSecretValue(value) {
   if (typeof value !== 'string') {
@@ -59,12 +71,6 @@ function redactArgs(args) {
       continue;
     }
 
-    const header = current.match(HEADER_ARG_PATTERN);
-    if (header && (SECRET_HEADER_PATTERN.test(header[2]) || SECRET_FLAG_PATTERN.test(header[2]))) {
-      result.push(`${header[1]}${REDACTED}`);
-      continue;
-    }
-
     // Inline form: --flag=secret
     const inlineMatch = current.match(/^(--?[A-Za-z0-9_-]+)=(.+)$/);
     if (inlineMatch && (SECRET_FLAG_PATTERN.test(inlineMatch[1].replace(/^--?/, '')) || looksLikeSecretValue(inlineMatch[2]))) {
@@ -79,6 +85,12 @@ function redactArgs(args) {
 
     if (followsSecretFlag || looksLikeSecretValue(current)) {
       result.push(REDACTED);
+      continue;
+    }
+
+    const header = redactHeaderArg(current, previous);
+    if (header) {
+      result.push(header);
       continue;
     }
 
