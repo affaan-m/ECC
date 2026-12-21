@@ -549,6 +549,45 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('detects a workspace dependency once across dotted Cargo fields', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'Cargo.toml', [
+        '[package]',
+        'name = "service"',
+        'version = "0.1.0"',
+        '[dependencies]',
+        'axum.workspace = true',
+        'axum . features = ["macros"]',
+        '[workspace.dependencies]',
+        'actix-web = "4"',
+        'axum = "0.8"',
+      ].join('\n'));
+      assert.deepStrictEqual(getRustDeps(dir), ['axum']);
+      assert.strictEqual(detectProjectType(dir).primary, 'axum');
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('reads quoted Cargo keys without splitting dots inside a quoted key', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'Cargo.toml', [
+        '[dev-dependencies]',
+        '"actix-web" = "4"',
+        "'tower-http' . 'version' = '0.6'",
+        '"axum.workspace" = true',
+        '[package.metadata]',
+        'axum.version = "0.8"',
+      ].join('\r\n'));
+      assert.deepStrictEqual(getRustDeps(dir), ['actix-web', 'tower-http']);
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['actix']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   if (test('returns empty arrays for missing files', () => {
     const dir = createTempDir();
     try {
