@@ -248,14 +248,19 @@ if (process.platform === 'win32') {
   test('keeps a value whole when it holds or ends with a label word', () => {
     const quoted = `PASSWORD='${['CANARY', 'token'].join('')}' ./migrate.sh`;
     const bare = `export PASSWORD=${['CANARY', 'secret:tail'].join('')}`;
-    // A label word after a ; at the end of a quoted value starts nothing.
+    // A label with no value after it starts nothing, and a quoted value runs
+    // to its closing quote, whatever it holds.
+    const bareEnding = `export PASSWORD=${['CANARY', 'TOKEN='].join(';')}`;
     const ending = `PASSWORD='${['CANARY', 'TOKEN'].join(';')}'`;
+    const braced = `PASSWORD='${['CANARY{TOKEN', 'CANARYinside}'].join('=')}'`;
+    const inside = `PASSWORD='${['CANARY;TOKEN', 'CANARYinside'].join('=')}'`;
     for (const [command, expected] of [[quoted, "PASSWORD='[REDACTED]' ./migrate.sh"],
-      [bare, 'export PASSWORD=[REDACTED]'], [ending, "PASSWORD='[REDACTED]'"]]) {
+      [bare, 'export PASSWORD=[REDACTED]'], [bareEnding, 'export PASSWORD=[REDACTED]'],
+      [ending, "PASSWORD='[REDACTED]'"], [braced, "PASSWORD='[REDACTED]'"], [inside, "PASSWORD='[REDACTED]'"]]) {
       const records = capture('pre', { tool_name: 'Bash', tool_input: { command } });
       assert.equal(capturedField(records, 'command'), expected);
     }
-    const fallback = capture('post', JSON.stringify([quoted, bare, ending]), 'parse_error');
+    const fallback = capture('post', JSON.stringify([quoted, bare, bareEnding, ending, braced, inside]), 'parse_error');
     assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
   });
   // A label after ;, &, comma or | starts a new value with any separator the
@@ -287,10 +292,10 @@ if (process.platform === 'win32') {
     const fallback = capture('post', JSON.stringify(contents), 'parse_error');
     assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
   });
-  // What gets hidden is everything either pattern finds. When the second takes
-  // a label word into its value, the first still hides the value after that
-  // label, and a shorter match inside a longer one keeps the longer end.
-  test('hides what either pattern finds when a value holds another label', () => {
+  // What gets hidden is everything any of the patterns finds. When a wider one
+  // takes a label word into its value, the first still hides the value after
+  // that label, and a shorter match inside a longer one keeps the longer end.
+  test('hides what any pattern finds when a value holds another label', () => {
     for (const [command, expected] of [
       [`export SECRET='#${['CANARYtoken', 'CANARYplain2'].join(' ')}'`, "export SECRET='[REDACTED] [REDACTED]'"],
       [`export PASSWORD=x@token=${['CANARYinner', 'CANARYtail'].join('@')}`, 'export PASSWORD=[REDACTED]']]) {
@@ -397,7 +402,8 @@ if (process.platform === 'win32') {
 import re, sys, time
 ns = {"re": re}
 exec(sys.stdin.read(), ns)
-patterns = [ns[n] for n in ("_PEM_RE", "_SECRET_RE", "_SECRET_SYMBOLS_RE", "_SECRET_VALUE_RE", "_CUT_TAIL_RE")]
+patterns = [ns[n] for n in ("_PEM_RE", "_SECRET_RE", "_SECRET_SYMBOLS_RE", "_SECRET_QUOTED_RE",
+                            "_SECRET_VALUE_RE", "_CUT_TAIL_RE")]
 n = 300000
 cases = {
     "hyphen run": "a-" * (n // 2),
@@ -413,6 +419,7 @@ cases = {
     "unterminated PEM": "-----BEGIN RSA PRIV" + "ATE KEY-----" + "A" * n,
     "labels after brackets": "token=a" + ",{password" * (n // 10),
     "bracket runs": "token=a" + "},{" * (n // 3),
+    "quoted labels": "password='" * (n // 10),
 }
 for name, text in cases.items():
     start = time.perf_counter()
@@ -425,7 +432,7 @@ for name, text in cases.items():
       { input: copies[0], encoding: 'utf8', timeout: 60000 });
     assert.equal(result.status, 0, result.stderr || 'timed out');
     const timings = result.stdout.trim().split('\n');
-    assert.equal(timings.length, 13);
+    assert.equal(timings.length, 14);
     for (const line of timings) {
       const [name, seconds] = line.split('\t');
       assert.ok(Number(seconds) < 2, `${name} took ${seconds}s`);

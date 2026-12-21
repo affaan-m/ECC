@@ -537,11 +537,11 @@ _SECRET_RE = re.compile(
 # That value class ends at the first symbol, so a password with @, #, $ or !
 # in its first 8 characters was kept, and one with a symbol later kept its
 # tail. This pattern takes a labeled value up to the next space, quote or
-# backslash, and _hide_labeled hides what either pattern finds, so it can only
-# add to what the one above hides. The value stops before a ;, &, comma, | or
-# bracket that starts another credential (a label, its separator and 8 value
-# characters), so in TOKEN=x;PASSWORD=y both values are hidden and both labels
-# stay, while a quoted value such as abc;TOKEN is hidden whole.
+# backslash, and _hide_labeled hides what any of these patterns finds, so each
+# one can only add to what the one above hides. The value stops before a ;, &,
+# comma, | or bracket that starts another credential (a label, its separator
+# and 8 value characters), so in TOKEN=x;PASSWORD=y both values are hidden and
+# both labels stay.
 _SECRET_SYMBOLS_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
     r"""(["'"'"'\s:=\\]{1,8})"""
@@ -550,6 +550,15 @@ _SECRET_SYMBOLS_RE = re.compile(
     r"(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?"
     r"""["'"'"'\s:=\\]{1,8}(?:(?:bearer|basic|token|bot)\s+)?[^\s"'"'"'\\]{8})"""
     r"""[^\s"'"'"'\\]){8,})"""
+)
+# A quoted value is also hidden whole up to its closing quote, so text in it
+# that looks like another credential, as in abc{TOKEN=abcdefgh} or
+# abc;TOKEN=abcdefgh in quotes, cannot cut it short.
+_SECRET_QUOTED_RE = re.compile(
+    r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
+    r"""(["'"'"'\s:=\\]{0,7}["'"'"'])"""
+    r"((?:bearer|basic|token|bot)\s+)?"
+    r"""([^\s"'"'"'\\]{8,})"""
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
 # end of the truncated text), GitHub tokens, AWS key IDs, Anthropic and OpenAI
@@ -578,7 +587,7 @@ _CUT_TAIL_RE = re.compile(
 )
 
 def _hide_labeled(text):
-    spans = sorted(m.span(4) for pattern in (_SECRET_RE, _SECRET_SYMBOLS_RE)
+    spans = sorted(m.span(4) for pattern in (_SECRET_RE, _SECRET_SYMBOLS_RE, _SECRET_QUOTED_RE)
                    for m in pattern.finditer(text))
     pieces, end = [], 0
     for start, stop in spans:
@@ -641,11 +650,11 @@ _SECRET_RE = re.compile(
 # That value class ends at the first symbol, so a password with @, #, $ or !
 # in its first 8 characters was kept, and one with a symbol later kept its
 # tail. This pattern takes a labeled value up to the next space, quote or
-# backslash, and _hide_labeled hides what either pattern finds, so it can only
-# add to what the one above hides. The value stops before a ;, &, comma, | or
-# bracket that starts another credential (a label, its separator and 8 value
-# characters), so in TOKEN=x;PASSWORD=y both values are hidden and both labels
-# stay, while a quoted value such as abc;TOKEN is hidden whole.
+# backslash, and _hide_labeled hides what any of these patterns finds, so each
+# one can only add to what the one above hides. The value stops before a ;, &,
+# comma, | or bracket that starts another credential (a label, its separator
+# and 8 value characters), so in TOKEN=x;PASSWORD=y both values are hidden and
+# both labels stay.
 _SECRET_SYMBOLS_RE = re.compile(
     r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
     r"""(["'"'"'\s:=\\]{1,8})"""
@@ -654,6 +663,15 @@ _SECRET_SYMBOLS_RE = re.compile(
     r"(?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?"
     r"""["'"'"'\s:=\\]{1,8}(?:(?:bearer|basic|token|bot)\s+)?[^\s"'"'"'\\]{8})"""
     r"""[^\s"'"'"'\\]){8,})"""
+)
+# A quoted value is also hidden whole up to its closing quote, so text in it
+# that looks like another credential, as in abc{TOKEN=abcdefgh} or
+# abc;TOKEN=abcdefgh in quotes, cannot cut it short.
+_SECRET_QUOTED_RE = re.compile(
+    r"(?i)((?:api[_-]?key|token|secret|password|authorization|credentials?|auth)(?:_access_key|_key)?)"
+    r"""(["'"'"'\s:=\\]{0,7}["'"'"'])"""
+    r"((?:bearer|basic|token|bot)\s+)?"
+    r"""([^\s"'"'"'\\]{8,})"""
 )
 # Value-shaped secrets that carry no keyword: PEM private key blocks (to END or
 # end of the truncated text), GitHub tokens, AWS key IDs, Anthropic and OpenAI
@@ -682,7 +700,7 @@ _CUT_TAIL_RE = re.compile(
 )
 
 def _hide_labeled(text):
-    spans = sorted(m.span(4) for pattern in (_SECRET_RE, _SECRET_SYMBOLS_RE)
+    spans = sorted(m.span(4) for pattern in (_SECRET_RE, _SECRET_SYMBOLS_RE, _SECRET_QUOTED_RE)
                    for m in pattern.finditer(text))
     pieces, end = [], 0
     for start, stop in spans:
