@@ -72,10 +72,23 @@ function redactArgs(args) {
       continue;
     }
 
-    result.push(current);
+    // A URL argument, as mcp-remote takes, can carry the same secrets as a url.
+    result.push(current.includes('://') ? redactUrl(current) : current);
   }
 
   return result;
+}
+
+// A query param name and its `=`. The scan goes on right after the `=`, so a
+// URL inside another param's value is checked too.
+const QUERY_PARAM_NAME = /[?&]([^=&#?]+)=/g;
+
+function decodeParamName(name) {
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
 }
 
 // Redact embedded credentials in a server URL (userinfo + token query params).
@@ -84,9 +97,25 @@ function redactUrl(url) {
     return url;
   }
 
-  let safe = url.replace(/\/\/[^/@]+@/, `//${REDACTED}@`);
-  safe = safe.replace(/([?&](?:token|key|api[_-]?key|access[_-]?token|secret)=)[^&]+/gi, `$1${REDACTED}`);
-  return safe;
+  const safe = url.replace(/\/\/[^/@]+@/, `//${REDACTED}@`);
+  // A query param named like a secret env key: token, api_key, exaApiKey,
+  // private_token, also when the name is percent-encoded. The value runs to
+  // the next & or #, so a fragment is kept.
+  let out = '';
+  let copied = 0;
+  QUERY_PARAM_NAME.lastIndex = 0;
+  let match;
+  while ((match = QUERY_PARAM_NAME.exec(safe))) {
+    if (!SECRET_KEY_PATTERN.test(decodeParamName(match[1]))) continue;
+    const start = match.index + match[0].length;
+    let end = start;
+    while (end < safe.length && safe[end] !== '&' && safe[end] !== '#') end++;
+    if (end === start) continue;
+    out += `${safe.slice(copied, start)}${REDACTED}`;
+    copied = end;
+    QUERY_PARAM_NAME.lastIndex = end;
+  }
+  return out + safe.slice(copied);
 }
 
 function isObject(value) {
