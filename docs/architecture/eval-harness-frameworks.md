@@ -381,7 +381,7 @@ and does not validate normal prepack or clear a release.
 
 ## Opt-in hook recording
 
-With `ECC_CAPSULE_RECORDING=1`, three Claude Code hooks journal each harness
+With `ECC_CAPSULE_RECORDING=1`, four Claude Code hooks journal each harness
 session into one capsule at `<agent data home>/capsules/<session_id>`
 (`ECC_CAPSULE_DIR` moves the parent). Off by default, in every profile.
 
@@ -389,11 +389,16 @@ session into one capsule at `<agent data home>/capsules/<session_id>`
 | --- | --- | --- |
 | `session:start:capsule-recorder` | SessionStart | `environment/session.start`, `note` = source word |
 | `post:capsule-recorder` | PostToolUse (async phase) | `interaction/tool.call` |
+| `post:failure:capsule-recorder` | PostToolUseFailure (async) | `interaction/tool.call`, `status` = `error` or `interrupted` |
 | `session:end:capsule-recorder` | SessionEnd | `environment/session.end`, `reason` = reason word |
 
 A tool call records `tool`, `tool_call_id`, `status: ok`, and sha256 digests of
-the tool input and response (`args_hash`, `response_hash`). No argument or
-output text enters the journal; the envelope allowlist and canary scan still
+the tool input and response (`args_hash`, `response_hash`). A failed call
+records `status: error`, or `status: interrupted` when Claude Code reports
+`is_interrupt`, and its `response_hash` is the digest of the `error` string.
+Claude Code does not fire this event for calls rejected before they run (an
+unknown tool, invalid input, a permission denial), so those are not recorded.
+No argument, output or error text enters the journal; the envelope allowlist and canary scan still
 run. `run_id` and `capsule_id` are the session id, `task_family` is
 `ECC_CAPSULE_TASK_FAMILY` (default `session`). The capsule verifies, projects,
 receipts and groups with the commands above.
@@ -422,7 +427,7 @@ resume or created by a concurrent first event, must carry this session's
 damaged journal, identity, non-id session id) is a `[CapsuleRecorder]` stderr
 line; the hook always exits 0.
 
-Not recorded: failed tool calls (`PostToolUseFailure`), prompts, model output,
+Not recorded: prompts, model output,
 token counts and other harnesses. Async tool-call entries can land after
 `session.end`. A recorded session is local evidence only: it is not a gate
 receipt, a stable taskset or proof of what a tool did.
