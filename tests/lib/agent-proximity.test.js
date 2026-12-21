@@ -287,6 +287,8 @@ test('type arguments, TSX arrows and line breaks retain module boundaries', () =
     const typed = "const n = value as Scalar" + gap + "<number> / 2; import './dep';";
     assert.deepStrictEqual(extractRelativeSpecifiers(typed, 'a.ts'), ['./dep']);
   }
+  const callback = "const f = <T,>(cb: () => void) => import('./b');";
+  assert.deepStrictEqual(extractRelativeSpecifiers(callback, 'a.tsx'), ['./b']);
   const identity = "const identity = <T,>(x: T): T => x; import './dep';";
   assert.deepStrictEqual(extractRelativeSpecifiers(identity, 'a.tsx'), ['./dep']);
   const tsx = "const load = <T,>() => import('./dep'); const tag = <b>import './no'</b>;";
@@ -318,9 +320,18 @@ test('TSX arrow comments and JSX boolean attributes keep separate lexical contex
   const node = "const node = <Box extends model>import './fake'</Box>; import './real';";
   assert.deepStrictEqual(extractRelativeSpecifiers(node, 'a.tsx'), ['./real']);
 });
+test('control headers allow regex while call and grouping parentheses allow division', () => {
+  for (const header of ['if (ok(x))', 'while (x)', 'for (;x;)', 'with (x)']) {
+    assert.deepStrictEqual(extractRelativeSpecifiers(header + " /`/.test(s); import('./b');"), ['./b']);
+  }
+  assert.deepStrictEqual(extractRelativeSpecifiers("f(a) / 2; (a) / 2; import './b';"), ['./b']);
+});
 test('graph distance accepts the same internal dot segments as source keys', () => {
   const graph = buildDependencyGraphFromSources({ 'src/../main.js': "import './lib';", 'lib.js': '' });
   assert.strictEqual(graphDistance(graph, 'src/../main.js', 'lib.js'), 1);
+  const raw = { adjacency: { 'src/../a.js': ['b.js'], 'sub/../b.js': ['c.js'] } };
+  assert.strictEqual(graphDistance(raw, 'src/../a.js', 'b.js'), 1);
+  assert.strictEqual(graphDistance(raw, 'a.js', 'c.js'), 2);
 });
 test('repeated import prefixes complete within the child process timeout', () => {
   const result = spawnSync(process.execPath, ['-e', `

@@ -51,7 +51,16 @@ function toRepoRel(repoRoot, absPath) {
 function genericArrow(source, start) {
   const prefix = source.slice(start, start + 1024)
     .replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, ' ');
-  return /^[A-Za-z_$][\w$]*\s*(?:,|extends\b|=)[^<>]*>\s*\([^()]*\)\s*(?::[^;=]+)?=>/.test(prefix);
+  const params = /^[A-Za-z_$][\w$]*\s*(?:,|extends\b|=)[^<>]*>\s*\(/.exec(prefix);
+  if (!params) return false;
+  let depth = 1;
+  for (let i = params[0].length; i < prefix.length; i++) {
+    if (prefix[i] === '(') depth++;
+    if (prefix[i] === ')' && --depth === 0) {
+      return /^\s*(?::[^;=]+)?=>/.test(prefix.slice(i + 1));
+    }
+  }
+  return false;
 }
 
 function skipRegex(source, i) {
@@ -113,7 +122,7 @@ function scanMarkup(state, ch, next) {
 }
 
 function scanScript(state, ch, next) {
-  const { source, contexts, word } = state;
+  const { source, contexts } = state;
   if (ch === '{') enterExpression(state);
   else if (ch === '}' && contexts.length) state.mode = contexts.pop();
   else if (ch === '"' || ch === "'") return scanString(state, ch);
@@ -142,6 +151,11 @@ function scanScript(state, ch, next) {
     state.expression = true;
     return '=>';
   }
+  return scanOperatorOrWord(state, ch);
+}
+
+function scanOperatorOrWord(state, ch) {
+  const { word, source } = state;
   word.lastIndex = state.i - 1;
   const match = word.exec(source);
   if (match) state.i = word.lastIndex;
@@ -151,7 +165,9 @@ function scanScript(state, ch, next) {
   const typeEnd = ch === '>' && state.angles > 0;
   if (typeEnd) state.angles--;
   if (/[;{}]/.test(ch)) state.angles = 0;
-  state.expression = !typeEnd && /^(?:return|throw|case|yield|default|await|[>=(:,;!?&|{}+*%-])$/.test(token);
+  if (ch === '(') state.headers.push(/^(?:if|while|for|with)$/.test(state.previous));
+  const afterHeader = ch === ')' && state.headers.pop();
+  state.expression = afterHeader || (!typeEnd && /^(?:return|throw|case|yield|default|await|[>=(:,;!?&|{}+*%-])$/.test(token));
   return token;
 }
 
@@ -159,6 +175,7 @@ function scanScript(state, ch, next) {
 // cannot terminate an import declaration.
 function* moduleTokens(source, jsx) {
   const state = {
+    previous: '', headers: [],
     source, word: /[\w$]+/y, contexts: [], mode: 'js', expression: true, i: 0, angles: 0,
   };
   while (state.i < source.length) {
@@ -169,7 +186,10 @@ function* moduleTokens(source, jsx) {
     if (state.mode !== 'js' || startsTag) scanMarkup(state, ch, next);
     else {
       const token = scanScript(state, ch, next);
-      if (token) yield token;
+      if (token) {
+        state.previous = token;
+        yield token;
+      }
     }
   }
 }

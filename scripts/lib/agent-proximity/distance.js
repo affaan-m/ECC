@@ -200,6 +200,18 @@ function graphKey(file) {
   return key && path.posix.normalize(key);
 }
 
+function graphAdjacency(graph) {
+  const adj = graph && graph.adjacency ? graph.adjacency : graph || {};
+  // Both builders already canonicalize every key. Avoid a full scan per BFS.
+  if (graph && graph.adjacency && Array.isArray(graph.files)) return adj;
+  const indexed = Object.create(null);
+  for (const [file, edges] of Object.entries(adj)) {
+    const key = graphKey(file);
+    indexed[key] = indexed[key] ? indexed[key].concat(edges) : edges;
+  }
+  return indexed;
+}
+
 /**
  * Shortest-path distance in a directed dependency graph, treated as undirected
  * for reachability (a depends-on edge couples both endpoints). BFS, capped.
@@ -208,7 +220,7 @@ function graphDistance(graph, from, to, cap = 6) {
   const start = graphKey(from);
   const goal = graphKey(to);
   if (start === goal) return 0;
-  const adj = graph && graph.adjacency ? graph.adjacency : graph || {};
+  const adj = graphAdjacency(graph);
   const seen = new Set([start]);
   let frontier = [start];
   for (let depth = 1; depth <= cap; depth += 1) {
