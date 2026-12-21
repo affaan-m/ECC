@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "baseline": "2cf567c031dc11b42375b90924b6bbeed6bed43e",
+  "policy": "generated-only",
+  "rationale": "Preserve existing adapter paths for current users. New adapter outputs must come from a reviewed generator and match the exact bytes declared here. Keep source changes in the typed implementation.",
+  "harnessDirectories": [
+    ".adal",
+    ".agents",
+    ".antigravity-plugin",
+    ".claude",
+    ".claude-plugin",
+    ".codebuddy",
+    ".codex",
+    ".codex-plugin",
+    ".cursor",
+    ".gemini",
+    ".grok-plugin",
+    ".hermes",
+    ".kimi",
+    ".kiro",
+    ".openclaw",
+    ".opencode",
+    ".pi",
+    ".qoder-plugin",
+    ".qwen",
+    ".trae",
+    ".vscode",
+    ".zed"
+  ],
+  "compatibilityDirectories": [
+    "legacy-command-shims",
+    "pi",
+    "plugins"
+  ],
+  "generatedFiles": [],
+  "typedEntries": []
+}
