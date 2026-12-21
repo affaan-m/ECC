@@ -190,12 +190,20 @@ test('reads a param name with a ? in it', () => {
   for (const url of ['https://h.example/?region?x=eu', 'https://h.example/?token?', 'https://h.example/?a?b&c']) {
     assert.strictEqual(redactUrl(url), url);
   }
+});
+
+// Long runs of ?, names without an =, & in the userinfo, and many userinfo
+// spans before many params each take one pass.
+test('redactUrl stays linear on long URLs', () => {
+  const value = ['not', 'a', 'real', 'value'].join('-');
   for (const url of [`https://h.example/${'?'.repeat(60000)}`, `https://h.example/?${'a?'.repeat(60000)}`,
-    `https://h.example/?${'&token'.repeat(30000)}`, `https://u${'&x'.repeat(30000)}@h.example/?token=${value}`]) {
+    `https://h.example/?${'&token'.repeat(30000)}`, `https://u${'&x'.repeat(30000)}@h.example/?token=${value}`,
+    `https://h.example${'//u@h/'.repeat(30000)}?${'a=1&'.repeat(30000)}token=${value}`]) {
     const started = process.hrtime.bigint();
-    redactUrl(url);
+    const masked = redactUrl(url);
     const ms = Number(process.hrtime.bigint() - started) / 1e6;
     assert.ok(ms < 1000, `redactUrl took ${ms.toFixed(0)} ms on a ${url.length}-char URL`);
+    assert.ok(!masked.includes(value), 'URL secret must not appear');
   }
 });
 
