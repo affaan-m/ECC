@@ -21,6 +21,7 @@ const {
   resolveCapsuleRoot,
 } = require('../../scripts/lib/capsule-recording');
 const { Capsule, CapsuleError, verify, readCapsule } = require('../../scripts/lib/eval-harness/capsule');
+const { hashValue } = require('../../scripts/lib/eval-harness/canonical');
 
 const SESSION = '0b6f3c1e-7d2a-4c55-9a41-2f8e6d0c9b13';
 const tempRoots = [];
@@ -160,6 +161,71 @@ tests.push(['tool calls carry only the tool name, call id, digests and status', 
   assert.match(entry.payload.args_hash, /^[0-9a-f]{64}$/);
   assert.match(entry.payload.response_hash, /^[0-9a-f]{64}$/);
   assert.strictEqual(entry.payload.status, 'ok');
+}]);
+
+function failureEvent(overrides = {}) {
+  return {
+    hook_event_name: 'PostToolUseFailure',
+    session_id: SESSION,
+    tool_name: 'Bash',
+    tool_use_id: 'toolu_fail_1',
+    tool_input: { command: 'npm test' },
+    error: 'Exit code 1\nError: Cannot find module \'express\'',
+    is_interrupt: false,
+    ...overrides,
+  };
+}
+
+tests.push(['a failed tool call records status error and the digest of the error string', () => {
+  const entry = buildRecord(failureEvent(), makeTempDir());
+  assert.strictEqual(entry.lineage, 'interaction');
+  assert.strictEqual(entry.kind, 'tool.call');
+  assert.strictEqual(entry.effect_class, 'SE4');
+  assert.deepStrictEqual(entry.payload, {
+    tool: 'Bash',
+    tool_call_id: 'toolu_fail_1',
+    args_hash: hashValue({ command: 'npm test' }),
+    response_hash: hashValue(failureEvent().error),
+    status: 'error',
+  });
+}]);
+
+tests.push(['only a boolean is_interrupt marks a failure interrupted', () => {
+  const cwd = makeTempDir();
+  assert.strictEqual(buildRecord(failureEvent({ is_interrupt: true }), cwd).payload.status, 'interrupted');
+  for (const is_interrupt of [undefined, false, 'true', 1, null]) {
+    assert.strictEqual(buildRecord(failureEvent({ is_interrupt }), cwd).payload.status, 'error', String(is_interrupt));
+  }
+}]);
+
+tests.push(['a failure without a string error digests null, and its tool response is ignored', () => {
+  const cwd = makeTempDir();
+  for (const error of [undefined, null, 42, { message: 'boom' }]) {
+    assert.strictEqual(buildRecord(failureEvent({ error }), cwd).payload.response_hash, hashValue(null), String(error));
+  }
+  const withResponse = buildRecord(failureEvent({ tool_response: { stdout: 'ignored' } }), cwd);
+  assert.strictEqual(withResponse.payload.response_hash, hashValue(failureEvent().error));
+}]);
+
+tests.push(['a failed call keeps the same effect class rules as a completed one', () => {
+  const cwd = makeTempDir();
+  assert.strictEqual(buildRecord(failureEvent({ tool_name: 'Read', tool_input: { file_path: 'a.js' } }), cwd).effect_class, 'SE0');
+  assert.strictEqual(buildRecord(failureEvent({ tool_name: 'Edit', tool_input: { file_path: 'a.js' } }), cwd).effect_class, 'SE1');
+  assert.strictEqual(buildRecord(failureEvent({ tool_name: 'Edit', tool_input: { file_path: '../a.js' } }), cwd).effect_class, 'SE4');
+  assert.strictEqual(buildRecord(failureEvent({ tool_name: '' }), cwd), null);
+  assert.strictEqual(buildRecord(failureEvent({ tool_name: undefined }), cwd), null);
+}]);
+
+tests.push(['failed and completed calls of one session share one valid chain', () => {
+  const root = makeTempDir();
+  const env = recordingEnv(root);
+  assert.strictEqual(recordEvent(toolEvent(), env, root), '');
+  assert.strictEqual(recordEvent(failureEvent(), env, root), '');
+  assert.strictEqual(recordEvent(failureEvent({ tool_use_id: 'toolu_fail_2', is_interrupt: true }), env, root), '');
+  const dir = path.join(root, SESSION);
+  assert.strictEqual(verify(dir).ok, true);
+  assert.deepStrictEqual(readCapsule(dir).entries.map(entry => entry.payload.status), ['ok', 'error', 'interrupted']);
+  assert.ok(!fs.readFileSync(path.join(dir, 'journal.ndjson'), 'utf8').includes('express'));
 }]);
 
 tests.push(['session boundaries keep a source or reason word and drop anything else', () => {

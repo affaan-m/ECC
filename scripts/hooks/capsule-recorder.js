@@ -2,12 +2,13 @@
 /**
  * Capsule Recorder Hook (opt-in)
  *
- * Journals session boundaries and completed tool calls into one
+ * Journals session boundaries and completed or failed tool calls into one
  * capsule-envelope/v1 capsule per harness session, so a session can later be
  * verified, projected, receipted or grouped with `node scripts/eval-harness.js`.
  *
  * Off unless ECC_CAPSULE_RECORDING=1. The hook ids (session:start:capsule-recorder,
- * post:capsule-recorder, session:end:capsule-recorder) also obey ECC_DISABLED_HOOKS.
+ * post:capsule-recorder, post:failure:capsule-recorder, session:end:capsule-recorder)
+ * also obey ECC_DISABLED_HOOKS.
  * Recording never blocks the tool or the session: every refusal is reported on
  * stderr with a [CapsuleRecorder] prefix and the hook exits 0.
  *
