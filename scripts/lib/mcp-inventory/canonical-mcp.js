@@ -97,7 +97,8 @@ function redactUrl(url) {
     return url;
   }
 
-  const safe = url.replace(/\/\/[^/@]+@/, `//${REDACTED}@`);
+  // Userinfo in every URL, also one inside a param value.
+  const safe = url.replace(/\/\/[^/@]+@/g, `//${REDACTED}@`);
   // A query param named like a secret env key: token, api_key, exaApiKey,
   // private_token, also when the name is percent-encoded. The value runs to
   // the next & or #, so a fragment is kept.

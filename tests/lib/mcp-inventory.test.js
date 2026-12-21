@@ -124,6 +124,16 @@ test('redacts query params named like a secret, in url fields and URL args', () 
   assert.strictEqual(record.hasSecrets, true);
 });
 
+test('masks userinfo in a URL inside a param value too', () => {
+  const pass = ['not', 'a', 'real', 'pass'].join('-');
+  const url = `https://ops:${pass}@gw.example/mcp?upstream=https://svc:${pass}@svc.example/mcp`;
+  const masked = 'https://***@gw.example/mcp?upstream=https://***@svc.example/mcp';
+  assert.strictEqual(redactUrl(url), masked);
+  assert.deepStrictEqual(redactArgs(['-y', 'mcp-remote', url]), ['-y', 'mcp-remote', masked]);
+  const record = normalizeServerEntry({ name: 'gw', type: 'http', url });
+  assert.ok(!JSON.stringify(record).includes(pass), 'nested userinfo must not appear anywhere');
+});
+
 test('normalizeServerEntry redacts secrets hidden in args, not just env, and flags hasSecrets', () => {
   const record = normalizeServerEntry({
     name: 'browserbase', type: 'stdio', command: 'npx',
