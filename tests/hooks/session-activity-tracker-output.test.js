@@ -129,6 +129,81 @@ function runTests() {
     }
   }) ? passed++ : failed++);
 
+  (test('redacts a JSON value after a credential name over any kind of line break', () => {
+    for (const eol of ['\n', '\r\n', '\r', '\u2028', '\u2029']) {
+      const output = ['client_secret: {', '  "web": "alpha-beta"', '}'].join(eol);
+      assert.strictEqual(summarizeOutput(output), 'client_secret: <REDACTED>', JSON.stringify(eol));
+    }
+  }) ? passed++ : failed++);
+
+  (test('redacts a whole private key, whatever its line breaks or the name before it', () => {
+    // The armor lines are put together at run time, so no key block is written out here.
+    const KEY = ['PRIV', 'ATE KEY'].join('');
+    const armor = (edge, label) => `-----${edge} ${label}-----`;
+    const body = ['KEYBODYLINEONEAAAAAAAAAAAAAAAAAA', 'KEYBODYLINETWOBBBBBBBBBBBBBBBBBB'];
+    const pem = (eol, label = `RSA ${KEY}`) => [armor('BEGIN', label), ...body, armor('END', label)].join(eol);
+    const eols = ['\n', '\r\n', '\r', '\u2028', '\u2029'];
+    for (const eol of eols) {
+      assert.strictEqual(summarizeOutput(pem(eol)), '<REDACTED>', JSON.stringify(eol));
+      // A key cut short, as `head -n 3 id_rsa` prints it, has no END line.
+      const head = [armor('BEGIN', `RSA ${KEY}`), ...body].join(eol);
+      assert.strictEqual(summarizeOutput(head), '<REDACTED>', JSON.stringify(eol));
+      assert.strictEqual(summarizeOutput(`private_key: ${head}`), 'private_key: <REDACTED>', JSON.stringify(eol));
+      // Text between two keys is kept.
+      assert.strictEqual(summarizeOutput([pem(eol), 'between', pem(eol)].join(eol)), '<REDACTED> between <REDACTED>', JSON.stringify(eol));
+    }
+    for (const label of [KEY, `EC ${KEY}`, `DSA ${KEY}`, `OPENSSH ${KEY}`, `ENCRYPTED ${KEY}`, `ED25519 ${KEY}`]) {
+      assert.strictEqual(summarizeOutput(pem('\r\n', label)), '<REDACTED>', label);
+    }
+    const pgp = [armor('BEGIN', `PGP ${KEY} BLOCK`), '', ...body, '=KEYC', armor('END', `PGP ${KEY} BLOCK`)];
+    assert.strictEqual(summarizeOutput(pgp.join('\n')), '<REDACTED>');
+    assert.strictEqual(summarizeOutput(pgp.join('\r\n')), '<REDACTED>');
+    // A credential name before the key used to take only "-----BEGIN" as its value.
+    assert.strictEqual(summarizeOutput(`private_key: ${pem('\n')}`), 'private_key: <REDACTED>');
+    assert.strictEqual(summarizeOutput(`SSH_PRIVATE_KEY=${pem('\r\n')}`), 'SSH_PRIVATE_KEY=<REDACTED>');
+    // An END line with another label does not end the key; the matching one does.
+    for (const [label, other] of [[`RSA ${KEY}`, `EC ${KEY}`], [KEY, `RSA ${KEY}`]]) {
+      const mixed = [armor('BEGIN', label), body[0], armor('END', other), body[1], armor('END', label), 'after'];
+      assert.strictEqual(summarizeOutput(mixed.join('\n')), '<REDACTED> after', `${label} / ${other}`);
+    }
+    // What follows the END line is kept, and so are the other fields of a key file.
+    assert.strictEqual(summarizeOutput(`wrote key.pem\n${pem('\n')}\ndone`), 'wrote key.pem <REDACTED> done');
+    const serviceAccount = JSON.stringify({
+      type: 'service_account',
+      private_key: `${pem('\n')}\n`,
+      client_email: 'svc@example.iam.gserviceaccount.com',
+    });
+    assert.strictEqual(
+      summarizeOutput(serviceAccount),
+      '{"type":"service_account","private_key":<REDACTED>,"client_email":"svc@example.iam.gserviceaccount.com"}'
+    );
+    // In JSON the line breaks are escapes, and the key is found under any name.
+    assert.strictEqual(summarizeOutput(JSON.stringify({ data: pem('\n') })), '{"data":"<REDACTED>"}');
+    // A key the agent writes, edits in or passes to a command reaches the saved
+    // tool input the same way.
+    const inputs = [
+      { tool_name: 'Write', tool_input: { file_path: 'deploy/id_rsa', content: pem('\r\n') } },
+      { tool_name: 'Edit', tool_input: { file_path: 'deploy/id_rsa', old_string: 'placeholder', new_string: pem('\r\n') } },
+      { tool_name: 'Bash', tool_input: { command: `cat > deploy/id_rsa <<'EOF'\r\n${pem('\r\n')}\r\nEOF` } },
+    ];
+    for (const input of inputs) {
+      const row = buildActivityRow({ hook_event_name: 'PostToolUse', session_id: 'sess-1', ...input, tool_response: {} }, {});
+      const saved = JSON.stringify(row);
+      assert.ok(!body.some(line => saved.includes(line)), `${input.tool_name}: ${saved}`);
+    }
+    // Text that only looks like armor stays linear.
+    for (const output of [
+      `${armor('BEGIN', `RSA ${KEY}`)}\n`.repeat(30000),
+      `${armor('END', `RSA ${KEY}`)}\n`.repeat(30000),
+      '-----BEGIN '.repeat(90000),
+      `-----BEGIN ${'A '.repeat(200000)}`,
+    ]) {
+      const started = Date.now();
+      summarizeOutput(output);
+      assert.ok(Date.now() - started < 2000, `Redacting ${output.length} characters should stay within its time budget`);
+    }
+  }) ? passed++ : failed++);
+
   (test('saves no part of a structured tool result in activity history', () => {
     const tmpHome = makeTempDir();
     const marker = 'S3CR3T-MARK';

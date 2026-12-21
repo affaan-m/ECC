@@ -63,26 +63,39 @@ function redactCredentialValues(text) {
   return redacted + text.slice(copied);
 }
 
+// The JSON values above run to the end of the text with `.*`, and `.` stops
+// at \r, U+2028 and U+2029 as well as \n, so all four become spaces first.
+const LINE_BREAK = /\r\n?|[\n\u2028\u2029]/g;
+// The first line of a PEM or PGP private key. A label may hold digits, as in
+// post-bash-command-log.js.
+const PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
+// The whole key, up to the END line with the same label, or to the end of the
+// text when that line is not in it.
+const PRIVATE_KEY_BLOCK =
+  /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g;
+
 function redactSecrets(value) {
   // The credential values cover what governance-capture detects, since tool
-  // output such as `cat .env` lands in these summaries too.
+  // output such as `cat .env` lands in these summaries too. Keys go first:
+  // in `private_key: -----BEGIN ...` the name would take only `-----BEGIN`
+  // as its value, and the key pattern would then no longer match.
   return redactCredentialValues(String(value || '')
-    .replace(/\n/g, ' ')
+    .replace(LINE_BREAK, ' ')
+    .replace(PRIVATE_KEY_BLOCK, '<REDACTED>')
     .replace(/--token[= ][^ ]*/g, '--token=<REDACTED>')
     .replace(/Authorization:[: ]*[^ ]*[: ]*[^ ]*/gi, 'Authorization:<REDACTED>')
     .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/password[= ][^ ]*/gi, 'password=<REDACTED>'))
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '<REDACTED>')
-    .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----.*/g, '<REDACTED>')
     .replace(/\bgh[pousr]_[A-Za-z0-9_]+\b/g, '<REDACTED>')
     .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>');
 }
 
-// True when redactSecrets would hide any part of the text. Newlines are
+// True when redactSecrets would hide any part of the text. Line breaks are
 // compared as spaces, since redactSecrets turns them into spaces first.
 function containsSecrets(value) {
-  const text = String(value || '').replace(/\n/g, ' ');
+  const text = String(value || '').replace(LINE_BREAK, ' ');
   return redactSecrets(text) !== text;
 }
 
@@ -448,7 +461,7 @@ function filePrivateKeyRisk(filePath) {
   const tail = readFileTail(filePath, MAX_KEY_SCAN_BYTES);
   if (!tail) return null;
   if (tail.truncated) return 'scan-limit';
-  return /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(tail.text) ? 'private-key' : null;
+  return PRIVATE_KEY_BEGIN.test(tail.text) ? 'private-key' : null;
 }
 
 function patchPreviewFromGitDiff(repoRoot, pathCandidates) {
@@ -679,7 +692,7 @@ function buildActivityRow(input, env = process.env) {
   }
 
   const toolInput = input?.tool_input || {};
-  const inputHasPrivateKey = /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(JSON.stringify(toolInput));
+  const inputHasPrivateKey = PRIVATE_KEY_BEGIN.test(JSON.stringify(toolInput));
   const fileEvents = extractFileEvents(toolName, toolInput).map(event => {
     const enriched = enrichFileEventFromWorkingTree(toolName, event);
     if (!inputHasPrivateKey) return enriched;
