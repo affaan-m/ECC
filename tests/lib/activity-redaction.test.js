@@ -43,6 +43,14 @@ test('redacts credential after Negotiate in authorization assignments', () => {
     'Authorization:<REDACTED>'
   );
   assert.strictEqual(
+    redactSecrets('Authorization: Digest response="opaque-canary" , username="u"'),
+    'Authorization:<REDACTED>'
+  );
+  assert.strictEqual(
+    redactSecrets('Authorization: Digest response="opaque-canary"  '),
+    'Authorization:<REDACTED>  '
+  );
+  assert.strictEqual(
     redactSecrets('authorization=opaque-canary-value npm test'),
     'Authorization:<REDACTED> npm test'
   );
