@@ -279,6 +279,21 @@ test('records a same-batch denial for a new sibling in the batch of a denied Wri
   assert.deepStrictEqual(events.map(e => e.class), ['code', 'code']);
 });
 
+test('records a same-batch denial for a shell command in the batch of a denied edit', () => {
+  resetState();
+  const transcript = path.join(transcriptDir, 't-batch-shell.jsonl');
+  fs.writeFileSync(transcript, JSON.stringify({ type: 'user', uuid: 'u-batch-1', message: { role: 'user', content: 'fix it' } }) + '\n', 'utf8');
+  const inBatch = index => ({ transcript_path: transcript, tool_use_id: `toolu_shell_${index}` });
+  assert.strictEqual(edit(src('secret-widget-alpha.js'), 'a', 'b', inBatch(0)).decision, 'deny');
+  for (const index of [1, 2]) {
+    const input = { tool_name: 'Bash', tool_input: { command: 'echo token-mu-echo > out.txt' }, ...inBatch(index) };
+    assert.strictEqual(runHook('pre:bash:gateguard-fact-force', input).decision, 'deny');
+  }
+  const events = readEvents();
+  assert.deepStrictEqual(events.map(e => `${e.decision}/${e.reason}`), ['deny/first-touch', 'routine-deny/first-command', 'batch-deny/same-batch-shell']);
+  assert.strictEqual(events[2].class, null);
+});
+
 test('records the denial cap', () => {
   resetState();
   assert.strictEqual(edit(src('capped-eta.js'), 'a', 'b', {}, { GATEGUARD_FACT_FORCE_MAX_DENIALS: '0' }).decision, 'pass');
