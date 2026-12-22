@@ -146,7 +146,7 @@ function runTests() {
   (test('validates JWT headers without masking ordinary dotted names', () => {
     assert.strictEqual(summarizeOutput('Read eyJfooBar12.config.json'), 'Read eyJfooBar12.config.json');
     const payload = Buffer.from('{ "sub": "fixture" }').toString('base64url');
-    for (const header of ['{"alg":"HS256"}', '{ "alg": "HS256" }', '{\n\"alg\":\"HS256\"}']) {
+    for (const header of ['{"alg":"HS256"}', '{ "alg": "HS256" }', '{\n"alg":"HS256"}']) {
       const jwt = [Buffer.from(header).toString('base64url'), payload, 'synthetic-signature'].join('.');
       assert.strictEqual(summarizeOutput('auth ' + jwt + ' done'), 'auth <REDACTED> done');
     }
