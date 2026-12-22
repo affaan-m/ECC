@@ -147,12 +147,14 @@ function wordEnd(text, start) {
 // unquoted value through the line boundary (preserving shell operators and
 // spaces inside data like `password=correct horse battery staple`), while
 // keeping quoted-value scanning clamped to the same body line.
-function dataValueEnd(text, start) {
+function dataValueEnd(text, start, bodyEnd = text.length) {
+  const limit = Math.min(bodyEnd, text.length);
   let i = start;
   let quote = null;
   let escapes = false;
-  while (i < text.length && text[i] !== '\n' && text[i] !== '\r') {
+  while (i < limit) {
     if (quote === null) {
+      if (text[i] === '\n' || text[i] === '\r') break;
       if (isQuoteStart(text, i)) {
         const ansi = text[i] === '$';
         quote = ansi ? "'" : text[i];
@@ -161,14 +163,15 @@ function dataValueEnd(text, start) {
         continue;
       }
       i++;
-    } else if (escapes && text[i] === '\\' && i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r') {
+    } else if (escapes && text[i] === '\\' && i + 1 < limit) {
       i += 2;
     } else {
       if (text[i] === quote) quote = null;
       i++;
     }
   }
-  return Math.min(i, text.length);
+  while (i > start && (text[i - 1] === '\n' || text[i - 1] === '\r')) i--;
+  return Math.min(i, limit);
 }
 
 // Unquote a bash heredoc delimiter, preserving literal backslashes inside
@@ -243,8 +246,8 @@ function findHeredocRanges(text) {
   return ranges;
 }
 
-function isInRanges(ranges, index) {
-  return ranges.some(([start, end]) => index >= start && index < end);
+function findContainingRange(ranges, index) {
+  return ranges.find(([start, end]) => index >= start && index < end) || null;
 }
 
 // End of a value that sits inside an enclosing quoted string, e.g.
@@ -274,12 +277,14 @@ function enclosedEnd(text, start, open) {
 // NAME=value assignments, or after command wrappers like `env` (never `export`).
 const SHELL_WRAPPERS = new Set(['env', 'sudo', 'command', 'exec', 'nohup']);
 const ASSIGN_PREFIX_RE = /[A-Za-z_]\w*=/y;
-const CMD_WORD_RE = /[^\s;|&()`]+/y;
+const CMD_WORD_RE = /[^\s;|&()`\\]+/y;
 
 function createCommandStartTracker(text) {
   let pos = 0;
   let prefixOk = true;
+  let inAssignValue = false;
   let quote = null;
+  const stack = [];
 
   return function startsShellCommandAt(index) {
     while (pos < index) {
@@ -293,18 +298,75 @@ function createCommandStartTracker(text) {
         continue;
       }
       const ch = text[pos];
+      if (ch === '\\') {
+        if (text[pos + 1] === '\n') {
+          // Escaped newline is a line continuation: preserve command context.
+          pos += 2;
+        } else {
+          if (!inAssignValue) prefixOk = false;
+          pos += 2;
+        }
+        continue;
+      }
+      if (ch === '`') {
+        if (stack.length > 0 && stack[stack.length - 1].kind === 'backtick') {
+          const frame = stack.pop();
+          prefixOk = frame.outerPrefixOk;
+          inAssignValue = frame.outerAssignValue;
+        } else {
+          stack.push({ kind: 'backtick', outerPrefixOk: prefixOk, outerAssignValue: inAssignValue });
+          prefixOk = true;
+          inAssignValue = false;
+        }
+        pos++;
+        continue;
+      }
+      if (ch === '$' && text[pos + 1] === '(') {
+        stack.push({ kind: 'paren', outerPrefixOk: prefixOk, outerAssignValue: inAssignValue });
+        prefixOk = true;
+        inAssignValue = false;
+        pos += 2;
+        continue;
+      }
+      if (ch === '(') {
+        stack.push({ kind: 'paren', outerPrefixOk: false, outerAssignValue: false });
+        prefixOk = true;
+        inAssignValue = false;
+        pos++;
+        continue;
+      }
+      if (ch === ')') {
+        if (stack.length > 0 && stack[stack.length - 1].kind === 'paren') {
+          const frame = stack.pop();
+          prefixOk = frame.outerPrefixOk;
+          inAssignValue = frame.outerAssignValue;
+        } else {
+          prefixOk = false;
+          inAssignValue = false;
+        }
+        pos++;
+        continue;
+      }
+      if (inAssignValue) {
+        if (ch === ' ' || ch === '\t' || ch === '\r') {
+          inAssignValue = false;
+          pos++;
+        } else if (ch === '\n' || ch === ';' || ch === '|' || ch === '&') {
+          inAssignValue = false;
+          prefixOk = true;
+          pos++;
+        } else if (isQuoteStart(text, pos)) {
+          quote = text[pos] === '$' ? "$'" : text[pos];
+          pos += quote.length;
+        } else {
+          pos++;
+        }
+        continue;
+      }
       if (ch === ' ' || ch === '\t' || ch === '\r') {
         pos++;
-      } else if (ch === '\\' && text[pos + 1] === '\n') {
-        pos += 2;
-      } else if (ch === '\n' || ch === ';' || ch === '|' || ch === '&' || ch === '(' || ch === '`') {
+      } else if (ch === '\n' || ch === ';' || ch === '|' || ch === '&') {
         prefixOk = true;
-        pos++;
-      } else if (ch === '$' && text[pos + 1] === '(') {
-        prefixOk = true;
-        pos += 2;
-      } else if (ch === ')') {
-        prefixOk = false;
         pos++;
       } else if (isQuoteStart(text, pos)) {
         prefixOk = false;
@@ -314,23 +376,8 @@ function createCommandStartTracker(text) {
         ASSIGN_PREFIX_RE.lastIndex = pos;
         const eq = ASSIGN_PREFIX_RE.exec(text);
         if (eq && pos + eq[0].length <= index) {
-          const valStart = pos + eq[0].length;
-          // If the assignment value contains a subshell opening before `index`,
-          // step into the subshell instead of skipping past `index`.
-          if (text[valStart] === '$' && text[valStart + 1] === '(') {
-            pos = valStart + 2;
-            prefixOk = true;
-            continue;
-          }
-          const end = wordEnd(text, valStart);
-          if (end <= index) {
-            pos = end;
-            continue;
-          }
-          // `index` lies inside this assignment's value (e.g. `FOO=$(PASSWORD= cmd)`):
-          // walk forward inside it instead of jumping past `index`.
-          pos = valStart;
-          prefixOk = false;
+          pos += eq[0].length;
+          inAssignValue = true;
           continue;
         }
         CMD_WORD_RE.lastIndex = pos;
@@ -345,8 +392,6 @@ function createCommandStartTracker(text) {
         } else {
           pos++;
         }
-      } else if (ch === '\\') {
-        pos += 2;
       } else {
         pos++;
       }
@@ -386,15 +431,15 @@ function redactAssignments(text) {
         scan++;
       }
     }
-    const inHeredoc = isInRanges(heredocRanges, match.index);
+    const heredocRange = findContainingRange(heredocRanges, match.index);
     // A shell assignment ending at the equals sign has no value. Spaces
     // between it and the next command must not make that command a password.
-    if (open === null && !inHeredoc
+    if (open === null && !heredocRange
       && /^[A-Za-z_]\w*$/.test(match[1])
       && match[0].slice(match[1].length).startsWith('=')
       && /=\s+$/.test(match[0]) && startsShellCommandAt(match.index)) continue;
     const end = open === null
-      ? (inHeredoc ? dataValueEnd(text, valueStart) : wordEnd(text, valueStart))
+      ? (heredocRange ? dataValueEnd(text, valueStart, heredocRange[1]) : wordEnd(text, valueStart))
       : enclosedEnd(text, valueStart, open);
     if (end > valueStart && !isTokenCount(match[1], text.slice(valueStart, end))) {
       const prefix = match[1].toLowerCase() === 'authorization'

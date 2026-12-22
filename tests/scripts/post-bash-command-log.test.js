@@ -633,12 +633,19 @@ if (
       "cat <<'' password=<REDACTED>  app --password=<REDACTED>");
     assert.strictEqual(sanitizeCommand(`cat <<EOF\npassword="unclosed\nEOF\napp --password=${FAKE_VALUE}`),
       'cat <<EOF password=<REDACTED> EOF app --password=<REDACTED>');
+    assert.strictEqual(sanitizeCommand('cat > env.sh <<EOF\nPASSWORD="first\nsecond"\nEOF'),
+      'cat > env.sh <<EOF password=<REDACTED> EOF');
+    assert.strictEqual(sanitizeCommand('echo `true` PASSWORD= sample'), 'echo `true` password=<REDACTED>');
+    assert.strictEqual(sanitizeCommand('echo\\\n PASSWORD= sample'), 'echo\\  password=<REDACTED>');
+    assert.strictEqual(sanitizeCommand('FOO=$(true) PASSWORD= git status'), 'FOO=$(true) PASSWORD= git status');
     assert.strictEqual(sanitizeCommand(`export PASSWORD= ${FAKE_VALUE}`), 'export password=<REDACTED>');
-    // Repeated empty assignments stay linear (no O(N^2) backward rescan).
+    // Repeated empty assignments and nested substitutions stay linear.
     const repeatedEmpty = 'PASSWORD= '.repeat(2500) + 'git status';
     const started = Date.now();
     assert.strictEqual(sanitizeCommand(repeatedEmpty), repeatedEmpty);
-    assert.ok(Date.now() - started < 1000, 'Repeated empty assignments exceeded 1s budget');
+    const nested = 'A=x$('.repeat(4000) + 'PASSWORD= cmd' + ')'.repeat(4000);
+    assert.strictEqual(sanitizeCommand(nested), nested);
+    assert.ok(Date.now() - started < 1000, 'Repeated empty assignments / nested substitutions exceeded 1s budget');
     assert.strictEqual(sanitizeCommand(`login --private_key=${FAKE_VALUE} --next`),
       `login --private_key=<REDACTED> --next`);
     assert.strictEqual(sanitizeCommand(`AWS_ACCESS_KEY=${FAKE_VALUE} cmd`),
