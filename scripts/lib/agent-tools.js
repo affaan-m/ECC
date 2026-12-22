@@ -114,4 +114,5 @@ function normalizeAgentTools(value) {
 
 module.exports = {
   normalizeAgentTools,
+  stripSurroundingQuotes,
 };
