@@ -6,6 +6,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const yaml = require('js-yaml');
 
 const DEFAULT_WORKFLOWS_DIR = path.join(__dirname, '../../.github/workflows');
 
@@ -111,48 +112,6 @@ function stripComments(source) {
   });
 }
 
-function parseYamlQuotedValue(value) {
-  const quote = value[0];
-  if (quote !== '"' && quote !== "'") {
-    return value;
-  }
-
-  let result = '';
-  for (let i = 1; i < value.length; i++) {
-    const ch = value[i];
-    if (quote === "'") {
-      if (ch === "'") {
-        if (value[i + 1] === "'") {
-          result += "'";
-          i++;
-          continue;
-        }
-        return result;
-      }
-      result += ch;
-      continue;
-    }
-    if (ch === '"') {
-      return result;
-    }
-    if (ch !== '\\') {
-      result += ch;
-      continue;
-    }
-    const next = value[i + 1];
-    if (next === undefined) {
-      break;
-    }
-    i++;
-    if (next === 'n') result += '\n';
-    else if (next === 'r') result += '\r';
-    else if (next === 't') result += '\t';
-    else if (next === '"' || next === '\\' || next === '/') result += next;
-    else result += next;
-  }
-  return result;
-}
-
 function stripShellComments(line) {
   let quote = null;
   let out = '';
@@ -185,239 +144,247 @@ function stripShellComments(line) {
   return out;
 }
 
-function findUnquotedColon(text) {
-  let quote = null;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (quote) {
-      if (quote === '"' && ch === '\\') i++;
-      else if (ch === quote) quote = null;
-    } else if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === ':') {
-      return i;
+function collectRunLines(source) {
+  const runLines = new Map();
+  const frames = [];
+  const nextPath = parent => {
+    if (!parent) {
+      return [];
+    }
+    if (parent.kind === 'map') {
+      parent.expectValue = false;
+      return parent.path.concat(parent.key);
+    }
+    const path = parent.path.concat(parent.index);
+    parent.index++;
+    return path;
+  };
+
+  for (const event of yaml.parseEvents(source, {})) {
+    const parent = frames[frames.length - 1];
+    if (event.type === yaml.EVENT_ID.MAPPING || event.type === yaml.EVENT_ID.SEQUENCE) {
+      const path = nextPath(parent);
+      frames.push(event.type === yaml.EVENT_ID.MAPPING
+        ? { kind: 'map', path, key: null, expectValue: false }
+        : { kind: 'seq', path, index: 0 });
+    } else if (event.type === yaml.EVENT_ID.POP) {
+      frames.pop();
+    } else if (event.type === yaml.EVENT_ID.SCALAR && parent) {
+      if (parent.kind === 'seq') {
+        parent.index++;
+      } else if (!parent.expectValue) {
+        parent.key = yaml.getScalarValue(source, event);
+        parent.expectValue = true;
+      } else {
+        const path = parent.path.concat(parent.key);
+        parent.key = null;
+        parent.expectValue = false;
+        if (path.length === 5 && path[0] === 'jobs' && path[2] === 'steps' && path[4] === 'run') {
+          runLines.set(`${path[1]}\u0000${path[3]}`, getLineNumber(source, event.valueStart));
+        }
+      }
     }
   }
-  return -1;
+  return runLines;
 }
 
-function parseMappingEntry(text) {
-  const colon = findUnquotedColon(text);
-  if (colon < 0) {
-    return null;
+function collectWorkflowRunSteps(source, workflow) {
+  const runLines = collectRunLines(source);
+  const runs = [];
+  const jobs = workflow && typeof workflow === 'object' ? workflow.jobs : null;
+  if (!jobs || typeof jobs !== 'object') {
+    return runs;
   }
-  const rawKey = text.slice(0, colon).trim();
-  const key = rawKey.startsWith('"') || rawKey.startsWith("'")
-    ? parseYamlQuotedValue(rawKey)
-    : rawKey;
-  return { key, value: text.slice(colon + 1).trim() };
-}
-
-function parseFlowMap(text, startIndex) {
-  const entries = [];
-  let quote = null;
-  let depth = 0;
-  let start = startIndex + 1;
-
-  for (let i = startIndex + 1; i < text.length; i++) {
-    const ch = text[i];
-    if (quote) {
-      if (quote === '"' && ch === '\\') i++;
-      else if (ch === quote) quote = null;
+  for (const [jobId, job] of Object.entries(jobs)) {
+    if (!job || !Array.isArray(job.steps)) {
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === '{' || ch === '[') {
-      depth++;
-    } else if (ch === '}' || ch === ']') {
-      if (depth > 0) {
-        depth--;
+    job.steps.forEach((step, index) => {
+      if (!step || typeof step.run !== 'string') {
+        return;
+      }
+      runs.push({
+        line: runLines.get(`${jobId}\u0000${index}`) || 1,
+        value: step.run,
+      });
+    });
+  }
+  return runs;
+}
+
+function addShellTexts(commandLines, text, baseLine, depth = 0) {
+  text.split(/\r?\n/).forEach((raw, index) => {
+    const line = stripShellComments(raw);
+    if (line.trim() === '') {
+      return;
+    }
+    commandLines.push({ line: baseLine + index, text: line });
+    if (depth >= 4) {
+      return;
+    }
+    for (const extra of extractExecutableSources(line)) {
+      addShellTexts(commandLines, extra, baseLine + index, depth + 1);
+    }
+  });
+}
+
+function collectRunCommandLines(source, workflow) {
+  const commandLines = [];
+  for (const run of collectWorkflowRunSteps(source, workflow)) {
+    addShellTexts(commandLines, run.value, run.line);
+  }
+  return commandLines;
+}
+
+function extractQuotedContents(line) {
+  const contents = [];
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch !== '"' && ch !== "'") {
+      continue;
+    }
+    const quote = ch;
+    let content = '';
+    for (i++; i < line.length; i++) {
+      const current = line[i];
+      if (quote === "'") {
+        if (current === "'") break;
+        content += current;
         continue;
       }
-      if (ch === '}') {
-        entries.push(text.slice(start, i));
-        return { entries, endIndex: i };
+      if (current === '"') break;
+      if (current === '\\' && i + 1 < line.length) {
+        const next = line[++i];
+        content += next === '"' || next === '\\' || next === '$' || next === '`'
+          ? next
+          : `\\${next}`;
+        continue;
       }
-      return null;
-    } else if (ch === ',' && depth === 0) {
-      entries.push(text.slice(start, i));
-      start = i + 1;
+      content += current;
     }
+    contents.push(content);
   }
-  entries.push(text.slice(start));
-  return { entries, endIndex: text.length - 1 };
+  return contents;
 }
 
-function extractFlowRunValues(text) {
-  const values = [];
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
+function splitShellSegments(line) {
+  const segments = [];
+  let start = 0;
+  let quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      if (quote === '"' && ch === '\\') i++;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
     if (ch === '"' || ch === "'") {
-      const quote = ch;
-      for (i++; i < text.length; i++) {
-        if (quote === '"' && text[i] === '\\') i++;
-        else if (text[i] === quote) break;
-      }
+      quote = ch;
       continue;
     }
-    if (ch !== '{') {
+    if (ch !== ';' && ch !== '&' && ch !== '|') {
       continue;
     }
-    const map = parseFlowMap(text, i);
-    if (!map) {
+    if (ch === '&' && (line[i - 1] === '>' || line[i - 1] === '<')) {
       continue;
     }
-    for (const entry of map.entries) {
-      const parsed = parseMappingEntry(entry);
-      if (parsed && parsed.key === 'run') {
-        values.push(parseYamlQuotedValue(parsed.value));
-      }
+    const sepStart = i;
+    let sep = ch;
+    if ((ch === '&' || ch === '|') && line[i + 1] === ch) {
+      sep = ch + ch;
+      i++;
+    } else if (ch === '|' && line[i + 1] === '&') {
+      sep = '|&';
+      i++;
     }
-    i = map.endIndex;
+    segments.push({ text: line.slice(start, sepStart), sepAfter: sep });
+    start = i + 1;
   }
-  return values;
+  segments.push({ text: line.slice(start), sepAfter: null });
+  return segments;
 }
 
-function parseBlockHeader(value) {
-  const match = value.trim().match(/^([|>])([+-]?[1-9]?|[1-9][+-]?)?$/);
+function isShellCommand(text) {
+  const match = text.match(/^(\S+)/);
+  if (!match) {
+    return false;
+  }
+  const name = match[1].slice(match[1].lastIndexOf('/') + 1);
+  return /^(?:bash|sh|dash|zsh|ksh)$/.test(name);
+}
+
+function extractShellCCommand(text) {
+  if (!isShellCommand(text)) {
+    return null;
+  }
+  const match = text.match(/^(\S+)([\s\S]*)$/);
+  let rest = match[2].trimStart();
+  while (rest.startsWith('-')) {
+    const optionMatch = rest.match(/^(\S+)(?:\s+|$)/);
+    if (!optionMatch) {
+      return null;
+    }
+    const option = optionMatch[1];
+    rest = rest.slice(optionMatch[0].length);
+    if (!option.includes('c')) {
+      continue;
+    }
+    if (rest[0] !== '"' && rest[0] !== "'") {
+      return null;
+    }
+    const quoted = extractQuotedContents(rest);
+    return quoted.length > 0 ? quoted[0] : null;
+  }
+  return null;
+}
+
+function extractEvalCommand(text) {
+  const match = text.match(/^eval(?:\s+)([\s\S]*)$/);
   if (!match) {
     return null;
   }
-  const indicator = (match[2] || '').match(/[1-9]/);
-  return {
-    style: match[1],
-    indent: indicator ? Number(indicator[0]) : null,
-  };
+  const quoted = extractQuotedContents(match[1]);
+  return quoted.length > 0 ? quoted.join(' ') : null;
 }
 
-function collectBlockScalarLines(lines, startIndex, runIndent, header) {
-  const rawLines = [];
-  let j = startIndex + 1;
-  for (; j < lines.length; j++) {
-    const line = lines[j];
-    if (line.trim() !== '' && line.match(/^\s*/)[0].length <= runIndent) {
-      break;
-    }
-    rawLines.push({ line: j + 1, text: line });
-  }
-
-  let baseIndent = header.indent === null ? Infinity : runIndent + header.indent;
-  if (header.indent === null) {
-    for (const item of rawLines) {
-      if (item.text.trim() !== '') {
-        baseIndent = Math.min(baseIndent, item.text.match(/^\s*/)[0].length);
-      }
-    }
-  }
-  if (!Number.isFinite(baseIndent)) {
-    baseIndent = 0;
-  }
-
-  return {
-    endIndex: j,
-    content: rawLines.map(item => {
-      if (item.text.trim() === '') {
-        return { line: item.line, text: '' };
-      }
-      const indent = item.text.match(/^\s*/)[0].length;
-      return { line: item.line, text: item.text.slice(Math.min(indent, baseIndent)) };
-    }),
-  };
+function isPipeSeparator(separator) {
+  return separator === '|' || separator === '|&';
 }
 
-function foldBlockLines(lines) {
-  let result = '';
-  let pendingBreaks = 0;
-  let previousMoreIndented = null;
-  for (const line of lines) {
-    if (line === '') {
-      pendingBreaks++;
-      continue;
-    }
-    const moreIndented = /^[ \t]/.test(line);
-    if (previousMoreIndented !== null) {
-      if (pendingBreaks > 0) {
-        result += '\n'.repeat(pendingBreaks);
-      } else if (previousMoreIndented || moreIndented) {
-        result += '\n';
-      } else {
-        result += ' ';
+function extractExecutableSources(line) {
+  const sources = [];
+  const segments = splitShellSegments(line);
+  let pipelineStart = 0;
+  for (let i = 0; i < segments.length; i++) {
+    const script = segments[i].text.trim();
+    if (i > 0 && isPipeSeparator(segments[i - 1].sepAfter) && isShellCommand(script)) {
+      const piped = segments.slice(pipelineStart, i).map(segment => segment.text).join(' ');
+      const quoted = extractQuotedContents(piped);
+      if (quoted.length > 0 && !sources.includes(quoted.join(' '))) {
+        sources.push(quoted.join(' '));
       }
     }
-    result += line;
-    previousMoreIndented = moreIndented;
-    pendingBreaks = 0;
-  }
-  return result;
-}
-
-function appendBlockCommands(commandLines, block, header) {
-  if (header.style === '|') {
-    for (const item of block.content) {
-      if (item.text.trim() === '') continue;
-      const text = stripShellComments(item.text);
-      if (text.trim() !== '') {
-        commandLines.push({ line: item.line, text });
-      }
+    const shellCommand = extractShellCCommand(script);
+    if (shellCommand !== null && !sources.includes(shellCommand)) {
+      sources.push(shellCommand);
     }
-    return;
-  }
-
-  const firstItem = block.content.find(item => item.text.trim() !== '');
-  const firstLine = firstItem ? firstItem.line : 0;
-  const folded = foldBlockLines(block.content.map(item => item.text));
-  for (const line of folded.split('\n')) {
-    if (line.trim() === '') continue;
-    const text = stripShellComments(line);
-    if (text.trim() !== '') {
-      commandLines.push({ line: firstLine, text });
+    const evalCommand = extractEvalCommand(script);
+    if (evalCommand !== null && !sources.includes(evalCommand)) {
+      sources.push(evalCommand);
+    }
+    if (!isPipeSeparator(segments[i].sepAfter)) {
+      pipelineStart = i + 1;
     }
   }
-}
-
-function extractRunCommandLines(source) {
-  const lines = source.split(/\r?\n/);
-  const commandLines = [];
-  const prefixPattern = /^(\s*(?:-\s+)?)(.*)$/;
-
-  for (let i = 0; i < lines.length; i++) {
-    const prefixMatch = lines[i].match(prefixPattern);
-    if (!prefixMatch) {
-      continue;
-    }
-    const runIndent = prefixMatch[1].length;
-    const rest = prefixMatch[2];
-    const entry = parseMappingEntry(rest);
-
-    if (entry && entry.key === 'run') {
-      const header = parseBlockHeader(entry.value);
-      if (header) {
-        const block = collectBlockScalarLines(lines, i, runIndent, header);
-        appendBlockCommands(commandLines, block, header);
-        i = block.endIndex - 1;
-      } else {
-        const decoded = parseYamlQuotedValue(entry.value);
-        const text = stripShellComments(decoded);
-        if (text.trim() !== '') {
-          commandLines.push({ line: i + 1, text });
-        }
-      }
-      continue;
-    }
-
-    if (rest.startsWith('{') || /^\s*steps\s*:\s*\[/.test(lines[i])) {
-      const textSource = rest.startsWith('{') ? rest : lines[i];
-      for (const value of extractFlowRunValues(textSource)) {
-        const text = stripShellComments(value);
-        if (text.trim() !== '') {
-          commandLines.push({ line: i + 1, text });
-        }
-      }
-    }
-  }
-
-  return commandLines;
+  return sources;
 }
 
 function isQuotedAt(text, index) {
@@ -543,7 +510,20 @@ function collectInstallViolations(filePath, commandLines) {
 function findViolations(filePath, source) {
   const cleaned = stripComments(source);
   const violations = [];
-  const commandLines = extractRunCommandLines(cleaned);
+  let workflow;
+  try {
+    workflow = yaml.load(source);
+  } catch (error) {
+    const reason = String((error && error.message) || error).split(/\r?\n/)[0];
+    return [{
+      filePath,
+      event: 'workflow YAML',
+      description: `workflow YAML must parse cleanly: ${reason}`,
+      expression: 'invalid workflow YAML',
+      line: error && error.mark && Number.isInteger(error.mark.line) ? error.mark.line + 1 : 1,
+    }];
+  }
+  const commandLines = collectRunCommandLines(source, workflow);
   const checkoutSteps = extractCheckoutSteps(cleaned);
   const jobsIndex = cleaned.search(TOP_LEVEL_JOBS_PATTERN);
   const workflowHeader = jobsIndex >= 0 ? cleaned.slice(0, jobsIndex) : cleaned;

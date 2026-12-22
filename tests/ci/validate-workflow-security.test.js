@@ -459,6 +459,73 @@ function run() {
     assert.strictEqual(result.status, 0, result.stderr || result.stdout);
   })) passed++; else failed++;
 
+  if (test('rejects folded run value when --ignore-scripts is inside a shell comment', () => {
+    const result = runValidator({
+      'unsafe-folded-comment.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: >-\n          npm ci # note\n          --ignore-scripts\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected folded comment flag to be rejected');
+    assert.match(result.stderr, /: npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('allows folded run value when guard precedes a shell comment', () => {
+    const result = runValidator({
+      'safe-folded-comment.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: >-\n          npm ci --ignore-scripts # note\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('rejects installs in multiline plain and quoted run scalars', () => {
+    const result = runValidator({
+      'unsafe-multiline-runs.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm\n          ci\n      - run: "npm\n          ci"\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected multiline run installs to be flagged');
+    assert.strictEqual((result.stderr.match(/: npm ci must include --ignore-scripts/g) || []).length, 2, result.stderr);
+  })) passed++; else failed++;
+
+  if (test('allows guarded installs in multiline plain and quoted run scalars', () => {
+    const result = runValidator({
+      'safe-multiline-runs.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm\n          ci --ignore-scripts\n      - run: "npm\n          ci --ignore-scripts"\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('rejects installs in flow-style job steps array', () => {
+    const result = runValidator({
+      'unsafe-flow-job.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps: [{run: 'npm ci'}]\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected flow-style job steps run to be flagged');
+    assert.match(result.stderr, /: npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('allows guarded installs in flow-style job steps array', () => {
+    const result = runValidator({
+      'safe-flow-job.yml': `name: Safe\non:\n  pull_request:\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps: [{run: 'npm ci --ignore-scripts'}]\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('rejects unguarded nested installs in quoted execution sources', () => {
+    const result = runValidator({
+      'unsafe-quoted-exec.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bash -c 'npm ci'\n      - run: sh -c "npm ci"\n      - run: printf '%s\\n' 'npm ci' | bash\n      - run: eval 'npm ci'\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected quoted execution sources to be inspected');
+    assert.strictEqual((result.stderr.match(/: npm ci must include --ignore-scripts/g) || []).length, 4, result.stderr);
+  })) passed++; else failed++;
+
+  if (test('allows guarded nested installs in quoted execution sources', () => {
+    const result = runValidator({
+      'safe-quoted-exec.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: bash -c 'npm ci --ignore-scripts'\n      - run: sh -c "npm install --ignore-scripts"\n      - run: printf '%s\\n' 'npm ci --ignore-scripts' | bash\n      - run: eval 'npm ci --ignore-scripts'\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('allows plain quoted printed data without shell execution', () => {
+    const result = runValidator({
+      'safe-printed-data.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo 'npm ci'\n      - run: printf '%s\\n' 'npm ci'\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
   console.log(`\nPassed: ${passed}`);
   console.log(`Failed: ${failed}`);
 
