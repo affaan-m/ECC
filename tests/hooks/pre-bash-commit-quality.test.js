@@ -591,6 +591,56 @@ if (test('measures length of the full message past an apostrophe (not the trunca
   assert.strictEqual(res.message, subject);
   assert.ok(res.issues.some(i => i.type === 'length'), 'full (>72) message should trigger a length issue');
 })) passed++; else failed++;
+// --- -m inside a short-flag cluster or attached to its value ---
+
+const issueTypes = command => {
+  const res = hook.validateCommitMessage(command);
+  return res === null ? null : res.issues.map(issue => issue.type).sort();
+};
+
+if (test('reads -m at the end of a cluster of value-less short flags', () => {
+  assert.deepStrictEqual(issueTypes('git commit -am "Fix stuff"'), ['format']);
+  assert.deepStrictEqual(issueTypes("git commit -am 'Refactor.'"), ['format', 'punctuation']);
+  assert.deepStrictEqual(issueTypes('git commit -sm "feat: sign off the change"'), []);
+  assert.deepStrictEqual(issueTypes('git commit -anm "fix(api): Retry once"'), ['capitalization']);
+  assert.strictEqual(hook.validateCommitMessage('git commit -vm "docs: explain flags"').message, 'docs: explain flags');
+})) passed++; else failed++;
+
+if (test('reads a message attached to -m, as Git does', () => {
+  assert.deepStrictEqual(issueTypes('git commit -m"feat: no space after flag"'), []);
+  assert.deepStrictEqual(issueTypes("git commit -m'Update readme'"), ['format']);
+  assert.strictEqual(hook.validateCommitMessage('git commit -mWIP').message, 'WIP');
+  assert.strictEqual(hook.validateCommitMessage('git commit -m=wip').message, '=wip');
+})) passed++; else failed++;
+
+if (test('a flag that takes a value consumes the rest of its cluster, so it is not -m', () => {
+  for (const command of ['git commit -Cm', 'git commit -cm', 'git commit -Fm', 'git commit -tm', 'git commit -Sm "x"', 'git commit -um "x"']) {
+    assert.strictEqual(hook.validateCommitMessage(command), null, command);
+  }
+  assert.deepStrictEqual(issueTypes('git commit -C HEAD -m "Fix"'), ['format']);
+  assert.strictEqual(hook.validateCommitMessage('git commit -F release-msg.txt'), null);
+  assert.strictEqual(hook.validateCommitMessage('git commit -am'), null);
+})) passed++; else failed++;
+
+if (test('reads a here-document message given to -am', () => {
+  const command = 'git commit -am "$(cat <<\'EOF\'\nFix things\n\nBody.\nEOF\n)"';
+  assert.strictEqual(hook.validateCommitMessage(command).message, 'Fix things\n\nBody.');
+  assert.deepStrictEqual(issueTypes(command), ['format']);
+})) passed++; else failed++;
+
+if (test('reports an -am message through the hook instead of skipping it', () => {
+  inTempRepo(repoDir => {
+    writeAndStage(repoDir, 'index.js', 'const clean = true;\n');
+    const input = JSON.stringify({ tool_input: { command: 'git commit -am "Fix stuff."' } });
+    const { result, stderr } = captureConsoleError(() => hook.evaluate(input));
+
+    assert.strictEqual(result.output, input);
+    assert.strictEqual(result.exitCode, 0, 'message issues warn, they do not block');
+    assert.ok(stderr.includes('does not follow conventional commit format'), `expected format warning, got: ${stderr}`);
+    assert.ok(stderr.includes('should not end with a period'), `expected punctuation warning, got: ${stderr}`);
+  });
+})) passed++; else failed++;
+
 // --- Subject line and here-document messages ---
 
 if (test('checks only the subject line of a multi-line message', () => {
