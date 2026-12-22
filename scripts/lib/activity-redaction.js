@@ -35,10 +35,14 @@ function redactCredentialValues(text) {
       && !/password|token(?!s)|authorization/i.test(match[1])
       && !/^--.*tokens$/i.test(match[1])
       && !(/tokens/i.test(match[1]) && EXPLICIT_CREDENTIAL_WORD.test(match[1]))) continue;
-    const schemePattern = /^authorization$/i.test(match[1])
+    // For ordinary shell assignments, a scheme word may itself be the
+    // assigned value, followed by the command. Authorization headers and
+    // explicitly named auth assignments can instead include a scheme prefix.
+    const isAuthAssignment = /^(?:auth|authorization)$/i.test(match[1]);
+    const schemePattern = match[3] !== '=' && /^authorization$/i.test(match[1])
       ? /^\S+\s+/
       : /^(?:bearer|basic|token|bot)\s+/i;
-    const authScheme = match[3] !== '=' && /^(?:auth|authorization)$/i.test(match[1])
+    const authScheme = match[3] !== '=' || isAuthAssignment
       ? schemePattern.exec(text.slice(match.index + match[0].length))
       : null;
     const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
