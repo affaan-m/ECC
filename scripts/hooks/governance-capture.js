@@ -38,11 +38,11 @@ const ENV_REF_EXEMPTION = String.raw`(?:\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)|proc
 // double-quoted env refs are exempted. Whitespace checks forbid backtracking
 // into `[ \t]` to stay linear on adversarial runs of spaces.
 const GENERIC_SECRET_RAW = new RegExp(
-  String.raw`(?:secret|password|token|api[_-]?key)\s*[:=]\s*(?:"(?!${ENV_REF_EXEMPTION}")[^"]{8,}|'[^']{8,}|(?!${ENV_REF_EXEMPTION}(?=$|[\r\n,;}\]]|[ \t]+(?:$|[\r\n;,}\]]|(?![ \t]|\|\||\?\?|\+))))[^\s"'\`,;}\]]{8,})`,
+  String.raw`(?:secret|password|token|api[_-]?key)\s*[:=]\s*(?:"(?!${ENV_REF_EXEMPTION}")(?:\\"|[^"]){8,}|'[^']{8,}|(?!${ENV_REF_EXEMPTION}(?=$|[\r\n,;}\]]|[ \t]+(?:$|[\r\n;,}\]]|(?![ \t]|\|\||\?\?|\+))))[^\s"'\`,;}\]]{8,})`,
   'i'
 );
 const GENERIC_SECRET_SERIALIZED = new RegExp(
-  String.raw`(?:secret|password|token|api[_-]?key)\s*[:=]\s*(?:\\"(?!${ENV_REF_EXEMPTION}\\")(?:\\\\|\\[^"\\]|[^"\\]){8,}|"(?!${ENV_REF_EXEMPTION}")[^"]{8,}|'[^']{8,}|(?!${ENV_REF_EXEMPTION}(?=$|[\r\n,;}\]]|"(?=$|[,}\]])|\\(?:[nrftbv]|u00(?:0[9a-dA-D]|20))|[ \t]+(?:$|[\r\n;,}\]]|"(?=$|[,}\]])|\\(?:[nrftbv]|u00(?:0[9a-dA-D]|20))|(?![ \t]|\|\||\?\?|\+))))(?:\\\\|\\(?![nrftbv]|u00(?:0[9a-dA-D]|20))|[^\s"'\`,;}\]\\]){8,})`,
+  String.raw`(?:secret|password|token|api[_-]?key)\s*[:=]\s*(?:\\"(?!${ENV_REF_EXEMPTION}\\")(?:\\\\\\\\|\\\\\\"|\\\\(?!")|\\(?!")|[^"\\]){8,}|"(?!${ENV_REF_EXEMPTION}")(?:\\"|[^"]){8,}|'[^']{8,}|(?!${ENV_REF_EXEMPTION}(?=$|[\r\n,;}\]]|"(?=$|[,}\]])|\\(?:[nrftbv]|u00(?:0[9a-dA-D]|20))|[ \t]+(?:$|[\r\n;,}\]]|"(?=$|[,}\]])|\\(?:[nrftbv]|u00(?:0[9a-dA-D]|20))|(?![ \t]|\|\||\?\?|\+))))(?:\\\\|\\(?![nrftbv]|u00(?:0[9a-dA-D]|20))|[^\s"'\`,;}\]\\]){8,})`,
   'i'
 );
 
