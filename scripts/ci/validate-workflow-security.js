@@ -46,39 +46,15 @@ const NPM_AUDIT_SIGNATURES_PATTERN = /\bnpm\s+audit\s+signatures\b/;
 const ACTIONS_CACHE_PATTERN = /uses:\s*['"]?actions\/cache@/m;
 const ID_TOKEN_WRITE_PATTERN = /^\s*id-token:\s*write\b/m;
 const TOP_LEVEL_JOBS_PATTERN = /^jobs:\s*$/m;
-const UNSAFE_INSTALL_PATTERNS = [
-  {
-    pattern: /\bnpm\s+ci\b(?![^;&|\r\n]*--ignore-scripts)/g,
-    description: 'npm ci must include --ignore-scripts',
-  },
-  {
-    pattern: /\bnpm\s+install\b(?![^;&|\r\n]*--ignore-scripts)/g,
-    description: 'npm install must include --ignore-scripts',
-  },
-  {
-    pattern: /\bnpm\s+i\b(?![^;&|\r\n]*--ignore-scripts)/g,
-    description: 'npm i must include --ignore-scripts',
-  },
-  {
-    pattern: /\bpnpm\s+install\b(?![^;&|\r\n]*--ignore-scripts)/g,
-    description: 'pnpm install must include --ignore-scripts',
-  },
-  {
-    pattern: /\bpnpm\s+i\b(?![^;&|\r\n]*--ignore-scripts)/g,
-    description: 'pnpm i must include --ignore-scripts',
-  },
-  {
-    pattern: /\byarn\s+install\b(?![^;&|\r\n]*--mode=skip-build)/g,
-    description: 'yarn install must use --mode=skip-build',
-  },
-  {
-    pattern: /\bbun\s+install\b(?![^;&|\r\n]*--ignore-scripts)/g,
-    description: 'bun install must include --ignore-scripts',
-  },
-  {
-    pattern: /\bbun\s+i\b(?![^;&|\r\n]*--ignore-scripts)/g,
-    description: 'bun i must include --ignore-scripts',
-  },
+const UNSAFE_INSTALL_RULES = [
+  { command: 'npm', subcommand: 'ci', flag: '--ignore-scripts', description: 'npm ci must include --ignore-scripts' },
+  { command: 'npm', subcommand: 'install', flag: '--ignore-scripts', description: 'npm install must include --ignore-scripts' },
+  { command: 'npm', subcommand: 'i', flag: '--ignore-scripts', description: 'npm i must include --ignore-scripts' },
+  { command: 'pnpm', subcommand: 'install', flag: '--ignore-scripts', description: 'pnpm install must include --ignore-scripts' },
+  { command: 'pnpm', subcommand: 'i', flag: '--ignore-scripts', description: 'pnpm i must include --ignore-scripts' },
+  { command: 'yarn', subcommand: 'install', flag: '--mode=skip-build', description: 'yarn install must use --mode=skip-build' },
+  { command: 'bun', subcommand: 'install', flag: '--ignore-scripts', description: 'bun install must include --ignore-scripts' },
+  { command: 'bun', subcommand: 'i', flag: '--ignore-scripts', description: 'bun i must include --ignore-scripts' },
 ];
 
 function getWorkflowFiles(workflowsDir) {
@@ -96,62 +72,468 @@ function getLineNumber(source, index) {
   return source.slice(0, index).split(/\r?\n/).length;
 }
 
-// Strip full-line and inline `#` comments while preserving line breaks and
-// column positions so diagnostics still point at the original source lines.
-// Comments inside single/double-quoted scalars are preserved; a quote only
-// opens at a token boundary so apostrophes in plain scalars (e.g. "Don't")
-// do not swallow the rest of the line.
-function stripComments(source) {
-  const out = [];
-  let quote = null;
+function leadingIndent(line) {
+  const match = line.match(/^\s*/);
+  return match ? match[0].length : 0;
+}
+
+// Strip YAML comments from a single line while preserving column positions.
+// YAML quoted scalars are tracked across lines; a quote only opens at a token
+// boundary so apostrophes in plain scalars (e.g. "Don't") do not start one.
+function stripYamlLineComments(line, state) {
+  const chars = line.split('');
+  let quote = state.quote;
   let escaped = false;
 
-  for (let i = 0; i < source.length; i++) {
-    const ch = source[i];
-
-    if (ch === '\n') {
-      quote = null;
-      escaped = false;
-      out.push(ch);
-      continue;
-    }
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
 
     if (quote) {
-      out.push(ch);
-      if (escaped) {
-        escaped = false;
-      } else if (quote === '"' && ch === '\\') {
-        escaped = true;
-      } else if (quote === "'" && ch === "'" && source[i + 1] === "'") {
-        out.push(source[++i]);
-      } else if (ch === quote) {
-        quote = null;
+      if (quote === '"') {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          quote = null;
+        }
+      } else if (ch === "'") {
+        if (chars[i + 1] === "'") {
+          i++;
+        } else {
+          quote = null;
+        }
       }
       continue;
     }
 
-    const prev = i === 0 ? '\n' : source[i - 1];
+    const prev = i === 0 ? '\n' : chars[i - 1];
     if ((ch === '"' || ch === "'") && /[\s:=,;[{(|&>]/.test(prev)) {
       quote = ch;
-      out.push(ch);
       continue;
     }
 
-    if (ch === '#' && /[\s;&|()]/.test(prev)) {
-      while (i < source.length && source[i] !== '\n') {
-        out.push(source[i] === '\r' ? '\r' : ' ');
-        i++;
+    if (ch === '#' && (i === 0 || /\s/.test(prev))) {
+      for (let j = i; j < chars.length; j++) {
+        chars[j] = ' ';
       }
-      i--;
-      quote = null;
-      escaped = false;
-      continue;
+      break;
     }
-
-    out.push(ch);
   }
 
-  return out.join('');
+  state.quote = quote;
+  return chars.join('');
+}
+
+function decodeYamlDoubleQuoted(value) {
+  let result = '';
+  for (let i = 1; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === '"') {
+      return result;
+    }
+    if (ch !== '\\') {
+      result += ch;
+      continue;
+    }
+    i++;
+    if (i >= value.length) {
+      break;
+    }
+    const esc = value[i];
+    if (esc === 'n') result += '\n';
+    else if (esc === 't') result += '\t';
+    else if (esc === 'r') result += '\r';
+    else if (esc === '0') result += '\0';
+    else if (esc === '/') result += '/';
+    else if (esc === ' ') result += ' ';
+    else if (esc === '"') result += '"';
+    else if (esc === '\\') result += '\\';
+    else result += esc;
+  }
+  return result;
+}
+
+function decodeYamlSingleQuoted(value) {
+  let result = '';
+  for (let i = 1; i < value.length; i++) {
+    const ch = value[i];
+    if (ch === "'") {
+      if (value[i + 1] === "'") {
+        result += "'";
+        i++;
+      } else {
+        return result;
+      }
+    } else {
+      result += ch;
+    }
+  }
+  return result;
+}
+
+function decodeYamlScalarValue(value) {
+  if (value.startsWith('"')) {
+    return decodeYamlDoubleQuoted(value);
+  }
+  if (value.startsWith("'")) {
+    return decodeYamlSingleQuoted(value);
+  }
+  return value;
+}
+
+function foldBlockScalar(lines) {
+  let result = '';
+  for (const line of lines) {
+    if (line === '') {
+      result += '\n';
+    } else {
+      if (result !== '' && !result.endsWith('\n')) {
+        result += ' ';
+      }
+      result += line;
+    }
+  }
+  return result;
+}
+
+// Shell lexer for `run:` scripts. Returns:
+// - clean: script with shell comments blanked out (same length and line count)
+// - commands: command segments split on unquoted, unescaped shell separators,
+//   each holding decoded shell words with source offsets.
+// Quotes may open anywhere outside quotes, span newlines, and `$'...'` / `"..."`
+// ANSI-C quoting is honored; unquoted backslash escapes (including escaped
+// spaces that keep `#` inside a word) prevent separator/comment detection.
+function scanShell(script) {
+  const clean = script.split('');
+  const commands = [];
+  let words = [];
+  let word = null;
+  let quote = null;
+  let atWordStart = true;
+
+  const startWord = position => {
+    if (!word) {
+      word = { start: position, end: position, value: '' };
+    }
+  };
+
+  const append = (value, start, end) => {
+    startWord(start);
+    word.value += value;
+    word.end = end;
+  };
+
+  const finishWord = () => {
+    if (word) {
+      words.push(word);
+      word = null;
+    }
+  };
+
+  const finishCommand = () => {
+    finishWord();
+    if (words.length > 0) {
+      commands.push({
+        words,
+        start: words[0].start,
+        end: words[words.length - 1].end,
+      });
+      words = [];
+    }
+  };
+
+  for (let i = 0; i < script.length; i++) {
+    const ch = script[i];
+
+    if (quote) {
+      if (quote === 'single') {
+        if (ch === "'") {
+          quote = null;
+          if (word) word.end = i + 1;
+          continue;
+        }
+        append(ch, i, i + 1);
+        continue;
+      }
+
+      if (quote === 'ansi') {
+        if (ch === '\\' && i + 1 < script.length) {
+          const escaped = script[i + 1];
+          const decodedMap = {
+            n: '\n',
+            t: '\t',
+            r: '\r',
+            '\\': '\\',
+            "'": "'",
+            '"': '"',
+            0: '\0',
+          };
+          const decoded = decodedMap[escaped];
+          append(decoded !== undefined ? decoded : escaped, i, i + 2);
+          i++;
+          continue;
+        }
+        if (ch === "'") {
+          quote = null;
+          if (word) word.end = i + 1;
+          continue;
+        }
+        append(ch, i, i + 1);
+        continue;
+      }
+
+      // Double-quoted string.
+      if (ch === '\\' && i + 1 < script.length) {
+        const next = script[i + 1];
+        if (next === '\n') {
+          i++;
+          continue;
+        }
+        if (next === '$' || next === '`' || next === '"' || next === '\\') {
+          append(next, i, i + 2);
+          i++;
+          continue;
+        }
+        append('\\', i, i + 1);
+        continue;
+      }
+      if (ch === '"') {
+        quote = null;
+        if (word) word.end = i + 1;
+        continue;
+      }
+      append(ch, i, i + 1);
+      continue;
+    }
+
+    if (ch === '\\') {
+      if (i + 1 < script.length) {
+        const next = script[i + 1];
+        if (next === '\n') {
+          i++;
+          continue;
+        }
+        append(next, i, i + 2);
+        atWordStart = false;
+        i++;
+        continue;
+      }
+      append('\\', i, i + 1);
+      atWordStart = false;
+      continue;
+    }
+
+    if (ch === '$' && (script[i + 1] === "'" || script[i + 1] === '"')) {
+      startWord(i);
+      word.end = i + 2;
+      quote = script[i + 1] === "'" ? 'ansi' : 'double';
+      atWordStart = false;
+      i++;
+      continue;
+    }
+
+    if (ch === "'") {
+      startWord(i);
+      word.end = i + 1;
+      quote = 'single';
+      atWordStart = false;
+      continue;
+    }
+
+    if (ch === '"') {
+      startWord(i);
+      word.end = i + 1;
+      quote = 'double';
+      atWordStart = false;
+      continue;
+    }
+
+    if (ch === '#') {
+      if (atWordStart) {
+        const lineEnd = script.indexOf('\n', i);
+        const stop = lineEnd === -1 ? script.length : lineEnd;
+        for (let j = i; j < stop; j++) {
+          clean[j] = ' ';
+        }
+        i = stop - 1;
+        continue;
+      }
+      append(ch, i, i + 1);
+      atWordStart = false;
+      continue;
+    }
+
+    if (ch === '\n') {
+      finishCommand();
+      atWordStart = true;
+      continue;
+    }
+
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      finishWord();
+      atWordStart = true;
+      continue;
+    }
+
+    if (ch === ';' || ch === '|') {
+      finishCommand();
+      atWordStart = true;
+      continue;
+    }
+
+    if (ch === '&') {
+      const prev = i > 0 ? script[i - 1] : '';
+      const next = script[i + 1];
+      if (prev === '>' || prev === '<' || next === '>') {
+        append(ch, i, i + 1);
+        atWordStart = false;
+        continue;
+      }
+      finishCommand();
+      atWordStart = true;
+      continue;
+    }
+
+    if (ch === '(' || ch === ')' || ch === '<' || ch === '>') {
+      finishWord();
+      atWordStart = true;
+      continue;
+    }
+
+    append(ch, i, i + 1);
+    atWordStart = false;
+  }
+
+  finishCommand();
+  return { clean: clean.join(''), commands };
+}
+
+const BLOCK_SCALAR_HEADER_PATTERN = /^(\s*)(-\s+)?(?:([A-Za-z0-9_.-]+)\s*:\s*)?([|>])([0-9]*[+-]?|[+-][0-9]*)\s*$/;
+
+// YAML layer: strips YAML comments (preserving line/column structure), keeps
+// block scalar contents structurally intact, and collects shell scripts from
+// `run:` keys (inline plain/quoted or block scalars) for shell-aware checks.
+function parseWorkflow(source) {
+  const rawLines = source.split(/\r?\n/);
+  const sanitizedLines = new Array(rawLines.length).fill('');
+  const runScripts = [];
+  const yamlState = { quote: null };
+  let block = null;
+
+  const finalizeBlock = () => {
+    if (!block) {
+      return;
+    }
+
+    const entries = block.lines;
+    let contentIndent = null;
+    for (const entry of entries) {
+      if (entry.raw.trim() !== '') {
+        contentIndent = leadingIndent(entry.raw);
+        break;
+      }
+    }
+    if (contentIndent === null) {
+      contentIndent = block.parentIndent + 1;
+    }
+
+    const dedentedLines = entries.map(entry => {
+      if (entry.raw.trim() === '') {
+        return '';
+      }
+      const indent = leadingIndent(entry.raw);
+      return entry.raw.slice(Math.min(indent, contentIndent));
+    });
+
+    if (block.key !== 'run') {
+      for (const entry of entries) {
+        sanitizedLines[entry.index] = stripYamlLineComments(entry.raw, { quote: null });
+      }
+      block = null;
+      return;
+    }
+
+    const script = block.indicator === '>'
+      ? foldBlockScalar(dedentedLines)
+      : dedentedLines.join('\n');
+    const scan = scanShell(script);
+    runScripts.push({
+      script,
+      scan,
+      startLine: block.headerIndex + 2,
+    });
+
+    if (block.indicator === '|') {
+      const cleanLines = scan.clean.split('\n');
+      if (cleanLines.length === dedentedLines.length) {
+        for (let i = 0; i < entries.length; i++) {
+          const entry = entries[i];
+          const prefixLength = entry.raw.length - dedentedLines[i].length;
+          sanitizedLines[entry.index] = entry.raw.slice(0, prefixLength) + cleanLines[i];
+        }
+      } else {
+        for (const entry of entries) {
+          sanitizedLines[entry.index] = stripYamlLineComments(entry.raw, { quote: null });
+        }
+      }
+    } else {
+      for (const entry of entries) {
+        sanitizedLines[entry.index] = stripYamlLineComments(entry.raw, { quote: null });
+      }
+    }
+
+    block = null;
+  };
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const rawLine = rawLines[i];
+
+    if (block) {
+      if (rawLine.trim() !== '' && leadingIndent(rawLine) <= block.parentIndent) {
+        finalizeBlock();
+      } else {
+        block.lines.push({ index: i, raw: rawLine });
+        continue;
+      }
+    }
+
+    const cleaned = stripYamlLineComments(rawLine, yamlState);
+    sanitizedLines[i] = cleaned;
+
+    const blockMatch = cleaned.match(BLOCK_SCALAR_HEADER_PATTERN);
+    if (blockMatch) {
+      const key = blockMatch[3] || null;
+      const dashPrefix = blockMatch[2] || '';
+      block = {
+        key,
+        indicator: blockMatch[4],
+        headerIndex: i,
+        parentIndent: key
+          ? blockMatch[1].length + dashPrefix.length
+          : blockMatch[1].length,
+        lines: [],
+      };
+      continue;
+    }
+
+    const runMatch = cleaned.match(/^(\s*)(?:-\s+)?run\s*:\s*(.*)$/);
+    if (runMatch) {
+      const value = runMatch[2].trim();
+      if (value !== '') {
+        const script = decodeYamlScalarValue(value);
+        const scan = scanShell(script);
+        runScripts.push({ script, scan, startLine: i + 1 });
+      }
+    }
+  }
+
+  finalizeBlock();
+
+  return {
+    yamlSource: sanitizedLines.join('\n'),
+    runScripts,
+  };
 }
 
 function extractCheckoutSteps(source) {
@@ -217,9 +599,165 @@ function extractCheckoutSteps(source) {
     .filter(block => /uses:\s*['"]?actions\/checkout@/m.test(block.text));
 }
 
+function parseYamlMappingLine(content) {
+  const match = content.match(/^(['"]?)([A-Za-z0-9_.-]+)\1\s*:\s*(.*)$/);
+  if (!match) {
+    return null;
+  }
+  return { key: match[2], value: match[3].trimEnd() };
+}
+
+function isBlockScalarIndicator(value) {
+  return /^[|>](?:[0-9]*[+-]?|[+-][0-9]*)\s*$/.test(value.trim());
+}
+
+function isFalseYamlValue(rawValue) {
+  const trimmed = rawValue.trim();
+  if (trimmed === '') {
+    return false;
+  }
+  return decodeYamlScalarValue(trimmed).trim().toLowerCase() === 'false';
+}
+
+function flowMappingDisablesPersistCredentials(value) {
+  return /(?:^|[{,])\s*['"]?persist-credentials['"]?\s*:\s*['"]?false['"]?\s*(?=[,}])/i.test(value);
+}
+
+// Parse the checkout step's top-level YAML mapping and verify the real
+// `with.persist-credentials` entry (ignoring block scalar contents such as
+// `env.NOTE: |`, which may contain text that mimics settings).
+function checkoutDisablesPersistCredentials(stepText) {
+  const lines = stepText.split(/\r?\n/);
+  const dashMatch = lines[0] ? lines[0].match(/^(\s*)-\s+/) : null;
+  if (!dashMatch) {
+    return false;
+  }
+  const keyIndent = dashMatch[0].length;
+  let inWith = false;
+  let withIndent = null;
+  let blockScalarParent = null;
+
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+    let indent;
+    let content;
+
+    if (lineIndex === 0) {
+      indent = keyIndent;
+      content = lines[0].slice(keyIndent);
+    } else {
+      const line = lines[lineIndex];
+      if (line.trim() === '') {
+        continue;
+      }
+      indent = leadingIndent(line);
+      content = line.slice(indent);
+    }
+
+    if (blockScalarParent !== null) {
+      if (indent > blockScalarParent) {
+        continue;
+      }
+      blockScalarParent = null;
+    }
+
+    if (inWith) {
+      if (indent <= keyIndent) {
+        inWith = false;
+        withIndent = null;
+      } else {
+        if (withIndent === null) {
+          withIndent = indent;
+        }
+        if (indent === withIndent) {
+          const entry = parseYamlMappingLine(content);
+          if (entry) {
+            if (entry.key === 'persist-credentials' && isFalseYamlValue(entry.value)) {
+              return true;
+            }
+            if (isBlockScalarIndicator(entry.value)) {
+              blockScalarParent = indent;
+            }
+          }
+        }
+        continue;
+      }
+    }
+
+    if (indent !== keyIndent) {
+      continue;
+    }
+
+    const entry = parseYamlMappingLine(content);
+    if (!entry) {
+      continue;
+    }
+
+    if (entry.key === 'with') {
+      const value = entry.value.trim();
+      if (value.startsWith('{')) {
+        if (flowMappingDisablesPersistCredentials(value)) {
+          return true;
+        }
+      } else if (value === '') {
+        inWith = true;
+        withIndent = null;
+      }
+    } else if (isBlockScalarIndicator(entry.value)) {
+      blockScalarParent = indent;
+    }
+  }
+
+  return false;
+}
+
+function findInstallViolations(filePath, runScript) {
+  const violations = [];
+  const { script, scan, startLine } = runScript;
+
+  for (const command of scan.commands) {
+    const { words } = command;
+    for (let i = 0; i < words.length - 1; i++) {
+      const commandName = words[i].value.replace(/^.*\//, '');
+      const subcommand = words[i + 1].value;
+      const rule = UNSAFE_INSTALL_RULES.find(
+        candidate => candidate.command === commandName && candidate.subcommand === subcommand,
+      );
+      if (!rule) {
+        continue;
+      }
+      if (words.some(candidate => candidate.value === rule.flag)) {
+        continue;
+      }
+      violations.push({
+        filePath,
+        event: 'dependency install scripts',
+        description: `workflow dependency installs must not run lifecycle scripts: ${rule.description}`,
+        expression: script.slice(words[i].start, words[i + 1].end).trim(),
+        line: startLine + getLineNumber(script, words[i].start) - 1,
+      });
+    }
+  }
+
+  return violations;
+}
+
+function findPatternInRunScripts(runScripts, pattern) {
+  for (const runScript of runScripts) {
+    const clean = runScript.scan.clean;
+    const match = clean.match(pattern);
+    if (match) {
+      return {
+        match,
+        line: runScript.startLine + getLineNumber(clean, match.index) - 1,
+      };
+    }
+  }
+  return null;
+}
+
 function findViolations(filePath, rawSource) {
   const violations = [];
-  const source = stripComments(rawSource);
+  const { yamlSource: source, runScripts } = parseWorkflow(rawSource);
   const checkoutSteps = extractCheckoutSteps(source);
   const jobsIndex = source.search(TOP_LEVEL_JOBS_PATTERN);
   const workflowHeader = jobsIndex >= 0 ? source.slice(0, jobsIndex) : source;
@@ -264,7 +802,7 @@ function findViolations(filePath, rawSource) {
 
   if (WRITE_PERMISSION_PATTERN.test(source) || WRITE_ALL_PATTERN.test(source)) {
     for (const step of checkoutSteps) {
-      if (!/^\s*persist-credentials:\s*['"]?false['"]?\s*$/m.test(step.text)) {
+      if (!checkoutDisablesPersistCredentials(step.text)) {
         violations.push({
           filePath,
           event: 'write-permission checkout',
@@ -287,16 +825,8 @@ function findViolations(filePath, rawSource) {
     });
   }
 
-  for (const installRule of UNSAFE_INSTALL_PATTERNS) {
-    for (const match of source.matchAll(installRule.pattern)) {
-      violations.push({
-        filePath,
-        event: 'dependency install scripts',
-        description: `workflow dependency installs must not run lifecycle scripts: ${installRule.description}`,
-        expression: match[0],
-        line: getLineNumber(source, match.index),
-      });
-    }
+  for (const runScript of runScripts) {
+    violations.push(...findInstallViolations(filePath, runScript));
   }
 
   if (ID_TOKEN_WRITE_PATTERN.test(source) && ACTIONS_CACHE_PATTERN.test(source)) {
@@ -329,13 +859,15 @@ function findViolations(filePath, rawSource) {
     });
   }
 
-  if (NPM_AUDIT_PATTERN.test(source) && !NPM_AUDIT_SIGNATURES_PATTERN.test(source)) {
+  const auditMatch = findPatternInRunScripts(runScripts, NPM_AUDIT_PATTERN);
+  const auditSignaturesMatch = findPatternInRunScripts(runScripts, NPM_AUDIT_SIGNATURES_PATTERN);
+  if (auditMatch && !auditSignaturesMatch) {
     violations.push({
       filePath,
       event: 'npm audit signatures',
       description: 'workflows that run npm audit must also verify registry signatures',
       expression: 'npm audit without npm audit signatures',
-      line: getLineNumber(source, source.search(NPM_AUDIT_PATTERN)),
+      line: auditMatch.line,
     });
   }
 

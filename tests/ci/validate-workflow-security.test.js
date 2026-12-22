@@ -394,6 +394,133 @@ function run() {
     assert.match(result.stderr, /write permissions must disable checkout credential persistence/);
   })) passed++; else failed++;
 
+  // Regression coverage for review findings: shell escape/quote/comment
+  // handling, YAML quoted run commands, token-aware flags, and checkout
+  // mapping parsing.
+
+  if (test('rejects active install after an escaped space keeps # literal in a run block', () => {
+    const result = runValidator({
+      'unsafe-escaped-space-hash.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          echo \\ #; npm ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail when escaped space keeps # literal before npm ci');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('rejects quoted YAML run command whose --ignore-scripts is a shell comment', () => {
+    const result = runValidator({
+      'unsafe-quoted-yaml-install.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "npm ci # --ignore-scripts"\n      - run: 'npm install # --ignore-scripts'\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on quoted YAML commands with commented flags');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+    assert.match(result.stderr, /npm install must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('rejects quoted YAML run command whose npm audit signatures is a shell comment', () => {
+    const result = runValidator({
+      'unsafe-quoted-yaml-audit.yml': `name: Unsafe\non:\n  push:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "npm audit --audit-level=high # npm audit signatures"\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on quoted YAML audit with commented signatures');
+    assert.match(result.stderr, /npm audit must also verify registry signatures/);
+  })) passed++; else failed++;
+
+  if (test('allows quoted YAML run commands with real mitigations', () => {
+    const result = runValidator({
+      'safe-quoted-yaml.yml': `name: Safe\non:\n  push:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "npm ci --ignore-scripts"\n      - run: 'npm audit signatures'\n      - run: "npm audit --audit-level=high"\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('rejects write-scoped checkout when persist-credentials: false appears inside env block scalar', () => {
+    const result = runValidator({
+      'unsafe-checkout-env-scalar-persist.yml': `name: Unsafe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        env:\n          NOTE: |\n            - bullet\n            persist-credentials: false\n      - run: npm ci --ignore-scripts\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail when persist-credentials: false is only env scalar text');
+    assert.match(result.stderr, /write permissions must disable checkout credential persistence/);
+  })) passed++; else failed++;
+
+  if (test('rejects write-scoped checkout when with: mapping only appears inside scalar text', () => {
+    const result = runValidator({
+      'unsafe-checkout-scalar-with.yml': `name: Unsafe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        env:\n          NOTE: |\n            - bullet\n            with:\n              persist-credentials: false\n      - run: npm ci --ignore-scripts\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail when with: mapping is only scalar text');
+    assert.match(result.stderr, /write permissions must disable checkout credential persistence/);
+  })) passed++; else failed++;
+
+  if (test('allows checkout with real with.persist-credentials: false after scalar-like text', () => {
+    const result = runValidator({
+      'safe-checkout-with-persist.yml': `name: Safe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        env:\n          NOTE: |\n            - bullet\n            persist-credentials: true\n        with:\n          ref: main\n          persist-credentials: false\n      - run: npm ci --ignore-scripts\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('allows guarded installs with quoted separators in arguments', () => {
+    const result = runValidator({
+      'safe-quoted-separator-install.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci --prefix="a&b" --ignore-scripts\n          npm ci --prefix 'packages/a&b' --ignore-scripts\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('rejects unguarded install after multiline double-quoted shell string', () => {
+    const result = runValidator({
+      'unsafe-multiline-quote-install.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          echo "first\n           # literal"; npm ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail when a multiline shell quote hides a comment-looking line');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('rejects unguarded install after partial-word double quote in run block', () => {
+    const result = runValidator({
+      'unsafe-partial-word-quote-install.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          echo prefix" # literal"; npm ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail when a shell quote opens mid-word');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('rejects unguarded install after ANSI-C quoted comment text in run block', () => {
+    const result = runValidator({
+      'unsafe-ansi-c-quote-install.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          echo $' # literal'; npm ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail when ANSI-C quoting hides comment-looking text');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('rejects install flags with =false across package managers', () => {
+    const result = runValidator({
+      'unsafe-flag-assignment-install.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci --ignore-scripts=false\n          npm install --ignore-scripts=false\n          npm i --ignore-scripts=false\n          pnpm install --ignore-scripts=false\n          pnpm i --ignore-scripts=false\n          yarn install --mode=skip-build=false\n          bun install --ignore-scripts=false\n          bun i --ignore-scripts=false\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail when flags use =false');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+    assert.match(result.stderr, /npm install must include --ignore-scripts/);
+    assert.match(result.stderr, /npm i must include --ignore-scripts/);
+    assert.match(result.stderr, /pnpm install must include --ignore-scripts/);
+    assert.match(result.stderr, /pnpm i must include --ignore-scripts/);
+    assert.match(result.stderr, /yarn install must use --mode=skip-build/);
+    assert.match(result.stderr, /bun install must include --ignore-scripts/);
+    assert.match(result.stderr, /bun i must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('rejects install commands when the flag only appears inside quoted arguments', () => {
+    const result = runValidator({
+      'unsafe-quoted-flag-install.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci "x --ignore-scripts"\n          npm install 'x --ignore-scripts'\n          npm i "x --ignore-scripts"\n          pnpm install "x --ignore-scripts"\n          pnpm i "x --ignore-scripts"\n          yarn install "x --mode=skip-build"\n          bun install "x --ignore-scripts"\n          bun i "x --ignore-scripts"\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail when the flag is only quoted argument text');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+    assert.match(result.stderr, /npm install must include --ignore-scripts/);
+    assert.match(result.stderr, /npm i must include --ignore-scripts/);
+    assert.match(result.stderr, /pnpm install must include --ignore-scripts/);
+    assert.match(result.stderr, /pnpm i must include --ignore-scripts/);
+    assert.match(result.stderr, /yarn install must use --mode=skip-build/);
+    assert.match(result.stderr, /bun install must include --ignore-scripts/);
+    assert.match(result.stderr, /bun i must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('allows npm ci when --ignore-scripts is passed as a real token or via command substitution', () => {
+    const result = runValidator({
+      'safe-flag-token.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci --ignore-scripts\n          npm ci "--ignore-scripts"\n          npm ci $(echo --ignore-scripts)\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
   console.log(`\nPassed: ${passed}`);
   console.log(`Failed: ${failed}`);
 
