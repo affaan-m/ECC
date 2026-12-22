@@ -135,6 +135,10 @@ function runTests() {
     }
     assert.strictEqual(summarizeOutput('MAX_TOKENS=4096 MAX_THINKING_TOKENS=2048 100 tokens used'), 'MAX_TOKENS=4096 MAX_THINKING_TOKENS=2048 100 tokens used');
     assert.strictEqual(summarizeOutput('ACCESS_TOKENS=bearer npm test'), 'ACCESS_TOKENS=<REDACTED> npm test');
+    assert.strictEqual(summarizeOutput('token: Bearer opaque-canary-value'), 'token: Bearer <REDACTED>');
+    assert.strictEqual(summarizeOutput('authorization=Bearer opaque-canary-value'), 'Authorization:<REDACTED>');
+    assert.strictEqual(summarizeOutput('AUTH=Basic opaque-canary-value'), 'AUTH=Basic <REDACTED>');
+    assert.strictEqual(summarizeOutput('authorization=opaque-canary-value npm test'), 'Authorization:<REDACTED> npm test');
     assert.strictEqual(summarizeOutput('secret_tokens abc123'), 'secret_tokens <REDACTED>');
     assert.strictEqual(summarizeOutput('--tokens-secret abc123'), '--tokens-secret <REDACTED>');
   }) ? passed++ : failed++);
