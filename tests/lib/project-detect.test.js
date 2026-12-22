@@ -588,6 +588,29 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('reads target and build dependencies with escaped basic keys', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'Cargo.toml', [
+        '[build-dependencies]',
+        'cc = "1"',
+        '[target.\'cfg(target_os = "linux")\'.dependencies]',
+        '"a\\u0078um".workspace = true',
+        '[target.x86_64-pc-windows-msvc.dev-dependencies."actix\\U0000002Dweb"]',
+        'version = "4"',
+        '[target."cfg(unix)".build-dependencies]',
+        "'literal\\u0078' = '1'",
+        'pkg-config = "0.3"',
+        '[package.metadata.target.foo.dependencies]',
+        'ignore = "1"',
+      ].join('\n'));
+      assert.deepStrictEqual(getRustDeps(dir), ['cc', 'axum', 'actix-web', 'pkg-config']);
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['actix', 'axum']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   if (test('returns empty arrays for missing files', () => {
     const dir = createTempDir();
     try {
