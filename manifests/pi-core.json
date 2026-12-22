@@ -133,6 +133,7 @@
       "perl-patterns",
       "perl-security",
       "perl-testing",
+      "postgis-patterns",
       "postgres-patterns",
       "prisma-patterns",
       "product-capability",

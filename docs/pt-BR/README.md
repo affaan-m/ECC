@@ -181,7 +181,7 @@ npx ecc-universal install typescript
 /plugin list ecc@ecc
 ```
 
-**Pronto!** Você agora tem acesso a 72 agentes, 329 skills e 99 comandos.
+**Pronto!** Você agora tem acesso a 72 agentes, 330 skills e 99 comandos.
 
 ---
 
