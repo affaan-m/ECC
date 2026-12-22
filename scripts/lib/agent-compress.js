@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { normalizeAgentTools } = require('./agent-tools');
+const { normalizeAgentTools, stripSurroundingQuotes } = require('./agent-tools');
 
 /**
  * Parse YAML frontmatter from a markdown string.
@@ -35,13 +35,10 @@ function parseFrontmatter(content) {
     }
 
     // Strip surrounding quotes, single or double: YAML treats both as quoting.
-    if (
-      typeof value === 'string' &&
-      value.length >= 2 &&
-      ((value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'")))
-    ) {
-      value = value.slice(1, -1);
+    // The shared helper only strips a single quoted scalar, so `'Read', 'Grep'`
+    // and `"a" and "b"` keep the quotes their parts need.
+    if (typeof value === 'string') {
+      value = stripSurroundingQuotes(value);
     }
 
     if (key === 'tools') {
