@@ -73,6 +73,57 @@ async function runTests() {
     assert.ok(detectSecrets('SECRET=supersecretvalue').some(f => f.name === 'generic_secret'));
   })) passed += 1; else failed += 1;
 
+  if (await test('detectSecrets ignores unquoted environment references but detects literal fallback values', async () => {
+    for (const text of [
+      'API_KEY=${API_KEY}',
+      'token: ${VAULT_TOKEN}',
+      'API_KEY=$API_KEY',
+      'const apiKey = process.env.API_KEY;',
+      'const apiKey = process.env["API_KEY"];',
+    ]) {
+      assert.deepStrictEqual(detectSecrets(text), [], text);
+    }
+    for (const text of [
+      'API_KEY=${API_KEY:-example-only-value}',
+      'API_KEY=$API_KEY/example-only-value',
+      'const apiKey = process.env.API_KEY; const password = example-only-value;',
+    ]) {
+      assert.ok(detectSecrets(text).some(f => f.name === 'generic_secret'), text);
+    }
+  })) passed += 1; else failed += 1;
+
+  if (await test('analyzeForGovernanceEvents detects tokens after serialized line breaks', async () => {
+    const examples = [
+      ['ghp_' + 'EXAMPLE'.repeat(6), 'github_token'],
+      ['github_pat_' + 'EXAMPLE'.repeat(3), 'github_token'],
+      ['sk-' + 'EXAMPLE'.repeat(4), 'api_key'],
+    ];
+    for (const [token, type] of examples) {
+      const events = analyzeForGovernanceEvents({
+        tool_name: 'Write',
+        tool_input: { content: 'some text\n' + token },
+      });
+      const secretEvent = events.find(e => e.eventType === 'secret_detected');
+      assert.ok(secretEvent?.payload.secretTypes.includes(type), type);
+    }
+  })) passed += 1; else failed += 1;
+
+  if (await test('analyzeForGovernanceEvents ignores environment references in tool input', async () => {
+    for (const content of [
+      'API_KEY=${API_KEY}',
+      'token: ${VAULT_TOKEN}',
+      'const apiKey = process.env.API_KEY;',
+      'const apiKey = process.env["API_KEY"];',
+      'API_KEY=$API_KEY\nexport OTHER=visible',
+    ]) {
+      const events = analyzeForGovernanceEvents({
+        tool_name: 'Write',
+        tool_input: { content },
+      });
+      assert.ok(!events.some(e => e.eventType === 'secret_detected'), content);
+    }
+  })) passed += 1; else failed += 1;
+
   if (await test('detectSecrets returns empty array for clean text', async () => {
     const findings = detectSecrets('This is a normal log message with no secrets.');
     assert.strictEqual(findings.length, 0);
