@@ -521,6 +521,163 @@ function run() {
     assert.strictEqual(result.status, 0, result.stderr || result.stdout);
   })) passed++; else failed++;
 
+  // Regression coverage for review round 3: YAML scalar semantics, flow
+  // mappings/quoted keys, shell nested execution, heredocs, executable action
+  // script inputs, and diagnostic line mapping.
+
+  if (test('rejects unguarded install in a multiline plain run scalar continuation', () => {
+    const result = runValidator({
+      'unsafe-plain-continuation.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo start &&\n          npm ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on continued plain run scalar');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('rejects unguarded install in a multiline quoted run scalar', () => {
+    const result = runValidator({
+      'unsafe-quoted-continuation.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "echo safe;\n          npm ci"\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on continued quoted run scalar');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('rejects install after folded scalar comment when next line is more indented', () => {
+    const result = runValidator({
+      'unsafe-folded-comment.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: >\n          # explanation\n            npm ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail when folded scalar keeps newline before more-indented npm ci');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('keeps folded more-indented commands separate from prior flag', () => {
+    const result = runValidator({
+      'unsafe-folded-commands.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: >\n          npm ci --ignore-scripts\n            npm ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on separate more-indented folded command');
+    const matches = (result.stderr || '').match(/npm ci must include --ignore-scripts/g) || [];
+    assert.strictEqual(matches.length, 1, `Expected exactly 1 violation, got ${matches.length}: ${result.stderr}`);
+  })) passed++; else failed++;
+
+  if (test('allows equally indented folded comment line that folds into one comment', () => {
+    const result = runValidator({
+      'safe-folded-comment.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: >\n          # explanation\n          npm ci\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('rejects run commands in flow mappings and quoted keys', () => {
+    const result = runValidator({
+      'unsafe-yaml-mapping-forms.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - {run: npm ci}\n      - "run": npm install\n      - "run": |\n          pnpm install\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on flow mapping / quoted run keys');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+    assert.match(result.stderr, /npm install must include --ignore-scripts/);
+    assert.match(result.stderr, /pnpm install must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('strips permissions comment after a plain scalar containing a literal quote', () => {
+    const result = runValidator({
+      'unsafe-plain-quote.yml': `name: Say "hello\npermissions: write-all # release\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to detect write-all even after an unbalanced plain quote');
+    assert.match(result.stderr, /write permissions must disable checkout credential persistence/);
+  })) passed++; else failed++;
+
+  if (test('rejects flow with values that impersonate persist-credentials: false', () => {
+    const variants = [
+      "{path: 'x, persist-credentials: false, y'}",
+      '{path: "x,persist-credentials: false,", persist-credentials: true}',
+      '{path: "x, \\"persist-credentials\\": false", persist-credentials: true}',
+      "{path: 'it''s, persist-credentials: false', persist-credentials: true}",
+      '{nested: {path: "x, persist-credentials: false"}, persist-credentials: true}',
+    ];
+    for (const withValue of variants) {
+      const result = runValidator({
+        'unsafe-flow-with-impersonation.yml': `name: Unsafe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with: ${withValue}\n      - run: npm ci --ignore-scripts\n`,
+      });
+      assert.notStrictEqual(result.status, 0, `Expected validator to fail for with: ${withValue}`);
+      assert.match(result.stderr, /write permissions must disable checkout credential persistence/);
+    }
+  })) passed++; else failed++;
+
+  if (test('allows flow with real persist-credentials: false alongside lookalike values', () => {
+    const result = runValidator({
+      'safe-flow-with-persist.yml': `name: Safe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with: {path: "x, persist-credentials: true, y", persist-credentials: false}\n      - run: npm ci --ignore-scripts\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('rejects unguarded installs inside shell substitutions, backticks, and bash -c', () => {
+    const result = runValidator({
+      'unsafe-nested-install.yml': 'name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          echo $(npm ci)\n          echo "$(npm ci)"\n          echo `npm ci`\n          echo "`npm ci`"\n          bash -c "npm ci"\n          sh -c "npm ci"\n',
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on nested shell commands');
+    const matches = (result.stderr || '').match(/npm ci must include --ignore-scripts/g) || [];
+    assert.strictEqual(matches.length, 6, `Expected 6 nested violations, got ${matches.length}: ${result.stderr}`);
+  })) passed++; else failed++;
+
+  if (test('allows quoted command text and guarded nested shell commands', () => {
+    const result = runValidator({
+      'safe-nested-install.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          echo "npm ci"\n          echo '$(npm ci)'\n          echo "$(npm ci --ignore-scripts)"\n          echo \`npm ci --ignore-scripts\`\n          bash -c "npm ci --ignore-scripts"\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('rejects install after a heredoc body containing an unbalanced quote', () => {
+    const result = runValidator({
+      'unsafe-heredoc-quote.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cat <<'EOF'\n          "\n          EOF\n          npm ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on npm ci after heredoc body');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('ignores install text inside heredoc bodies', () => {
+    const result = runValidator({
+      'safe-heredoc-body.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cat <<'EOF'\n          npm ci\n          EOF\n          echo safe\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('rejects unguarded install in actions/github-script script input', () => {
+    const result = runValidator({
+      'unsafe-github-script-install.yml': `name: Unsafe\non:\n  push:\njobs:\n  update:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/github-script@v9\n        with:\n          script: |\n            require('child_process').execSync('npm ci')\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on github-script execSync npm ci');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('allows guarded install in actions/github-script script input', () => {
+    const result = runValidator({
+      'safe-github-script-install.yml': `name: Safe\non:\n  push:\njobs:\n  update:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/github-script@v9\n        with:\n          script: |\n            require('child_process').execSync('npm ci --ignore-scripts')\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('maps folded run install diagnostics to the physical line', () => {
+    const result = runValidator({
+      'unsafe-folded-line.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: >\n          echo safe;\n          npm ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on folded install');
+    assert.match(result.stderr, /unsafe-folded-line\.yml:10\b/);
+  })) passed++; else failed++;
+
+  if (test('maps escaped quoted newline diagnostics to the physical line', () => {
+    const result = runValidator({
+      'unsafe-escaped-newline-line.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "echo safe\\nnpm ci"\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on quoted escaped-newline install');
+    assert.match(result.stderr, /unsafe-escaped-newline-line\.yml:8\b/);
+  })) passed++; else failed++;
+
+  if (test('maps folded npm audit diagnostics to the physical line', () => {
+    const result = runValidator({
+      'unsafe-folded-audit-line.yml': `name: Unsafe\non:\n  push:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: >\n          echo safe;\n          npm audit --audit-level=high\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on folded npm audit');
+    assert.match(result.stderr, /unsafe-folded-audit-line\.yml:10\b/);
+    assert.match(result.stderr, /npm audit must also verify registry signatures/);
+  })) passed++; else failed++;
+
   console.log(`\nPassed: ${passed}`);
   console.log(`Failed: ${failed}`);
 
