@@ -65,13 +65,18 @@ function parseFrontmatter(content) {
       }
     }
 
+    // The tool splitter needs the doubled apostrophe intact: it tracks quotes to
+    // find top-level commas, so a decoded one would open a quote that never
+    // closes and swallow every tool after it. Items are decoded after the split.
+    if (key === 'tools') {
+      value = normalizeAgentTools(value);
+      frontmatter[key] = value;
+      continue;
+    }
+
     // Strip surrounding quotes, single or double: YAML treats both as quoting.
     if (typeof value === 'string') {
       value = stripYamlQuotes(value);
-    }
-
-    if (key === 'tools') {
-      value = normalizeAgentTools(value);
     }
 
     frontmatter[key] = value;
