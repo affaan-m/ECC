@@ -53,8 +53,9 @@ function hasGenericSecretRaw(text) {
       }
       const inner = text.slice(start + 1, i);
       const afterClose = text.slice(i + 1);
-      // Exempt pure double-quoted env refs only when nothing literal is appended.
-      const literalTail = /^[^\s"'`,;}\]]+/.exec(afterClose);
+      // Exempt pure double-quoted env refs only when nothing literal is appended
+      // (including adjoining single- or double-quoted literal segments).
+      const literalTail = /^[^\s,;}\]]+/.exec(afterClose);
       if (ENV_REF_EXACT_RE.test(inner) && !literalTail) continue;
       if (inner.length >= 8 || (ENV_REF_EXACT_RE.test(inner) && literalTail && literalTail[0].length >= 1)) {
         return true;
@@ -132,6 +133,12 @@ function collectStrings(value, out = []) {
   return out;
 }
 
+function stripAnsi(str) {
+  if (typeof str !== 'string') return '';
+  // eslint-disable-next-line no-control-regex
+  return str.replace(/\x1b(?:\[[0-9;?]*[A-Za-z]|\][^\x07\x1b]*(?:\x07|\x1b\\)|\([A-Z]|[A-Z])/g, '');
+}
+
 /**
  * Scan text content for hardcoded secrets.
  * Returns array of { name, match } for each detected secret.
@@ -139,14 +146,15 @@ function collectStrings(value, out = []) {
 function detectSecrets(text, options = {}) {
   if (!text || typeof text !== 'string') return [];
 
+  const normalized = stripAnsi(text);
   const serialized = Boolean(options && options.serialized);
   const findings = [];
   for (const { name, pattern, serializedPattern, test } of SECRET_PATTERNS) {
     const matched = serialized && serializedPattern
-      ? serializedPattern.test(text)
+      ? serializedPattern.test(normalized)
       : test
-        ? test(text)
-        : pattern.test(text);
+        ? test(normalized)
+        : pattern.test(normalized);
     if (matched) {
       findings.push({ name });
     }

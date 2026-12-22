@@ -123,9 +123,19 @@ async function runTests() {
     // Unescaped closing quote after backslash pair must stop the value (4 chars < 8)
     assert.ok(!detectSecrets('PASSWORD="ab\\\\"; echo ready').some(f => f.name === 'generic_secret'));
     assert.ok(!analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content: 'PASSWORD="ab\\\\"; echo ready' } }).some(e => e.eventType === 'secret_detected'));
-    // Literal appended to double-quoted env ref must be detected
-    assert.ok(detectSecrets('PASSWORD="$VALUE"hardcoded-fixture').some(f => f.name === 'generic_secret'));
-    assert.ok(analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content: 'PASSWORD="$VALUE"hardcoded-fixture' } }).some(e => e.eventType === 'secret_detected'));
+    // Literal appended to double-quoted env ref (bare, single-, or double-quoted) must be detected
+    for (const content of [
+      'PASSWORD="$VALUE"hardcoded-fixture',
+      'PASSWORD="${PREFIX}"\'hardcoded-fixture\'',
+      'PASSWORD="${PREFIX}""hardcoded-fixture"',
+    ]) {
+      assert.ok(detectSecrets(content).some(f => f.name === 'generic_secret'), content);
+      assert.ok(analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content } }).some(e => e.eventType === 'secret_detected'), content);
+      assert.ok(analyzeForGovernanceEvents({ tool_name: 'Read', tool_input: { file_path: 'a.sh' }, tool_response: content }).some(e => e.eventType === 'secret_detected'), content);
+    }
+    // Standalone double-quoted env ref stays exempt
+    assert.deepStrictEqual(detectSecrets('PASSWORD="${PREFIX}"'), []);
+    assert.ok(!analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content: 'PASSWORD="${PREFIX}"' } }).some(e => e.eventType === 'secret_detected'));
     // Escaped quotes inside raw and serialized passwords must stay detected
     assert.ok(detectSecrets('const password = "abc\\"defgh";').some(f => f.name === 'generic_secret'));
     {
@@ -159,6 +169,15 @@ async function runTests() {
         assert.ok(secretEvent?.payload.secretTypes.includes(type), `${JSON.stringify(sep)} ${type}`);
       }
     }
+    // ANSI-colored GitHub and sk- tokens must still be detected directly and in tool output
+    const coloredGh = '\x1b[32mghp_' + 'EX\x1b[0mAMPLE'.repeat(6) + '\x1b[0m';
+    const coloredSk = '\x1b[31msk-' + 'EX\x1b[33mAMPLE'.repeat(4) + '\x1b[0m';
+    assert.ok(detectSecrets(coloredGh).some(f => f.name === 'github_token'));
+    assert.ok(detectSecrets(coloredSk).some(f => f.name === 'api_key'));
+    const coloredGhEvent = analyzeForGovernanceEvents({ tool_name: 'Bash', tool_input: { command: 'echo ok' }, tool_response: { stdout: coloredGh, stderr: '' } }).find(e => e.eventType === 'secret_detected');
+    const coloredSkEvent = analyzeForGovernanceEvents({ tool_name: 'Bash', tool_input: { command: 'echo ok' }, tool_response: { stdout: coloredSk, stderr: '' } }).find(e => e.eventType === 'secret_detected');
+    assert.ok(coloredGhEvent?.payload.secretTypes.includes('github_token'));
+    assert.ok(coloredSkEvent?.payload.secretTypes.includes('api_key'));
     // Pre-serialized JSON control escapes passed directly to detectSecrets()
     for (const escaped of ['\\v', '\\0', '\\u000b', '\\u0000', '\\u001b']) {
       for (const [token, type] of examples) {
