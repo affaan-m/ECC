@@ -182,7 +182,21 @@ CREATE POLICY "Users view own data"
 CREATE POLICY "Users update own data"
   ON users FOR UPDATE
   USING (auth.uid() = id);
+
+-- RLS satırları sınırlar, sütunları değil. Kullanıcılar kendi satırlarındaki role/is_admin
+-- değerini değiştiremesin diye güncellemeyi yalnızca güvenli profil sütunlarına ver.
+-- Etkin ayrıcalık denetimine PUBLIC ve devralınan yetkileri de dahil et.
+REVOKE UPDATE ON TABLE users FROM PUBLIC, anon, authenticated;
+GRANT UPDATE (display_name, avatar_url) ON TABLE users TO authenticated;
+
+-- Profil oluşturmayı yetkilendirme alanlarını belirleyen güvenilir bir sunucu yolunda tut.
+-- Politikası aynı sınırlamayı zorlamıyorsa istemcilere INSERT yetkisi verme.
+REVOKE INSERT ON TABLE users FROM PUBLIC, anon, authenticated;
 ```
+
+Rolleri, RLS etkin ve `anon` ya da `authenticated` için politika tanımlanmamış ayrı bir
+tabloda tutmayı tercih edin; Supabase'in
+[RBAC kılavuzuna](https://supabase.com/docs/guides/database/postgres/custom-claims-and-role-based-access-control-rbac) bakın.
 
 #### Doğrulama Adımları
 - [ ] Token'lar httpOnly cookie'lerde (localStorage'da değil)
