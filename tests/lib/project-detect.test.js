@@ -611,6 +611,25 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('reads root-level dotted and quoted Cargo dependency keys', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'Cargo.toml', [
+        'dependencies.axum = "0.8"',
+        '"dependencies"."actix-web" = { version = "4" }',
+        "'dev-dependencies'.'tower-http' = { version = '0.6' }",
+        'build-dependencies.cc.workspace = true',
+        '[package]',
+        'name = "service"',
+        'version = "0.1.0"',
+      ].join('\n'));
+      assert.deepStrictEqual(getRustDeps(dir), ['axum', 'actix-web', 'tower-http', 'cc']);
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['actix', 'axum']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   if (test('returns empty arrays for missing files', () => {
     const dir = createTempDir();
     try {

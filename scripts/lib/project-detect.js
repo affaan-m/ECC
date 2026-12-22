@@ -530,18 +530,23 @@ function getRustDeps(projectDir) {
     if (!fs.existsSync(cargoPath)) return [];
     const content = fs.readFileSync(cargoPath, 'utf8');
     const deps = new Set();
+    const dependencySections = ['dependencies', 'dev-dependencies', 'build-dependencies'];
     let inDependencySection = false;
     for (const rawLine of stripTomlMultilineStrings(content).split(/\r?\n/)) {
       const line = rawLine.trimStart();
       if (line.startsWith('[')) {
         const parts = cargoKeyPath(line, true);
         const keys = parts[0] === 'target' ? parts.slice(2) : parts;
-        const section = ['dependencies', 'dev-dependencies', 'build-dependencies'].includes(keys[0]);
+        const section = dependencySections.includes(keys[0]);
         inDependencySection = section && keys.length === 1;
         if (section && keys.length === 2 && /^[a-zA-Z0-9_-]+$/.test(keys[1])) deps.add(keys[1]);
-      } else if (inDependencySection) {
+      } else {
         const keys = cargoKeyPath(line, false);
-        if (keys.length <= 2 && keys[0] && /^[a-zA-Z0-9_-]+$/.test(keys[0])) deps.add(keys[0]);
+        if (inDependencySection) {
+          if (keys.length <= 2 && keys[0] && /^[a-zA-Z0-9_-]+$/.test(keys[0])) deps.add(keys[0]);
+        } else if (keys.length >= 2 && keys.length <= 3 && dependencySections.includes(keys[0]) && /^[a-zA-Z0-9_-]+$/.test(keys[1])) {
+          deps.add(keys[1]);
+        }
       }
     }
     return [...deps];
