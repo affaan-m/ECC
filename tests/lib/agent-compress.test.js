@@ -111,6 +111,26 @@ function runTests() {
   else failed++;
 
   if (
+    test('parseFrontmatter keeps the quotes of separately quoted tool items', () => {
+      const single = parseFrontmatter("---\ntools: 'Read', 'Grep'\n---\nB.").frontmatter;
+      assert.deepStrictEqual(single.tools, ['Read', 'Grep']);
+      const double = parseFrontmatter('---\ntools: "Read", "Grep"\n---\nB.').frontmatter;
+      assert.deepStrictEqual(double.tools, ['Read', 'Grep']);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter leaves a value that is not one quoted scalar alone', () => {
+      const { frontmatter } = parseFrontmatter('---\ndescription: "a" and "b"\n---\nB.');
+      assert.strictEqual(frontmatter.description, '"a" and "b"');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('parseFrontmatter reads a file that starts with a UTF-8 BOM', () => {
       const content = '\uFEFF---\nname: bom-agent\ndescription: Saved with a BOM\nmodel: haiku\ntools: Read, Grep\n---\n\nBody.';
       const { frontmatter, body } = parseFrontmatter(content);
