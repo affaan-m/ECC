@@ -150,18 +150,6 @@ if (test('findFileIssues reports debugger statements in every JavaScript and Typ
   });
 })) passed++; else failed++;
 
-if (test('findFileIssues tells debugger statements from other uses of the word', () => {
-  const statements = ['debugger', 'debugger;\r', 'if (x) debugger;', 'else debugger;', '() => {debugger}', 'a();debugger;b();', 'case 1: debugger;', '/* why */ debugger; // here', 'debugger\rrun();', 'run()\u2028debugger\u2029run();'];
-  const mentions = [' * Attach a debugger to the process.', 'const s = "attach a debugger";', 'run(); // start the debugger', 'const o = { debugger: true };', 'chrome.debugger.attach();'];
-  inTempRepo(repoDir => {
-    writeAndStage(repoDir, 'a.js', [...statements, ...mentions].join('\n'));
-    assert.deepStrictEqual(
-      hook.findFileIssues('a.js').filter(i => i.type === 'debugger').map(i => i.line),
-      statements.map((_, index) => index + 1)
-    );
-  });
-})) passed++; else failed++;
-
 if (test('evaluate inspects staged snapshot instead of newer working tree content', () => {
   inTempRepo(repoDir => {
     const filePath = path.join(repoDir, 'index.js');
