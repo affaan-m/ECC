@@ -625,7 +625,20 @@ if (
       'cat <<A <<B hello A password=<REDACTED> B');
     assert.strictEqual(sanitizeCommand('env PASSWORD= git status'), 'env PASSWORD= git status');
     assert.strictEqual(sanitizeCommand('FOO=1 PASSWORD= git status'), 'FOO=1 PASSWORD= git status');
+    assert.strictEqual(sanitizeCommand('(PASSWORD= cmd)'), '(PASSWORD= cmd)');
+    assert.strictEqual(sanitizeCommand('echo $(PASSWORD= cmd)'), 'echo $(PASSWORD= cmd)');
+    assert.strictEqual(sanitizeCommand(`cat <<'A\\B'\npassword= ${FAKE_VALUE}\nA\\B`),
+      "cat <<'A\\B' password=<REDACTED> A\\B");
+    assert.strictEqual(sanitizeCommand(`cat <<''\npassword= ${FAKE_VALUE}\n\napp --password=${FAKE_VALUE}`),
+      "cat <<'' password=<REDACTED>  app --password=<REDACTED>");
+    assert.strictEqual(sanitizeCommand(`cat <<EOF\npassword="unclosed\nEOF\napp --password=${FAKE_VALUE}`),
+      'cat <<EOF password=<REDACTED> EOF app --password=<REDACTED>');
     assert.strictEqual(sanitizeCommand(`export PASSWORD= ${FAKE_VALUE}`), 'export password=<REDACTED>');
+    // Repeated empty assignments stay linear (no O(N^2) backward rescan).
+    const repeatedEmpty = 'PASSWORD= '.repeat(2500) + 'git status';
+    const started = Date.now();
+    assert.strictEqual(sanitizeCommand(repeatedEmpty), repeatedEmpty);
+    assert.ok(Date.now() - started < 1000, 'Repeated empty assignments exceeded 1s budget');
     assert.strictEqual(sanitizeCommand(`login --private_key=${FAKE_VALUE} --next`),
       `login --private_key=<REDACTED> --next`);
     assert.strictEqual(sanitizeCommand(`AWS_ACCESS_KEY=${FAKE_VALUE} cmd`),

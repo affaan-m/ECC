@@ -146,14 +146,58 @@ function wordEnd(text, start) {
 // End of a literal data value inside a confirmed heredoc body: consumes an
 // unquoted value through the line boundary (preserving shell operators and
 // spaces inside data like `password=correct horse battery staple`), while
-// retaining quoted-value handling.
+// keeping quoted-value scanning clamped to the same body line.
 function dataValueEnd(text, start) {
   let i = start;
+  let quote = null;
+  let escapes = false;
   while (i < text.length && text[i] !== '\n' && text[i] !== '\r') {
-    if (isQuoteStart(text, i)) i = skipQuoted(text, i);
-    else i++;
+    if (quote === null) {
+      if (isQuoteStart(text, i)) {
+        const ansi = text[i] === '$';
+        quote = ansi ? "'" : text[i];
+        escapes = ansi || quote === '"';
+        i += ansi ? 2 : 1;
+        continue;
+      }
+      i++;
+    } else if (escapes && text[i] === '\\' && i + 1 < text.length && text[i + 1] !== '\n' && text[i + 1] !== '\r') {
+      i += 2;
+    } else {
+      if (text[i] === quote) quote = null;
+      i++;
+    }
   }
   return Math.min(i, text.length);
+}
+
+// Unquote a bash heredoc delimiter, preserving literal backslashes inside
+// single quotes and only unescaping bash-special characters inside double quotes.
+function unquoteHeredocDelim(raw) {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "'") {
+      const end = raw.indexOf("'", i + 1);
+      if (end < 0) {
+        out += raw.slice(i + 1);
+        break;
+      }
+      out += raw.slice(i + 1, end);
+      i = end;
+    } else if (ch === '"') {
+      i++;
+      while (i < raw.length && raw[i] !== '"') {
+        if (raw[i] === '\\' && i + 1 < raw.length && /[$`"\\]/.test(raw[i + 1])) i++;
+        out += raw[i++];
+      }
+    } else if (ch === '\\' && i + 1 < raw.length) {
+      out += raw[++i];
+    } else {
+      out += ch;
+    }
+  }
+  return out;
 }
 
 // Compute exact [bodyStart, bodyEnd) character ranges of confirmed heredoc bodies
@@ -183,8 +227,7 @@ function findHeredocRanges(text) {
       headerRe.lastIndex = 0;
       let m;
       while ((m = headerRe.exec(line))) {
-        const delim = m[2].replace(/\\(.)|['"]/g, '$1');
-        if (delim) pending.push({ stripTabs: m[1] === '-', delim });
+        pending.push({ stripTabs: m[1] === '-', delim: unquoteHeredocDelim(m[2]) });
       }
       if (pending.length > 0 && nl >= 0) {
         active = pending.shift();
@@ -230,31 +273,86 @@ function enclosedEnd(text, start, open) {
 // An empty shell assignment can occur at the start of a command, after prior
 // NAME=value assignments, or after command wrappers like `env` (never `export`).
 const SHELL_WRAPPERS = new Set(['env', 'sudo', 'command', 'exec', 'nohup']);
-function startsShellCommand(text, index) {
-  let start = index;
-  while (start > 0 && (
-    (text[start - 1] !== '\n' && !/[;|&]/.test(text[start - 1]))
-    || (start > 1 && text[start - 2] === '\\')
-  )) {
-    start--;
-  }
-  let i = start;
-  while (i < index) {
-    while (i < index && /[ \t\r]/.test(text[i])) i++;
-    if (i >= index) break;
-    const eq = /^[A-Za-z_]\w*=/.exec(text.slice(i, index));
-    if (eq) {
-      i = wordEnd(text, i + eq[0].length);
-      continue;
+const ASSIGN_PREFIX_RE = /[A-Za-z_]\w*=/y;
+const CMD_WORD_RE = /[^\s;|&()`]+/y;
+
+function createCommandStartTracker(text) {
+  let pos = 0;
+  let prefixOk = true;
+  let quote = null;
+
+  return function startsShellCommandAt(index) {
+    while (pos < index) {
+      if (quote !== null) {
+        if (quote !== "'" && text[pos] === '\\') {
+          pos += 2;
+        } else {
+          if (text[pos] === (quote === '"' ? '"' : "'")) quote = null;
+          pos++;
+        }
+        continue;
+      }
+      const ch = text[pos];
+      if (ch === ' ' || ch === '\t' || ch === '\r') {
+        pos++;
+      } else if (ch === '\\' && text[pos + 1] === '\n') {
+        pos += 2;
+      } else if (ch === '\n' || ch === ';' || ch === '|' || ch === '&' || ch === '(' || ch === '`') {
+        prefixOk = true;
+        pos++;
+      } else if (ch === '$' && text[pos + 1] === '(') {
+        prefixOk = true;
+        pos += 2;
+      } else if (ch === ')') {
+        prefixOk = false;
+        pos++;
+      } else if (isQuoteStart(text, pos)) {
+        prefixOk = false;
+        quote = text[pos] === '$' ? "$'" : text[pos];
+        pos += quote.length;
+      } else if (prefixOk) {
+        ASSIGN_PREFIX_RE.lastIndex = pos;
+        const eq = ASSIGN_PREFIX_RE.exec(text);
+        if (eq && pos + eq[0].length <= index) {
+          const valStart = pos + eq[0].length;
+          // If the assignment value contains a subshell opening before `index`,
+          // step into the subshell instead of skipping past `index`.
+          if (text[valStart] === '$' && text[valStart + 1] === '(') {
+            pos = valStart + 2;
+            prefixOk = true;
+            continue;
+          }
+          const end = wordEnd(text, valStart);
+          if (end <= index) {
+            pos = end;
+            continue;
+          }
+          // `index` lies inside this assignment's value (e.g. `FOO=$(PASSWORD= cmd)`):
+          // walk forward inside it instead of jumping past `index`.
+          pos = valStart;
+          prefixOk = false;
+          continue;
+        }
+        CMD_WORD_RE.lastIndex = pos;
+        const word = CMD_WORD_RE.exec(text);
+        if (word && pos + word[0].length <= index && SHELL_WRAPPERS.has(word[0])) {
+          pos += word[0].length;
+          continue;
+        }
+        prefixOk = false;
+        if (word && pos + word[0].length <= index) {
+          pos += word[0].length;
+        } else {
+          pos++;
+        }
+      } else if (ch === '\\') {
+        pos += 2;
+      } else {
+        pos++;
+      }
     }
-    const word = /^[^\s;|&]+/.exec(text.slice(i, index));
-    if (word && SHELL_WRAPPERS.has(word[0])) {
-      i += word[0].length;
-      continue;
-    }
-    return false;
-  }
-  return true;
+    return prefixOk;
+  };
 }
 
 // Redact credential values in one pass, tracking the enclosing quote.
@@ -264,6 +362,7 @@ function redactAssignments(text) {
   let scan = 0;
   let open = null; // '"', "'", "$'" or null
   const heredocRanges = text.includes('<<') ? findHeredocRanges(text) : [];
+  const startsShellCommandAt = createCommandStartTracker(text);
   ASSIGNMENT_KEY.lastIndex = 0;
   let match;
   while ((match = ASSIGNMENT_KEY.exec(text))) {
@@ -293,7 +392,7 @@ function redactAssignments(text) {
     if (open === null && !inHeredoc
       && /^[A-Za-z_]\w*$/.test(match[1])
       && match[0].slice(match[1].length).startsWith('=')
-      && /=\s+$/.test(match[0]) && startsShellCommand(text, match.index)) continue;
+      && /=\s+$/.test(match[0]) && startsShellCommandAt(match.index)) continue;
     const end = open === null
       ? (inHeredoc ? dataValueEnd(text, valueStart) : wordEnd(text, valueStart))
       : enclosedEnd(text, valueStart, open);
