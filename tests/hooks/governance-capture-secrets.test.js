@@ -35,9 +35,10 @@ test('tracks raw lengths, backslash pairs, and escaped quotes accurately', () =>
   assert.ok(!analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content: 'PASSWORD="ab\\\\"; echo ready' } }).some(e => e.eventType === 'secret_detected'));
   assert.ok(detectSecrets('const password = "abc\\"defgh";').some(f => f.name === 'generic_secret'));
   assert.ok(analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content: 'const password = "abc\\"defgh";' } }).some(e => e.eventType === 'secret_detected'));
-  for (const content of ['API_KEY="short12"', 'API_KEY="short12"; echo visible']) {
+  for (const content of ['API_KEY="short12"', 'API_KEY="short12"; echo visible', 'const password = "short".trim();']) {
     assert.ok(!analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content } }).some(e => e.eventType === 'secret_detected'), content);
   }
+  assert.ok(detectSecrets('PASSWORD="abc"defgh').some(f => f.name === 'generic_secret'));
 });
 
 test('exempts pure/concatenated env refs while detecting adjoining literal segments', () => {

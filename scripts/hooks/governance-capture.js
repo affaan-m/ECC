@@ -89,6 +89,8 @@ function hasGenericSecretRaw(text) {
         } else {
           const bare = /^[^\s"'`,;}\]]+/.exec(rest);
           if (!bare) break;
+          // Stop before chained method calls on a quoted literal (e.g. "short".trim()).
+          if (!first && !sawEnvRef && /^\.[A-Za-z_$][\w$]*\s*\(/.test(bare[0])) break;
           hasLiteral = true;
           totalLen += bare[0].length;
           if (first) firstSegLen = bare[0].length;
