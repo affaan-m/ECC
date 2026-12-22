@@ -93,13 +93,14 @@ function redactJwtsInChain(chain) {
 
 // A name that carries a credential word anywhere (`AWS_SECRET_ACCESS_KEY`,
 // `NPM_TOKEN`, `ACCESS_TOKENS`, `--access-token`). `tokenizer` is not one.
-const CREDENTIAL_WORD = /secret|token(?!iz)|api[_-]?key|authorization|credentials?|auth\b|auth[_-]?config/i;
+const CREDENTIAL_WORD = /secret|token(?!iz)|password|api[_-]?key|authorization|credentials?|auth\b|auth[_-]?config/i;
 // A plain number after a limit such as `max_tokens` or `MAX_THINKING_TOKENS`
 // is a token count, not a credential. Only names that matched CREDENTIAL_WORD
 // get here, so once secret, API key and a single token are ruled out, as in
 // `MAX_TOKENS_BOT_TOKEN`, the name has a plural `tokens`.
 function isTokenCount(name, value) {
-  return /^\d+$/.test(value) && /max/i.test(name) && !/secret|api[_-]?key|token(?!s)/i.test(name);
+  return /^\d+$/.test(value) && /max/i.test(name) && /tokens/i.test(name)
+    && !/secret|api[_-]?key|token(?!s)|password|authorization|credentials?|auth\b|auth[_-]?config/i.test(name);
 }
 // A whole name and its separator. A name starts only where a run of name
 // characters starts, so each run is scanned once and long commands stay linear.
@@ -164,19 +165,33 @@ function enclosedEnd(text, start, open) {
   return joined > i + 1 ? joined : i;
 }
 
+// An empty shell assignment can occur at the start of a command. The same
+// text after an executable (such as echo) may be configuration data instead.
+function startsShellCommand(text, index) {
+  let i = index - 1;
+  while (i >= 0 && /[ \t\r]/.test(text[i])) i--;
+  return i < 0 || (/[\n;|&]/.test(text[i]) && text[i - 1] !== '\\');
+}
+
 // Redact credential values in one pass, tracking the enclosing quote.
 function redactAssignments(text) {
   let out = '';
   let copied = 0;
   let scan = 0;
   let open = null; // '"', "'", "$'" or null
+  // A heredoc body is literal input, not shell syntax. Conservatively treat
+  // text after a possible heredoc declaration as data: its assignments can
+  // include a space after the equals sign without having an empty value.
+  const heredocOperator = text.indexOf('<<');
+  const heredocBody = heredocOperator < 0 ? -1 : text.indexOf('\n', heredocOperator);
   ASSIGNMENT_KEY.lastIndex = 0;
   let match;
   while ((match = ASSIGNMENT_KEY.exec(text))) {
     if (!CREDENTIAL_WORD.test(match[1])) continue;
     if (match[1].toLowerCase() === 'auth' && !match[0].includes('=') && !match[0].includes(':')) continue;
     if (!match[0].includes('=') && !match[0].includes(':') && !/password|token|authorization/i.test(match[1])) continue;
-    const authScheme = match[1].toLowerCase() === 'authorization'
+    const password = /password/i.test(match[1]);
+    const authScheme = password ? null : match[1].toLowerCase() === 'authorization'
       ? /^\S+\s+/.exec(text.slice(match.index + match[0].length))
       : /^(?:bearer|basic|token|bot)(?:\s+|[-_](?=<REDACTED>))/i.exec(text.slice(match.index + match[0].length));
     const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
@@ -192,14 +207,20 @@ function redactAssignments(text) {
         scan++;
       }
     }
+    // A shell assignment ending at the equals sign has no value. Spaces
+    // between it and the next command must not make that command a password.
+    if (open === null && (heredocBody < 0 || match.index < heredocBody)
+      && /^[A-Za-z_]\w*$/.test(match[1])
+      && match[0].slice(match[1].length).startsWith('=')
+      && /=\s+$/.test(match[0]) && startsShellCommand(text, match.index)) continue;
     const end = open === null ? wordEnd(text, valueStart) : enclosedEnd(text, valueStart, open);
     if (end > valueStart && !isTokenCount(match[1], text.slice(valueStart, end))) {
       const prefix = match[1].toLowerCase() === 'authorization'
         ? `${text.slice(copied, match.index)}Authorization:`
         : match[1].toLowerCase() === '--token'
           ? `${text.slice(copied, match.index)}--token=`
-        : /password/i.test(match[1])
-          ? `${text.slice(copied, match.index)}${match[1].replace(/password/i, 'password')}${match[0].slice(match[1].length)}`
+        : password
+          ? `${text.slice(copied, match.index)}${match[1].replace(/password/i, 'password')}=`
           : text.slice(copied, valueStart);
       out += `${prefix}<REDACTED>`;
       copied = end;
@@ -211,18 +232,15 @@ function redactAssignments(text) {
 
 function sanitizeCommand(command) {
   const masked = String(command || '')
-    .replace(/\n/g, ' ')
-    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '<REDACTED>')
+    .replace(/-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g, '<REDACTED>')
     .replace(/\bsk-[A-Za-z0-9_-]{20,}/g, '<REDACTED>')
     .replace(/[A-Za-z0-9_.-]+/g, redactJwtsInChain);
   return redactAssignments(masked)
     .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
-    .replace(/password[= ][^ ]*/gi, 'password=<REDACTED>')
-    .replace(/\bghp_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bgho_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bghs_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>');
+    .replace(/gh[pousr]_[A-Za-z0-9_]+/g, '<REDACTED>')
+    .replace(/github_pat_[A-Za-z0-9_]+/g, '<REDACTED>')
+    .replace(/\n/g, ' ');
 }
 
 // The logs hold every Bash command, so they are owner-only and size-capped:
