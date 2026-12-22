@@ -116,8 +116,16 @@ async function runTests() {
     assert.ok(detectSecrets('PASSWORD=pass\\tword123').some(f => f.name === 'generic_secret'));
     // Single-quoted shell literals are NOT env expansions and must be detected
     assert.ok(detectSecrets("export PASSWORD='$API_KEY'").some(f => f.name === 'generic_secret'));
-    // Raw 8-char password containing a backslash must stay detected
+    // Raw 8-char password containing a backslash must stay detected; 7-char must not
     assert.ok(detectSecrets('PASSWORD="ab\\cdefg"').some(f => f.name === 'generic_secret'));
+    assert.ok(!detectSecrets("PASSWORD='ab\\cdef'").some(f => f.name === 'generic_secret'));
+    assert.ok(!analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content: "PASSWORD='ab\\cdef'" } }).some(e => e.eventType === 'secret_detected'));
+    // Unescaped closing quote after backslash pair must stop the value (4 chars < 8)
+    assert.ok(!detectSecrets('PASSWORD="ab\\\\"; echo ready').some(f => f.name === 'generic_secret'));
+    assert.ok(!analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content: 'PASSWORD="ab\\\\"; echo ready' } }).some(e => e.eventType === 'secret_detected'));
+    // Literal appended to double-quoted env ref must be detected
+    assert.ok(detectSecrets('PASSWORD="$VALUE"hardcoded-fixture').some(f => f.name === 'generic_secret'));
+    assert.ok(analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content: 'PASSWORD="$VALUE"hardcoded-fixture' } }).some(e => e.eventType === 'secret_detected'));
     // Escaped quotes inside raw and serialized passwords must stay detected
     assert.ok(detectSecrets('const password = "abc\\"defgh";').some(f => f.name === 'generic_secret'));
     {
@@ -141,7 +149,7 @@ async function runTests() {
       ['github_pat_' + 'EXAMPLE'.repeat(3), 'github_token'],
       ['sk-' + 'EXAMPLE'.repeat(4), 'api_key'],
     ];
-    for (const sep of ['\n', '\r', '\t', '\f', '\b']) {
+    for (const sep of ['\n', '\r', '\t', '\f', '\b', '\v', '\x00', '\x1b']) {
       for (const [token, type] of examples) {
         const events = analyzeForGovernanceEvents({
           tool_name: 'Write',
@@ -149,6 +157,12 @@ async function runTests() {
         });
         const secretEvent = events.find(e => e.eventType === 'secret_detected');
         assert.ok(secretEvent?.payload.secretTypes.includes(type), `${JSON.stringify(sep)} ${type}`);
+      }
+    }
+    // Pre-serialized JSON control escapes passed directly to detectSecrets()
+    for (const escaped of ['\\v', '\\0', '\\u000b', '\\u0000', '\\u001b']) {
+      for (const [token, type] of examples) {
+        assert.ok(detectSecrets('some text' + escaped + token).some(f => f.name === type), `${escaped} ${type}`);
       }
     }
   })) passed += 1; else failed += 1;
