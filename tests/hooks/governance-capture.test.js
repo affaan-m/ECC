@@ -86,6 +86,10 @@ async function runTests() {
     for (const text of [
       'API_KEY=${API_KEY:-example-only-value}',
       'API_KEY=$API_KEY/example-only-value',
+      "PASSWORD=${PREFIX}'example-only-value'",
+      'API_KEY=$API_KEY"example-only-value"',
+      "const token = process.env.TOKEN || 'example-only-value'",
+      'const apiKey = process.env.API_KEY || "example-only-value";',
       'const apiKey = process.env.API_KEY; const password = example-only-value;',
     ]) {
       assert.ok(detectSecrets(text).some(f => f.name === 'generic_secret'), text);
@@ -98,13 +102,15 @@ async function runTests() {
       ['github_pat_' + 'EXAMPLE'.repeat(3), 'github_token'],
       ['sk-' + 'EXAMPLE'.repeat(4), 'api_key'],
     ];
-    for (const [token, type] of examples) {
-      const events = analyzeForGovernanceEvents({
-        tool_name: 'Write',
-        tool_input: { content: 'some text\n' + token },
-      });
-      const secretEvent = events.find(e => e.eventType === 'secret_detected');
-      assert.ok(secretEvent?.payload.secretTypes.includes(type), type);
+    for (const sep of ['\n', '\r', '\t', '\f', '\b']) {
+      for (const [token, type] of examples) {
+        const events = analyzeForGovernanceEvents({
+          tool_name: 'Write',
+          tool_input: { content: 'some text' + sep + token },
+        });
+        const secretEvent = events.find(e => e.eventType === 'secret_detected');
+        assert.ok(secretEvent?.payload.secretTypes.includes(type), `${JSON.stringify(sep)} ${type}`);
+      }
     }
   })) passed += 1; else failed += 1;
 
