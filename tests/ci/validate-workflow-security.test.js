@@ -349,6 +349,67 @@ function run() {
     assert.match(result.stderr, /write permissions must disable checkout credential persistence/);
   })) passed++; else failed++;
 
+  // `echo` is a harmless stub here: `build#tag` / `build\#tag` / "#literal" are
+  // literal shell words, so `; npm ci` still executes an unguarded install.
+  if (test('keeps checking npm ci after literal, escaped, and quoted hashes', () => {
+    const result = runValidator({
+      'unsafe-literal-hash.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          echo build#tag; npm ci\n          echo build\\#tag; npm ci\n          echo "#literal"; npm ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected npm ci after literal hashes to be flagged');
+    assert.strictEqual((result.stderr.match(/: npm ci must include --ignore-scripts/g) || []).length, 3, result.stderr);
+    assert.match(result.stderr, /unsafe-literal-hash\.yml:9 /);
+  })) passed++; else failed++;
+
+  if (test('rejects YAML single-quoted run value whose shell comment hides --ignore-scripts', () => {
+    const result = runValidator({
+      'unsafe-yaml-single-comment.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: 'npm ci # --ignore-scripts'\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected shell comment inside YAML quote to be ignored');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+    assert.match(result.stderr, /unsafe-yaml-single-comment\.yml:8 /);
+  })) passed++; else failed++;
+
+  if (test('rejects YAML double-quoted run value whose shell comment hides --ignore-scripts', () => {
+    const result = runValidator({
+      'unsafe-yaml-double-comment.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "npm ci # --ignore-scripts"\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected shell comment inside YAML double quote to be ignored');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+    assert.match(result.stderr, /unsafe-yaml-double-comment\.yml:8 /);
+  })) passed++; else failed++;
+
+  if (test('rejects YAML double-quoted run value with escaped quoted hash before npm ci', () => {
+    const result = runValidator({
+      'unsafe-yaml-escaped-hash.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "echo \\"#literal\\"; npm ci"\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected npm ci after an escaped quoted hash to be flagged');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('allows guarded YAML-quoted run values', () => {
+    const result = runValidator({
+      'safe-yaml-quoted.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: 'npm ci --ignore-scripts'\n      - run: "npm install --ignore-scripts"\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  // Quoted/escaped arguments are harmless stand-ins showing semicolons inside
+  // quoted words are not shell command separators.
+  if (test('allows guarded installs with quoted or escaped command separators', () => {
+    const result = runValidator({
+      'safe-quoted-separators.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci --cache '/tmp/npm;cache' --ignore-scripts\n          npm ci --cache "/tmp/npm;cache" --ignore-scripts\n          npm ci --cache /tmp/npm\\;cache --ignore-scripts\n          npm ci 'x; npm ci' --ignore-scripts\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('flags unguarded installs before quoted separators and later guarded commands', () => {
+    const result = runValidator({
+      'unsafe-quoted-separators.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci --cache '/tmp/npm;cache' && npm ci --ignore-scripts\n          npm ci --cache /tmp/npm\\;cache && npm install --ignore-scripts\n          npm ci 'x; npm ci'\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected unguarded installs to be flagged');
+    assert.strictEqual((result.stderr.match(/: npm ci must include --ignore-scripts/g) || []).length, 3, result.stderr);
+  })) passed++; else failed++;
+
   console.log(`\nPassed: ${passed}`);
   console.log(`Failed: ${failed}`);
 

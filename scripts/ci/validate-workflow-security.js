@@ -48,23 +48,28 @@ const ID_TOKEN_WRITE_PATTERN = /^\s*id-token:\s*write\b/m;
 const TOP_LEVEL_JOBS_PATTERN = /^jobs:\s*$/m;
 const UNSAFE_INSTALL_PATTERNS = [
   {
-    pattern: /\bnpm\s+ci\b(?![^;&|\r\n]*--ignore-scripts)/g,
+    pattern: /\bnpm\s+ci\b/g,
+    guard: '--ignore-scripts',
     description: 'npm ci must include --ignore-scripts',
   },
   {
-    pattern: /\bnpm\s+(?:install|i)\b(?![^;&|\r\n]*--ignore-scripts)/g,
+    pattern: /\bnpm\s+(?:install|i)\b/g,
+    guard: '--ignore-scripts',
     description: 'npm install must include --ignore-scripts',
   },
   {
-    pattern: /\bpnpm\s+(?:install|i)\b(?![^;&|\r\n]*--ignore-scripts)/g,
+    pattern: /\bpnpm\s+(?:install|i)\b/g,
+    guard: '--ignore-scripts',
     description: 'pnpm install must include --ignore-scripts',
   },
   {
-    pattern: /\byarn\s+install\b(?![^;&|\r\n]*--mode=skip-build)/g,
+    pattern: /\byarn\s+install\b/g,
+    guard: '--mode=skip-build',
     description: 'yarn install must use --mode=skip-build',
   },
   {
-    pattern: /\bbun\s+(?:install|i)\b(?![^;&|\r\n]*--ignore-scripts)/g,
+    pattern: /\bbun\s+(?:install|i)\b/g,
+    guard: '--ignore-scripts',
     description: 'bun install must include --ignore-scripts',
   },
 ];
@@ -98,12 +103,159 @@ function stripComments(source) {
         }
       } else if (ch === '"' || ch === "'") {
         quote = ch;
-      } else if (ch === '#') {
+      } else if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) {
         return line.slice(0, i) + ' '.repeat(line.length - i);
       }
     }
     return line;
   });
+}
+
+function parseYamlQuotedValue(value) {
+  const quote = value[0];
+  if (quote !== '"' && quote !== "'") {
+    return value;
+  }
+
+  let result = '';
+  for (let i = 1; i < value.length; i++) {
+    const ch = value[i];
+    if (quote === "'") {
+      if (ch === "'") {
+        if (value[i + 1] === "'") {
+          result += "'";
+          i++;
+          continue;
+        }
+        return result;
+      }
+      result += ch;
+      continue;
+    }
+    if (ch === '"') {
+      return result;
+    }
+    if (ch !== '\\') {
+      result += ch;
+      continue;
+    }
+    const next = value[i + 1];
+    if (next === undefined) {
+      break;
+    }
+    i++;
+    if (next === 'n') result += '\n';
+    else if (next === 'r') result += '\r';
+    else if (next === 't') result += '\t';
+    else if (next === '"' || next === '\\' || next === '/') result += next;
+    else result += next;
+  }
+  return result;
+}
+
+function stripShellComments(line) {
+  let quote = null;
+  let out = '';
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote) {
+      out += ch;
+      if (quote === '"' && ch === '\\' && i + 1 < line.length) {
+        out += line[++i];
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '\\' && i + 1 < line.length) {
+      out += ch + line[++i];
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === '#' && (i === 0 || /[\s;&|()<>]/.test(line[i - 1]))) {
+      out += ' '.repeat(line.length - i);
+      break;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function extractRunCommandLines(source) {
+  const lines = source.split(/\r?\n/);
+  const commandLines = [];
+  const runPattern = /^(\s*(?:-\s+)?)(run:\s*)(.*)$/;
+
+  for (let i = 0; i < lines.length; i++) {
+    const match = lines[i].match(runPattern);
+    if (!match) {
+      continue;
+    }
+
+    const runIndent = match[1].length;
+    const rawValue = match[3].trim();
+    if (/^[|>][+-]?\s*$/.test(rawValue)) {
+      let j = i + 1;
+      for (; j < lines.length; j++) {
+        const line = lines[j];
+        if (line.trim() !== '' && line.match(/^\s*/)[0].length <= runIndent) {
+          break;
+        }
+        if (line.trim() !== '') {
+          commandLines.push({ line: j + 1, text: stripShellComments(line) });
+        }
+      }
+      i = j - 1;
+      continue;
+    }
+
+    const decoded = parseYamlQuotedValue(rawValue);
+    commandLines.push({ line: i + 1, text: stripShellComments(decoded) });
+  }
+
+  return commandLines;
+}
+
+function isQuotedAt(text, index) {
+  let quote = null;
+  for (let i = 0; i < index; i++) {
+    const ch = text[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (quote === '"') {
+      if (ch === '\\') i++;
+      else if (ch === '"') quote = null;
+    } else if (ch === '\\') {
+      i++;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    }
+  }
+  return quote !== null;
+}
+
+function findShellSeparator(text, startIndex) {
+  let quote = null;
+  for (let i = startIndex; i < text.length; i++) {
+    const ch = text[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+    } else if (quote === '"') {
+      if (ch === '\\') i++;
+      else if (ch === '"') quote = null;
+    } else if (ch === '\\') {
+      i++;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === ';' || ch === '&' || ch === '|' || ch === '\r' || ch === '\n') {
+      return i;
+    }
+  }
+  return text.length;
 }
 
 function extractCheckoutSteps(source) {
@@ -162,9 +314,36 @@ function extractCheckoutSteps(source) {
     .filter(block => /uses:\s*['"]?actions\/checkout@/m.test(block.text));
 }
 
+function collectInstallViolations(filePath, commandLines) {
+  const violations = [];
+  for (const installRule of UNSAFE_INSTALL_PATTERNS) {
+    for (const command of commandLines) {
+      for (const match of command.text.matchAll(installRule.pattern)) {
+        if (isQuotedAt(command.text, match.index)) {
+          continue;
+        }
+        const commandEnd = match.index + match[0].length;
+        const separator = findShellSeparator(command.text, commandEnd);
+        if (command.text.slice(commandEnd, separator).includes(installRule.guard)) {
+          continue;
+        }
+        violations.push({
+          filePath,
+          event: 'dependency install scripts',
+          description: `workflow dependency installs must not run lifecycle scripts: ${installRule.description}`,
+          expression: match[0],
+          line: command.line,
+        });
+      }
+    }
+  }
+  return violations;
+}
+
 function findViolations(filePath, source) {
   const cleaned = stripComments(source);
   const violations = [];
+  const commandLines = extractRunCommandLines(cleaned);
   const checkoutSteps = extractCheckoutSteps(cleaned);
   const jobsIndex = cleaned.search(TOP_LEVEL_JOBS_PATTERN);
   const workflowHeader = jobsIndex >= 0 ? cleaned.slice(0, jobsIndex) : cleaned;
@@ -232,17 +411,7 @@ function findViolations(filePath, source) {
     });
   }
 
-  for (const installRule of UNSAFE_INSTALL_PATTERNS) {
-    for (const match of cleaned.matchAll(installRule.pattern)) {
-      violations.push({
-        filePath,
-        event: 'dependency install scripts',
-        description: `workflow dependency installs must not run lifecycle scripts: ${installRule.description}`,
-        expression: match[0],
-        line: getLineNumber(cleaned, match.index),
-      });
-    }
-  }
+  violations.push(...collectInstallViolations(filePath, commandLines));
 
   if (ID_TOKEN_WRITE_PATTERN.test(cleaned) && ACTIONS_CACHE_PATTERN.test(cleaned)) {
     violations.push({
@@ -274,13 +443,14 @@ function findViolations(filePath, source) {
     });
   }
 
-  if (NPM_AUDIT_PATTERN.test(cleaned) && !NPM_AUDIT_SIGNATURES_PATTERN.test(cleaned)) {
+  const auditLine = commandLines.find(entry => NPM_AUDIT_PATTERN.test(entry.text));
+  if (auditLine && !commandLines.some(entry => NPM_AUDIT_SIGNATURES_PATTERN.test(entry.text))) {
     violations.push({
       filePath,
       event: 'npm audit signatures',
       description: 'workflows that run npm audit must also verify registry signatures',
       expression: 'npm audit without npm audit signatures',
-      line: getLineNumber(cleaned, cleaned.search(NPM_AUDIT_PATTERN)),
+      line: auditLine.line,
     });
   }
 
