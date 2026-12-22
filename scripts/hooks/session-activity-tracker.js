@@ -31,9 +31,18 @@ const FILE_PATH_KEYS = new Set([
 ]);
 
 // A name that carries a credential word anywhere (`AWS_SECRET_ACCESS_KEY`,
-// `DOCKER_AUTH_CONFIG`, Docker's `"auth":`), but not `max_tokens`, `tokenizer`
-// or `author`.
-const CREDENTIAL_WORD = /secret|token(?!s|iz)|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|auth\b|auth[_-]?config/i;
+// `DOCKER_AUTH_CONFIG`, `ACCESS_TOKENS`, Docker's `"auth":`), but not
+// `tokenizer` or `author`.
+const CREDENTIAL_WORD = /secret|token(?!iz)|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|auth\b|auth[_-]?config/i;
+// A plain number after a limit such as `max_tokens` or `MAX_THINKING_TOKENS`,
+// or a bare `tokens:` count (e.g. `Unexpected tokens: 0`), is a count rather
+// than a credential.
+function isTokenCount(name, value) {
+  const bare = value.replace(/[,;]+$/, '');
+  if (!/^\d+$/.test(bare)) return false;
+  if (/^tokens$/i.test(name)) return true;
+  return /max/i.test(name) && !/secret|api[_-]?key|token(?!s)/i.test(name);
+}
 // A whole name and its separator. A name starts only where a run of name
 // characters starts, so each run is scanned once and long output stays linear
 // however long the name is.
@@ -52,7 +61,9 @@ function redactCredentialValues(text) {
   for (let match = ASSIGNMENT.exec(text); match; match = ASSIGNMENT.exec(text)) {
     if (!CREDENTIAL_WORD.test(match[1])) continue;
     if (match[1].toLowerCase() === 'auth' && !match[0].includes('=') && !match[0].includes(':')) continue;
-    if (!match[0].includes('=') && !match[0].includes(':') && !/password|token|authorization/i.test(match[1])) continue;
+    if (!match[0].includes('=') && !match[0].includes(':')
+      && !/password|token(?!s)|authorization/i.test(match[1])
+      && !/^--.*tokens$/i.test(match[1])) continue;
     const authScheme = match[1].toLowerCase() === 'authorization'
       ? /^\S+\s+/.exec(text.slice(match.index + match[0].length))
       : /^(?:bearer|basic|token|bot)\s+/i.exec(text.slice(match.index + match[0].length));
@@ -60,7 +71,7 @@ function redactCredentialValues(text) {
     const valuePattern = match[2] && match[3] === ':' ? JSON_FIELD_VALUE : TEXT_VALUE;
     valuePattern.lastIndex = valueStart;
     const value = valuePattern.exec(text);
-    if (!value) continue;
+    if (!value || isTokenCount(match[1], value[0])) continue;
     const prefix = match[1].toLowerCase() === 'authorization'
       ? `${text.slice(copied, match.index)}Authorization:`
       : match[1].toLowerCase() === '--token'
@@ -86,17 +97,74 @@ const PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
 const PRIVATE_KEY_BLOCK =
   /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g;
 
+// JWT header detection (same linear-time scheme as post-bash-command-log.js).
+// A JWT header is base64url JSON, so it starts with `ey` (`{"`, `{ `) or
+// `ew` (`{` followed by a newline or tab). The common `eyJ` form is always
+// redacted; other headers must decode to an object with an `alg` field.
+function isJwtHeader(header) {
+  if (header.startsWith('eyJ')) return true;
+  try {
+    const decoded = JSON.parse(Buffer.from(header, 'base64url').toString('utf8'));
+    return Boolean(decoded && typeof decoded === 'object' && typeof decoded.alg === 'string');
+  } catch {
+    return false;
+  }
+}
+
+function mayBeJwtHeader(seg, j) {
+  const bytes = Buffer.from(seg.slice(j, j + 4), 'base64url');
+  return bytes.length >= 2 && (bytes[1] === 0x22 || bytes[1] === 0x20 || bytes[1] === 0x09 || bytes[1] === 0x0a || bytes[1] === 0x0d);
+}
+
+const MAX_HEADER_DECODES = 8;
+
+function findJwtHeader(seg) {
+  let decodes = 0;
+  for (let j = 0; j + 10 <= seg.length; j++) {
+    if (!((j === 0 || seg[j - 1] === '-' || seg[j - 1] === '_') && seg[j] === 'e' && (seg[j + 1] === 'y' || seg[j + 1] === 'w'))) continue;
+    if (seg.startsWith('eyJ', j)) return j;
+    if (!mayBeJwtHeader(seg, j)) continue;
+    if (decodes >= MAX_HEADER_DECODES) return j;
+    decodes++;
+    if (isJwtHeader(seg.slice(j))) return j;
+  }
+  return -1;
+}
+
+function redactJwtsInChain(chain) {
+  if (!chain.includes('.')) return chain;
+  const segs = chain.split('.');
+  const out = [];
+  let i = 0;
+  while (i < segs.length) {
+    const seg = segs[i];
+    if (i + 2 < segs.length && segs[i + 1].length > 0) {
+      const start = findJwtHeader(seg);
+      if (start >= 0) {
+        out.push(`${seg.slice(0, start)}<REDACTED>`);
+        i += 3;
+        continue;
+      }
+    }
+    out.push(seg);
+    i++;
+  }
+  return out.join('.');
+}
+
 function redactSecrets(value) {
   // The credential values cover what governance-capture detects, since tool
   // output such as `cat .env` lands in these summaries too. Keys go first:
   // in `private_key: -----BEGIN ...` the name would take only `-----BEGIN`
   // as its value, and the key pattern would then no longer match.
-  return redactCredentialValues(String(value || '')
+  const masked = String(value || '')
     .replace(LINE_BREAK, ' ')
     .replace(PRIVATE_KEY_BLOCK, '<REDACTED>')
     .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
-    .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>'))
-    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '<REDACTED>')
+    .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
+    .replace(/\bsk-[A-Za-z0-9_-]{20,}/g, '<REDACTED>')
+    .replace(/[A-Za-z0-9_.-]+/g, redactJwtsInChain);
+  return redactCredentialValues(masked)
     .replace(/\bgh[pousr]_[A-Za-z0-9_]+\b/g, '<REDACTED>')
     .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>');
 }
