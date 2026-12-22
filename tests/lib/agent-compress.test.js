@@ -111,6 +111,15 @@ function runTests() {
   else failed++;
 
   if (
+    test('parseFrontmatter keeps every tool after an apostrophe in an argument', () => {
+      const { frontmatter } = parseFrontmatter("---\ntools: Read, mcp__x__y(text: 'don''t'), Edit\n---\nB.");
+      assert.deepStrictEqual(frontmatter.tools, ['Read', "mcp__x__y(text: 'don't')", 'Edit']);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('parseFrontmatter decodes a doubled single quote', () => {
       const { frontmatter } = parseFrontmatter("---\ndescription: 'Don''t edit files'\n---\nB.");
       assert.strictEqual(frontmatter.description, "Don't edit files");
@@ -600,6 +609,29 @@ function runTests() {
   // --- Real agents directory ---
 
   const realAgentsDir = path.resolve(__dirname, '../../agents');
+  if (
+    test('catalog keeps later tools separate when an argument carries an apostrophe', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-catalog-'));
+      try {
+        fs.writeFileSync(
+          path.join(dir, 'apostrophe-agent.md'),
+          "---\nname: apostrophe-agent\ndescription: 'Handles don''t'\nmodel: haiku\ntools: Read, mcp__x__y(text: 'don''t'), Edit\n---\n\nBody paragraph."
+        );
+        const catalog = buildAgentCatalog(dir, { mode: 'catalog' });
+        assert.strictEqual(catalog.agents.length, 1);
+        assert.deepStrictEqual(
+          catalog.agents[0].tools,
+          ['Read', "mcp__x__y(text: 'don't')", 'Edit']
+        );
+        assert.strictEqual(catalog.agents[0].description, "Handles don't");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
   if (
     test('buildAgentCatalog works with real agents directory', () => {
       if (!fs.existsSync(realAgentsDir)) return; // skip if not present
