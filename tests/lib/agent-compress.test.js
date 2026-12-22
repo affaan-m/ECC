@@ -111,6 +111,15 @@ function runTests() {
   else failed++;
 
   if (
+    test('parseFrontmatter decodes a doubled single quote', () => {
+      const { frontmatter } = parseFrontmatter("---\ndescription: 'Don''t edit files'\n---\nB.");
+      assert.strictEqual(frontmatter.description, "Don't edit files");
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('parseFrontmatter strips a quoted value that ends in a backslash', () => {
       const { frontmatter } = parseFrontmatter("---\ndescription: 'C:\\dir\\'\n---\nB.");
       assert.strictEqual(frontmatter.description, 'C:\\dir\\');
