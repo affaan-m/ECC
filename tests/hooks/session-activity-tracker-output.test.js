@@ -235,6 +235,20 @@ function runTests() {
     assert.strictEqual(summarizeOutput('AUTH=dXNlcjpwYXNz ./client'), 'AUTH=<REDACTED> ./client');
     assert.strictEqual(summarizeOutput('curl -H "Authorization: Negotiate opaque-canary-value" https://x.test'),
       'curl -H "Authorization:<REDACTED> https://x.test');
+    assert.strictEqual(summarizeOutput('authorization=DPoP opaque-canary-value'), 'Authorization:<REDACTED>');
+    assert.strictEqual(summarizeOutput('authorization scheme documentation'), 'authorization scheme documentation');
+    const dpopRow = buildActivityRow(
+      {
+        hook_event_name: 'PostToolUse',
+        session_id: 'sess-dpop',
+        tool_name: 'CustomTool',
+        tool_input: {},
+        tool_output: 'authorization=DPoP opaque-canary-value',
+      },
+      {}
+    );
+    assert.ok(!dpopRow.output_summary.includes('opaque-canary-value'), dpopRow.output_summary);
+    assert.ok(dpopRow.output_summary.includes('Authorization:<REDACTED>'), dpopRow.output_summary);
     assert.strictEqual(summarizeOutput('echo AKIAIOSFODNN7EXAMPLE ASIAIOSFODNN7EXAMPLE'), 'echo <REDACTED> <REDACTED>');
   }) ? passed++ : failed++);
 

@@ -45,11 +45,14 @@ function redactCredentialValues(text) {
     // explicitly named auth assignments can instead include a scheme prefix.
     const isAuthHeader = /^authorization$/i.test(match[1]);
     const isAuth = /^auth$/i.test(match[1]);
-    const schemePattern = (isAuthHeader && match[3] !== '=')
+    if (isAuthHeader && match[3] !== ':' && match[3] !== '=') continue;
+    const schemePattern = (isAuthHeader && match[3] === ':')
       ? /^\S+\s+/
-      : (isAuthHeader || isAuth)
-        ? /^(?:bearer|basic|token|bot|negotiate|digest|ntlm)\s+/i
-        : /^(?:bearer|basic|token|bot)\s+/i;
+      : isAuthHeader
+        ? /^(?:(?:bearer|basic|token|bot|negotiate|digest|ntlm)\s+|[A-Za-z][A-Za-z0-9._-]*\s+(?=(?:\S{8,}|\S*[\d_./+=-]\S*)(?:\s|$)))/i
+        : isAuth
+          ? /^(?:bearer|basic|token|bot|negotiate|digest|ntlm)\s+/i
+          : /^(?:bearer|basic|token|bot)\s+/i;
     const afterMatch = text.slice(match.index + match[0].length);
     const authScheme = (match[3] !== '=' || isAuthHeader || isAuth)
       ? schemePattern.exec(afterMatch)

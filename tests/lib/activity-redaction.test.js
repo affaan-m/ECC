@@ -61,6 +61,14 @@ test('redacts credential after Negotiate in authorization assignments', () => {
     'Authorization:<REDACTED>'
   );
   assert.strictEqual(
+    redactSecrets('authorization=DPoP opaque-canary-value'),
+    'Authorization:<REDACTED>'
+  );
+  assert.strictEqual(
+    redactSecrets('authorization=CustomScheme tok_1234'),
+    'Authorization:<REDACTED>'
+  );
+  assert.strictEqual(
     redactSecrets('Authorization: Digest username="u", nonce="n", response="abc123"'),
     'Authorization:<REDACTED>'
   );
