@@ -36,41 +36,73 @@ function classifyDestructiveCommand(toolName, command) {
 const ENV_REF_EXEMPTION = String.raw`(?:\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)|process\.env(?:\.[A-Za-z_$][\w$]*|\[\\?["'][A-Za-z_$][\w$]*\\?["']\]))`;
 const ENV_REF_EXACT_RE = new RegExp(`^${ENV_REF_EXEMPTION}$`, 'i');
 const GENERIC_SECRET_KEY_RE = /(?:secret|password|token|api[_-]?key)\s*[:=]\s*/gi;
-const ENV_REF_PREFIX_RE = new RegExp(`^${ENV_REF_EXEMPTION}(?=$|[\\r\\n,;}\\]]|[ \\t]+(?:$|[\\r\\n;,}\\]]|(?![ \\t]|\\|\\||\\?\\?|\\+)))`, 'i');
 
 function hasGenericSecretRaw(text) {
   GENERIC_SECRET_KEY_RE.lastIndex = 0;
   let match;
   while ((match = GENERIC_SECRET_KEY_RE.exec(text))) {
-    const start = match.index + match[0].length;
-    const ch = text[start];
-    if (!ch) continue;
-    if (ch === '"') {
-      let i = start + 1;
-      while (i < text.length && text[i] !== '"') {
-        if (text[i] === '\\' && i + 1 < text.length) i += 2;
-        else i += 1;
+    let i = match.index + match[0].length;
+    if (!text[i]) continue;
+    let sawEnvRef = false;
+    let hasLiteral = false;
+    let totalLen = 0;
+    let firstSegIsSingle = false;
+    let firstSegLen = 0;
+    let first = true;
+    while (i < text.length && !/[\s,;}\]]/.test(text[i])) {
+      const ch = text[i];
+      if (ch === '"') {
+        const segStart = i + 1;
+        i = segStart;
+        while (i < text.length && text[i] !== '"') {
+          if (text[i] === '\\' && i + 1 < text.length) i += 2;
+          else i += 1;
+        }
+        const inner = text.slice(segStart, i);
+        if (i < text.length && text[i] === '"') i += 1;
+        if (ENV_REF_EXACT_RE.test(inner)) {
+          sawEnvRef = true;
+        } else if (inner.length > 0) {
+          hasLiteral = true;
+          totalLen += inner.length;
+        }
+        if (first) firstSegLen = inner.length;
+      } else if (ch === "'") {
+        // Single-quoted shell strings are literal values (not expansions).
+        const end = text.indexOf("'", i + 1);
+        const inner = end < 0 ? text.slice(i + 1) : text.slice(i + 1, end);
+        i = end < 0 ? text.length : end + 1;
+        if (inner.length > 0) {
+          hasLiteral = true;
+          totalLen += inner.length;
+        }
+        if (first) {
+          firstSegIsSingle = true;
+          firstSegLen = inner.length;
+        }
+      } else {
+        const rest = text.slice(i);
+        const envMatch = new RegExp(`^${ENV_REF_EXEMPTION}`, 'i').exec(rest);
+        if (envMatch && (rest.length === envMatch[0].length || /[\s"'`,;}\]]/.test(rest[envMatch[0].length]))) {
+          sawEnvRef = true;
+          i += envMatch[0].length;
+        } else {
+          const bare = /^[^\s"'`,;}\]]+/.exec(rest);
+          if (!bare) break;
+          hasLiteral = true;
+          totalLen += bare[0].length;
+          if (first) firstSegLen = bare[0].length;
+          i += bare[0].length;
+        }
       }
-      const inner = text.slice(start + 1, i);
-      const afterClose = text.slice(i + 1);
-      // Exempt pure double-quoted env refs only when nothing literal is appended
-      // (including adjoining single- or double-quoted literal segments).
-      const literalTail = /^[^\s,;}\]]+/.exec(afterClose);
-      if (ENV_REF_EXACT_RE.test(inner) && !literalTail) continue;
-      if (inner.length >= 8 || (ENV_REF_EXACT_RE.test(inner) && literalTail && literalTail[0].length >= 1)) {
-        return true;
-      }
-    } else if (ch === "'") {
-      // Single-quoted shell strings are literal values (not expansions).
-      const end = text.indexOf("'", start + 1);
-      const inner = end < 0 ? text.slice(start + 1) : text.slice(start + 1, end);
-      if (inner.length >= 8) return true;
-    } else {
-      const rest = text.slice(start);
-      if (ENV_REF_PREFIX_RE.test(rest)) continue;
-      const bare = /^[^\s"'`,;}\]]+/.exec(rest);
-      if (bare && bare[0].length >= 8) return true;
+      first = false;
     }
+    if (sawEnvRef) {
+      // Adjoining literal content or a fallback operator after whitespace (||, ??, +).
+      if (hasLiteral || /^[ \t]+(?:\|\||\?\?|\+)/.test(text.slice(i))) return true;
+      continue;
+    }
+    if (hasLiteral && (totalLen >= 8 || (firstSegIsSingle && firstSegLen >= 8))) return true;
   }
   return false;
 }
@@ -147,14 +179,17 @@ function detectSecrets(text, options = {}) {
   if (!text || typeof text !== 'string') return [];
 
   const normalized = stripAnsi(text);
+  const candidates = normalized === text ? [text] : [text, normalized];
   const serialized = Boolean(options && options.serialized);
   const findings = [];
   for (const { name, pattern, serializedPattern, test } of SECRET_PATTERNS) {
-    const matched = serialized && serializedPattern
-      ? serializedPattern.test(normalized)
-      : test
-        ? test(normalized)
-        : pattern.test(normalized);
+    const matched = candidates.some(candidate =>
+      serialized && serializedPattern
+        ? serializedPattern.test(candidate)
+        : test
+          ? test(candidate)
+          : pattern.test(candidate)
+    );
     if (matched) {
       findings.push({ name });
     }
