@@ -18,6 +18,14 @@ const ANSI_ESCAPES = {
 };
 const SHELL_BINARIES = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
 const SHELL_WRAPPERS = new Set(['env', 'sudo', 'command', 'exec', 'time', 'nohup']);
+const JS_EXEC_FUNCTIONS = new Set([
+  'exec',
+  'execSync',
+  'execFile',
+  'execFileSync',
+  'spawn',
+  'spawnSync',
+]);
 
 function createShellScanState() {
   return {
@@ -179,13 +187,23 @@ function advanceDollarOutside(script, state) {
 
 function advanceDollarParen(script, state) {
   const parsed = parseDollarSubstitution(script, state.index);
-  const nested = { kind: 'substitution', text: parsed.body, start: parsed.bodyStart };
+  const nested = {
+    kind: 'substitution',
+    text: parsed.body,
+    start: parsed.bodyStart,
+    outputToCommand: true,
+  };
   return attachNestedShell(state, nested, state.index, parsed.endIndex);
 }
 
 function advanceBacktick(script, state) {
   const parsed = parseBacktickSubstitution(script, state.index);
-  const nested = { kind: 'substitution', text: parsed.body, start: parsed.bodyStart };
+  const nested = {
+    kind: 'substitution',
+    text: parsed.body,
+    start: parsed.bodyStart,
+    outputToCommand: true,
+  };
   return attachNestedShell(state, nested, state.index, parsed.endIndex);
 }
 
@@ -203,7 +221,11 @@ function advanceAmpersand(script, state) {
 
 function advanceLessThan(script, state) {
   const index = state.index;
-  if (script[index + 1] === '<' && script[index + 2] !== '<') {
+  if (script[index + 1] === '<') {
+    if (script[index + 2] === '<') {
+      const finished = finishShellWord(state);
+      return { ...finished, index: index + 3, atWordStart: true };
+    }
     const parsed = parseHeredocStart(script, index);
     if (parsed) {
       const base = finishShellWord(state);
@@ -218,19 +240,28 @@ function advanceLessThan(script, state) {
   return advanceWordDelimiter(state);
 }
 
+function peekShellWords(state) {
+  return state.word ? [...state.words, state.word] : state.words;
+}
+
 function advanceNewline(script, state) {
-  const finished = finishShellCommand(state);
   if (state.pendingHeredocs.length === 0) {
+    const finished = finishShellCommand(state);
     return { ...finished, index: state.index + 1, atWordStart: true };
   }
   const start = state.index + 1;
-  const end = consumeHeredocBodies(script, start, state.pendingHeredocs);
+  const located = locateHeredocBodies(script, start, state.pendingHeredocs);
+  const extraNested = buildHeredocNested(peekShellWords(state), located.bodies);
+  const withNested = extraNested.length > 0
+    ? { ...state, currentNestedRaw: [...state.currentNestedRaw, ...extraNested] }
+    : state;
+  const finished = finishShellCommand(withNested);
   return {
     ...finished,
-    index: end,
+    index: located.cursor,
     atWordStart: true,
     pendingHeredocs: [],
-    blankRanges: [...finished.blankRanges, { start, end }],
+    blankRanges: [...finished.blankRanges, { start, end: located.cursor }],
   };
 }
 
@@ -360,7 +391,7 @@ function parseHeredocStart(script, index) {
     return null;
   }
   return {
-    heredoc: { delimiter: delimiter.value, stripTabs },
+    heredoc: { delimiter: delimiter.value, stripTabs, quoted: delimiter.quoted },
     nextIndex: delimiter.nextIndex,
   };
 }
@@ -375,6 +406,7 @@ function skipHorizontalSpace(script, cursor) {
 
 function readHeredocDelimiter(script, startIndex) {
   let value = '';
+  let quoted = false;
   let i = startIndex;
   while (i < script.length) {
     const ch = script[i];
@@ -382,17 +414,20 @@ function readHeredocDelimiter(script, startIndex) {
     if (ch === "'") {
       const close = script.indexOf("'", i + 1);
       if (close === -1) return null;
+      quoted = true;
       value += script.slice(i + 1, close);
       i = close + 1;
       continue;
     }
     if (ch === '"') {
       const close = findQuotedEnd(script, i + 1, '"');
+      quoted = true;
       value += decodeDoubleQuotedSlice(script.slice(i + 1, close));
       i = close + 1;
       continue;
     }
     if (ch === '\\' && i + 1 < script.length) {
+      quoted = true;
       value += script[i + 1];
       i += 2;
       continue;
@@ -400,7 +435,7 @@ function readHeredocDelimiter(script, startIndex) {
     value += ch;
     i += 1;
   }
-  return { value, nextIndex: i };
+  return { value, nextIndex: i, quoted };
 }
 
 function findQuotedEnd(script, startIndex, quote) {
@@ -429,11 +464,16 @@ function decodeDoubleQuotedSlice(value) {
   return result;
 }
 
-function consumeHeredocBodies(script, startIndex, heredocs) {
-  return heredocs.reduce(
-    (cursor, heredoc) => findHeredocEnd(script, cursor, heredoc).nextIndex,
-    startIndex,
-  );
+function locateHeredocBodies(script, startIndex, heredocs) {
+  return heredocs.reduce((state, heredoc) => {
+    const found = findHeredocEnd(script, state.cursor, heredoc);
+    const rawBody = script.slice(state.cursor, found.bodyEnd);
+    const body = heredoc.stripTabs ? rawBody.replace(/^\t+/gm, '') : rawBody;
+    return {
+      cursor: found.nextIndex,
+      bodies: [...state.bodies, { heredoc, body, bodyStart: state.cursor }],
+    };
+  }, { cursor: startIndex, bodies: [] });
 }
 
 function findHeredocEnd(script, startIndex, heredoc) {
@@ -444,12 +484,67 @@ function findHeredocEnd(script, startIndex, heredoc) {
     const rawLine = script.slice(cursor, end).replace(/\r$/, '');
     const candidate = heredoc.stripTabs ? rawLine.replace(/^\t+/, '') : rawLine;
     if (candidate === heredoc.delimiter) {
-      return { nextIndex: lineEnd === -1 ? script.length : lineEnd + 1 };
+      return { bodyEnd: cursor, nextIndex: lineEnd === -1 ? script.length : lineEnd + 1 };
     }
-    if (lineEnd === -1) return { nextIndex: script.length };
+    if (lineEnd === -1) return { bodyEnd: script.length, nextIndex: script.length };
     cursor = lineEnd + 1;
   }
-  return { nextIndex: script.length };
+  return { bodyEnd: script.length, nextIndex: script.length };
+}
+
+function buildHeredocNested(words, bodies) {
+  const shellProgram = isShellStdinProgram(words);
+  return bodies.flatMap((entry, index) => {
+    if (index === 0 && shellProgram) {
+      return [{ kind: 'heredoc', text: entry.body, start: entry.bodyStart }];
+    }
+    if (entry.heredoc.quoted) return [];
+    return collectHeredocSubstitutions(entry.body, entry.bodyStart);
+  });
+}
+
+function isShellStdinProgram(words) {
+  const commandIndex = findShellCommandIndex(words);
+  if (commandIndex === -1) return false;
+  const args = words.slice(commandIndex + 1).map(word => word.value);
+  if (args.some(arg => /^-[A-Za-z]*c[A-Za-z]*$/.test(arg))) return false;
+  return args.every(arg => /^-/.test(arg));
+}
+
+function collectHeredocSubstitutions(body, bodyStart) {
+  let nested = [];
+  let i = 0;
+  while (i < body.length) {
+    const ch = body[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === '$' && body[i + 1] === '(') {
+      const parsed = parseDollarSubstitution(body, i);
+      nested = [...nested, {
+        kind: 'substitution',
+        text: parsed.body,
+        start: bodyStart + parsed.bodyStart,
+        outputToCommand: false,
+      }];
+      i = parsed.endIndex;
+      continue;
+    }
+    if (ch === '`') {
+      const parsed = parseBacktickSubstitution(body, i);
+      nested = [...nested, {
+        kind: 'substitution',
+        text: parsed.body,
+        start: bodyStart + parsed.bodyStart,
+        outputToCommand: false,
+      }];
+      i = parsed.endIndex;
+      continue;
+    }
+    i += 1;
+  }
+  return nested;
 }
 
 function applyBlankRanges(script, ranges) {
@@ -478,15 +573,20 @@ function toResolvedCommand(entry) {
     words: command.words,
     start: command.start,
     end: command.end,
-    nestedTokenValues: nested.flatMap(item => collectShellTokenValues(item.analysis)),
+    substitutedWords: nested
+      .filter(item => item.kind === 'substitution' && item.outputToCommand)
+      .flatMap(item => deterministicSubstitutionWords(item)),
   };
 }
 
-function collectShellTokenValues(analysis) {
-  return analysis.commands.flatMap(command => [
-    ...command.words.map(word => word.value),
-    ...command.nestedTokenValues,
-  ]);
+function deterministicSubstitutionWords(item) {
+  const analysis = item.analysis;
+  if (!analysis || analysis.commands.length !== 1) return [];
+  if (/[<>|;&\n`]/.test(analysis.clean.trim())) return [];
+  const words = analysis.commands[0].words.map(word => word.value);
+  const commandName = words[0] ? words[0].replace(/^.*\//, '') : '';
+  if (commandName !== 'echo') return [];
+  return words.slice(1).filter(word => !/^-[neE]+$/.test(word));
 }
 
 function analyzeShell(script) {
@@ -544,8 +644,8 @@ function flattenShellAnalysis(analysis) {
   ];
 }
 
-function extractJavaScriptStringLiterals(script) {
-  let literals = [];
+function extractJavaScriptCommandStrings(script) {
+  let commands = [];
   let index = 0;
   while (index < script.length) {
     const ch = script[index];
@@ -558,14 +658,64 @@ function extractJavaScriptStringLiterals(script) {
       continue;
     }
     if (ch === "'" || ch === '"' || ch === '`') {
-      const literal = readJavaScriptStringLiteral(script, index, ch);
-      literals = [...literals, { text: literal.value, start: literal.start }];
-      index = literal.nextIndex;
+      index = readJavaScriptStringLiteral(script, index, ch).nextIndex;
+      continue;
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      const identifier = readJavaScriptIdentifier(script, index);
+      const argument = JS_EXEC_FUNCTIONS.has(identifier.value)
+        ? readExecCallArgument(script, identifier.nextIndex)
+        : null;
+      if (argument) {
+        commands = [...commands, argument];
+        index = argument.nextIndex;
+        continue;
+      }
+      index = identifier.nextIndex;
       continue;
     }
     index += 1;
   }
-  return literals;
+  return commands;
+}
+
+function readJavaScriptIdentifier(script, index) {
+  let end = index + 1;
+  while (end < script.length && /[A-Za-z0-9_$]/.test(script[end])) {
+    end += 1;
+  }
+  return { value: script.slice(index, end), nextIndex: end };
+}
+
+function readExecCallArgument(script, index) {
+  let cursor = skipJavaScriptTrivia(script, index);
+  if (script[cursor] !== '(') return null;
+  cursor = skipJavaScriptTrivia(script, cursor + 1);
+  const quote = script[cursor];
+  if (quote !== "'" && quote !== '"' && quote !== '`') return null;
+  const literal = readJavaScriptStringLiteral(script, cursor, quote);
+  return { text: literal.value, start: literal.start, nextIndex: literal.nextIndex };
+}
+
+function skipJavaScriptTrivia(script, index) {
+  let cursor = index;
+  while (cursor < script.length) {
+    const ch = script[cursor];
+    if (/\s/.test(ch)) {
+      cursor += 1;
+      continue;
+    }
+    if (ch === '/' && script[cursor + 1] === '/') {
+      cursor = skipJavaScriptLineComment(script, cursor);
+      continue;
+    }
+    if (ch === '/' && script[cursor + 1] === '*') {
+      cursor = skipJavaScriptBlockComment(script, cursor);
+      continue;
+    }
+    break;
+  }
+  return cursor;
 }
 
 function skipJavaScriptLineComment(script, index) {
@@ -600,7 +750,6 @@ function readJavaScriptStringLiteral(script, index, quote) {
 
 module.exports = {
   analyzeShell,
-  collectShellTokenValues,
-  extractJavaScriptStringLiterals,
+  extractJavaScriptCommandStrings,
   flattenShellAnalysis,
 };

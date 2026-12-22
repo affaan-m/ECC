@@ -22,7 +22,7 @@ const {
 } = require('./lib/workflow-yaml');
 const {
   analyzeShell,
-  extractJavaScriptStringLiterals,
+  extractJavaScriptCommandStrings,
   flattenShellAnalysis,
 } = require('./lib/workflow-shell');
 
@@ -101,14 +101,21 @@ function checkoutStepRuleViolations(context, rule, stepNode) {
   const refNode = getCheckoutRefNode(stepNode);
   const refValue = scalarText(refNode);
   if (!refValue) return [];
-  const refMatch = refValue.match(rule.refPattern);
+  const normalizedRef = refValue.trim();
+  const refMatch = normalizedRef.match(rule.refPattern);
   if (!refMatch) return [];
   return [{
     filePath: context.filePath,
     event: rule.event,
     description: rule.description,
-    expression: `ref: ${refValue.trim()}`,
-    line: lineForDecodedOffset(context.rawSource, refNode, refValue, refMatch.index),
+    expression: `ref: ${normalizedRef}`,
+    line: lineForDecodedOffset(
+      context.rawSource,
+      refNode,
+      refValue,
+      0,
+      firstTokenAt(normalizedRef, 0),
+    ),
   }];
 }
 
@@ -159,7 +166,7 @@ function buildContextsForScript(rawSource, filePath, script) {
   if (script.kind === 'run') {
     return [makeScriptContext(rawSource, filePath, script.node, script.text, 0, analyzeShell(script.text))];
   }
-  return extractJavaScriptStringLiterals(script.text).map(literal => makeScriptContext(
+  return extractJavaScriptCommandStrings(script.text).map(literal => makeScriptContext(
     rawSource,
     filePath,
     script.node,
@@ -203,7 +210,7 @@ function installViolationsForFragment(scriptContext, fragment) {
   return fragment.analysis.commands.flatMap(command => {
     const flags = [
       ...command.words.map(word => word.value),
-      ...command.nestedTokenValues,
+      ...command.substitutedWords,
     ];
     return findInstallInvocations(command.words)
       .filter(invocation => !flags.includes(invocation.rule.flag))
@@ -305,11 +312,27 @@ function collectCacheViolations(context) {
   ];
 }
 
+function makeParseErrorViolation(context, error) {
+  const line = error && error.mark && Number.isInteger(error.mark.line)
+    ? error.mark.line + 1
+    : 1;
+  const reason = error && error.reason ? error.reason : String(error && error.message || error);
+  return {
+    filePath: context.filePath,
+    event: 'yaml parse error',
+    description: `workflow YAML must parse cleanly: ${reason}`,
+    expression: reason,
+    line,
+  };
+}
+
 function findViolations(filePath, rawSource) {
   const sanitizedSource = stripYamlComments(rawSource);
   const parsed = parseWorkflowDocuments(rawSource);
-  const documents = parsed.ok ? parsed.documents : [];
-  const context = { filePath, rawSource, sanitizedSource, documents };
+  const context = { filePath, rawSource, sanitizedSource, documents: parsed.documents };
+  if (!parsed.ok) {
+    return [makeParseErrorViolation(context, parsed.error)];
+  }
   return [
     ...collectCheckoutRuleViolations(context),
     ...collectWriteCheckoutViolations(context),

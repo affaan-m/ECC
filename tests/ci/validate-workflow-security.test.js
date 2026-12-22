@@ -42,6 +42,18 @@ function runValidator(files) {
   }
 }
 
+function checkCase(name, files, expectFailure, pattern) {
+  return test(name, () => {
+    const result = runValidator(files);
+    if (expectFailure) {
+      assert.notStrictEqual(result.status, 0, 'Expected validator to fail');
+      if (pattern) assert.match(result.stderr, pattern);
+      return;
+    }
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  });
+}
+
 function run() {
   console.log('\n=== Testing workflow security validation ===\n');
 
@@ -677,6 +689,102 @@ function run() {
     assert.match(result.stderr, /unsafe-folded-audit-line\.yml:10\b/);
     assert.match(result.stderr, /npm audit must also verify registry signatures/);
   })) passed++; else failed++;
+
+  if (checkCase(
+    'rejects unguarded install in heredoc body passed to a shell',
+    { 'unsafe-heredoc-shell.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          bash <<'EOF'\n          npm ci\n          EOF\n` },
+    true,
+    /npm ci must include --ignore-scripts/,
+  )) passed++; else failed++;
+  if (checkCase(
+    'rejects install substitution in an unquoted heredoc body',
+    { 'unsafe-heredoc-expansion.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cat <<EOF\n          $(npm ci)\n          EOF\n` },
+    true,
+    /npm ci must include --ignore-scripts/,
+  )) passed++; else failed++;
+  if (checkCase(
+    'ignores command substitution text in a quoted heredoc body',
+    { 'safe-heredoc-expansion.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cat <<'EOF'\n          $(npm ci)\n          EOF\n` },
+    false,
+  )) passed++; else failed++;
+  if (checkCase(
+    'rejects install after a here-string operator',
+    { 'unsafe-here-string.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cat <<<"hello"\n          npm ci\n` },
+    true,
+    /npm ci must include --ignore-scripts/,
+  )) passed++; else failed++;
+  if (checkCase(
+    'rejects outer install when substitution output is discarded',
+    { 'unsafe-substitution-redirect.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci $(true; echo --ignore-scripts >/dev/null)\n` },
+    true,
+    /npm ci must include --ignore-scripts/,
+  )) passed++; else failed++;
+  if (checkCase(
+    'rejects outer install when nested source only mentions the flag',
+    { 'unsafe-substitution-source.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci $(\n            : --ignore-scripts\n          )\n` },
+    true,
+    /npm ci must include --ignore-scripts/,
+  )) passed++; else failed++;
+  if (checkCase(
+    'ignores non-executable message strings in github-script inputs',
+    { 'safe-github-script-messages.yml': `name: Safe\non:\n  push:\njobs:\n  update:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/github-script@v9\n        with:\n          script: |\n            console.log('npm ci')\n            console.log('npm audit signatures')\n` },
+    false,
+  )) passed++; else failed++;
+  if (checkCase(
+    'does not let github-script messages satisfy npm audit signatures',
+    { 'unsafe-github-script-message-audit.yml': `name: Unsafe\non:\n  push:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm audit --audit-level=high\n      - uses: actions/github-script@v9\n        with:\n          script: |\n            console.log('npm audit signatures')\n` },
+    true,
+    /npm audit must also verify registry signatures/,
+  )) passed++; else failed++;
+  if (checkCase(
+    'rejects unguarded install from an aliased run value',
+    { 'unsafe-aliased-install.yml': `name: Unsafe\non:\n  push:\nenv:\n  CMD: &cmd npm install\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: *cmd\n` },
+    true,
+    /npm install must include --ignore-scripts/,
+  )) passed++; else failed++;
+  if (checkCase(
+    'allows guarded install from an aliased run value',
+    { 'safe-aliased-install.yml': `name: Safe\non:\n  push:\nenv:\n  CMD: &cmd npm install --ignore-scripts\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: *cmd\n` },
+    false,
+  )) passed++; else failed++;
+  if (checkCase(
+    'rejects untrusted checkout from an aliased uses value',
+    { 'unsafe-aliased-checkout.yml': `name: Unsafe\non:\n  pull_request_target:\nenv:\n  CHECKOUT: &chk actions/checkout@v4\njobs:\n  inspect:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: *chk\n        with:\n          ref: \${{ github.event.pull_request.head.sha }}\n` },
+    true,
+    /pull_request_target must not checkout an untrusted pull_request head ref/,
+  )) passed++; else failed++;
+  if (checkCase(
+    'accepts persist-credentials: false through an aliased with mapping',
+    { 'safe-aliased-with.yml': `name: Safe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with: &persist\n          persist-credentials: false\n      - uses: actions/checkout@v4\n        with: *persist\n      - run: npm ci --ignore-scripts\n` },
+    false,
+  )) passed++; else failed++;
+  if (checkCase(
+    'handles cyclic YAML aliases without recursion errors',
+    { 'safe-cyclic-alias.yml': `name: Safe\non:\n  push:\ncustom: &a [*a]\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo safe\n` },
+    false,
+  )) passed++; else failed++;
+  if (checkCase(
+    'rejects untrusted checkout ref padded with whitespace',
+    { 'unsafe-padded-ref.yml': `name: Unsafe\non:\n  pull_request_target:\njobs:\n  inspect:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: " refs/pull/123/head "\n          persist-credentials: false\n` },
+    true,
+    /pull_request_target must not checkout an untrusted pull_request head ref/,
+  )) passed++; else failed++;
+  if (checkCase(
+    'allows padded base checkout ref under pull_request_target',
+    { 'safe-padded-base-ref.yml': `name: Safe\non:\n  pull_request_target:\njobs:\n  inspect:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: " main "\n          persist-credentials: false\n` },
+    false,
+  )) passed++; else failed++;
+  if (checkCase(
+    'reports YAML parse failures as violations',
+    { 'unsafe-invalid-yaml.yml': `name: Broken\non:\n  push:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: [\n` },
+    true,
+    /workflow YAML must parse cleanly/,
+  )) passed++; else failed++;
+  if (checkCase(
+    'allows valid GitHub Actions expressions through YAML parsing',
+    { 'safe-expressions.yml': `name: Safe\non:\n  push:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    if: \${{ !cancelled() }}\n    steps:\n      - run: echo \${{ github.ref }}\n` },
+    false,
+  )) passed++; else failed++;
 
   console.log(`\nPassed: ${passed}`);
   console.log(`Failed: ${failed}`);

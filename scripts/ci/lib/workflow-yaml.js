@@ -13,10 +13,72 @@ const { EVENT_ID } = yaml;
 function parseWorkflowDocuments(source) {
   try {
     const events = yaml.parseEvents(source, {});
-    return { ok: true, documents: parseDocuments(events, source), error: null };
+    const rawDocuments = parseDocuments(events, source);
+    const anchors = rawDocuments.reduce(
+      (map, document) => ({ ...map, ...collectAnchors(document) }),
+      {},
+    );
+    const documents = rawDocuments.map(document => resolveAliases(document, anchors, new Set()));
+    return { ok: true, documents, error: null };
   } catch (error) {
     return { ok: false, documents: [], error };
   }
+}
+
+function anchorName(event, source) {
+  if (!event || event.anchorStart === undefined || event.anchorStart < 0) {
+    return null;
+  }
+  return source.slice(event.anchorStart, event.anchorEnd);
+}
+
+function collectAnchors(node) {
+  if (!node || node.kind === 'alias') return {};
+  const own = node.anchor ? { [node.anchor]: node } : {};
+  if (node.kind === 'mapping') {
+    return node.entries.reduce((acc, entry) => ({
+      ...acc,
+      ...collectAnchors(entry.key),
+      ...collectAnchors(entry.value),
+    }), own);
+  }
+  if (node.kind === 'sequence') {
+    return node.items.reduce(
+      (acc, item) => ({ ...acc, ...collectAnchors(item) }),
+      own,
+    );
+  }
+  return own;
+}
+
+function resolveAliases(node, anchors, seen) {
+  if (!node) return node;
+  if (node.kind === 'alias') return resolveAliasTarget(node, anchors, seen);
+  if (node.kind === 'scalar' || seen.has(node)) return node;
+  const nextSeen = new Set(seen);
+  nextSeen.add(node);
+  if (node.kind === 'mapping') {
+    return {
+      ...node,
+      entries: node.entries.map(entry => ({
+        key: resolveAliases(entry.key, anchors, nextSeen),
+        value: resolveAliases(entry.value, anchors, nextSeen),
+      })),
+    };
+  }
+  if (node.kind === 'sequence') {
+    return {
+      ...node,
+      items: node.items.map(item => resolveAliases(item, anchors, nextSeen)),
+    };
+  }
+  return node;
+}
+
+function resolveAliasTarget(node, anchors, seen) {
+  const target = anchors[node.anchor];
+  if (!target || seen.has(target)) return node;
+  return resolveAliases(target, anchors, seen);
 }
 
 function parseDocuments(events, source) {
@@ -65,12 +127,14 @@ function parseNode(events, index, source) {
 }
 
 function parseScalarNode(event, index, source) {
+  const anchor = anchorName(event, source);
   const node = {
     kind: 'scalar',
     style: event.style,
     start: event.valueStart,
     end: event.valueEnd,
     value: yaml.getScalarValue(source, event),
+    ...(anchor ? { anchor } : {}),
   };
   return { node, next: index + 1 };
 }
@@ -94,8 +158,16 @@ function parseMappingNode(events, index, source) {
     cursor = value.next;
   }
   const end = entries.length > 0 ? entries[entries.length - 1].value.end : event.start;
+  const anchor = anchorName(event, source);
   return {
-    node: { kind: 'mapping', style: event.style, start: event.start, end, entries },
+    node: {
+      kind: 'mapping',
+      style: event.style,
+      start: event.start,
+      end,
+      entries,
+      ...(anchor ? { anchor } : {}),
+    },
     next: cursor + 1,
   };
 }
@@ -112,8 +184,16 @@ function parseSequenceNode(events, index, source) {
     cursor = item.next;
   }
   const end = items.length > 0 ? items[items.length - 1].end : event.start;
+  const anchor = anchorName(event, source);
   return {
-    node: { kind: 'sequence', style: event.style, start: event.start, end, items },
+    node: {
+      kind: 'sequence',
+      style: event.style,
+      start: event.start,
+      end,
+      items,
+      ...(anchor ? { anchor } : {}),
+    },
     next: cursor + 1,
   };
 }
@@ -148,8 +228,13 @@ function childNodes(node) {
   return [];
 }
 
-function flattenNodes(nodes) {
-  return nodes.flatMap(node => [node, ...flattenNodes(childNodes(node))]);
+function flattenNodes(nodes, visited = new Set()) {
+  return nodes.filter(Boolean).flatMap(node => {
+    if (visited.has(node)) return [];
+    const nextVisited = new Set(visited);
+    nextVisited.add(node);
+    return [node, ...flattenNodes(childNodes(node), nextVisited)];
+  });
 }
 
 function runEntries(mappingNode) {
