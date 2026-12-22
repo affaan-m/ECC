@@ -118,6 +118,12 @@ async function runTests() {
     assert.ok(detectSecrets("export PASSWORD='$API_KEY'").some(f => f.name === 'generic_secret'));
     // Raw 8-char password containing a backslash must stay detected
     assert.ok(detectSecrets('PASSWORD="ab\\cdefg"').some(f => f.name === 'generic_secret'));
+    // Escaped quotes inside raw and serialized passwords must stay detected
+    assert.ok(detectSecrets('const password = "abc\\"defgh";').some(f => f.name === 'generic_secret'));
+    {
+      const ev = analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content: 'const password = "abc\\"defgh";' } });
+      assert.ok(ev.some(e => e.eventType === 'secret_detected'), 'escaped quote in serialized tool input');
+    }
     // Serialized short quoted values must NOT count the escaped closing quote as content
     for (const content of ['API_KEY="short12"', 'API_KEY="short12"; echo visible']) {
       const ev = analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content } });
