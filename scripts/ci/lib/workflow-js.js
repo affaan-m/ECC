@@ -5,6 +5,8 @@
  * child_process exec/spawn calls, including computed member calls.
  */
 
+const { findConditionalEnd, findStatementEnd } = require('./workflow-js-flow');
+
 const JS_ESCAPES = {
   n: '\n',
   t: '\t',
@@ -23,44 +25,97 @@ const JS_EXEC_FUNCTIONS = new Set([
   'spawn',
   'spawnSync',
 ]);
+const UNKNOWN_BINDING = { kind: 'unknown' };
 
 function extractJavaScriptCommandStrings(script) {
-  let commands = [];
-  let bindings = {};
-  let index = 0;
-  while (index < script.length) {
-    const ch = script[index];
-    if (ch === '/' && script[index + 1] === '/') {
-      index = skipJavaScriptLineComment(script, index);
-      continue;
-    }
-    if (ch === '/' && script[index + 1] === '*') {
-      index = skipJavaScriptBlockComment(script, index);
-      continue;
-    }
-    if (ch === "'" || ch === '"' || ch === '`') {
-      index = readJavaScriptStringLiteral(script, index, ch).nextIndex;
-      continue;
-    }
-    if (ch === '.') {
-      index = skipPropertyAccess(script, index);
-      continue;
-    }
-    if (/[A-Za-z_$]/.test(ch)) {
-      const identifier = readJavaScriptIdentifier(script, index);
-      const handled = handleJavaScriptIdentifier(script, identifier, bindings, commands);
-      if (handled) {
-        commands = handled.commands;
-        bindings = handled.bindings;
-        index = handled.nextIndex;
-        continue;
-      }
-      index = identifier.nextIndex;
-      continue;
-    }
-    index += 1;
+  let state = { index: 0, commands: [], scopes: [{}], conditionalStack: [] };
+  while (state.index < script.length) {
+    state = advanceJavaScriptState(script, state);
   }
-  return commands;
+  return state.commands;
+}
+
+function advanceJavaScriptState(script, state) {
+  const index = state.index;
+  const conditionalStack = state.conditionalStack.filter(end => index < end);
+  const conditional = conditionalStack.length > 0;
+  const ch = script[index];
+  if (ch === '/' && script[index + 1] === '/') {
+    return { ...state, index: skipJavaScriptLineComment(script, index), conditionalStack };
+  }
+  if (ch === '/' && script[index + 1] === '*') {
+    return { ...state, index: skipJavaScriptBlockComment(script, index), conditionalStack };
+  }
+  if (ch === "'" || ch === '"' || ch === '`') {
+    const nextIndex = readJavaScriptStringLiteral(script, index, ch).nextIndex;
+    return { ...state, index: nextIndex, conditionalStack };
+  }
+  if (ch === '{') {
+    return { ...state, index: index + 1, scopes: [...state.scopes, {}], conditionalStack };
+  }
+  if (ch === '}') {
+    const scopes = state.scopes.length > 1 ? state.scopes.slice(0, -1) : state.scopes;
+    return { ...state, index: index + 1, scopes, conditionalStack };
+  }
+  if (ch === '.') {
+    return { ...state, index: skipPropertyAccess(script, index), conditionalStack };
+  }
+  const operatorEnd = readOperatorConditionalEnd(script, index);
+  if (operatorEnd !== null) {
+    return {
+      ...state,
+      index: operatorEnd.nextIndex,
+      conditionalStack: [...conditionalStack, operatorEnd.end],
+    };
+  }
+  if (/[A-Za-z_$]/.test(ch)) {
+    return advanceIdentifierState(script, state, conditionalStack, conditional);
+  }
+  return { ...state, index: index + 1, conditionalStack };
+}
+
+function readOperatorConditionalEnd(script, index) {
+  const ch = script[index];
+  const next = script[index + 1];
+  const prev = script[index - 1];
+  if (ch === '?' && next !== '.' && next !== '?' && prev !== '?' && prev !== '=') {
+    return { end: findStatementEnd(script, index + 1), nextIndex: index + 1 };
+  }
+  if ((ch === '&' || ch === '|') && next === ch) {
+    return { end: findStatementEnd(script, index + 2), nextIndex: index + 2 };
+  }
+  if (ch === '?' && next === '?') {
+    return { end: findStatementEnd(script, index + 2), nextIndex: index + 2 };
+  }
+  return null;
+}
+
+function advanceIdentifierState(script, state, conditionalStack, conditional) {
+  const identifier = readJavaScriptIdentifier(script, state.index);
+  const conditionalEnd = findConditionalEnd(script, identifier);
+  if (conditionalEnd !== null) {
+    return {
+      ...state,
+      index: identifier.nextIndex,
+      conditionalStack: [...conditionalStack, conditionalEnd],
+    };
+  }
+  const handled = handleJavaScriptIdentifier(
+    script,
+    identifier,
+    state.scopes,
+    state.commands,
+    conditional,
+  );
+  if (!handled) {
+    return { ...state, index: identifier.nextIndex, conditionalStack };
+  }
+  return {
+    index: handled.nextIndex,
+    commands: handled.commands,
+    scopes: handled.scopes,
+    conditionalStack,
+  };
 }
 
 function skipPropertyAccess(script, index) {
@@ -70,47 +125,54 @@ function skipPropertyAccess(script, index) {
   return readJavaScriptIdentifier(script, cursor).nextIndex;
 }
 
-function handleJavaScriptIdentifier(script, identifier, bindings, commands) {
+function handleJavaScriptIdentifier(script, identifier, scopes, commands, conditional) {
   if (identifier.value === 'const' || identifier.value === 'let' || identifier.value === 'var') {
-    const declaration = readVariableDeclaration(script, identifier.nextIndex, bindings);
+    const declaration = readVariableDeclaration(
+      script,
+      identifier.nextIndex,
+      scopes,
+      conditional,
+    );
     if (declaration) {
-      return { commands, bindings: declaration.bindings, nextIndex: declaration.nextIndex };
+      return { commands, scopes: declaration.scopes, nextIndex: declaration.nextIndex };
     }
   }
   if (identifier.value === 'import') {
-    const imported = readImportDeclaration(script, identifier.nextIndex, bindings);
+    const imported = readImportDeclaration(script, identifier.nextIndex, scopes);
     if (imported) {
-      return { commands, bindings: imported.bindings, nextIndex: imported.nextIndex };
+      return { commands, scopes: imported.scopes, nextIndex: imported.nextIndex };
     }
   }
-  const call = readProcessCall(script, identifier, bindings);
+  const call = readProcessCall(script, identifier, scopes);
   if (call) {
-    return { commands: [...commands, call.command], bindings, nextIndex: call.nextIndex };
+    return { commands: [...commands, call.command], scopes, nextIndex: call.nextIndex };
   }
-  const assignment = handleAssignment(script, identifier, bindings);
+  const assignment = handleAssignment(script, identifier, scopes, conditional);
   if (assignment) {
-    return { commands, bindings: assignment.bindings, nextIndex: assignment.nextIndex };
+    return { commands, scopes: assignment.scopes, nextIndex: assignment.nextIndex };
   }
   return null;
 }
 
-function readProcessCall(script, identifier, bindings) {
-  if (identifier.value === 'require') {
-    const reference = readChildProcessReference(script, identifier.start, bindings);
+function readProcessCall(script, identifier, scopes) {
+  if (identifier.value === 'require'
+    || identifier.value === 'await'
+    || identifier.value === 'import') {
+    const reference = readChildProcessReference(script, identifier.start, scopes);
     if (!reference || reference.binding.kind !== 'childProcessFunction') return null;
-    const argument = readExecCallArgument(script, reference.nextIndex, bindings);
+    const argument = readExecCallArgument(script, reference.nextIndex, scopes);
     return argument ? { command: argument, nextIndex: argument.nextIndex } : null;
   }
-  const binding = bindings[identifier.value];
+  const binding = lookupBinding(scopes, identifier.value);
   if (!binding) return null;
   if (binding.kind === 'childProcessFunction') {
-    const argument = readExecCallArgument(script, identifier.nextIndex, bindings);
+    const argument = readExecCallArgument(script, identifier.nextIndex, scopes);
     return argument ? { command: argument, nextIndex: argument.nextIndex } : null;
   }
   if (binding.kind !== 'childProcessModule') return null;
   const member = readStaticMemberAccess(script, identifier.nextIndex);
   if (!member || !JS_EXEC_FUNCTIONS.has(member.name)) return null;
-  const argument = readExecCallArgument(script, member.nextIndex, bindings);
+  const argument = readExecCallArgument(script, member.nextIndex, scopes);
   return argument ? { command: argument, nextIndex: argument.nextIndex } : null;
 }
 
@@ -130,15 +192,41 @@ function readChildProcessModuleRequire(script, index) {
   return { nextIndex: next + 1 };
 }
 
-function readChildProcessReference(script, index, bindings) {
-  const moduleRequire = readChildProcessModuleRequire(script, index);
-  if (moduleRequire) {
-    return readReferenceMember(script, { kind: 'childProcessModule' }, moduleRequire.nextIndex);
+function readChildProcessModuleSource(script, index) {
+  const requireReference = readChildProcessModuleRequire(script, index);
+  if (requireReference) return requireReference;
+  return readChildProcessDynamicImport(script, index);
+}
+
+function readChildProcessDynamicImport(script, index) {
+  let cursor = skipJavaScriptTrivia(script, index);
+  if (script.startsWith('await', cursor) && !/[A-Za-z0-9_$]/.test(script[cursor + 5] || '')) {
+    cursor = skipJavaScriptTrivia(script, cursor + 5);
+  }
+  if (!script.startsWith('import', cursor) || /[A-Za-z0-9_$]/.test(script[cursor + 6] || '')) {
+    return null;
+  }
+  let next = skipJavaScriptTrivia(script, cursor + 6);
+  if (script[next] !== '(') return null;
+  next = skipJavaScriptTrivia(script, next + 1);
+  const quote = script[next];
+  if (quote !== "'" && quote !== '"' && quote !== '`') return null;
+  const literal = readJavaScriptStringLiteral(script, next, quote);
+  if (literal.value !== 'child_process' && literal.value !== 'node:child_process') return null;
+  next = skipJavaScriptTrivia(script, literal.nextIndex);
+  if (script[next] !== ')') return null;
+  return { nextIndex: next + 1 };
+}
+
+function readChildProcessReference(script, index, scopes) {
+  const moduleSource = readChildProcessModuleSource(script, index);
+  if (moduleSource) {
+    return readReferenceMember(script, { kind: 'childProcessModule' }, moduleSource.nextIndex);
   }
   const cursor = skipJavaScriptTrivia(script, index);
   if (!/[A-Za-z_$]/.test(script[cursor] || '')) return null;
   const identifier = readJavaScriptIdentifier(script, cursor);
-  const binding = bindings[identifier.value];
+  const binding = lookupBinding(scopes, identifier.value);
   if (!binding || binding.kind === 'string') return null;
   return readReferenceMember(script, binding, identifier.nextIndex);
 }
@@ -183,41 +271,47 @@ function readStaticMemberAccess(script, index) {
   return null;
 }
 
-function handleAssignment(script, identifier, bindings) {
+function handleAssignment(script, identifier, scopes, conditional) {
   const afterName = skipJavaScriptTrivia(script, identifier.nextIndex);
   const ch = script[afterName];
   const next = script[afterName + 1];
   if (ch === '=' && next !== '=' && next !== '>') {
-    return applyAssignment(script, identifier, bindings, afterName + 1);
+    return applyAssignment(script, identifier, scopes, conditional, afterName + 1);
   }
   if (ch === '+' && next === '=') {
-    return applyCompoundAppend(script, identifier, bindings, afterName + 2);
+    return applyCompoundAppend(script, identifier, scopes, conditional, afterName + 2);
   }
   if ((ch === '+' && next === '+') || (ch === '-' && next === '-')) {
     return {
-      bindings: withoutBinding(bindings, identifier.value),
+      scopes: invalidateBinding(scopes, identifier.value),
       nextIndex: afterName + 2,
     };
   }
   if (isCompoundAssignmentAt(script, afterName)) {
     return {
-      bindings: withoutBinding(bindings, identifier.value),
+      scopes: invalidateBinding(scopes, identifier.value),
       nextIndex: identifier.nextIndex,
     };
   }
   return null;
 }
 
-function applyCompoundAppend(script, identifier, bindings, rhsIndex) {
-  const binding = bindings[identifier.value];
+function applyCompoundAppend(script, identifier, scopes, conditional, rhsIndex) {
+  const binding = lookupBinding(scopes, identifier.value);
   const valueStart = skipJavaScriptTrivia(script, rhsIndex);
-  const expression = parseStringExpression(script, valueStart, bindings);
+  if (conditional) {
+    return {
+      scopes: invalidateBinding(scopes, identifier.value),
+      nextIndex: valueStart,
+    };
+  }
+  const expression = parseStringExpression(script, valueStart, scopes);
   if (binding
     && binding.kind === 'string'
     && expression.resolved
     && isStatementExpressionBoundary(script, expression.nextIndex)) {
     return {
-      bindings: setBinding(bindings, identifier.value, {
+      scopes: updateBinding(scopes, identifier.value, {
         kind: 'string',
         value: binding.value + expression.value,
       }),
@@ -225,7 +319,7 @@ function applyCompoundAppend(script, identifier, bindings, rhsIndex) {
     };
   }
   return {
-    bindings: withoutBinding(bindings, identifier.value),
+    scopes: invalidateBinding(scopes, identifier.value),
     nextIndex: valueStart,
   };
 }
@@ -234,19 +328,25 @@ function isCompoundAssignmentAt(script, index) {
   return /^(?:\*\*=|>>>=|>>=|<<=|&&=|\|\|=|\?\?=|[+\-*/%&|^]=)/.test(script.slice(index));
 }
 
-function applyAssignment(script, identifier, bindings, rhsIndex) {
+function applyAssignment(script, identifier, scopes, conditional, rhsIndex) {
   const valueStart = skipJavaScriptTrivia(script, rhsIndex);
-  const reference = readChildProcessReference(script, valueStart, bindings);
+  if (conditional) {
+    return {
+      scopes: invalidateBinding(scopes, identifier.value),
+      nextIndex: valueStart,
+    };
+  }
+  const reference = readChildProcessReference(script, valueStart, scopes);
   if (reference && isStatementExpressionBoundary(script, reference.nextIndex)) {
     return {
-      bindings: setBinding(bindings, identifier.value, reference.binding),
+      scopes: updateBinding(scopes, identifier.value, reference.binding),
       nextIndex: reference.nextIndex,
     };
   }
-  const expression = parseStringExpression(script, valueStart, bindings);
+  const expression = parseStringExpression(script, valueStart, scopes);
   if (expression.resolved && isStatementExpressionBoundary(script, expression.nextIndex)) {
     return {
-      bindings: setBinding(bindings, identifier.value, {
+      scopes: updateBinding(scopes, identifier.value, {
         kind: 'string',
         value: expression.value,
       }),
@@ -254,53 +354,63 @@ function applyAssignment(script, identifier, bindings, rhsIndex) {
     };
   }
   return {
-    bindings: withoutBinding(bindings, identifier.value),
+    scopes: invalidateBinding(scopes, identifier.value),
     nextIndex: valueStart,
   };
 }
 
-function readVariableDeclaration(script, index, bindings) {
+function readVariableDeclaration(script, index, scopes, conditional) {
   const pattern = readBindingPattern(script, index);
   if (!pattern) return null;
   const cursor = skipJavaScriptTrivia(script, pattern.nextIndex);
   if (script[cursor] !== '=' || script[cursor + 1] === '=' || script[cursor + 1] === '>') {
-    return handleDeclarationWithoutInitializer(pattern, bindings);
+    return handleDeclarationWithoutInitializer(pattern, scopes);
   }
   const initializerStart = skipJavaScriptTrivia(script, cursor + 1);
   if (pattern.type === 'object') {
-    return bindDestructuredDeclaration(script, pattern, initializerStart, bindings);
+    return bindDestructuredDeclaration(
+      script,
+      pattern,
+      initializerStart,
+      scopes,
+      conditional,
+    );
   }
-  const bound = tryBindDeclaration(script, pattern, initializerStart, bindings);
+  const bound = tryBindDeclaration(script, pattern, initializerStart, scopes);
   if (bound) {
+    const binding = conditional ? UNKNOWN_BINDING : bound.binding;
     return {
-      bindings: setBinding(bindings, pattern.name, bound.binding),
+      scopes: declareBinding(scopes, pattern.name, binding),
       nextIndex: bound.nextIndex,
     };
   }
   return {
-    bindings: withoutBinding(bindings, pattern.name),
+    scopes: declareBinding(scopes, pattern.name, UNKNOWN_BINDING),
     nextIndex: initializerStart,
   };
 }
 
-function handleDeclarationWithoutInitializer(pattern, bindings) {
+function handleDeclarationWithoutInitializer(pattern, scopes) {
   if (pattern.type === 'identifier') {
-    return { bindings: withoutBinding(bindings, pattern.name), nextIndex: pattern.nextIndex };
+    return {
+      scopes: declareBinding(scopes, pattern.name, UNKNOWN_BINDING),
+      nextIndex: pattern.nextIndex,
+    };
   }
   const cleaned = pattern.entries.reduce(
-    (acc, entry) => withoutBinding(acc, entry.local),
-    bindings,
+    (acc, entry) => declareBinding(acc, entry.local, UNKNOWN_BINDING),
+    scopes,
   );
-  return { bindings: cleaned, nextIndex: pattern.nextIndex };
+  return { scopes: cleaned, nextIndex: pattern.nextIndex };
 }
 
-function tryBindDeclaration(script, pattern, start, bindings) {
-  const reference = readChildProcessReference(script, start, bindings);
+function tryBindDeclaration(script, pattern, start, scopes) {
+  const reference = readChildProcessReference(script, start, scopes);
   if (reference && isStatementExpressionBoundary(script, reference.nextIndex)) {
     return { binding: reference.binding, nextIndex: reference.nextIndex };
   }
   if (pattern.type !== 'identifier') return null;
-  const expression = parseStringExpression(script, start, bindings);
+  const expression = parseStringExpression(script, start, scopes);
   if (expression.resolved && isStatementExpressionBoundary(script, expression.nextIndex)) {
     return {
       binding: { kind: 'string', value: expression.value },
@@ -310,24 +420,25 @@ function tryBindDeclaration(script, pattern, start, bindings) {
   return null;
 }
 
-function bindDestructuredDeclaration(script, pattern, initializerStart, bindings) {
-  const reference = readChildProcessReference(script, initializerStart, bindings);
+function bindDestructuredDeclaration(script, pattern, initializerStart, scopes, conditional) {
+  const reference = readChildProcessReference(script, initializerStart, scopes);
   const isModule = reference
     && reference.binding.kind === 'childProcessModule'
     && isStatementExpressionBoundary(script, reference.nextIndex);
   if (isModule) {
-    const nextBindings = pattern.entries.reduce((acc, entry) => (
-      JS_EXEC_FUNCTIONS.has(entry.property)
-        ? setBinding(acc, entry.local, { kind: 'childProcessFunction', name: entry.property })
-        : acc
-    ), bindings);
-    return { bindings: nextBindings, nextIndex: reference.nextIndex };
+    const nextScopes = pattern.entries.reduce((acc, entry) => {
+      const binding = !conditional && JS_EXEC_FUNCTIONS.has(entry.property)
+        ? { kind: 'childProcessFunction', name: entry.property }
+        : UNKNOWN_BINDING;
+      return declareBinding(acc, entry.local, binding);
+    }, scopes);
+    return { scopes: nextScopes, nextIndex: reference.nextIndex };
   }
   const cleaned = pattern.entries.reduce(
-    (acc, entry) => withoutBinding(acc, entry.local),
-    bindings,
+    (acc, entry) => declareBinding(acc, entry.local, UNKNOWN_BINDING),
+    scopes,
   );
-  return { bindings: cleaned, nextIndex: initializerStart };
+  return { scopes: cleaned, nextIndex: initializerStart };
 }
 
 function readBindingPattern(script, index) {
@@ -371,29 +482,30 @@ function readObjectBindingPattern(script, index) {
   return null;
 }
 
-function readImportDeclaration(script, index, bindings) {
+function readImportDeclaration(script, index, scopes) {
   const cursor = skipJavaScriptTrivia(script, index);
   if (script[cursor] === '{') {
-    return readNamedImportDeclaration(script, cursor, bindings);
+    return readNamedImportDeclaration(script, cursor, scopes);
   }
   if (script[cursor] === '*') {
-    return readNamespaceImportDeclaration(script, cursor, bindings);
+    return readNamespaceImportDeclaration(script, cursor, scopes);
   }
   if (/[A-Za-z_$]/.test(script[cursor] || '')) {
     const name = readJavaScriptIdentifier(script, cursor);
     const source = readImportSource(script, name.nextIndex);
     if (!source) return null;
+    const binding = source.isChildProcess
+      ? { kind: 'childProcessModule' }
+      : UNKNOWN_BINDING;
     return {
-      bindings: source.isChildProcess
-        ? setBinding(bindings, name.value, { kind: 'childProcessModule' })
-        : bindings,
+      scopes: declareBinding(scopes, name.value, binding),
       nextIndex: source.nextIndex,
     };
   }
   return null;
 }
 
-function readNamespaceImportDeclaration(script, index, bindings) {
+function readNamespaceImportDeclaration(script, index, scopes) {
   let cursor = skipJavaScriptTrivia(script, index + 1);
   if (!/[A-Za-z_$]/.test(script[cursor] || '')) return null;
   const asKeyword = readJavaScriptIdentifier(script, cursor);
@@ -403,27 +515,27 @@ function readNamespaceImportDeclaration(script, index, bindings) {
   const name = readJavaScriptIdentifier(script, cursor);
   const source = readImportSource(script, name.nextIndex);
   if (!source) return null;
+  const binding = source.isChildProcess
+    ? { kind: 'childProcessModule' }
+    : UNKNOWN_BINDING;
   return {
-    bindings: source.isChildProcess
-      ? setBinding(bindings, name.value, { kind: 'childProcessModule' })
-      : bindings,
+    scopes: declareBinding(scopes, name.value, binding),
     nextIndex: source.nextIndex,
   };
 }
 
-function readNamedImportDeclaration(script, index, bindings) {
+function readNamedImportDeclaration(script, index, scopes) {
   const parsed = readNamedImportEntries(script, index + 1);
   if (!parsed) return null;
   const source = readImportSource(script, parsed.nextIndex);
   if (!source) return null;
-  const nextBindings = source.isChildProcess
-    ? parsed.entries.reduce((acc, entry) => (
-      JS_EXEC_FUNCTIONS.has(entry.property)
-        ? setBinding(acc, entry.local, { kind: 'childProcessFunction', name: entry.property })
-        : acc
-    ), bindings)
-    : bindings;
-  return { bindings: nextBindings, nextIndex: source.nextIndex };
+  const nextScopes = parsed.entries.reduce((acc, entry) => {
+    const binding = source.isChildProcess && JS_EXEC_FUNCTIONS.has(entry.property)
+      ? { kind: 'childProcessFunction', name: entry.property }
+      : UNKNOWN_BINDING;
+    return declareBinding(acc, entry.local, binding);
+  }, scopes);
+  return { scopes: nextScopes, nextIndex: source.nextIndex };
 }
 
 function readNamedImportEntries(script, index) {
@@ -468,15 +580,15 @@ function readImportSource(script, index) {
   };
 }
 
-function parseStringExpression(script, index, bindings) {
-  const first = parseExpressionOperand(script, index, bindings);
+function parseStringExpression(script, index, scopes) {
+  const first = parseExpressionOperand(script, index, scopes);
   let value = first.value;
   let resolved = first.resolved;
   let cursor = first.nextIndex;
   while (true) {
     const plus = skipJavaScriptTrivia(script, cursor);
     if (script[plus] !== '+') break;
-    const operand = parseExpressionOperand(script, plus + 1, bindings);
+    const operand = parseExpressionOperand(script, plus + 1, scopes);
     value += operand.value;
     resolved = resolved && operand.resolved;
     cursor = operand.nextIndex;
@@ -484,7 +596,7 @@ function parseStringExpression(script, index, bindings) {
   return { value, resolved, nextIndex: cursor };
 }
 
-function parseExpressionOperand(script, index, bindings) {
+function parseExpressionOperand(script, index, scopes) {
   const cursor = skipJavaScriptTrivia(script, index);
   const quote = script[cursor];
   if (quote === '"' || quote === "'") {
@@ -492,11 +604,11 @@ function parseExpressionOperand(script, index, bindings) {
     return { value: literal.value, resolved: true, nextIndex: literal.nextIndex };
   }
   if (quote === '`') {
-    return parseTemplateLiteral(script, cursor, bindings);
+    return parseTemplateLiteral(script, cursor, scopes);
   }
   if (/[A-Za-z_$]/.test(quote || '')) {
     const identifier = readJavaScriptIdentifier(script, cursor);
-    const binding = bindings[identifier.value];
+    const binding = lookupBinding(scopes, identifier.value);
     const saved = binding && binding.kind === 'string' ? binding.value : undefined;
     return {
       value: typeof saved === 'string' ? saved : '',
@@ -507,7 +619,7 @@ function parseExpressionOperand(script, index, bindings) {
   return { value: '', resolved: false, nextIndex: cursor + 1 };
 }
 
-function parseTemplateLiteral(script, index, bindings) {
+function parseTemplateLiteral(script, index, scopes) {
   let value = '';
   let resolved = true;
   let cursor = index + 1;
@@ -523,7 +635,7 @@ function parseTemplateLiteral(script, index, bindings) {
     if (ch === '$' && script[cursor + 1] === '{') {
       const end = findTemplateExpressionEnd(script, cursor + 2);
       const innerSource = script.slice(cursor + 2, end);
-      const inner = parseStringExpression(innerSource, 0, bindings);
+      const inner = parseStringExpression(innerSource, 0, scopes);
       const complete = skipJavaScriptTrivia(innerSource, inner.nextIndex) >= innerSource.length;
       value += inner.resolved && complete ? inner.value : '';
       resolved = resolved && inner.resolved && complete;
@@ -555,12 +667,12 @@ function findTemplateExpressionEnd(script, startIndex) {
   return script.length;
 }
 
-function readExecCallArgument(script, index, bindings) {
+function readExecCallArgument(script, index, scopes) {
   const cursor = skipJavaScriptTrivia(script, index);
   if (script[cursor] !== '(') return null;
   const argumentStart = skipJavaScriptTrivia(script, cursor + 1);
   if (argumentStart >= script.length || script[argumentStart] === ')') return null;
-  const expression = parseStringExpression(script, argumentStart, bindings);
+  const expression = parseStringExpression(script, argumentStart, scopes);
   if (expression.resolved && isCallArgumentBoundary(script, expression.nextIndex)) {
     return { text: expression.value, start: argumentStart, nextIndex: expression.nextIndex };
   }
@@ -583,14 +695,34 @@ function isStatementExpressionBoundary(script, index) {
   return false;
 }
 
-function setBinding(bindings, name, binding) {
-  return { ...bindings, [name]: binding };
+function bindingScopeIndex(scopes, name) {
+  for (let i = scopes.length - 1; i >= 0; i--) {
+    if (Object.prototype.hasOwnProperty.call(scopes[i], name)) return i;
+  }
+  return -1;
 }
 
-function withoutBinding(bindings, name) {
-  return Object.fromEntries(
-    Object.entries(bindings).filter(([key]) => key !== name),
-  );
+function lookupBinding(scopes, name) {
+  const index = bindingScopeIndex(scopes, name);
+  return index === -1 ? null : scopes[index][name];
+}
+
+function declareBinding(scopes, name, binding) {
+  const current = scopes[scopes.length - 1];
+  return [...scopes.slice(0, -1), { ...current, [name]: binding }];
+}
+
+function updateBinding(scopes, name, binding) {
+  const index = bindingScopeIndex(scopes, name);
+  if (index === -1) return declareBinding(scopes, name, binding);
+  return scopes.map((scope, scopeIndex) => (
+    scopeIndex === index ? { ...scope, [name]: binding } : scope
+  ));
+}
+
+function invalidateBinding(scopes, name) {
+  if (bindingScopeIndex(scopes, name) === -1) return scopes;
+  return updateBinding(scopes, name, UNKNOWN_BINDING);
 }
 
 function readJavaScriptIdentifier(script, index) {
