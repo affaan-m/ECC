@@ -26,6 +26,8 @@ console.log('\n=== Testing scripts/lib/activity-redaction.js ===\n');
 test('preserves numeric token limits with prefixes or qualifiers', () => {
   assert.strictEqual(redactSecrets('MAX_TOKENS_PER_CALL=4096'), 'MAX_TOKENS_PER_CALL=4096');
   assert.strictEqual(redactSecrets('--max-tokens 4096'), '--max-tokens 4096');
+  assert.strictEqual(redactSecrets('{"maxTokens":4096}'), '{"maxTokens":4096}');
+  assert.strictEqual(redactSecrets('max.tokens=4096'), 'max.tokens=4096');
   assert.strictEqual(redactSecrets('MAX_PASSWORD=123456'), 'MAX_password=<REDACTED>');
   assert.strictEqual(redactSecrets('MAX_ACCESS_TOKENS=123456'), 'MAX_ACCESS_TOKENS=<REDACTED>');
   assert.strictEqual(redactSecrets('MAX_TOKENS_BOT_TOKEN=123456'), 'MAX_TOKENS_BOT_TOKEN=<REDACTED>');
@@ -37,6 +39,10 @@ test('redacts credential after Negotiate in authorization assignments', () => {
     'Authorization:<REDACTED>'
   );
   assert.strictEqual(
+    redactSecrets('Authorization: Digest username="u", nonce="n", response="abc123"'),
+    'Authorization:<REDACTED>'
+  );
+  assert.strictEqual(
     redactSecrets('authorization=opaque-canary-value npm test'),
     'Authorization:<REDACTED> npm test'
   );
@@ -44,6 +50,13 @@ test('redacts credential after Negotiate in authorization assignments', () => {
     redactSecrets('ACCESS_TOKENS=bearer npm test'),
     'ACCESS_TOKENS=<REDACTED> npm test'
   );
+});
+
+test('masks from the matched start of a JWT header containing another eyJ', () => {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', fixture: { name: 'public-fixture' } })).toString('base64url');
+  const payload = 'eyJ' + 'a'.repeat(12);
+  const sig = 's'.repeat(12);
+  assert.strictEqual(redactSecrets(`auth ${header}.${payload}.${sig} done`), 'auth <REDACTED> done');
 });
 
 test('strips ANSI escape sequences before redacting sk- keys', () => {

@@ -7,32 +7,30 @@ const { stripAnsi } = require('./utils');
 // `tokenizer` or `author`.
 const CREDENTIAL_WORD = /secret|token(?!iz)|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|auth\b|auth[_-]?config/i;
 const EXPLICIT_CREDENTIAL_WORD = /secret|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|auth\b|auth[_-]?config|token(?!s|iz)|(?:access|refresh|session)[_-]?tokens/i;
-// A plain number after a limit such as `max_tokens`, `MAX_THINKING_TOKENS`,
-// `MAX_TOKENS_PER_CALL`, `--max-tokens`, or a bare `tokens:` count (e.g.
-// `Unexpected tokens: 0`), is a count rather than a credential.
+// A plain number after a limit such as `max_tokens`, `maxTokens`, `max.tokens`,
+// `MAX_THINKING_TOKENS`, `MAX_TOKENS_PER_CALL`, `--max-tokens`, or a bare
+// `tokens:` count (e.g. `Unexpected tokens: 0`), is a count rather than a credential.
 function isTokenCount(name, value, separator) {
   if (!/^\d+[,;]*$/.test(value)) return false;
   if (/^tokens$/i.test(name)) return separator === ':';
-  return /(?:^|[_-])max(?:[_-]|$)/i.test(name)
-    && /(?:^|[_-])tokens(?:[_-]|$)/i.test(name)
-    && !EXPLICIT_CREDENTIAL_WORD.test(name);
+  return /max/i.test(name) && /tokens/i.test(name) && !EXPLICIT_CREDENTIAL_WORD.test(name);
 }
-// A whole name and its separator. A name starts only where a run of name
-// characters starts, so each run is scanned once and long output stays linear
-// however long the name is.
-const ASSIGNMENT = /(?<![\w.-])([\w.-]+)(["']?)\s*([:=]|\s)\s*/g;
+// Patterns stored as sources so each call builds fresh stateful regex instances
+// (never mutating shared `.lastIndex`).
+const ASSIGNMENT_SOURCE = /(?<![\w.-])([\w.-]+)(["']?)\s*([:=]|\s)\s*/.source;
 // A quoted value may hold escaped quotes, and one that opens with { or [ is JSON
 // that can hold spaces, so it is redacted to the end. A bare value after a quoted
 // JSON key ends at the next field; any other (`NAME=a,b`, `secret: a,b`) runs to
 // the next space.
-const JSON_FIELD_VALUE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|[^\s,;}\]"']+/y;
-const TEXT_VALUE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|\S+/y;
+const JSON_FIELD_VALUE_SOURCE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|[^\s,;}\]"']+/.source;
+const TEXT_VALUE_SOURCE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|\S+/.source;
+const DIGEST_PARAMS_SOURCE = /(?:[A-Za-z_][\w-]*=(?:"(?:\\.|[^"\\])*"|[^\s,]+)(?:,\s*|$))+/.source;
 
 function redactCredentialValues(text) {
+  const assignment = new RegExp(ASSIGNMENT_SOURCE, 'g');
   let redacted = '';
   let copied = 0;
-  ASSIGNMENT.lastIndex = 0;
-  for (let match = ASSIGNMENT.exec(text); match; match = ASSIGNMENT.exec(text)) {
+  for (let match = assignment.exec(text); match; match = assignment.exec(text)) {
     if (!CREDENTIAL_WORD.test(match[1])) continue;
     if (match[1].toLowerCase() === 'auth' && !match[0].includes('=') && !match[0].includes(':')) continue;
     if (!match[0].includes('=') && !match[0].includes(':')
@@ -49,11 +47,18 @@ function redactCredentialValues(text) {
       : (isAuthHeader || isAuth)
         ? /^(?:bearer|basic|token|bot|negotiate|digest|ntlm)\s+/i
         : /^(?:bearer|basic|token|bot)\s+/i;
+    const afterMatch = text.slice(match.index + match[0].length);
     const authScheme = (match[3] !== '=' || isAuthHeader || isAuth)
-      ? schemePattern.exec(text.slice(match.index + match[0].length))
+      ? schemePattern.exec(afterMatch)
       : null;
     const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
-    const valuePattern = match[2] && match[3] === ':' ? JSON_FIELD_VALUE : TEXT_VALUE;
+    const isDigestHeader = isAuthHeader && authScheme && /^digest\s+$/i.test(authScheme[0]);
+    const valuePattern = new RegExp(
+      isDigestHeader
+        ? DIGEST_PARAMS_SOURCE
+        : (match[2] && match[3] === ':' ? JSON_FIELD_VALUE_SOURCE : TEXT_VALUE_SOURCE),
+      'y'
+    );
     valuePattern.lastIndex = valueStart;
     const value = valuePattern.exec(text);
     if (!value || isTokenCount(match[1], value[0], match[3])) continue;
@@ -66,7 +71,7 @@ function redactCredentialValues(text) {
         : text.slice(copied, valueStart);
     redacted += `${prefix}<REDACTED>`;
     copied = valueStart + value[0].length;
-    ASSIGNMENT.lastIndex = copied;
+    assignment.lastIndex = copied;
   }
   return redacted + text.slice(copied);
 }
@@ -114,39 +119,42 @@ function findJwtHeader(seg) {
   return -1;
 }
 
-const TWO_EYJ_HEAD = /(?:^|[^A-Za-z0-9_])eyJ[A-Za-z0-9_-]{10,}$/;
+const TWO_EYJ_HEAD = /(?:^|[^A-Za-z0-9_])(eyJ[A-Za-z0-9_-]{10,})$/;
 const TWO_EYJ_MID = /^eyJ[A-Za-z0-9_-]{10,}$/;
 const TWO_EYJ_TAIL = /^[A-Za-z0-9_-]{10,}/;
 
-function isTwoEyjJwt(segs, i) {
-  return TWO_EYJ_HEAD.test(segs[i]) && TWO_EYJ_MID.test(segs[i + 1]) && TWO_EYJ_TAIL.test(segs[i + 2]);
+function twoEyjHeaderStart(segs, i) {
+  if (!TWO_EYJ_MID.test(segs[i + 1]) || !TWO_EYJ_TAIL.test(segs[i + 2])) return -1;
+  const m = TWO_EYJ_HEAD.exec(segs[i]);
+  return m ? segs[i].length - m[1].length : -1;
 }
 
 function redactJwtsInChain(chain) {
   if (!chain.includes('.')) return chain;
   const segs = chain.split('.');
-  const out = [];
+  let out = '';
   let i = 0;
   while (i < segs.length) {
     const seg = segs[i];
+    if (i > 0) out += '.';
     if (i + 2 < segs.length && segs[i + 1].length > 0) {
-      if (isTwoEyjJwt(segs, i)) {
-        const idx = seg.lastIndexOf('eyJ');
-        out.push(`${seg.slice(0, idx)}<REDACTED>`);
+      const eyjStart = twoEyjHeaderStart(segs, i);
+      if (eyjStart >= 0) {
+        out += `${seg.slice(0, eyjStart)}<REDACTED>`;
         i += 3;
         continue;
       }
       const start = findJwtHeader(seg);
       if (start >= 0) {
-        out.push(`${seg.slice(0, start)}<REDACTED>`);
+        out += `${seg.slice(0, start)}<REDACTED>`;
         i += 3;
         continue;
       }
     }
-    out.push(seg);
+    out += seg;
     i++;
   }
-  return out.join('.');
+  return out;
 }
 
 function redactSecrets(value) {
