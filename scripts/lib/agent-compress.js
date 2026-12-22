@@ -2,7 +2,39 @@
 
 const fs = require('fs');
 const path = require('path');
-const { normalizeAgentTools, stripSurroundingQuotes } = require('./agent-tools');
+const { normalizeAgentTools } = require('./agent-tools');
+
+/**
+ * Strip the quotes around a single YAML scalar.
+ *
+ * Quoting the whole value and quoting each part look identical to a plain
+ * startsWith/endsWith check, so `'Read', 'Grep'` and `"a" and "b"` keep their
+ * quotes: their items need them. YAML single quotes escape only by doubling,
+ * which is why a trailing backslash does not escape the closing quote, and the
+ * whitespace inside a quoted scalar is part of the value.
+ */
+function stripYamlQuotes(value) {
+  if (value.length < 2) return value;
+  const quote = value[0];
+  if ((quote !== '"' && quote !== "'") || value[value.length - 1] !== quote) return value;
+  const inner = value.slice(1, -1);
+
+  if (quote === "'") {
+    const unescaped = inner.replace(/''/g, '');
+    return unescaped.includes("'") ? value : unescaped;
+  }
+
+  // A double-quoted scalar escapes its own quote with a backslash; any other
+  // occurrence means the value holds several quoted parts.
+  let index = inner.indexOf('"');
+  while (index !== -1) {
+    let backslashes = 0;
+    for (let i = index - 1; i >= 0 && inner[i] === '\\'; i--) backslashes++;
+    if (backslashes % 2 === 0) return value;
+    index = inner.indexOf('"', index + 1);
+  }
+  return inner;
+}
 
 /**
  * Parse YAML frontmatter from a markdown string.
@@ -32,10 +64,8 @@ function parseFrontmatter(content) {
     }
 
     // Strip surrounding quotes, single or double: YAML treats both as quoting.
-    // The shared helper only strips a single quoted scalar, so `'Read', 'Grep'`
-    // and `"a" and "b"` keep the quotes their parts need.
     if (typeof value === 'string') {
-      value = stripSurroundingQuotes(value);
+      value = stripYamlQuotes(value);
     }
 
     if (key === 'tools') {
