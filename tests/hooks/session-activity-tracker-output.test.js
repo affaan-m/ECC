@@ -236,6 +236,7 @@ function runTests() {
     assert.strictEqual(summarizeOutput('curl -H "Authorization: Negotiate opaque-canary-value" https://x.test'),
       'curl -H "Authorization:<REDACTED> https://x.test');
     assert.strictEqual(summarizeOutput('authorization=DPoP opaque-canary-value'), 'Authorization:<REDACTED>');
+    assert.strictEqual(summarizeOutput('authorization Bearer opaque-canary-value'), 'Authorization:<REDACTED>');
     assert.strictEqual(summarizeOutput('authorization scheme documentation'), 'authorization scheme documentation');
     const dpopRow = buildActivityRow(
       {
