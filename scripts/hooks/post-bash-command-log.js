@@ -143,16 +143,52 @@ function wordEnd(text, start) {
   return Math.min(i, text.length);
 }
 
-// End of a literal data value inside a heredoc body: shell operators (`&`, `;`,
-// `|`) are part of the value, not command separators.
+// End of a literal data value inside a confirmed heredoc body: consumes an
+// unquoted value through the line boundary (preserving shell operators and
+// spaces inside data like `password=correct horse battery staple`), while
+// retaining quoted-value handling.
 function dataValueEnd(text, start) {
   let i = start;
-  while (i < text.length) {
+  while (i < text.length && text[i] !== '\n' && text[i] !== '\r') {
     if (isQuoteStart(text, i)) i = skipQuoted(text, i);
-    else if (/\s/.test(text[i])) break;
     else i++;
   }
   return Math.min(i, text.length);
+}
+
+// Compute exact [bodyStart, bodyEnd) character ranges of confirmed heredoc bodies
+// so assignments after a closing delimiter revert to normal shell parsing.
+function findHeredocRanges(text) {
+  const ranges = [];
+  const headerRe = /<<(-?)[ \t]*(['"]?)([A-Za-z0-9_]+)\2/g;
+  let m;
+  while ((m = headerRe.exec(text))) {
+    const stripTabs = m[1] === '-';
+    const delim = m[3];
+    const bodyStart = text.indexOf('\n', m.index + m[0].length);
+    if (bodyStart < 0) continue;
+    let pos = bodyStart + 1;
+    let bodyEnd = text.length;
+    while (pos <= text.length) {
+      const nl = text.indexOf('\n', pos);
+      const lineEnd = nl < 0 ? text.length : nl;
+      const line = text.slice(pos, lineEnd).replace(/\r$/, '');
+      const candidate = stripTabs ? line.replace(/^\t+/, '') : line;
+      if (candidate === delim) {
+        bodyEnd = pos;
+        headerRe.lastIndex = nl < 0 ? text.length : nl + 1;
+        break;
+      }
+      if (nl < 0) break;
+      pos = nl + 1;
+    }
+    ranges.push([bodyStart + 1, bodyEnd]);
+  }
+  return ranges;
+}
+
+function isInRanges(ranges, index) {
+  return ranges.some(([start, end]) => index >= start && index < end);
 }
 
 // End of a value that sits inside an enclosing quoted string, e.g.
@@ -178,12 +214,34 @@ function enclosedEnd(text, start, open) {
   return joined > i + 1 ? joined : i;
 }
 
-// An empty shell assignment can occur at the start of a command. The same
-// text after an executable (such as echo) may be configuration data instead.
+// An empty shell assignment can occur at the start of a command, after prior
+// NAME=value assignments, or after command wrappers like `env` (never `export`).
+const SHELL_WRAPPERS = new Set(['env', 'sudo', 'command', 'exec', 'nohup']);
 function startsShellCommand(text, index) {
-  let i = index - 1;
-  while (i >= 0 && /[ \t\r]/.test(text[i])) i--;
-  return i < 0 || (/[\n;|&]/.test(text[i]) && text[i - 1] !== '\\');
+  let start = index;
+  while (start > 0 && (
+    (text[start - 1] !== '\n' && !/[;|&]/.test(text[start - 1]))
+    || (start > 1 && text[start - 2] === '\\')
+  )) {
+    start--;
+  }
+  let i = start;
+  while (i < index) {
+    while (i < index && /[ \t\r]/.test(text[i])) i++;
+    if (i >= index) break;
+    const eq = /^[A-Za-z_]\w*=/.exec(text.slice(i, index));
+    if (eq) {
+      i = wordEnd(text, i + eq[0].length);
+      continue;
+    }
+    const word = /^[^\s;|&]+/.exec(text.slice(i, index));
+    if (word && SHELL_WRAPPERS.has(word[0])) {
+      i += word[0].length;
+      continue;
+    }
+    return false;
+  }
+  return true;
 }
 
 // Redact credential values in one pass, tracking the enclosing quote.
@@ -192,11 +250,7 @@ function redactAssignments(text) {
   let copied = 0;
   let scan = 0;
   let open = null; // '"', "'", "$'" or null
-  // A heredoc body is literal input, not shell syntax. Conservatively treat
-  // text after a possible heredoc declaration as data: its assignments can
-  // include a space after the equals sign without having an empty value.
-  const heredocOperator = text.indexOf('<<');
-  const heredocBody = heredocOperator < 0 ? -1 : text.indexOf('\n', heredocOperator);
+  const heredocRanges = text.includes('<<') ? findHeredocRanges(text) : [];
   ASSIGNMENT_KEY.lastIndex = 0;
   let match;
   while ((match = ASSIGNMENT_KEY.exec(text))) {
@@ -220,7 +274,7 @@ function redactAssignments(text) {
         scan++;
       }
     }
-    const inHeredoc = heredocBody >= 0 && match.index >= heredocBody;
+    const inHeredoc = isInRanges(heredocRanges, match.index);
     // A shell assignment ending at the equals sign has no value. Spaces
     // between it and the next command must not make that command a password.
     if (open === null && !inHeredoc

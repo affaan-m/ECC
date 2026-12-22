@@ -613,6 +613,13 @@ if (
       'cat > app.ini <<EOF password=<REDACTED> EOF');
     assert.strictEqual(sanitizeCommand(`cat > app.ini <<EOF\npassword=a&b;c|d\nEOF`),
       'cat > app.ini <<EOF password=<REDACTED> EOF');
+    assert.strictEqual(sanitizeCommand(`cat > app.ini <<EOF\npassword=correct horse battery staple\nEOF`),
+      'cat > app.ini <<EOF password=<REDACTED> EOF');
+    assert.strictEqual(sanitizeCommand(`cat <<EOF\nhello\nEOF\napp --password=first\\ second --next`),
+      'cat <<EOF hello EOF app --password=<REDACTED> --next');
+    assert.strictEqual(sanitizeCommand('env PASSWORD= git status'), 'env PASSWORD= git status');
+    assert.strictEqual(sanitizeCommand('FOO=1 PASSWORD= git status'), 'FOO=1 PASSWORD= git status');
+    assert.strictEqual(sanitizeCommand(`export PASSWORD= ${FAKE_VALUE}`), 'export password=<REDACTED>');
     assert.strictEqual(sanitizeCommand(`login --private_key=${FAKE_VALUE} --next`),
       `login --private_key=<REDACTED> --next`);
     assert.strictEqual(sanitizeCommand(`AWS_ACCESS_KEY=${FAKE_VALUE} cmd`),
