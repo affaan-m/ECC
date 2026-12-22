@@ -20,8 +20,10 @@ function stripYamlQuotes(value) {
   const inner = value.slice(1, -1);
 
   if (quote === "'") {
-    const unescaped = inner.replace(/''/g, '');
-    return unescaped.includes("'") ? value : unescaped;
+    // YAML escapes a single quote by doubling it, so `'Don''t'` is one scalar
+    // and decodes to `Don't`; any other lone quote means several quoted parts.
+    if (inner.replace(/''/g, '').includes("'")) return value;
+    return inner.replace(/''/g, "'");
   }
 
   // A double-quoted scalar escapes its own quote with a backslash; any other
