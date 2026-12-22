@@ -1,17 +1,21 @@
 'use strict';
 
+const { stripAnsi } = require('./utils');
+
 // A name that carries a credential word anywhere (`AWS_SECRET_ACCESS_KEY`,
 // `DOCKER_AUTH_CONFIG`, `ACCESS_TOKENS`, Docker's `"auth":`), but not
 // `tokenizer` or `author`.
 const CREDENTIAL_WORD = /secret|token(?!iz)|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|auth\b|auth[_-]?config/i;
-const EXPLICIT_CREDENTIAL_WORD = /secret|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|auth\b|auth[_-]?config|(?:access|refresh|session)[_-]?tokens/i;
-// A plain number after a limit such as `max_tokens` or `MAX_THINKING_TOKENS`,
-// or a bare `tokens:` count (e.g. `Unexpected tokens: 0`), is a count rather
-// than a credential.
+const EXPLICIT_CREDENTIAL_WORD = /secret|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|auth\b|auth[_-]?config|token(?!s|iz)|(?:access|refresh|session)[_-]?tokens/i;
+// A plain number after a limit such as `max_tokens`, `MAX_THINKING_TOKENS`,
+// `MAX_TOKENS_PER_CALL`, `--max-tokens`, or a bare `tokens:` count (e.g.
+// `Unexpected tokens: 0`), is a count rather than a credential.
 function isTokenCount(name, value, separator) {
   if (!/^\d+[,;]*$/.test(value)) return false;
   if (/^tokens$/i.test(name)) return separator === ':';
-  return /^max[\w.-]*tokens$/i.test(name) && !EXPLICIT_CREDENTIAL_WORD.test(name);
+  return /(?:^|[_-])max(?:[_-]|$)/i.test(name)
+    && /(?:^|[_-])tokens(?:[_-]|$)/i.test(name)
+    && !EXPLICIT_CREDENTIAL_WORD.test(name);
 }
 // A whole name and its separator. A name starts only where a run of name
 // characters starts, so each run is scanned once and long output stays linear
@@ -38,11 +42,14 @@ function redactCredentialValues(text) {
     // For ordinary shell assignments, a scheme word may itself be the
     // assigned value, followed by the command. Authorization headers and
     // explicitly named auth assignments can instead include a scheme prefix.
-    const isAuthAssignment = /^(?:auth|authorization)$/i.test(match[1]);
-    const schemePattern = match[3] !== '=' && /^authorization$/i.test(match[1])
+    const isAuthHeader = /^authorization$/i.test(match[1]);
+    const isAuth = /^auth$/i.test(match[1]);
+    const schemePattern = (isAuthHeader && match[3] !== '=')
       ? /^\S+\s+/
-      : /^(?:bearer|basic|token|bot)\s+/i;
-    const authScheme = match[3] !== '=' || isAuthAssignment
+      : (isAuthHeader || isAuth)
+        ? /^(?:bearer|basic|token|bot|negotiate|digest|ntlm)\s+/i
+        : /^(?:bearer|basic|token|bot)\s+/i;
+    const authScheme = (match[3] !== '=' || isAuthHeader || isAuth)
       ? schemePattern.exec(text.slice(match.index + match[0].length))
       : null;
     const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
@@ -107,6 +114,14 @@ function findJwtHeader(seg) {
   return -1;
 }
 
+const TWO_EYJ_HEAD = /(?:^|[^A-Za-z0-9_])eyJ[A-Za-z0-9_-]{10,}$/;
+const TWO_EYJ_MID = /^eyJ[A-Za-z0-9_-]{10,}$/;
+const TWO_EYJ_TAIL = /^[A-Za-z0-9_-]{10,}/;
+
+function isTwoEyjJwt(segs, i) {
+  return TWO_EYJ_HEAD.test(segs[i]) && TWO_EYJ_MID.test(segs[i + 1]) && TWO_EYJ_TAIL.test(segs[i + 2]);
+}
+
 function redactJwtsInChain(chain) {
   if (!chain.includes('.')) return chain;
   const segs = chain.split('.');
@@ -115,6 +130,12 @@ function redactJwtsInChain(chain) {
   while (i < segs.length) {
     const seg = segs[i];
     if (i + 2 < segs.length && segs[i + 1].length > 0) {
+      if (isTwoEyjJwt(segs, i)) {
+        const idx = seg.lastIndexOf('eyJ');
+        out.push(`${seg.slice(0, idx)}<REDACTED>`);
+        i += 3;
+        continue;
+      }
       const start = findJwtHeader(seg);
       if (start >= 0) {
         out.push(`${seg.slice(0, start)}<REDACTED>`);
@@ -129,19 +150,14 @@ function redactJwtsInChain(chain) {
 }
 
 function redactSecrets(value) {
-  // The credential values cover what governance-capture detects, since tool
-  // output such as `cat .env` lands in these summaries too. Keys go first:
-  // in `private_key: -----BEGIN ...` the name would take only `-----BEGIN`
-  // as its value, and the key pattern would then no longer match.
-  const masked = String(value || '')
+  // Strip ANSI escape codes before redaction so color codes cannot break
+  // word boundaries or split keys like `sk-...`.
+  const masked = stripAnsi(String(value || ''))
     .replace(LINE_BREAK, ' ')
     .replace(PRIVATE_KEY_BLOCK, '<REDACTED>')
     .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/\bsk-[A-Za-z0-9_-]{20,}/g, '<REDACTED>')
-    // Preserve the previous conservative match for JWT-like strings with two
-    // eyJ-prefixed segments, even if the encoded header is malformed.
-    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '<REDACTED>')
     .replace(/[A-Za-z0-9_.-]+/g, redactJwtsInChain);
   return redactCredentialValues(masked)
     .replace(/\bgh[pousr]_[A-Za-z0-9_]+\b/g, '<REDACTED>')
@@ -149,9 +165,9 @@ function redactSecrets(value) {
 }
 
 // True when redactSecrets would hide any part of the text. Line breaks are
-// compared as spaces, since redactSecrets turns them into spaces first.
+// compared as spaces and ANSI escapes stripped, matching redactSecrets.
 function containsSecrets(value) {
-  const text = String(value || '').replace(LINE_BREAK, ' ');
+  const text = stripAnsi(String(value || '')).replace(LINE_BREAK, ' ');
   return redactSecrets(text) !== text;
 }
 
