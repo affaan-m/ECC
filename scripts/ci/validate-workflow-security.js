@@ -48,22 +48,27 @@ const ID_TOKEN_WRITE_PATTERN = /^\s*id-token:\s*write\b/m;
 const TOP_LEVEL_JOBS_PATTERN = /^jobs:\s*$/m;
 const UNSAFE_INSTALL_PATTERNS = [
   {
-    pattern: /\bnpm\s+ci\b(?![^\n]*--ignore-scripts)/g,
+    pattern: /\bnpm\s+ci\b(?![^;&|\r\n]*--ignore-scripts)/g,
     description: 'npm ci must include --ignore-scripts',
   },
   {
-    pattern: /\bpnpm\s+install\b(?![^\n]*--ignore-scripts)/g,
+    pattern: /\bnpm\s+(?:install|i)\b(?![^;&|\r\n]*--ignore-scripts)/g,
+    description: 'npm install must include --ignore-scripts',
+  },
+  {
+    pattern: /\bpnpm\s+(?:install|i)\b(?![^;&|\r\n]*--ignore-scripts)/g,
     description: 'pnpm install must include --ignore-scripts',
   },
   {
-    pattern: /\byarn\s+install\b(?![^\n]*--mode=skip-build)/g,
+    pattern: /\byarn\s+install\b(?![^;&|\r\n]*--mode=skip-build)/g,
     description: 'yarn install must use --mode=skip-build',
   },
   {
-    pattern: /\bbun\s+install\b(?![^\n]*--ignore-scripts)/g,
+    pattern: /\bbun\s+(?:install|i)\b(?![^;&|\r\n]*--ignore-scripts)/g,
     description: 'bun install must include --ignore-scripts',
   },
 ];
+const PERSIST_CREDENTIALS_FALSE_PATTERN = /^\s*persist-credentials:\s*['"]?false['"]?\s*$/m;
 
 function getWorkflowFiles(workflowsDir) {
   if (!fs.existsSync(workflowsDir)) {
@@ -80,36 +85,74 @@ function getLineNumber(source, index) {
   return source.slice(0, index).split(/\r?\n/).length;
 }
 
+function stripComments(source) {
+  return source.replace(/[^\r\n]*/g, line => {
+    let quote = null;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (quote) {
+        if (quote === '"' && ch === '\\') {
+          i++;
+        } else if (ch === quote) {
+          quote = null;
+        }
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === '#') {
+        return line.slice(0, i) + ' '.repeat(line.length - i);
+      }
+    }
+    return line;
+  });
+}
+
 function extractCheckoutSteps(source) {
   const blocks = [];
-  const lines = source.split(/\r?\n/);
+  const lines = stripComments(source).split(/\r?\n/);
   let current = null;
+
+  const closeCurrent = () => {
+    if (current) {
+      blocks.push(current);
+      current = null;
+    }
+  };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const stepStart = line.match(/^(\s*)-\s+/);
 
     if (stepStart) {
-      if (current) {
-        blocks.push(current);
+      const indent = stepStart[1].length;
+      if (current && indent <= current.indent) {
+        closeCurrent();
       }
-
-      current = {
-        indent: stepStart[1].length,
-        startLine: i + 1,
-        lines: [line],
-      };
+      if (current) {
+        // Deeper-indented `- ` bullets (e.g. block scalar content) stay
+        // inside the active step instead of splitting it.
+        current.lines.push(line);
+      } else {
+        current = {
+          indent,
+          startLine: i + 1,
+          lines: [line],
+        };
+      }
       continue;
     }
 
     if (current) {
+      const indent = line.match(/^\s*/)[0].length;
+      if (line.trim() !== '' && indent <= current.indent) {
+        // Dedent back to a parent key (e.g. a new job) closes the step.
+        closeCurrent();
+        continue;
+      }
       current.lines.push(line);
     }
   }
 
-  if (current) {
-    blocks.push(current);
-  }
+  closeCurrent();
 
   return blocks
     .map(block => ({
@@ -120,13 +163,14 @@ function extractCheckoutSteps(source) {
 }
 
 function findViolations(filePath, source) {
+  const cleaned = stripComments(source);
   const violations = [];
-  const checkoutSteps = extractCheckoutSteps(source);
-  const jobsIndex = source.search(TOP_LEVEL_JOBS_PATTERN);
-  const workflowHeader = jobsIndex >= 0 ? source.slice(0, jobsIndex) : source;
+  const checkoutSteps = extractCheckoutSteps(cleaned);
+  const jobsIndex = cleaned.search(TOP_LEVEL_JOBS_PATTERN);
+  const workflowHeader = jobsIndex >= 0 ? cleaned.slice(0, jobsIndex) : cleaned;
 
   for (const rule of RULES) {
-    if (!rule.eventPattern.test(source)) {
+    if (!rule.eventPattern.test(cleaned)) {
       continue;
     }
 
@@ -163,9 +207,9 @@ function findViolations(filePath, source) {
     }
   }
 
-  if (WRITE_PERMISSION_PATTERN.test(source) || WRITE_ALL_PATTERN.test(source)) {
+  if (WRITE_PERMISSION_PATTERN.test(cleaned) || WRITE_ALL_PATTERN.test(cleaned)) {
     for (const step of checkoutSteps) {
-      if (!/persist-credentials:\s*['"]?false['"]?\b/m.test(step.text)) {
+      if (!PERSIST_CREDENTIALS_FALSE_PATTERN.test(step.text)) {
         violations.push({
           filePath,
           event: 'write-permission checkout',
@@ -184,59 +228,59 @@ function findViolations(filePath, source) {
       event: 'workflow-scoped id-token',
       description: 'id-token: write must be scoped to a publish-only job, not the entire workflow',
       expression: 'top-level id-token: write',
-      line: getLineNumber(source, source.search(ID_TOKEN_WRITE_PATTERN)),
+      line: getLineNumber(cleaned, cleaned.search(ID_TOKEN_WRITE_PATTERN)),
     });
   }
 
   for (const installRule of UNSAFE_INSTALL_PATTERNS) {
-    for (const match of source.matchAll(installRule.pattern)) {
+    for (const match of cleaned.matchAll(installRule.pattern)) {
       violations.push({
         filePath,
         event: 'dependency install scripts',
         description: `workflow dependency installs must not run lifecycle scripts: ${installRule.description}`,
         expression: match[0],
-        line: getLineNumber(source, match.index),
+        line: getLineNumber(cleaned, match.index),
       });
     }
   }
 
-  if (ID_TOKEN_WRITE_PATTERN.test(source) && ACTIONS_CACHE_PATTERN.test(source)) {
+  if (ID_TOKEN_WRITE_PATTERN.test(cleaned) && ACTIONS_CACHE_PATTERN.test(cleaned)) {
     violations.push({
       filePath,
       event: 'id-token cache',
       description: 'workflows with id-token: write must not restore or save shared dependency caches',
       expression: 'id-token: write + actions/cache',
-      line: getLineNumber(source, source.search(ID_TOKEN_WRITE_PATTERN)),
+      line: getLineNumber(cleaned, cleaned.search(ID_TOKEN_WRITE_PATTERN)),
     });
   }
 
-  if (ACTIONS_CACHE_PATTERN.test(source)) {
+  if (ACTIONS_CACHE_PATTERN.test(cleaned)) {
     violations.push({
       filePath,
       event: 'dependency cache',
       description: 'GitHub Actions dependency caches are disabled during active supply-chain hardening',
       expression: 'actions/cache',
-      line: getLineNumber(source, source.search(ACTIONS_CACHE_PATTERN)),
+      line: getLineNumber(cleaned, cleaned.search(ACTIONS_CACHE_PATTERN)),
     });
   }
 
-  if (/\bpull_request_target\s*:/m.test(source) && ACTIONS_CACHE_PATTERN.test(source)) {
+  if (/\bpull_request_target\s*:/m.test(cleaned) && ACTIONS_CACHE_PATTERN.test(cleaned)) {
     violations.push({
       filePath,
       event: 'pull_request_target cache',
       description: 'pull_request_target workflows must not restore or save shared dependency caches',
       expression: 'pull_request_target + actions/cache',
-      line: getLineNumber(source, source.search(/\bpull_request_target\s*:/m)),
+      line: getLineNumber(cleaned, cleaned.search(/\bpull_request_target\s*:/m)),
     });
   }
 
-  if (NPM_AUDIT_PATTERN.test(source) && !NPM_AUDIT_SIGNATURES_PATTERN.test(source)) {
+  if (NPM_AUDIT_PATTERN.test(cleaned) && !NPM_AUDIT_SIGNATURES_PATTERN.test(cleaned)) {
     violations.push({
       filePath,
       event: 'npm audit signatures',
       description: 'workflows that run npm audit must also verify registry signatures',
       expression: 'npm audit without npm audit signatures',
-      line: getLineNumber(source, source.search(NPM_AUDIT_PATTERN)),
+      line: getLineNumber(cleaned, cleaned.search(NPM_AUDIT_PATTERN)),
     });
   }
 

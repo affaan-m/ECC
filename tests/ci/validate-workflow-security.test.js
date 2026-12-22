@@ -169,7 +169,7 @@ function run() {
 
   if (test('allows package-manager installs with lifecycle scripts disabled', () => {
     const result = runValidator({
-      'safe-install.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci --ignore-scripts\n          pnpm install --ignore-scripts --no-frozen-lockfile\n          yarn install --mode=skip-build\n          bun install --ignore-scripts\n`,
+      'safe-install.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci --ignore-scripts\n          npm install --ignore-scripts\n          npm i --ignore-scripts\n          pnpm install --ignore-scripts --no-frozen-lockfile\n          pnpm i --ignore-scripts\n          yarn install --mode=skip-build\n          bun install --ignore-scripts\n          bun i --ignore-scripts\n`,
     });
     assert.strictEqual(result.status, 0, result.stderr || result.stdout);
   })) passed++; else failed++;
@@ -278,6 +278,75 @@ function run() {
       'safe-audit.yml': `name: Safe\non:\n  push:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm audit signatures\n          npm audit --audit-level=high\n`,
     });
     assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('rejects npm install/i and pnpm i/bun i with lifecycle scripts enabled', () => {
+    const result = runValidator({
+      'unsafe-install-aliases.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm install\n          npm i\n          pnpm i\n          bun i\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on script-running install aliases');
+    assert.strictEqual((result.stderr.match(/: npm install must include --ignore-scripts/g) || []).length, 2, result.stderr);
+    assert.match(result.stderr, /pnpm install must include --ignore-scripts/);
+    assert.match(result.stderr, /bun install must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('flags unguarded npm ci before a guarded npm ci on the same line', () => {
+    const result = runValidator({
+      'unsafe-chained-install.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci && npm ci --ignore-scripts\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to flag the first unguarded npm ci');
+    assert.strictEqual((result.stderr.match(/npm ci must include --ignore-scripts/g) || []).length, 1, result.stderr);
+  })) passed++; else failed++;
+
+  if (test('rejects checkout when persist-credentials: false is only commented out', () => {
+    const result = runValidator({
+      'unsafe-commented-persist.yml': `name: Unsafe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          # persist-credentials: false\n      - run: npm ci --ignore-scripts\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected commented persist-credentials to be ignored');
+    assert.match(result.stderr, /write permissions must disable checkout credential persistence/);
+    assert.match(result.stderr, /unsafe-commented-persist\.yml:10 /);
+  })) passed++; else failed++;
+
+  if (test('rejects checkout when persist-credentials: false is not on its own YAML key line', () => {
+    const result = runValidator({
+      'unsafe-inline-persist.yml': `name: Unsafe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          note: "persist-credentials: false"\n      - run: npm ci --ignore-scripts\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected non-key persist-credentials line to be ignored');
+    assert.match(result.stderr, /write permissions must disable checkout credential persistence/);
+  })) passed++; else failed++;
+
+  if (test('rejects npm ci when --ignore-scripts is only in a trailing comment', () => {
+    const result = runValidator({
+      'unsafe-commented-scripts.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci # --ignore-scripts\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected trailing comment flag not to satisfy npm ci guard');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+    assert.match(result.stderr, /unsafe-commented-scripts\.yml:8 /);
+  })) passed++; else failed++;
+
+  if (test('rejects npm audit when signatures verification is only commented out', () => {
+    const result = runValidator({
+      'unsafe-commented-signatures.yml': `name: Unsafe\non:\n  push:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          # npm audit signatures\n          npm audit --audit-level=high\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected commented npm audit signatures not to satisfy audit gate');
+    assert.match(result.stderr, /npm audit must also verify registry signatures/);
+  })) passed++; else failed++;
+
+  if (test('rejects pull_request_target checkout with deeper block-scalar bullet before with.ref', () => {
+    const result = runValidator({
+      'unsafe-checkout-block-scalar.yml': `name: Unsafe\non:\n  pull_request_target:\njobs:\n  inspect:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        env:\n          NOTE: |\n            - bullet\n        with:\n          ref: \${{ github.event.pull_request.head.sha }}\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected deeper - bullet not to split checkout step');
+    assert.match(result.stderr, /pull_request_target must not checkout an untrusted pull_request head ref\/repository/);
+    assert.match(result.stderr, /pull_request\.head\.sha/);
+  })) passed++; else failed++;
+
+  if (test('closes checkout step at job boundary so later job keys do not satisfy checks', () => {
+    const result = runValidator({
+      'unsafe-job-boundary.yml': `name: Unsafe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n  other:\n    persist-credentials: false\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci --ignore-scripts\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected checkout block not to absorb later job header lines');
+    assert.match(result.stderr, /write permissions must disable checkout credential persistence/);
   })) passed++; else failed++;
 
   console.log(`\nPassed: ${passed}`);
