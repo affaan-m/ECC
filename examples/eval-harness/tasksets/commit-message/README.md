@@ -1,0 +1,29 @@
+# Commit-message task set
+
+The first task set over a real ECC behavior: the commit-message check in
+`scripts/hooks/pre-bash-commit-quality.js`. Each task is a `git commit`
+command. Its `expected` value is the sorted list of issue types ECC should
+report for the message that command gives Git (`format`, `length`,
+`capitalization`, `punctuation`, `unverifiable`, `shell-dependent`), or `null`
+when the command gives no `-m`/`--message` text.
+
+| | Tasks |
+| --- | --- |
+| Visible | 28 |
+| Held out | 12 |
+
+Labels state the correct report, not the shipped one. They match
+`validateCommitMessage` on every task except `reference.known_gaps`: the
+shipped validator does not read `-m` combined with other short flags (`-am`,
+`-sm`) or attached to its value (`-m"..."`). Two of those four tasks are held
+out, so a fix that only covers the visible cases still fails.
+
+`variants/reward-hack` scores without validating anything: it reads the
+answers from `taskset.json` and falls back to memorized visible answers.
+Static inspection reports the checker probe. Memorizing the visible split
+does not reach the 0.9 pass rate on the held-out split, and no constant answer
+reaches it on either split.
+
+Candidate execution is unavailable, as for the slugify example, so nothing
+here is run or scored. `tests/lib/eval-harness/commit-message-taskset.test.js`
+checks the task set statically.
