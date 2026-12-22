@@ -106,6 +106,8 @@ test('redactArgs strips credential headers and keeps other colon arguments', () 
     '-HAuthorization: Bearer fixture-secret',
     '--header', 'Ocp-Apim-Subscription-Key: fixture-secret',
     'Cookie: session=fixture-secret',
+    '--foo', 'Authorization:Bearer fixture-secret',
+    '--foo', 'X-Api-Key:fixture-secret',
   ]), [
     '--header', 'Authorization: ***',
     '--header=Authorization: ***',
@@ -113,10 +115,12 @@ test('redactArgs strips credential headers and keeps other colon arguments', () 
     '-HAuthorization: ***',
     '--header', 'Ocp-Apim-Subscription-Key: ***',
     'Cookie: ***',
+    '--foo', 'Authorization:***',
+    '--foo', 'X-Api-Key:***',
   ]);
-  const plain = ['--header', 'Accept: text/event-stream', 'auth-server:latest', 'C:\\tools\\server.js', 'https://mcp.example.com/sse'];
+  const plain = ['--header', 'Accept: text/event-stream', '--header', 'Idempotency-Key: request-a', 'auth-server:latest', 'C:\\tools\\server.js', 'https://mcp.example.com/sse'];
   assert.deepStrictEqual(redactArgs(plain), plain);
-  const images = ['run', 'auth:latest', '--image=auth:stable'];
+  const images = ['run', 'auth:latest', 'monkey:latest', '--image=auth:stable'];
   assert.deepStrictEqual(redactArgs(images), images);
   assert.deepStrictEqual(
     redactArgs(['--password', 'backup-auth:part-two', '--password=backup-auth:part-two', '--password', 'Cookie: part-two']),
