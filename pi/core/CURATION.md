@@ -1,6 +1,6 @@
 # Curation
 
-pi/core includes 139 of 329 skills and 24 of 99 commands from the root of ECC.
+pi/core includes 139 of 330 skills and 24 of 99 commands from the root of ECC.
 Everything excluded is listed here with its reason.
 
 ## Rules
@@ -191,6 +191,7 @@ Exclude anything that:
 | `uncloud` | niche cluster ops |
 | `unified-memory` | ECC memory vault (session save/resume family) |
 | `unified-notifications-ops` | ECC notifications ops |
+| `untrusted-content-scan` | workflow fetches web pages and GitHub content at runtime |
 | `web-perimeter-owasp-2025-audit` | live web perimeter probes and network audit workflow |
 | `video-editing` | media production niche |
 | `videodb` | wraps VideoDB SaaS |

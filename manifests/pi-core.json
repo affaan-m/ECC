@@ -348,6 +348,7 @@
       "uncloud": "niche cluster ops",
       "unified-memory": "ECC memory vault (session save/resume family)",
       "unified-notifications-ops": "ECC notifications ops",
+      "untrusted-content-scan": "workflow fetches web pages and GitHub content at runtime",
       "web-perimeter-owasp-2025-audit": "live web perimeter probes and network audit workflow",
       "video-editing": "media production niche",
       "videodb": "wraps VideoDB SaaS",
