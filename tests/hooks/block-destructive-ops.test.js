@@ -212,5 +212,29 @@ if (test('pre dispatcher blocks truncated input with GateGuard off', () => {
   assert.strictEqual(r.status, 2, `expected exit 2, got ${r.status}: ${r.stderr}`);
 })) passed++; else failed++;
 
+if (test('configured ripgrep needs an unambiguous leading no-config option for the search exemption', () => {
+  const env = childEnv({
+    ECC_HOOK_PROFILE: 'minimal', ECC_GATEGUARD: 'off', ECC_BLOCK_DESTRUCTIVE: '1',
+    RIPGREP_CONFIG_PATH: path.join(root, 'review-ripgrep-config')
+  });
+  const cases = [
+    ['rg truncate src', 2],
+    ['grep truncate src | rg x', 2],
+    ['rg -- --no-config truncate src', 2],
+    ['rg -e --no-config truncate src', 2],
+    ['rg --no-config truncate src', 0],
+    ["rg '--no-config' truncate src", 0],
+    ['grep truncate src | rg --no-config x', 0],
+    ["rg --no-config truncate 'file|name'", 0],
+  ];
+  for (const [command, expected] of cases) {
+    const input = JSON.stringify({ tool_name: 'Bash', tool_input: { command } });
+    const result = spawnSync(process.execPath, [preDispatcher], {
+      input, encoding: 'utf8', env, timeout: 10000
+    });
+    assert.strictEqual(result.status, expected, `${command}: ${result.stderr}`);
+  }
+})) passed++; else failed++;
+
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
 process.exit(failed > 0 ? 1 : 0);

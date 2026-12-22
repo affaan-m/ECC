@@ -1542,6 +1542,12 @@ function isPassiveSearchPipeline(raw) {
   if (/[\n\r;&<>(){}*?[\]'"]|\|\|/.test(unquoted.replace(/''|""/g, ''))) return false;
   // rg launches programs via --pre/--hostname-bin, even when the option is quoted.
   if (/--(?:pre|hostname-bin)\b/.test(raw.replace(/["']/g, ''))) return false;
+  // Inherited ripgrep configuration can also launch a preprocessor. Only a
+  // leading --no-config is unambiguously an option, rather than another
+  // option's value or a filename after --. Apply this to downstream rg too.
+  if (process.env.RIPGREP_CONFIG_PATH && quoteAwareSegments(raw).some(
+    words => words[0] === 'rg' && words[1] !== '--no-config'
+  )) return false;
   const segments = unquoted.split('|').map(segment => segment.trim().split(/\s+/)[0]);
   return SQL_SEARCH_COMMANDS.has(segments[0]) && segments.slice(1).every(name => SQL_PASSIVE_PIPE_TARGETS.has(name));
 }
