@@ -37,12 +37,12 @@ const SECRET_PATTERNS = [
   { name: 'aws_key', pattern: /(?:AKIA|ASIA)[A-Z0-9]{16}/i },
   // A plain environment reference is not a hardcoded value. Only exempt
   // complete references so a shell fallback or literal suffix is still checked.
-  { name: 'generic_secret', pattern: /(?:secret|password|token|api[_-]?key)\s*[:=]\s*(?:["'][^"']{8,}|(?!(?:\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)|process\.env(?:\.[A-Za-z_$][\w$]*|\[\\?["'][A-Za-z_$][\w$]*\\?["']\]))(?=$|[\s"'`,;}\]]|\\[nrt"]))[^\s"'`,;}\]]{8,})/i },
+  { name: 'generic_secret', pattern: /(?:secret|password|token|api[_-]?key)\s*[:=]\s*(?:["'][^"']{8,}|(?!(?:\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)|process\.env(?:\.[A-Za-z_$][\w$]*|\[\\?["'][A-Za-z_$][\w$]*\\?["']\]))(?=$|[,;}\]]|"(?=$|[,}\]])|\\[nrftb]|[ \t]+(?:$|[;,}\]]|"(?=$|[,}\]])|\\[nrftb]|(?!(?:\|\||\?\?|\+)))))[^\s"'`,;}\]]{8,})/i },
   { name: 'private_key', pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/ },
   { name: 'jwt', pattern: /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/ },
-  // JSON.stringify escapes line breaks and tabs; tokens after those escapes still count.
-  { name: 'github_token', pattern: /(?:\b|(?<=\\[nrt]))(?:gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{12,})/ },
-  { name: 'api_key', pattern: /(?:\b|(?<=\\[nrt]))sk-[A-Za-z0-9_-]{20,}/ },
+  // JSON.stringify escapes control characters; tokens after those escapes still count.
+  { name: 'github_token', pattern: /(?:\b|(?<=\\[nrftb]))(?:gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{12,})/ },
+  { name: 'api_key', pattern: /(?:\b|(?<=\\[nrftb]))sk-[A-Za-z0-9_-]{20,}/ },
 ];
 
 // Tool names that represent security-relevant operations
