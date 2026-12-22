@@ -70,7 +70,8 @@ function withTranscript(uuid, lines, fn) {
     fs.writeFileSync(transcript, lines.join('\n') + '\n');
     const res = runHook(home, transcript, { ECC_SKIP_LLM_SUMMARY: '1' });
     assert.strictEqual(res.status || 0, 0, `hook exited ${res.status}: ${res.stderr}`);
-    fn(fs.readFileSync(sessionFileFor(home, uuid), 'utf8'));
+    const sessionFile = sessionFileFor(home, uuid);
+    fn(fs.readFileSync(sessionFile, 'utf8'), { home, transcript, sessionFile });
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }
@@ -147,7 +148,124 @@ function testKeepsMessageQuotingCompactionText() {
   });
 }
 
-function runClassifierNoticeTests() {
+function appendTask({ home, transcript, sessionFile }, task) {
+  fs.appendFileSync(transcript, JSON.stringify({ type: 'user', content: task }) + '\n');
+  const result = runHook(home, transcript, { ECC_SKIP_LLM_SUMMARY: '1' });
+  assert.strictEqual(result.status, 0, result.stderr);
+  return fs.readFileSync(sessionFile, 'utf8');
+}
+
+function startContext(home) {
+  const result = spawnSync(process.execPath, [path.join(path.dirname(script), 'session-start.js')], {
+    input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup' }),
+    env: {
+      ...isolatedHomeEnv(home),
+      CLV2_HOMUNCULUS_DIR: path.resolve(home, 'homunculus'),
+      ECC_SESSION_ID: '', CLAUDE_SESSION_ID: '',
+      ECC_SESSION_START_CONTEXT: 'true', ECC_SESSION_START_MAX_CHARS: '8000'
+    },
+    encoding: 'utf8', timeout: 10000,
+  });
+  assert.strictEqual(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
+}
+
+function testQuotedPlaceholder() {
+  withTranscript('f011aaaa-bbbb-4ccc-8ddd-eeeeeeeee111', [], (template, session) => {
+    const placeholder = '[Session context goes here]';
+    const note = `- Keep "${placeholder}" in the docs`;
+    assert.ok(!startContext(session.home).includes('--- BEGIN PRIOR-SESSION SUMMARY ---'));
+
+    const quoted = `Explain "${placeholder}" in the guide`;
+    for (const state of [placeholder, quoted]) {
+      const edited = template
+        .replace(placeholder, state)
+        .replace('### Notes for Next Session\n-', `### Notes for Next Session\n${note}`);
+      fs.writeFileSync(session.sessionFile, edited);
+      const saved = appendTask(session, 'Update the guide');
+      assert.ok(saved.includes(note));
+      if (state === quoted) assert.ok(saved.includes(quoted));
+      assert.strictEqual(countOccurrences(saved, placeholder), state === quoted ? 2 : 1);
+      const context = startContext(session.home);
+      assert.ok(context.includes('--- BEGIN PRIOR-SESSION SUMMARY ---'));
+      assert.ok(context.includes('Update the guide'));
+      assert.ok(context.includes(note));
+    }
+  });
+}
+
+function testLegacySummaryHeading() {
+  withTranscript('f011aaaa-bbbb-4ccc-8ddd-eeeeeeeee222', [], (template, session) => {
+    const legacy = template.replace(/## Current State[\s\S]*/, '## Session Summary ##\r\n\r\n- Old task\r\n');
+    fs.writeFileSync(session.sessionFile, legacy);
+    const saved = appendTask(session, 'Refresh the guide');
+    assert.ok(saved.includes(START) && saved.includes('Refresh the guide') && saved.includes(END));
+    assert.ok(!saved.includes('Old task'));
+  });
+}
+
+function testLegacySummaryPreservesSections() {
+  withTranscript('f011aaaa-bbbb-4ccc-8ddd-eeeeeeeee333', [], (template, session) => {
+    const summary = [
+      '## Session Summary', '', '### Tasks', '- Old task', '',
+      '### Files Modified', '- old.js', '', '### Tools Used', 'OldTool', '',
+      '---', '### Stats', '- Total user messages: 5', '', ''
+    ].join('\r\n');
+    const edit = { type: 'tool_use', tool_name: 'Edit', tool_input: { file_path: 'updated.js' } };
+    const custom = '### Custom\r\n- Preserve this note\r\n';
+    const notes = '### Notes for Next Session\r\n- Keep $& verbatim\r\n\r\n### Context to Load\r\n```\r\nsrc/invoice.js\r\n```\r\n';
+    const handoff = `## Handoff\r\n- Check totals\r\n\r\n${notes}`;
+    const compaction = '---\r\n**[Compaction at 09:30]**\r\n\r\nKeep this record\r\n';
+    const customTasks = `### Tasks for Tomorrow\r\n- Check totals\r\n\r\n${notes}`;
+    for (const tail of [custom, customTasks, handoff, notes, compaction]) {
+      fs.writeFileSync(session.transcript, JSON.stringify(edit) + '\n');
+      const legacy = template.replace(/## Current State[\s\S]*/, () => summary + tail);
+      fs.writeFileSync(session.sessionFile, legacy);
+      for (const task of ['Check invoices', 'Update the guide']) {
+        const saved = appendTask(session, task);
+        assert.ok(saved.includes(`- ${task}`));
+        assert.ok(saved.includes('- updated.js') && saved.includes('### Tools Used\nEdit'));
+        assert.doesNotMatch(saved, /Old task|old\.js|OldTool|Total user messages: 5/);
+        const lines = saved.split(/\r?\n/);
+        for (const title of ['### Tasks', '### Files Modified', '### Tools Used', '### Stats']) {
+          assert.strictEqual(lines.filter(line => line === title).length, 1, title);
+        }
+        assert.strictEqual(countOccurrences(saved, END), 1);
+        assert.strictEqual(saved.slice(saved.indexOf(END) + END.length).trimStart(), tail);
+      }
+    }
+  });
+}
+
+function testFirstSummaryPreservesEdits() {
+  withTranscript('c0c0aaaa-bbbb-4ccc-8ddd-eeeeeeeef111', [], (template, session) => {
+    assert.ok(template.includes('[Session context goes here]'));
+    const edited = template
+      .replace('## Current State', '## Current State (draft)')
+      .replace('[Session context goes here]', 'Billing [Session context goes here]')
+      .replace('### Completed\n- [ ]', '### Completed\n- [x] Updated schema')
+      .replace('### Notes for Next Session\n-', '### Notes for Next Session\n- Resume migration')
+      .replace('[relevant files]', 'src/invoice.js');
+    fs.writeFileSync(session.sessionFile, edited);
+
+    for (const task of ['Add a billing test', 'Check the invoice total']) {
+      const out = appendTask(session, task);
+      assert.ok(out.includes(`- ${task}`));
+      assert.ok(!out.includes('[Session context goes here]'));
+      const saved = out.slice(out.indexOf(END));
+      assert.ok(saved.includes('## Current State (draft)'));
+      assert.ok(saved.includes('Billing'));
+      assert.ok(saved.includes('\n### Completed\n- [x] Updated schema'));
+      assert.ok(saved.includes('- Resume migration'));
+      assert.ok(saved.includes('src/invoice.js'));
+      assert.strictEqual(countOccurrences(out, '### Notes for Next Session'), 1);
+      assert.strictEqual(countOccurrences(out, START), 1);
+      assert.strictEqual(countOccurrences(out, END), 1);
+    }
+  });
+}
+
+function runTranscriptTests() {
   const results = [
     test('drops safety-classifier notices from summary tasks', testDropsClassifierNotice),
     test('drops the longer classifier notice from summary tasks', testDropsLongClassifierNotice),
@@ -156,6 +274,10 @@ function runClassifierNoticeTests() {
     test('keeps a user message that only mentions the classifier notice', testKeepsMessageQuotingNotice),
     test('drops the compaction summary Claude Code records as a user entry', testDropsCompactionSummary),
     test('keeps a user message that quotes the compaction summary text', testKeepsMessageQuotingCompactionText),
+    test('refreshes a legacy summary with closing heading hashes', testLegacySummaryHeading),
+    test('preserves handoff sections and notes after a legacy summary', testLegacySummaryPreservesSections),
+    test('loads summaries when a note quotes the template placeholder', testQuotedPlaceholder),
+    test('preserves edits to the empty template across the first and later summaries', testFirstSummaryPreservesEdits),
   ];
   const passed = results.filter(Boolean).length;
   return { passed, failed: results.length - passed };
@@ -249,9 +371,9 @@ function runTests() {
     }
   }) ? passed++ : failed++);
 
-  const noticeResults = runClassifierNoticeTests();
-  passed += noticeResults.passed;
-  failed += noticeResults.failed;
+  const transcriptResults = runTranscriptTests();
+  passed += transcriptResults.passed;
+  failed += transcriptResults.failed;
 
   (test('writes a session for one user message with tool activity', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-session-end-'));
