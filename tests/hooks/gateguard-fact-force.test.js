@@ -4552,11 +4552,12 @@ function runTests() {
       return file;
     };
     const editInput = (file_path, old_string) => ({ file_path, old_string, new_string: `${old_string}2` });
-    const batchRun = (toolName, toolInput, transcriptPath, toolUseId, extraEnv = {}) => {
-      const payload = { tool_name: toolName, tool_input: toolInput, cwd: extraEnv.CLAUDE_PROJECT_DIR || '/proj-batch' };
+    const batchRunners = { Bash: runBashHook, PowerShell: runPowerShellHook };
+    const batchRun = (toolName, toolInput, transcriptPath, toolUseId, extraEnv = {}, extraInput = {}) => {
+      const payload = { tool_name: toolName, tool_input: toolInput, cwd: extraEnv.CLAUDE_PROJECT_DIR || '/proj-batch', ...extraInput };
       if (transcriptPath) payload.transcript_path = transcriptPath;
       if (toolUseId) payload.tool_use_id = toolUseId;
-      const result = runHook(payload, { ...batchEnv, ...extraEnv });
+      const result = (batchRunners[toolName] || runHook)(payload, { ...batchEnv, ...extraEnv });
       const output = parseOutput(result.stdout);
       const hso = output && output.hookSpecificOutput ? output.hookSpecificOutput : {};
       return { code: result.code, output, expectedInput: payload, stderr: result.stderr, decision: hso.permissionDecision, reason: hso.permissionDecisionReason || '' };
@@ -4972,6 +4973,175 @@ process.on('exit', () => write(process.env.GATEGUARD_TEST_COUNTER, String(count)
       assert.strictEqual(out.decision, 'deny');
       assert.ok(out.reason.includes('are denied too'), out.reason);
       assert.ok(!out.reason.includes('\n'), 'condensed denial stays a single line');
+    });
+
+    // A command rarely names the files it depends on (`npm run dist` reads
+    // package.json), so for shell calls the batch decides, not the path.
+    const assertShellBatchDenial = (run, label) => {
+      assert.strictEqual(run.decision, 'deny', `${label}: expected deny, got ${JSON.stringify(run.output)}`);
+      assert.ok(run.reason.includes('An edit in this same batch was denied at first touch, so this command is denied too'), `${label}: ${run.reason}`);
+      assert.ok(!run.reason.includes('\n'), `${label}: one line`);
+    };
+    const passRoutineGate = () => writeState({ checked: ['__bash_session__'], last_active: Date.now() });
+
+    for (const [shell, manifest, projectDir] of [
+      ['Bash', '/proj-batch/package.json', '/proj-batch'],
+      ['PowerShell', 'C:\\Proj\\package.json', 'C:\\Proj']
+    ]) {
+      batchCase(`${shell} commands in the batch of a denied edit are denied; the resend passes (#4176)`, () => {
+        const env = { CLAUDE_PROJECT_DIR: projectDir };
+        const batch = [
+          ['toolu_sh_a', 'Edit', editInput(manifest, '"version": "1.0.0"')],
+          ['toolu_sh_b', shell, { command: 'npm run dist' }],
+          ['toolu_sh_c', shell, { command: 'git commit -am "test version"' }]
+        ];
+        const start = userText('build a test version');
+        const unwritten = writeBatchTranscript([start]);
+        passRoutineGate();
+        assert.strictEqual(batchRun('Edit', batch[0][2], unwritten, 'toolu_sh_a', env).decision, 'deny', 'first touch is denied');
+        assertShellBatchDenial(batchRun(shell, batch[1][2], unwritten, 'toolu_sh_b', env), 'batch not written yet');
+        // The last hook of a batch can run after the message and the first result are written.
+        const written = writeBatchTranscript([start, assistantCalls('msg_sh_1', batch), deniedResults(['toolu_sh_a'])]);
+        assertShellBatchDenial(batchRun(shell, batch[2][2], written, 'toolu_sh_c', env), 'batch written');
+        const state = readBatchState();
+        assert.strictEqual(state.fact_force_denials, 1, 'a same-batch denial is not a new first-touch denial');
+        assert.deepStrictEqual(state.checked, ['__bash_session__', stateKey(manifest)], 'a denied command marks nothing checked');
+
+        const later = writeBatchTranscript([start, assistantCalls('msg_sh_1', batch), deniedResults(batch.map(call => call[0]))]);
+        assertBatchPass(batchRun('Edit', batch[0][2], later, 'toolu_sh_d', env), 'resent edit');
+        assertBatchPass(batchRun(shell, batch[1][2], later, 'toolu_sh_e', env), 'resent build');
+        assertBatchPass(batchRun(shell, batch[2][2], later, 'toolu_sh_f', env), 'resent commit');
+      });
+    }
+
+    batchCase('read-only commands in the batch of a denied edit pass (#4176)', () => {
+      const t = writeBatchTranscript([userText('go')]);
+      passRoutineGate();
+      assert.strictEqual(batchRun('Edit', editInput(target, 'x'), t, 'toolu_ro_a').decision, 'deny');
+      for (const [shell, command] of [
+        ['Bash', 'git status --short'],
+        ['Bash', 'git diff --stat && ls src'],
+        ['Bash', 'rg -n table src | head -20'],
+        ['PowerShell', 'Get-Content src/table.js']
+      ]) {
+        assertBatchPass(batchRun(shell, { command }, t, 'toolu_ro_b'), command);
+      }
+      for (const command of ['rg -l table src | xargs npx eslint', 'cat src/table.js > copy.js', 'cd src && npm test']) {
+        assertShellBatchDenial(batchRun('Bash', { command }, t, 'toolu_ro_c'), command);
+      }
+    });
+
+    batchCase('the routine and destructive denials come first, and their retries wait for the batch too (#4176)', () => {
+      const start = userText('go');
+      const clean = 'rm -rf dist && npm run build';
+      const commands = ['npm test', 'npm run lint', clean];
+      const batch = [
+        ['toolu_od_a', 'Edit', editInput(target, 'x')],
+        ...commands.map((command, i) => [`toolu_od_b${i}`, 'Bash', { command }])
+      ];
+      const t = writeBatchTranscript([start]);
+      assert.strictEqual(batchRun('Edit', batch[0][2], t, 'toolu_od_a').decision, 'deny');
+      const [routine, held, destructive] = batch.slice(1).map(([id, tool, input]) => batchRun(tool, input, t, id));
+      assert.ok(routine.reason.includes('Before the first Bash command this session'), `routine denial expected, got: ${routine.reason}`);
+      assertShellBatchDenial(held, 'routine gate used up by the command before it');
+      assert.ok(destructive.reason.includes('Destructive command detected'), `destructive denial expected, got: ${destructive.reason}`);
+
+      // The next message also touches a new file, so the retry of the destructive command waits once more.
+      const other = '/proj-batch/src/other.js';
+      const answered = [start, assistantCalls('msg_od_1', batch), deniedResults(batch.map(call => call[0]))];
+      const second = writeBatchTranscript(answered);
+      assert.strictEqual(batchRun('Edit', editInput(other, 'y'), second, 'toolu_od_c').decision, 'deny');
+      assertShellBatchDenial(batchRun('Bash', { command: clean }, second, 'toolu_od_d'), 'destructive retry next to a new denial');
+      const retry = [['toolu_od_c', 'Edit', editInput(other, 'y')], ['toolu_od_d', 'Bash', { command: clean }]];
+      const third = writeBatchTranscript([...answered, assistantCalls('msg_od_2', retry), deniedResults(retry.map(call => call[0]))]);
+      commands.forEach((command, i) => assertBatchPass(batchRun('Bash', { command }, third, `toolu_od_e${i}`), `${command}, resent`));
+    });
+
+    batchCase('the routine opt-out keeps the batch rule; a subagent command is not in the batch (#4176)', () => {
+      const t = writeBatchTranscript([userText('go')]);
+      const optOut = { GATEGUARD_BASH_ROUTINE_DISABLED: '1' };
+      const build = { command: 'npm run build' };
+      assert.strictEqual(batchRun('Edit', editInput(target, 'x'), t, 'toolu_oo_a').decision, 'deny');
+      assertShellBatchDenial(batchRun('Bash', build, t, 'toolu_oo_b', optOut), 'routine gate disabled');
+      assertBatchPass(batchRun('Bash', build, t, 'toolu_oo_c', optOut, { agent_id: 'agent-1' }), 'subagent command');
+    });
+
+    batchCase('without a recorded batch, or once it is over, shell commands pass as before (#4176)', () => {
+      const edit = editInput(target, 'x');
+      const build = { command: 'npm run build' };
+      const start = userText('go');
+      const unwritten = writeBatchTranscript([start]);
+      passRoutineGate();
+      assert.strictEqual(batchRun('Edit', edit, unwritten, '').decision, 'deny');
+      assertBatchPass(batchRun('Bash', build, unwritten, 'toolu_wo_a'), 'the denied edit had no tool_use_id');
+
+      clearState();
+      passRoutineGate();
+      assert.strictEqual(batchRun('Edit', edit, unwritten, 'toolu_wo_b').decision, 'deny');
+      const locked = readBatchState();
+      const [key, lock] = Object.entries(locked.batch_locks)[0];
+      const movedOn = writeBatchTranscript([start, assistantCalls('msg_wo_other', [['toolu_wo_x', 'Read', {}]])]);
+      for (const [label, transcript, id, over] of [
+        ['no tool_use_id on the command', unwritten, '', undefined],
+        ['no transcript', '', 'toolu_wo_c', undefined],
+        ['another turn', writeBatchTranscript([start, userText('try again')]), 'toolu_wo_d', true],
+        ['a newer message that does not hold the denied edit', movedOn, 'toolu_wo_e', undefined]
+      ]) {
+        writeState(locked);
+        assertBatchPass(batchRun('Bash', build, transcript, id), label);
+        assert.strictEqual(readBatchState().batch_locks[key].batch_over, over, `${label}: marked over only on evidence`);
+      }
+      writeState({ ...locked, batch_locks: { [key]: { ...lock, at: Date.now() - 11 * 60 * 1000 } } });
+      assertBatchPass(batchRun('Bash', build, unwritten, 'toolu_wo_f'), 'older than ten minutes');
+      writeState(locked);
+      assertShellBatchDenial(batchRun('Bash', build, unwritten, 'toolu_wo_g'), 'the untouched lock still holds');
+    });
+
+    batchCase('a newer message ends the batch for good; an unwritable state warns and keeps an exact match (#4176)', () => {
+      const build = { command: 'npm run build' };
+      const start = userText('go');
+      const files = [target, '/proj-batch/src/other.js'];
+      const calls = [...files.map((file, i) => [`toolu_st_a${i}`, 'Edit', editInput(file, 'x')]), ['toolu_st_b', 'Bash', build]];
+      const unwritten = writeBatchTranscript([start]);
+      passRoutineGate();
+      for (const [id, tool, input] of calls.slice(0, 2)) assert.strictEqual(batchRun(tool, input, unwritten, id).decision, 'deny');
+      const records = [start, assistantCalls('msg_st_1', calls), deniedResults(calls.map(call => call[0]))];
+      const answered = writeBatchTranscript(records);
+      const overOf = () => readBatchState().batch_locks[stateKey(files[1])].batch_over;
+
+      const late = batchRun('Bash', build, answered, 'toolu_st_b', failureEnv(-1));
+      assertShellBatchDenial(late, 'a late command of the denied message');
+      assert.ok(late.stderr.includes('state could not be persisted'), late.stderr);
+      const unsaved = batchRun('Bash', build, answered, 'toolu_st_c', failureEnv(-1));
+      assert.strictEqual(unsaved.code, 0);
+      assert.strictEqual(unsaved.output, null, 'state-warning contract uses stderr only');
+      assert.ok(unsaved.stderr.includes('state could not be persisted'), unsaved.stderr);
+
+      // While the next message is not written yet, a late call of the denied one could still follow.
+      assertBatchPass(batchRun('Bash', build, answered, 'toolu_st_d'), 'command from the next message');
+      assert.strictEqual(overOf(), undefined, 'the denied message is still the newest');
+      assertShellBatchDenial(batchRun('Bash', build, answered, 'toolu_st_b'), 'late command after a settled one');
+      const next = writeBatchTranscript([...records, assistantCalls('msg_st_2', [['toolu_st_d', 'Bash', build]])]);
+      assertBatchPass(batchRun('Bash', build, next, 'toolu_st_e'), 'command after the next message');
+      assert.strictEqual(overOf(), true, 'a newer message is written');
+      assertBatchPass(batchRun('Bash', build, unwritten, 'toolu_st_f'), 'the transcript is not consulted again for a command');
+    });
+
+    batchCase('large results that fill the transcript tail do not put a later command in the denied batch (#4176)', () => {
+      const start = { ...userText('go'), promptId: 'shell-clipped-turn' };
+      const inTurn = record => ({ ...record, promptId: start.promptId });
+      const edit = ['toolu_cl_a', 'Edit', editInput(target, 'x')];
+      const reads = [1, 2, 3].map(n => [`toolu_cl_r${n}`, 'Read', { file_path: `/proj-batch/src/f${n}.js` }]);
+      const results = reads.map(([id]) => inTurn({
+        type: 'user',
+        message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'x'.repeat(100 * 1024) }] }
+      }));
+      passRoutineGate();
+      assert.strictEqual(batchRun('Edit', edit[2], writeBatchTranscript([start]), edit[0]).decision, 'deny');
+      const clipped = writeBatchTranscript([
+        start, assistantCalls('msg_cl_1', [edit]), inTurn(deniedResults([edit[0]])), assistantCalls('msg_cl_2', reads), ...results
+      ]);
+      assertBatchPass(batchRun('Bash', { command: 'npm run build' }, clipped, 'toolu_cl_b'), 'command after the large results');
     });
 
     batchCase('malformed batch_locks in the state file are ignored (#3936)', () => {
@@ -8558,9 +8728,19 @@ process.on('exit', () => write(process.env.GATEGUARD_TEST_COUNTER, String(count)
   };
   const lazyEdit = { session_id: 'lazy', tool_name: 'Edit', tool_input: { file_path: '/tmp/gateguard-lazy/src/widget.js', old_string: 'a', new_string: 'b' } };
   const lazyBash = command => ({ session_id: 'lazy', tool_name: 'Bash', tool_input: { command } });
+  // Message m1 holds the denied call and m2 is newer, so the first later command finds that batch over.
+  const lazyTranscript = path.join(tmpRoot, `gateguard-lazy-${process.pid}.jsonl`);
+  const lazyMessage = (id, calls) => ({ type: 'assistant', message: { id, role: 'assistant', content: calls.map(call => ({ type: 'tool_use', id: call, name: 'Edit', input: {} })) } });
+  fs.writeFileSync(lazyTranscript, [
+    { type: 'user', uuid: 'lazy-1', message: { role: 'user', content: 'go' } }, lazyMessage('m1', ['lazy_a']), lazyMessage('m2', ['lazy_x'])
+  ].map(record => `${JSON.stringify(record)}\n`).join(''));
+  const lazyDenied = { ...lazyEdit, transcript_path: lazyTranscript, tool_use_id: 'lazy_a' };
+  const lazyLater = { ...lazyBash('npm run build'), transcript_path: lazyTranscript, tool_use_id: 'lazy_b' };
   const lazyCases = [
     ['a first shell command loads only the read-only check', lazyBash('npm test'), [], ['gateguard-readonly-shell', 'gateguard-state']],
     ['a shell command after the routine gate loads only the state helpers', lazyBash('npm run build'), [lazyBash('npm test')], ['gateguard-state']],
+    ['the first command after a denied edit reads the transcript', lazyLater, [lazyBash('npm test'), lazyDenied], ['file-tail', 'gateguard-readonly-shell', 'gateguard-state', 'gateguard-turn-scan']],
+    ['a command after the batch of a denied edit loads only the state helpers', lazyLater, [lazyBash('npm test'), lazyDenied, lazyLater], ['gateguard-state']],
     ['an edit of a checked file loads only the target classification', lazyEdit, [lazyEdit], ['gateguard-state', 'gateguard-target-class']],
     ['a first touch without a transcript loads no search matching', lazyEdit, [], ['file-tail', 'gateguard-change-profile', 'gateguard-code-lexer', 'gateguard-file-context', 'gateguard-state', 'gateguard-target-class', 'gateguard-turn-scan']],
     ['a first touch of an instruction file skips the change profile', { ...lazyEdit, tool_input: { ...lazyEdit.tool_input, file_path: '/tmp/gateguard-lazy/CLAUDE.md' } }, [], ['file-tail', 'gateguard-state', 'gateguard-target-class', 'gateguard-turn-scan']]
@@ -8569,6 +8749,7 @@ process.on('exit', () => write(process.env.GATEGUARD_TEST_COUNTER, String(count)
     if (test(`lazy loading: ${label}`, () => assert.deepStrictEqual(loadedLibs(payload, setup), expected))) passed++;
     else failed++;
   }
+  fs.rmSync(lazyTranscript, { force: true });
 
   // --- Test N: the default denial never names the controls that disable the hook (#3844) ---
   clearState();

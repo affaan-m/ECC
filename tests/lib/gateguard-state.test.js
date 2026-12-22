@@ -108,19 +108,21 @@ test('dir gates keep valid class-prefixed entries, newest wins on merge, capped 
   assert.ok(!(dirGateKey('code', '/p/d0') in capped), 'oldest evicted');
 });
 
-test('settled inference survives state reads and stale concurrent merges for the same denial', () => {
-  const key = dirGateKey('code', '/p/src');
-  const live = { call: 'call-1', turn: 'turn-1', seen: null, at: 10, first: '/p/src/a.js', ordinal: 1 };
-  const settled = { ...live, inference_ended: true };
-  assert.strictEqual(getDirGates({ dir_gates: { [key]: settled } })[key].inference_ended, true);
-  assert.strictEqual(getBatchLocks({ batch_locks: { '/p/a.js': settled } })['/p/a.js'].inference_ended, true);
-  assert.ok(!getBatchLocks({ batch_locks: { '/p/a.js': { ...live, inference_ended: 'true' } } })['/p/a.js'].inference_ended);
-  for (const merge of [mergeDirGates, mergeBatchLocks]) {
-    assert.strictEqual(merge({ [key]: settled }, { [key]: live })[key].inference_ended, true, 'stale writer cannot reactivate inference');
-    assert.strictEqual(merge({ [key]: live }, { [key]: settled })[key].inference_ended, true);
-    assert.ok(!merge({ [key]: settled }, { [key]: { ...live, call: 'call-2', at: 11 } })[key].inference_ended, 'new denial starts its own inference');
-  }
-});
+for (const field of ['inference_ended', 'batch_over']) {
+  test(`${field} survives state reads and stale concurrent merges for the same denial`, () => {
+    const key = dirGateKey('code', '/p/src');
+    const live = { call: 'call-1', turn: 'turn-1', seen: null, at: 10, first: '/p/src/a.js', ordinal: 1 };
+    const settled = { ...live, [field]: true };
+    assert.strictEqual(getDirGates({ dir_gates: { [key]: settled } })[key][field], true);
+    assert.strictEqual(getBatchLocks({ batch_locks: { '/p/a.js': settled } })['/p/a.js'][field], true);
+    assert.ok(!getBatchLocks({ batch_locks: { '/p/a.js': { ...live, [field]: 'true' } } })['/p/a.js'][field]);
+    for (const merge of [mergeDirGates, mergeBatchLocks]) {
+      assert.strictEqual(merge({ [key]: settled }, { [key]: live })[key][field], true, 'a stale writer cannot undo it');
+      assert.strictEqual(merge({ [key]: live }, { [key]: settled })[key][field], true);
+      assert.ok(!merge({ [key]: settled }, { [key]: { ...live, call: 'call-2', at: 11 } })[key][field], 'a new denial starts over');
+    }
+  });
+}
 
 test('exact batch metadata supports nullable turns and survives stale merges', () => {
   const key = dirGateKey('code', '/p/src');

@@ -12,6 +12,7 @@
  *   - Edit/Write/MultiEdit/NotebookEdit (first touch): questions chosen by target class
  *   - Bash/PowerShell (destructive): list targets, rollback plan, quote instruction
  *   - Bash/PowerShell (routine): quote current instruction (once per session)
+ *   - Bash/PowerShell (in the batch of a denied edit): denied with that edit
  *
  * Compatible with run-with-flags.js via module.exports.run().
  * Cross-platform (Windows, macOS, Linux).
@@ -2174,6 +2175,14 @@ function sameBatchGateMsg(filePath) {
   );
 }
 
+function sameBatchShellGateMsg() {
+  return (
+    '[Fact-Forcing Gate] An edit in this same batch was denied at first touch, ' +
+    'so this command is denied too: it would run without that change. ' +
+    'Present the facts that denial asked for, resend every denied edit from this batch, then resend this command.'
+  );
+}
+
 // see docs/gateguard/change-profile.md#external-contract-question
 function questionOptions() {
   return { externalContract: ECC_ENABLE_VALUES.has(normalizeEnvValue(process.env.GATEGUARD_EXTERNAL_CONTRACT_QUESTION)) };
@@ -2655,26 +2664,36 @@ function inferenceEnded(scan, denied) {
   return typeof newest === 'string' && newest !== '' && newest !== previous;
 }
 
+/** Positive evidence that no call of the denied message can follow: a newer message or another turn is written. */
+function isBatchOver(scan, denied) {
+  const turn = currentTurnId(scan);
+  if (turn && denied.turn && turn !== denied.turn) return true;
+  return Boolean(scan && scan.newestMessageId && denied.batch) && scan.newestMessageId !== denied.batch;
+}
+
 /** Batch membership and whether observed settlement could be persisted. */
 function inDeniedBatch(ctx, denied) {
-  if (!isDeniedCall(denied)) return { sameBatch: false, persisted: true };
+  if (!isDeniedCall(denied) || denied.batch_over === true) return { sameBatch: false, persisted: true };
   const scan = ctx.getTurnScan();
   const located = scan && scan.batchIds instanceof Map ? scan.batchIds.get(denied.call) : null;
   const batch = denied.batch || (typeof located === 'string' && located.length <= 128 && located ? located : undefined);
   const ended = denied.inference_ended === true || inferenceEnded(scan, denied);
-  const enriched = { ...denied, ...(batch ? { batch } : {}), ...(ended ? { inference_ended: true } : {}) };
+  const observed = { ...(batch ? { batch } : {}), ...(ended ? { inference_ended: true } : {}) };
+  const enriched = { ...denied, ...observed };
+  const sameBatch = turnScan().isSameBatchAsDenied(scan, ctx.data, enriched);
+  const over = !sameBatch && isBatchOver(scan, enriched);
   let persisted = true;
-  if (batch !== denied.batch || (ended && denied.inference_ended !== true)) {
+  if (batch !== denied.batch || (ended && denied.inference_ended !== true) || over) {
     const state = loadState();
     const enrich = entries => Object.fromEntries(Object.entries(entries).map(([key, entry]) => [
       key, entry.call === denied.call && entry.turn === denied.turn
-        ? { ...entry, ...(batch ? { batch } : {}), ...(ended ? { inference_ended: true } : {}) }
+        ? { ...entry, ...observed, ...(over ? { batch_over: true } : {}) }
         : entry
     ]));
     const next = { ...state, batch_locks: enrich(getBatchLocks(state)), dir_gates: enrich(getDirGates(state)) };
     persisted = saveState(next) || saveState(next);
   }
-  return { sameBatch: turnScan().isSameBatchAsDenied(scan, ctx.data, enriched), persisted };
+  return { sameBatch, persisted };
 }
 
 /** Deny a checked file's edit when it comes from the batch whose first touch was denied. */
@@ -2685,6 +2704,27 @@ function sameBatchDenial(ctx, filePath, fileKey) {
   if (!sameBatch) return { denial: null, persisted };
   recordDecision('batch-deny', 'same-batch', { target: filePath, key: fileKey });
   return { denial: denyResult(sameBatchGateMsg(filePath), { includeRecoveryHint: false }), persisted };
+}
+
+/**
+ * Deny a shell command from the batch of a denied edit (#4176). `npm run dist`
+ * does not name the `package.json` it builds from, so any denied file holds the
+ * commands of its batch. Calls run in order, so a command that shares its batch
+ * with a denial shares it with the newest one. A subagent's command never does.
+ * see docs/gateguard/design-notes.md#same-batch-shell-commands
+ */
+function sameBatchShellDenial(ctx, command) {
+  const [newest] = Object.values(getBatchLocks(loadState())).sort((a, b) => b.at - a.at);
+  if (!newest || newest.batch_over || ctx.inSubagent || isReadOnlyShellCommand(ctx.toolName, command)) {
+    return { denial: null, persisted: true };
+  }
+  const { sameBatch, persisted } = inDeniedBatch(ctx, newest);
+  const scan = ctx.getTurnScan();
+  // Results alone fill the scanned tail: the command may come from a later message, so it passes.
+  const unknown = scan && scan.clipped && !scan.newestMessageId;
+  if (!sameBatch || unknown) return { denial: null, persisted };
+  recordDecision('batch-deny', 'same-batch-shell');
+  return { denial: denyResult(sameBatchShellGateMsg(), { includeRecoveryHint: false }), persisted };
 }
 
 function singleEditProfile(ctx, filePath, cls, restricted) {
@@ -2854,30 +2894,32 @@ function gateShell(ctx) {
     return rawInput;
   }
 
-  if (classifyDestructiveCommand(toolName, command).length > 0) return gateDestructiveShell(command, rawInput);
+  if (classifyDestructiveCommand(toolName, command).length > 0) return gateDestructiveShell(ctx, command);
 
   // Operator opt-out: skip the routine shell gate entirely. The destructive
   // gate above still fires. This is the documented escape hatch for hosts
   // (Cursor, OpenCode, etc.) where the once-per-session routine gate is
   // friction without signal.
-  if (isRoutineBashGateDisabled()) {
-    recordDecision('pass-exempt', 'routine-disabled');
-    return rawInput; // routine gate opted out via env
-  }
+  if (isRoutineBashGateDisabled()) return passShell(ctx, command, 'pass-exempt', 'routine-disabled');
 
   if (!isChecked(ROUTINE_BASH_SESSION_KEY)) return gateRoutineShell(toolName, command, rawInput);
 
-  recordDecision('pass-checked', 'routine-checked');
-  return rawInput; // allow
+  return passShell(ctx, command, 'pass-checked', 'routine-checked');
+}
+
+// Allow a command the shell gates let through, unless it belongs to a denied edit's batch
+function passShell(ctx, command, decision, reason) {
+  const { denial, persisted } = sameBatchShellDenial(ctx, command);
+  if (denial) return withPersistenceWarning(denial, persisted);
+  if (!persisted) return allowWithStateWarning();
+  recordDecision(decision, reason);
+  return ctx.rawInput; // allow
 }
 
 // Gate destructive commands on first attempt; allow retry after facts presented
-function gateDestructiveShell(command, rawInput) {
+function gateDestructiveShell(ctx, command) {
   const key = '__destructive__' + crypto.createHash('sha256').update(command).digest('hex').slice(0, 16);
-  if (isChecked(key)) {
-    recordDecision('pass-checked', 'destructive-retry');
-    return rawInput; // allow retry after facts presented
-  }
+  if (isChecked(key)) return passShell(ctx, command, 'pass-checked', 'destructive-retry');
   if (!markChecked(key)) {
     return allowWithStateWarning();
   }
