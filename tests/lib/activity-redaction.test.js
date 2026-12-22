@@ -40,9 +40,19 @@ test('preserves numeric token limits and usage counts with prefixes or qualifier
   assert.strictEqual(redactSecrets('MAX_TOKENS_BOT_TOKEN=123456'), 'MAX_TOKENS_BOT_TOKEN=<REDACTED>');
 });
 
-test('redacts concatenated quoted and bare segments in one credential value', () => {
+test('redacts concatenated quoted and bare segments and unmatched quotes', () => {
   assert.strictEqual(redactSecrets('TOKEN=abc"def ghi"jkl next=1'), 'TOKEN=<REDACTED> next=1');
   assert.strictEqual(redactSecrets("TOKEN=abc'def ghi'jkl next=1"), 'TOKEN=<REDACTED> next=1');
+  assert.strictEqual(redactSecrets("PASSWORD=abc'def123 next=1"), 'password=<REDACTED> next=1');
+  assert.strictEqual(redactSecrets('TOKEN="opaque-canary next=1'), 'TOKEN=<REDACTED> next=1');
+  assert.strictEqual(
+    redactSecrets('Authorization: Digest username="u", realm="r", nonce="n", response="abc123" '),
+    'Authorization:<REDACTED> '
+  );
+  assert.strictEqual(
+    redactSecrets('Authorization: Digest username="u", nonce="n", response="abc123"\n'),
+    'Authorization:<REDACTED> '
+  );
 });
 
 test('redacts credential after Negotiate in authorization assignments', () => {
