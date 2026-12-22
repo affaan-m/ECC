@@ -50,10 +50,27 @@ async function runTests() {
     assert.ok(findings.some(f => f.name === 'private_key'));
   })) passed += 1; else failed += 1;
 
+  if (await test('detectSecrets finds OpenSSH, encrypted, and PGP private key blocks', async () => {
+    const KEY = ['PRIV', 'ATE KEY'].join('');
+    for (const label of [`OPENSSH ${KEY}`, `ENCRYPTED ${KEY}`, `PGP ${KEY} BLOCK`]) {
+      const findings = detectSecrets(`-----BEGIN ${label}-----\nbody`);
+      assert.ok(findings.some(f => f.name === 'private_key'), `Expected private_key for ${label}`);
+    }
+  })) passed += 1; else failed += 1;
+
   if (await test('detectSecrets finds GitHub tokens', async () => {
     const findings = detectSecrets('token: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij');
     assert.ok(findings.length > 0);
     assert.ok(findings.some(f => f.name === 'github_token'));
+  })) passed += 1; else failed += 1;
+
+  if (await test('detectSecrets finds fine-grained GitHub tokens, sk- keys, and unquoted secrets', async () => {
+    const pat = 'github_pat_' + '11AABBCCDDEE_0123456789abcdef';
+    assert.ok(detectSecrets(`curl -H "Authorization: Bearer ${pat}"`).some(f => f.name === 'github_token'));
+    const skKey = 'sk-proj-' + 'a1B2c3D4e5F6g7H8i9J0';
+    assert.ok(detectSecrets(`export key=${skKey}`).some(f => f.name === 'api_key'));
+    assert.ok(detectSecrets('API_KEY=abcdefgh12345678').some(f => f.name === 'generic_secret'));
+    assert.ok(detectSecrets('SECRET=supersecretvalue').some(f => f.name === 'generic_secret'));
   })) passed += 1; else failed += 1;
 
   if (await test('detectSecrets returns empty array for clean text', async () => {

@@ -35,10 +35,11 @@ function classifyDestructiveCommand(toolName, command) {
 // Patterns that indicate potential hardcoded secrets
 const SECRET_PATTERNS = [
   { name: 'aws_key', pattern: /(?:AKIA|ASIA)[A-Z0-9]{16}/i },
-  { name: 'generic_secret', pattern: /(?:secret|password|token|api[_-]?key)\s*[:=]\s*["'][^"']{8,}/i },
-  { name: 'private_key', pattern: /-----BEGIN (?:RSA |EC |DSA )?PRIVATE KEY-----/ },
+  { name: 'generic_secret', pattern: /(?:secret|password|token|api[_-]?key)\s*[:=]\s*(?:["'][^"']{8,}|[^\s"'`,;}\]]{8,})/i },
+  { name: 'private_key', pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/ },
   { name: 'jwt', pattern: /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/ },
-  { name: 'github_token', pattern: /gh[pousr]_[A-Za-z0-9_]{36,}/ },
+  { name: 'github_token', pattern: /\b(?:gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{12,})/ },
+  { name: 'api_key', pattern: /\bsk-[A-Za-z0-9_-]{20,}/ },
 ];
 
 // Tool names that represent security-relevant operations
