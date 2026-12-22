@@ -609,6 +609,17 @@ if (
     }
     assert.strictEqual(sanitizeCommand(`PASSWORD= cat <<'EOF'\npassword= ${FAKE_VALUE}\nEOF`),
       "PASSWORD= cat <<'EOF' password=<REDACTED> EOF");
+    assert.strictEqual(sanitizeCommand(`cat > app.ini <<EOF\npassword=&${FAKE_VALUE}\nEOF`),
+      'cat > app.ini <<EOF password=<REDACTED> EOF');
+    assert.strictEqual(sanitizeCommand(`cat > app.ini <<EOF\npassword=a&b;c|d\nEOF`),
+      'cat > app.ini <<EOF password=<REDACTED> EOF');
+    assert.strictEqual(sanitizeCommand(`login --private_key=${FAKE_VALUE} --next`),
+      `login --private_key=<REDACTED> --next`);
+    assert.strictEqual(sanitizeCommand(`AWS_ACCESS_KEY=${FAKE_VALUE} cmd`),
+      'AWS_ACCESS_KEY=<REDACTED> cmd');
+    assert.strictEqual(sanitizeCommand(`passwd=${FAKE_VALUE} DB_PASSWD: ${FAKE_VALUE}`),
+      'password=<REDACTED> DB_password=<REDACTED>');
+    assert.strictEqual(sanitizeCommand('MAX_TOKENS=4096 app'), 'MAX_TOKENS=4096 app');
     assert.strictEqual(sanitizeCommand('MAX_PASSWORD=123 app'), 'MAX_password=<REDACTED> app');
     assert.strictEqual(sanitizeCommand('PASSWORD=bearer npm test'), 'password=<REDACTED> npm test');
   })

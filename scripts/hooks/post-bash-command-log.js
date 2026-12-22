@@ -92,15 +92,16 @@ function redactJwtsInChain(chain) {
 }
 
 // A name that carries a credential word anywhere (`AWS_SECRET_ACCESS_KEY`,
-// `NPM_TOKEN`, `ACCESS_TOKENS`, `--access-token`). `tokenizer` is not one.
-const CREDENTIAL_WORD = /secret|token(?!iz)|password|api[_-]?key|authorization|credentials?|auth\b|auth[_-]?config/i;
+// `NPM_TOKEN`, `ACCESS_TOKENS`, `--access-token`, `DB_PASSWD`, `--private_key`).
+// `tokenizer` is not one.
+const CREDENTIAL_WORD = /secret|token(?!iz)|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credentials?|auth\b|auth[_-]?config/i;
 // A plain number after a limit such as `max_tokens` or `MAX_THINKING_TOKENS`
 // is a token count, not a credential. Only names that matched CREDENTIAL_WORD
 // get here, so once secret, API key and a single token are ruled out, as in
 // `MAX_TOKENS_BOT_TOKEN`, the name has a plural `tokens`.
 function isTokenCount(name, value) {
   return /^\d+$/.test(value) && /max/i.test(name) && /tokens/i.test(name)
-    && !/secret|api[_-]?key|token(?!s)|password|authorization|credentials?|auth\b|auth[_-]?config/i.test(name);
+    && !/secret|api[_-]?key|access[_-]?key|private[_-]?key|token(?!s)|passw(?:or)?d|authorization|credentials?|auth\b|auth[_-]?config/i.test(name);
 }
 // A whole name and its separator. A name starts only where a run of name
 // characters starts, so each run is scanned once and long commands stay linear.
@@ -137,6 +138,18 @@ function wordEnd(text, start) {
     else if (text[i] === '{' && text[i - 1] === '$') { delimiters.push('}'); i++; }
     else if (delimiters.length > 0 && text[i] === delimiters[delimiters.length - 1]) { delimiters.pop(); i++; }
     else if (delimiters.length === 0 && (/\s/.test(text[i]) || /[;|&]/.test(text[i]))) break;
+    else i++;
+  }
+  return Math.min(i, text.length);
+}
+
+// End of a literal data value inside a heredoc body: shell operators (`&`, `;`,
+// `|`) are part of the value, not command separators.
+function dataValueEnd(text, start) {
+  let i = start;
+  while (i < text.length) {
+    if (isQuoteStart(text, i)) i = skipQuoted(text, i);
+    else if (/\s/.test(text[i])) break;
     else i++;
   }
   return Math.min(i, text.length);
@@ -189,8 +202,8 @@ function redactAssignments(text) {
   while ((match = ASSIGNMENT_KEY.exec(text))) {
     if (!CREDENTIAL_WORD.test(match[1])) continue;
     if (match[1].toLowerCase() === 'auth' && !match[0].includes('=') && !match[0].includes(':')) continue;
-    if (!match[0].includes('=') && !match[0].includes(':') && !/password|token|authorization/i.test(match[1])) continue;
-    const password = /password/i.test(match[1]);
+    if (!match[0].includes('=') && !match[0].includes(':') && !/passw(?:or)?d|token|authorization/i.test(match[1])) continue;
+    const password = /passw(?:or)?d/i.test(match[1]);
     const authScheme = password ? null : match[1].toLowerCase() === 'authorization'
       ? /^\S+\s+/.exec(text.slice(match.index + match[0].length))
       : /^(?:bearer|basic|token|bot)(?:\s+|[-_](?=<REDACTED>))/i.exec(text.slice(match.index + match[0].length));
@@ -207,20 +220,23 @@ function redactAssignments(text) {
         scan++;
       }
     }
+    const inHeredoc = heredocBody >= 0 && match.index >= heredocBody;
     // A shell assignment ending at the equals sign has no value. Spaces
     // between it and the next command must not make that command a password.
-    if (open === null && (heredocBody < 0 || match.index < heredocBody)
+    if (open === null && !inHeredoc
       && /^[A-Za-z_]\w*$/.test(match[1])
       && match[0].slice(match[1].length).startsWith('=')
       && /=\s+$/.test(match[0]) && startsShellCommand(text, match.index)) continue;
-    const end = open === null ? wordEnd(text, valueStart) : enclosedEnd(text, valueStart, open);
+    const end = open === null
+      ? (inHeredoc ? dataValueEnd(text, valueStart) : wordEnd(text, valueStart))
+      : enclosedEnd(text, valueStart, open);
     if (end > valueStart && !isTokenCount(match[1], text.slice(valueStart, end))) {
       const prefix = match[1].toLowerCase() === 'authorization'
         ? `${text.slice(copied, match.index)}Authorization:`
         : match[1].toLowerCase() === '--token'
           ? `${text.slice(copied, match.index)}--token=`
         : password
-          ? `${text.slice(copied, match.index)}${match[1].replace(/password/i, 'password')}=`
+          ? `${text.slice(copied, match.index)}${match[1].replace(/passw(?:or)?d/i, 'password')}=`
           : text.slice(copied, valueStart);
       out += `${prefix}<REDACTED>`;
       copied = end;
