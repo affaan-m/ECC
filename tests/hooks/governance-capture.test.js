@@ -91,9 +91,29 @@ async function runTests() {
       "const token = process.env.TOKEN || 'example-only-value'",
       'const apiKey = process.env.API_KEY || "example-only-value";',
       'const apiKey = process.env.API_KEY; const password = example-only-value;',
+      'const token = process.env.TOKEN  || "example-only-value"',
     ]) {
       assert.ok(detectSecrets(text).some(f => f.name === 'generic_secret'), text);
     }
+    // Raw line breaks after complete env references must remain exempt
+    for (const rawOutput of ['API_KEY=$API_KEY\nnext=ok', 'API_KEY=$API_KEY\r\nnext=ok']) {
+      assert.deepStrictEqual(detectSecrets(rawOutput), [], JSON.stringify(rawOutput));
+    }
+    // Serialized short value followed by newline/vtab must NOT cross separator
+    for (const content of ['API_KEY=short\nNEXT=ok', 'API_KEY=short\vNEXT=ok']) {
+      const ev = analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content } });
+      assert.ok(!ev.some(e => e.eventType === 'secret_detected'), JSON.stringify(content));
+    }
+    // Quoted secret in serialized object input + literal backslashes must be detected
+    for (const content of [
+      'API_KEY="' + 'ex_val_1' + '"',
+      'PASSWORD=pass\\tword123',
+      'PASSWORD="' + 'pass\\t12' + '"',
+    ]) {
+      const ev = analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content } });
+      assert.ok(ev.some(e => e.eventType === 'secret_detected'), JSON.stringify(content));
+    }
+    assert.ok(detectSecrets('PASSWORD=pass\\tword123').some(f => f.name === 'generic_secret'));
   })) passed += 1; else failed += 1;
 
   if (await test('analyzeForGovernanceEvents detects tokens after serialized line breaks', async () => {

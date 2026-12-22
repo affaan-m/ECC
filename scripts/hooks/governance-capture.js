@@ -33,11 +33,19 @@ function classifyDestructiveCommand(toolName, command) {
 }
 
 // Patterns that indicate potential hardcoded secrets
+const ENV_REF_EXEMPTION = String.raw`(?:\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)|process\.env(?:\.[A-Za-z_$][\w$]*|\[\\?["'][A-Za-z_$][\w$]*\\?["']\]))`;
+const GENERIC_SECRET_RAW = new RegExp(
+  String.raw`(?:secret|password|token|api[_-]?key)\s*[:=]\s*(?:["'](?!${ENV_REF_EXEMPTION}["'])(?:\\.|[^"'\\]){8,}|(?!${ENV_REF_EXEMPTION}(?=$|[\r\n,;}\]]|[ \t]+(?![ \t]*(?:\|\||\?\?|\+))))[^\s"'\`,;}\]]{8,})`,
+  'i'
+);
+const GENERIC_SECRET_SERIALIZED = new RegExp(
+  String.raw`(?:secret|password|token|api[_-]?key)\s*[:=]\s*(?:\\?["'](?!${ENV_REF_EXEMPTION}\\?["'])(?:\\.|[^"'\\]){8,}|(?!${ENV_REF_EXEMPTION}(?=$|[\r\n,;}\]]|"(?=$|[,}\]])|\\(?:[nrftbv]|u00(?:0[9a-dA-D]|20))|[ \t]+(?![ \t]*(?:\|\||\?\?|\+))(?:$|[\r\n;,}\]]|"(?=$|[,}\]])|\\(?:[nrftbv]|u00(?:0[9a-dA-D]|20))|(?!(?:\|\||\?\?|\+)))))(?:\\\\|\\(?![nrftbv]|u00(?:0[9a-dA-D]|20))|[^\s"'\`,;}\]\\]){8,})`,
+  'i'
+);
+
 const SECRET_PATTERNS = [
   { name: 'aws_key', pattern: /(?:AKIA|ASIA)[A-Z0-9]{16}/i },
-  // A plain environment reference is not a hardcoded value. Only exempt
-  // complete references so a shell fallback or literal suffix is still checked.
-  { name: 'generic_secret', pattern: /(?:secret|password|token|api[_-]?key)\s*[:=]\s*(?:["'][^"']{8,}|(?!(?:\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)|process\.env(?:\.[A-Za-z_$][\w$]*|\[\\?["'][A-Za-z_$][\w$]*\\?["']\]))(?=$|[,;}\]]|"(?=$|[,}\]])|\\[nrftb]|[ \t]+(?:$|[;,}\]]|"(?=$|[,}\]])|\\[nrftb]|(?!(?:\|\||\?\?|\+)))))[^\s"'`,;}\]]{8,})/i },
+  { name: 'generic_secret', pattern: GENERIC_SECRET_RAW, serializedPattern: GENERIC_SECRET_SERIALIZED },
   { name: 'private_key', pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/ },
   { name: 'jwt', pattern: /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/ },
   // JSON.stringify escapes control characters; tokens after those escapes still count.
@@ -81,12 +89,14 @@ function generateEventId() {
  * Scan text content for hardcoded secrets.
  * Returns array of { name, match } for each detected secret.
  */
-function detectSecrets(text) {
+function detectSecrets(text, options = {}) {
   if (!text || typeof text !== 'string') return [];
 
+  const serialized = Boolean(options && options.serialized);
   const findings = [];
-  for (const { name, pattern } of SECRET_PATTERNS) {
-    if (pattern.test(text)) {
+  for (const { name, pattern, serializedPattern } of SECRET_PATTERNS) {
+    const activePattern = serialized && serializedPattern ? serializedPattern : pattern;
+    if (activePattern.test(text)) {
       findings.push({ name });
     }
   }
@@ -187,11 +197,12 @@ function analyzeForGovernanceEvents(input, context = {}) {
   const hookPhase = context.hookPhase || 'unknown';
 
   // 1. Secret detection in tool input content
-  const inputText = typeof toolInput === 'object'
+  const inputIsSerialized = typeof toolInput === 'object';
+  const inputText = inputIsSerialized
     ? JSON.stringify(toolInput)
     : String(toolInput);
 
-  const inputSecrets = detectSecrets(inputText);
+  const inputSecrets = detectSecrets(inputText, { serialized: inputIsSerialized });
   const outputSecrets = detectSecrets(toolOutput);
   const allSecrets = [...inputSecrets, ...outputSecrets];
 
