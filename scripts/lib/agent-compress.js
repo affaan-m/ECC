@@ -38,6 +38,12 @@ function stripYamlQuotes(value) {
   return inner;
 }
 
+/** True when the value is one single-quoted YAML scalar, the style that doubles apostrophes. */
+function isSingleQuotedScalar(value) {
+  if (value.length < 2 || value[0] !== "'" || value[value.length - 1] !== "'") return false;
+  return !value.slice(1, -1).replace(/''/g, '').includes("'");
+}
+
 /**
  * Parse YAML frontmatter from a markdown string.
  * Returns { frontmatter: {}, body: string }.
@@ -72,7 +78,14 @@ function parseFrontmatter(content) {
     // find top-level commas, so a decoded one would open a quote that never
     // closes and swallow every tool after it. Items are decoded after the split.
     if (key === 'tools') {
-      value = normalizeAgentTools(value);
+      // YAML escaping belongs to the scalar's style, not to the character: only a
+      // single-quoted tools scalar doubles its apostrophes, so only that style is
+      // decoded. A plain or double-quoted argument keeps the bytes it was written
+      // with.
+      const singleQuoted = isSingleQuotedScalar(value);
+      value = normalizeAgentTools(singleQuoted ? value.slice(1, -1) : value, {
+        decodeSingleQuoteEscapes: singleQuoted,
+      });
       frontmatter[key] = value;
       continue;
     }
