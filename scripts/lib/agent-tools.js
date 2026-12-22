@@ -91,7 +91,8 @@ function splitTopLevelToolList(value) {
  * Claude Code expects tools to be a comma-separated scalar. Flow sequences are
  * still accepted here so ECC can read legacy or harness-adapted agent files.
  */
-function normalizeAgentTools(value) {
+function normalizeAgentTools(value, options = {}) {
+  const decodeSingleQuoteEscapes = options.decodeSingleQuoteEscapes === true;
   if (Array.isArray(value)) {
     return value
       .filter(item => typeof item === 'string')
@@ -114,7 +115,7 @@ function normalizeAgentTools(value) {
 
   return splitTopLevelToolList(listValue)
     .map(stripSurroundingQuotes)
-    .map(decodeDoubledApostrophes)
+    .map(item => (decodeSingleQuoteEscapes ? decodeDoubledApostrophes(item) : item))
     .filter(Boolean);
 }
 

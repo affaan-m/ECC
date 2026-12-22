@@ -111,9 +111,26 @@ function runTests() {
   else failed++;
 
   if (
+    test('parseFrontmatter decodes apostrophes only in a single-quoted tools scalar', () => {
+      const plain = parseFrontmatter("---\ntools: Read, mcp__x__y(text: don''t), Edit\n---\nB.").frontmatter;
+      assert.deepStrictEqual(plain.tools, ['Read', "mcp__x__y(text: don''t)", 'Edit']);
+
+      const doubleQuoted = parseFrontmatter('---\ntools: Read, mcp__x__y(text: "don\'\'t"), Edit\n---\nB.').frontmatter;
+      assert.deepStrictEqual(doubleQuoted.tools, ['Read', 'mcp__x__y(text: "don\'\'t")', 'Edit']);
+
+      const singleQuoted = parseFrontmatter("---\ntools: 'Read, mcp__x__y(text: don''t), Edit'\n---\nB.").frontmatter;
+      assert.deepStrictEqual(singleQuoted.tools, ['Read', "mcp__x__y(text: don't)", 'Edit']);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('parseFrontmatter keeps every tool after an apostrophe in an argument', () => {
       const { frontmatter } = parseFrontmatter("---\ntools: Read, mcp__x__y(text: 'don''t'), Edit\n---\nB.");
-      assert.deepStrictEqual(frontmatter.tools, ['Read', "mcp__x__y(text: 'don't')", 'Edit']);
+      // A plain scalar keeps the bytes it was written with; only a single-quoted
+      // scalar doubles its apostrophes as YAML escaping.
+      assert.deepStrictEqual(frontmatter.tools, ['Read', "mcp__x__y(text: 'don''t')", 'Edit']);
     })
   )
     passed++;
@@ -610,6 +627,33 @@ function runTests() {
 
   const realAgentsDir = path.resolve(__dirname, '../../agents');
   if (
+    test('catalog keeps literal doubled apostrophes in plain and double-quoted tool arguments', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-catalog-literal-'));
+      try {
+        fs.writeFileSync(
+          path.join(dir, 'plain-agent.md'),
+          '---\nname: plain-agent\ndescription: Plain tools\nmodel: haiku\ntools: Read, mcp__x__y(text: don\'\'t), Edit\n---\n\nBody.'
+        );
+        fs.writeFileSync(
+          path.join(dir, 'double-agent.md'),
+          '---\nname: double-agent\ndescription: Double tools\nmodel: haiku\ntools: Read, mcp__x__y(text: "don\'\'t"), Edit\n---\n\nBody.'
+        );
+        const plainAgent = loadAgent(path.join(dir, 'plain-agent.md'));
+        assert.deepStrictEqual(plainAgent.tools, ['Read', "mcp__x__y(text: don''t)", 'Edit']);
+        assert.deepStrictEqual(compressToCatalog(plainAgent).tools, ['Read', "mcp__x__y(text: don''t)", 'Edit']);
+
+        const doubleAgent = loadAgent(path.join(dir, 'double-agent.md'));
+        assert.deepStrictEqual(doubleAgent.tools, ['Read', 'mcp__x__y(text: "don\'\'t")', 'Edit']);
+        assert.deepStrictEqual(compressToCatalog(doubleAgent).tools, ['Read', 'mcp__x__y(text: "don\'\'t")', 'Edit']);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('catalog keeps later tools separate when an argument carries an apostrophe', () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-catalog-'));
       try {
@@ -621,7 +665,7 @@ function runTests() {
         assert.strictEqual(catalog.agents.length, 1);
         assert.deepStrictEqual(
           catalog.agents[0].tools,
-          ['Read', "mcp__x__y(text: 'don't')", 'Edit']
+          ['Read', "mcp__x__y(text: 'don''t')", 'Edit']
         );
         assert.strictEqual(catalog.agents[0].description, "Handles don't");
       } finally {
