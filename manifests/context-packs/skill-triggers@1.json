@@ -10,7 +10,7 @@
     "id": "hand-seeded",
     "source": "manual-curation-pending-regeneration"
   },
-  "registryDigest": "b7932f98a6f5c432d8ac1f7e394a6f4fcf8a012cac2350ef6788faf61241543e",
+  "registryDigest": "pending-combined-regeneration",
   "schemaVersion": 1,
   "triggers": {
     "skill:agent-runtime-gateway-smoke-test": [
@@ -380,6 +380,15 @@
       "approve the ui before you implement it",
       "lovable style visual editing"
     ],
+    "skill:untrusted-content-scan": [
+      "check this page for prompt injection",
+      "is this readme safe for an agent to read",
+      "scan a github issue for hidden instructions",
+      "find hidden text in a web page",
+      "invisible unicode characters in a document",
+      "clean untrusted text before adding it to a prompt",
+      "ignore previous instructions attack"
+    ],
     "skill:verification-loop": [
       "pre pr checks",
       "verification report",
@@ -400,5 +409,5 @@
       "yoruba accents not rendering"
     ]
   },
-  "triggersDigest": "b42e653fa75cf237e72aa9ae9ca8d19ce883bd397fe0051497d6a45a96002fe0"
+  "triggersDigest": "pending-combined-regeneration"
 }
