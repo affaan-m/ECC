@@ -158,31 +158,44 @@ function dataValueEnd(text, start) {
 
 // Compute exact [bodyStart, bodyEnd) character ranges of confirmed heredoc bodies
 // so assignments after a closing delimiter revert to normal shell parsing.
+// Handles multiple heredocs declared on one line and escaped/quoted delimiters
+// such as `<<\EOF` or `<<'END-TAG'`.
 function findHeredocRanges(text) {
   const ranges = [];
-  const headerRe = /<<(-?)[ \t]*(['"]?)([A-Za-z0-9_]+)\2/g;
-  let m;
-  while ((m = headerRe.exec(text))) {
-    const stripTabs = m[1] === '-';
-    const delim = m[3];
-    const bodyStart = text.indexOf('\n', m.index + m[0].length);
-    if (bodyStart < 0) continue;
-    let pos = bodyStart + 1;
-    let bodyEnd = text.length;
-    while (pos <= text.length) {
-      const nl = text.indexOf('\n', pos);
-      const lineEnd = nl < 0 ? text.length : nl;
-      const line = text.slice(pos, lineEnd).replace(/\r$/, '');
-      const candidate = stripTabs ? line.replace(/^\t+/, '') : line;
-      if (candidate === delim) {
-        bodyEnd = pos;
-        headerRe.lastIndex = nl < 0 ? text.length : nl + 1;
-        break;
+  const pending = [];
+  const headerRe = /<<(-?)[ \t]*((?:\\.|'(?:[^']*)'|"(?:\\.|[^"\\])*"|[^\s;|&<>()\\'"])+)/g;
+  let pos = 0;
+  let active = null;
+  let bodyStart = -1;
+  while (pos <= text.length) {
+    const nl = text.indexOf('\n', pos);
+    const lineEnd = nl < 0 ? text.length : nl;
+    const rawLine = text.slice(pos, lineEnd);
+    const line = rawLine.replace(/\r$/, '');
+    if (active) {
+      const candidate = active.stripTabs ? line.replace(/^\t+/, '') : line;
+      if (candidate === active.delim) {
+        ranges.push([bodyStart, pos]);
+        active = pending.shift() || null;
+        bodyStart = active ? (nl < 0 ? text.length : nl + 1) : -1;
       }
-      if (nl < 0) break;
-      pos = nl + 1;
+    } else {
+      headerRe.lastIndex = 0;
+      let m;
+      while ((m = headerRe.exec(line))) {
+        const delim = m[2].replace(/\\(.)|['"]/g, '$1');
+        if (delim) pending.push({ stripTabs: m[1] === '-', delim });
+      }
+      if (pending.length > 0 && nl >= 0) {
+        active = pending.shift();
+        bodyStart = nl + 1;
+      }
     }
-    ranges.push([bodyStart + 1, bodyEnd]);
+    if (nl < 0) break;
+    pos = nl + 1;
+  }
+  if (active && bodyStart >= 0 && bodyStart < text.length) {
+    ranges.push([bodyStart, text.length]);
   }
   return ranges;
 }

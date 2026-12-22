@@ -617,6 +617,12 @@ if (
       'cat > app.ini <<EOF password=<REDACTED> EOF');
     assert.strictEqual(sanitizeCommand(`cat <<EOF\nhello\nEOF\napp --password=first\\ second --next`),
       'cat <<EOF hello EOF app --password=<REDACTED> --next');
+    assert.strictEqual(sanitizeCommand(`cat <<\\EOF\npassword= ${FAKE_VALUE}\nEOF`),
+      'cat <<\\EOF password=<REDACTED> EOF');
+    assert.strictEqual(sanitizeCommand(`cat <<'END-TAG'\npassword= ${FAKE_VALUE}\nEND-TAG`),
+      "cat <<'END-TAG' password=<REDACTED> END-TAG");
+    assert.strictEqual(sanitizeCommand(`cat <<A <<B\nhello\nA\npassword= ${FAKE_VALUE}\nB`),
+      'cat <<A <<B hello A password=<REDACTED> B');
     assert.strictEqual(sanitizeCommand('env PASSWORD= git status'), 'env PASSWORD= git status');
     assert.strictEqual(sanitizeCommand('FOO=1 PASSWORD= git status'), 'FOO=1 PASSWORD= git status');
     assert.strictEqual(sanitizeCommand(`export PASSWORD= ${FAKE_VALUE}`), 'export password=<REDACTED>');
