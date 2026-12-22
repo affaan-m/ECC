@@ -49,9 +49,12 @@ function isSingleQuotedScalar(value) {
  * Returns { frontmatter: {}, body: string }.
  */
 function parseFrontmatter(content) {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/);
+  // A file saved with a UTF-8 BOM still opens with `---`; without this the whole
+  // frontmatter block is read as body and every field falls back to a default.
+  const text = content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
+  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/);
   if (!match) {
-    return { frontmatter: {}, body: content };
+    return { frontmatter: {}, body: text };
   }
 
   const frontmatter = {};
