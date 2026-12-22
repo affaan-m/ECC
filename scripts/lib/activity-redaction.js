@@ -8,11 +8,14 @@ const { stripAnsi } = require('./utils');
 const CREDENTIAL_WORD = /secret|token(?!iz)|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|auth\b|auth[_-]?config/i;
 const EXPLICIT_CREDENTIAL_WORD = /secret|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|auth\b|auth[_-]?config|token(?!s|iz)|(?:access|refresh|session)[_-]?tokens/i;
 // A plain number after a limit such as `max_tokens`, `maxTokens`, `max.tokens`,
-// `MAX_THINKING_TOKENS`, `MAX_TOKENS_PER_CALL`, `--max-tokens`, or a bare
-// `tokens:` count (e.g. `Unexpected tokens: 0`), is a count rather than a credential.
+// `MAX_THINKING_TOKENS`, `MAX_TOKENS_PER_CALL`, `--max-tokens`, a usage count
+// (`prompt_tokens=10`, `completion_tokens=20`, `total_tokens=30`, `--tokens 4096`),
+// or a bare `tokens:` count (e.g. `Unexpected tokens: 0`), is a count rather than a credential.
+const USAGE_TOKEN_NAMES = /^(?:(?:prompt|completion|total|input|output|cached|reasoning)[_-]?tokens|--tokens)$/i;
 function isTokenCount(name, value, separator) {
   if (!/^\d+[,;]*$/.test(value)) return false;
   if (/^tokens$/i.test(name)) return separator === ':';
+  if (USAGE_TOKEN_NAMES.test(name)) return true;
   return /max/i.test(name) && /tokens/i.test(name) && !EXPLICIT_CREDENTIAL_WORD.test(name);
 }
 // Patterns stored as sources so each call builds fresh stateful regex instances
@@ -20,10 +23,10 @@ function isTokenCount(name, value, separator) {
 const ASSIGNMENT_SOURCE = /(?<![\w.-])([\w.-]+)(["']?)\s*([:=]|\s)\s*/.source;
 // A quoted value may hold escaped quotes, and one that opens with { or [ is JSON
 // that can hold spaces, so it is redacted to the end. A bare value after a quoted
-// JSON key ends at the next field; any other (`NAME=a,b`, `secret: a,b`) runs to
-// the next space.
+// JSON key ends at the next field; any other (`NAME=a,b`, `secret: a,b`, or
+// concatenated segments like `TOKEN=abc"def ghi"jkl`) runs to the next space.
 const JSON_FIELD_VALUE_SOURCE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|[^\s,;}\]"']+/.source;
-const TEXT_VALUE_SOURCE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|\S+/.source;
+const TEXT_VALUE_SOURCE = /[{[].*|(?:\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'\\])+["']?/.source;
 const DIGEST_PARAMS_SOURCE = /(?:[A-Za-z_][\w-]*=(?:"(?:\\.|[^"\\])*"|[^\s,]+)(?:\s*,\s*|$))+/.source;
 
 function redactCredentialValues(text) {

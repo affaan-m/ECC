@@ -23,14 +23,26 @@ function test(name, fn) {
 
 console.log('\n=== Testing scripts/lib/activity-redaction.js ===\n');
 
-test('preserves numeric token limits with prefixes or qualifiers', () => {
+test('preserves numeric token limits and usage counts with prefixes or qualifiers', () => {
   assert.strictEqual(redactSecrets('MAX_TOKENS_PER_CALL=4096'), 'MAX_TOKENS_PER_CALL=4096');
   assert.strictEqual(redactSecrets('--max-tokens 4096'), '--max-tokens 4096');
   assert.strictEqual(redactSecrets('{"maxTokens":4096}'), '{"maxTokens":4096}');
   assert.strictEqual(redactSecrets('max.tokens=4096'), 'max.tokens=4096');
+  assert.strictEqual(redactSecrets('prompt_tokens=10 completion_tokens=20 total_tokens=30'), 'prompt_tokens=10 completion_tokens=20 total_tokens=30');
+  assert.strictEqual(redactSecrets('--tokens 4096'), '--tokens 4096');
+  assert.strictEqual(redactSecrets('prompt_tokens=secretvalue'), 'prompt_tokens=<REDACTED>');
+  assert.strictEqual(redactSecrets('--tokens secretvalue'), '--tokens <REDACTED>');
+  assert.strictEqual(redactSecrets('ACCESS_TOKENS=123456'), 'ACCESS_TOKENS=<REDACTED>');
+  assert.strictEqual(redactSecrets('REFRESH_TOKENS=123456'), 'REFRESH_TOKENS=<REDACTED>');
+  assert.strictEqual(redactSecrets('SESSION_TOKENS=123456'), 'SESSION_TOKENS=<REDACTED>');
   assert.strictEqual(redactSecrets('MAX_PASSWORD=123456'), 'MAX_password=<REDACTED>');
   assert.strictEqual(redactSecrets('MAX_ACCESS_TOKENS=123456'), 'MAX_ACCESS_TOKENS=<REDACTED>');
   assert.strictEqual(redactSecrets('MAX_TOKENS_BOT_TOKEN=123456'), 'MAX_TOKENS_BOT_TOKEN=<REDACTED>');
+});
+
+test('redacts concatenated quoted and bare segments in one credential value', () => {
+  assert.strictEqual(redactSecrets('TOKEN=abc"def ghi"jkl next=1'), 'TOKEN=<REDACTED> next=1');
+  assert.strictEqual(redactSecrets("TOKEN=abc'def ghi'jkl next=1"), 'TOKEN=<REDACTED> next=1');
 });
 
 test('redacts credential after Negotiate in authorization assignments', () => {
@@ -75,13 +87,18 @@ test('strips ANSI escape sequences before redacting sk- keys', () => {
   assert.strictEqual(containsSecrets(`\x1b[32m${key}\x1b[0m`), true);
 });
 
-test('redacts malformed two-eyJ JWTs in linear time', () => {
+test('redacts malformed two-eyJ JWTs and exercises findJwtHeader in linear time', () => {
   const twoEyj = 'eyJ' + 'a'.repeat(12) + '.eyJ' + 'b'.repeat(12) + '.' + 'c'.repeat(12);
   assert.strictEqual(redactSecrets(`auth ${twoEyj} done`), 'auth <REDACTED> done');
-  const adversarial = 'TOKEN=' + 'eyJaaaaaaaaaa-'.repeat(8000);
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256' })).toString('base64url');
+  const canaryJwt = `${header}.eyJ${'p'.repeat(12)}.${'s'.repeat(12)}`;
+  // Include dotted segments so redactJwtsInChain enters findJwtHeader on the adversarial chain,
+  // and append a canary JWT to prove reachability after the adversarial input.
+  const adversarial = 'TOKEN=' + 'eyJaaaaaaaaaa-'.repeat(4000) + '.bbb.ccc tail ' + canaryJwt;
   const started = Date.now();
-  redactSecrets(adversarial);
-  assert.ok(Date.now() - started < 1000, 'Expected linear-time redaction on eyJ- runs');
+  const result = redactSecrets(adversarial);
+  assert.ok(Date.now() - started < 1000, 'Expected linear-time redaction on eyJ- dotted chains');
+  assert.ok(result.endsWith(' tail <REDACTED>'), 'Expected trailing canary JWT to be redacted');
 });
 
 test('normalizes line breaks in containsSecrets and matches PRIVATE_KEY_BEGIN', () => {
