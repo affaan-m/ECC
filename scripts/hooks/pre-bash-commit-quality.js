@@ -302,7 +302,14 @@ function validateCommitMessage(command) {
   // newline) so an embedded escaped quote does not truncate the subject, and allowing
   // the OTHER quote char inside the body; when unquoted, capture the full remaining
   // tail, not just the first token)
-  const messageMatch = command.match(/(?:-m|--message)[=\s]+(?:"((?:\\[\s\S]|[^"\\])*)"|'([^']*)'|([^"']+?)\s*$)/);
+  //
+  // Git reads -m inside a cluster of short flags that take no value (-am, -sm, -anm) and
+  // takes the rest of the word as the message when it is attached (-m"msg", -mmsg). A flag
+  // that takes a value (-C, -c, -F, -t, -S, -u) consumes the rest of its cluster, so -Cm is
+  // not a message.
+  const messageMatch = command.match(
+    /(?:^|\s)(?:--message(?:=|\s+)|-[aeinopqsvz]*m\s*)(?:"((?:\\[\s\S]|[^"\\])*)"|'([^']*)'|([^"'\s][^"']*?)\s*$)/
+  );
   if (!messageMatch) return null;
   
   // A message written as -m "$(cat <<'EOF' ... EOF)", as Claude Code writes them, is the
