@@ -125,6 +125,27 @@ if (test('evaluate blocks commits when staged snapshot contains debugger', () =>
   });
 })) passed++; else failed++;
 
+if (test('evaluate allows the word debugger in languages without a debugger statement', () => {
+  inTempRepo(repoDir => {
+    writeAndStage(repoDir, 'tool.py', 'def attach():\n    """Attach a debugger to the running process."""\n    return True\n');
+    writeAndStage(repoDir, 'main.go', 'package main\n\nvar debugger = "dlv"\n');
+    writeAndStage(repoDir, 'lib.rs', 'pub fn attach(debugger: &str) {}\n');
+
+    for (const file of ['tool.py', 'main.go', 'lib.rs']) {
+      assert.deepStrictEqual(hook.findFileIssues(file), [], `${file} should have no issues`);
+    }
+  });
+})) passed++; else failed++;
+
+if (test('findFileIssues reports debugger statements in every JavaScript and TypeScript extension', () => {
+  inTempRepo(repoDir => {
+    for (const file of ['a.js', 'b.jsx', 'c.ts', 'd.tsx']) {
+      writeAndStage(repoDir, file, 'debugger;\n');
+      assert.deepStrictEqual(hook.findFileIssues(file).map(i => i.type), ['debugger'], `${file} should report debugger`);
+    }
+  });
+})) passed++; else failed++;
+
 if (test('evaluate inspects staged snapshot instead of newer working tree content', () => {
   inTempRepo(repoDir => {
     const filePath = path.join(repoDir, 'index.js');
