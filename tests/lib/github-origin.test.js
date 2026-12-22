@@ -62,6 +62,10 @@ if (test('rejects non-default ports and extra path components', () => {
     'https://github.com:8443/affaan-m/ECC.git',
     'ssh://git@github.com:443/affaan-m/ECC.git',
     'https://github.com/affaan-m/ECC/subdir/',
+    'https://github.com/affaan-m/ECC/.git/',
+    'https://github.com:443/affaan-m/ECC/.git/',
+    'ssh://git@github.com:22/affaan-m/ECC/.git/',
+    'git@github.com:affaan-m/ECC/.git/',
   ]) {
     assert.strictEqual(normalizeGitHubGitOrigin(url), null, url);
   }
