@@ -189,7 +189,7 @@ async function injectCursor(page) {
     if (document.getElementById('demo-cursor')) return;
     const cursor = document.createElement('div');
     cursor.id = 'demo-cursor';
-    cursor.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+    cursor.innerHTML = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="https://www.w3.org/2000/svg">
       <path d="M5 3L19 12L12 13L9 20L5 3Z" fill="white" stroke="black" stroke-width="1.5" stroke-linejoin="round"/>
     </svg>`;
     cursor.style.cssText = `
