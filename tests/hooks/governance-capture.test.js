@@ -114,6 +114,19 @@ async function runTests() {
       assert.ok(ev.some(e => e.eventType === 'secret_detected'), JSON.stringify(content));
     }
     assert.ok(detectSecrets('PASSWORD=pass\\tword123').some(f => f.name === 'generic_secret'));
+    // Single-quoted shell literals are NOT env expansions and must be detected
+    assert.ok(detectSecrets("export PASSWORD='$API_KEY'").some(f => f.name === 'generic_secret'));
+    // Raw 8-char password containing a backslash must stay detected
+    assert.ok(detectSecrets('PASSWORD="ab\\cdefg"').some(f => f.name === 'generic_secret'));
+    // Serialized short quoted values must NOT count the escaped closing quote as content
+    for (const content of ['API_KEY="short12"', 'API_KEY="short12"; echo visible']) {
+      const ev = analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content } });
+      assert.ok(!ev.some(e => e.eventType === 'secret_detected'), JSON.stringify(content));
+    }
+    // Linear-time check on long whitespace run before fallback operator
+    const started = Date.now();
+    assert.ok(detectSecrets('TOKEN=process.env.TOKEN' + ' '.repeat(64000) + '|| "fallback"').some(f => f.name === 'generic_secret'));
+    assert.ok(Date.now() - started < 1000, 'Whitespace backtracking exceeded 1s budget');
   })) passed += 1; else failed += 1;
 
   if (await test('analyzeForGovernanceEvents detects tokens after serialized line breaks', async () => {
