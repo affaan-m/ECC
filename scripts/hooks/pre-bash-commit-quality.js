@@ -27,8 +27,9 @@ const MAX_STDIN = 1024 * 1024; // 1MB limit
  */
 function getStagedFiles() {
   // -z: without it Git quotes non-ASCII and special names, and the quoted
-  // name matches no extension below.
-  const result = spawnSync('git', ['diff', '--cached', '--name-only', '-z', '--diff-filter=ACMR'], {
+  // name matches no extension below. diff.relative=false keeps every name
+  // relative to the repository root, whatever the session's directory.
+  const result = spawnSync('git', ['-c', 'diff.relative=false', 'diff', '--cached', '--name-only', '-z', '--diff-filter=ACMR'], {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe']
   });
@@ -47,6 +48,24 @@ function getStagedFileContent(filePath) {
     return null;
   }
   return result.stdout;
+}
+
+/**
+ * Full paths for linters. Git lists staged files from the repository root,
+ * and the session can run in a subdirectory of it.
+ * @param {string[]} files - Paths from the repository root
+ * @returns {string[]} Absolute paths, or the input when the root is unknown
+ */
+function toLintPaths(files) {
+  const result = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe']
+  });
+  if (result.status !== 0) {
+    return files;
+  }
+  const root = result.stdout.replace(/\r?\n$/, '');
+  return files.map(file => path.join(root, file));
 }
 
 /**
@@ -612,7 +631,7 @@ function evaluate(rawInput) {
     }
     
     // Run linter
-    const lintResults = runLinter(filesToCheck);
+    const lintResults = runLinter(toLintPaths(filesToCheck));
     
     if (lintResults.eslint && !lintResults.eslint.success) {
       console.error('\nESLint Issues:');

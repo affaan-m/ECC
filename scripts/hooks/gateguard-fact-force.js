@@ -1796,7 +1796,31 @@ function isDestructiveFindExecCommand(argv) {
   return Boolean(sub && sub.command === 'reset' && sub.rest.includes('--hard'));
 }
 
-function isDestructiveBash(command) {
+// Search tools read their pattern as data: `grep -r truncate src/` runs no SQL.
+// The SQL exemption applies only when the whole command is provably passive:
+// one bare grep/rg, optionally piped into display filters, with no other shell
+// syntax. Anything else keeps the conservative whole-command SQL match.
+const SQL_SEARCH_COMMANDS = new Set(['grep', 'egrep', 'fgrep', 'rg']);
+const SQL_PASSIVE_PIPE_TARGETS = new Set([...SQL_SEARCH_COMMANDS, 'head', 'tail', 'wc', 'cut']);
+function isPassiveSearchPipeline(raw) {
+  // Expansions and escapes stay active inside double quotes and can rebuild options.
+  if (/[$`\\]/.test(raw)) return false;
+  // Quoted text is literal; outside it, separators, redirections, groups, braces and globs could hide execution or writes.
+  const unquoted = stripQuotedStrings(raw);
+  if (/[\n\r;&<>(){}*?[\]'"]|\|\|/.test(unquoted.replace(/''|""/g, ''))) return false;
+  // rg launches programs via --pre/--hostname-bin, even when the option is quoted.
+  if (/--(?:pre|hostname-bin)\b/.test(raw.replace(/["']/g, ''))) return false;
+  // Inherited ripgrep configuration can also launch a preprocessor. Only a
+  // leading --no-config is unambiguously an option, rather than another
+  // option's value or a filename after --. Apply this to downstream rg too.
+  if (process.env.RIPGREP_CONFIG_PATH && quoteAwareSegments(raw).some(
+    words => words[0] === 'rg' && words[1] !== '--no-config'
+  )) return false;
+  const segments = unquoted.split('|').map(segment => segment.trim().split(/\s+/)[0]);
+  return SQL_SEARCH_COMMANDS.has(segments[0]) && segments.slice(1).every(name => SQL_PASSIVE_PIPE_TARGETS.has(name));
+}
+
+function isDestructiveBash(command, { searchExemption = false } = {}) {
   // SQL phrases live in command bodies, not as flag-bearing
   // arguments, so we still match them by regex - but on the input
   // after quoting AND subshell delimiters are normalized so phrases
@@ -1806,7 +1830,8 @@ function isDestructiveBash(command) {
   // command. dd is no longer part of this regex — see DESTRUCTIVE_SQL.
   const executable = stripHeredocBodies(raw);
   const flattened = explodeSubshells(stripQuotedStrings(executable));
-  if (DESTRUCTIVE_SQL.test(flattened)) return true;
+  const sqlIsData = searchExemption && isPassiveSearchPipeline(raw);
+  if (!sqlIsData && DESTRUCTIVE_SQL.test(flattened)) return true;
 
   // Operator-supplied additional destructive patterns. Same scope as the
   // built-in SQL regex: matched against the quote-stripped, subshell-
@@ -1833,7 +1858,7 @@ function isDestructiveBash(command) {
   const segments = bodies.flatMap(splitCommandSegments);
   for (const segment of segments) {
     const stripped = stripQuotedStrings(segment);
-    if (DESTRUCTIVE_SQL.test(stripped)) return true;
+    if (!sqlIsData && DESTRUCTIVE_SQL.test(stripped)) return true;
     if (extra && extra.test(stripped)) return true;
     const tokens = tokenize(segment);
     if (isDestructiveRm(tokens)) return true;
@@ -1873,7 +1898,8 @@ function classifyDestructiveCommand(toolName, command) {
   if (normalizedTool !== 'bash' && normalizedTool !== 'powershell') return [];
 
   const findings = [
-    ...(isDestructiveBash(command) ? ['gateguard.bash-compatible-destructive'] : []),
+    // The search exemption follows Bash quoting rules, so PowerShell keeps the conservative SQL match.
+    ...(isDestructiveBash(command, { searchExemption: normalizedTool === 'bash' }) ? ['gateguard.bash-compatible-destructive'] : []),
     ...(normalizedTool === 'powershell' ? classifyPowerShellDestructiveCommand(command) : []),
   ];
   return [...new Set(findings)];

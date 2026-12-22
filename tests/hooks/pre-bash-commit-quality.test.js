@@ -502,6 +502,27 @@ if (test('reports eslint pylint and golint failures from staged files', () => {
   });
 })) passed++; else failed++;
 
+if (test('passes linters full paths when the session runs in a subdirectory', () => {
+  inTempRepo(repoDir => {
+    writeAndStage(repoDir, 'packages/web/src/app.js', 'export const ok = true;\n');
+    const pkgDir = path.join(repoDir, 'packages', 'web');
+    const eslintPath = path.join(pkgDir, 'node_modules', '.bin', executableName('eslint'));
+    fs.mkdirSync(path.dirname(eslintPath), { recursive: true });
+    fs.writeFileSync(eslintPath, process.platform === 'win32'
+      ? '@echo off\r\nif not exist "%~1" (echo missing %~1& exit /b 2)\r\necho ran> ran.txt\r\n'
+      : '#!/bin/sh\nfor f; do [ -f "$f" ] || { echo "missing $f"; exit 2; }; done\necho ran > ran.txt\n', 'utf8');
+    fs.chmodSync(eslintPath, 0o755);
+    process.chdir(pkgDir);
+    const input = JSON.stringify({ tool_input: { command: 'git commit -m "fix: lint from a package"' } });
+    for (const relative of ['false', 'true']) {
+      spawnSync('git', ['config', 'diff.relative', relative], { cwd: repoDir, stdio: 'pipe' });
+      const { result, stderr } = captureConsoleError(() => hook.evaluate(input));
+      assert.strictEqual(result.exitCode, 0, `diff.relative=${relative}: ${stderr}`);
+    }
+    assert.ok(fs.existsSync(path.join(pkgDir, 'ran.txt')), 'expected ESLint to run');
+  });
+})) passed++; else failed++;
+
 if (test('stdin entry point truncates oversized input and preserves pass-through output', () => {
   const oversized = JSON.stringify({
     tool_input: {

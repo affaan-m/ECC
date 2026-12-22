@@ -219,6 +219,54 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('detects frameworks supplied by peers or optional dependencies', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'package.json', JSON.stringify({
+        peerDependencies: { react: '^18 || ^19' },
+        peerDependenciesMeta: { vue: { optional: true } },
+        optionalDependencies: { express: '^5' },
+        dependencies: { tslib: '^2' },
+        devDependencies: { tslib: '^2' }
+      }));
+      assert.deepStrictEqual(getPackageJsonDeps(dir).sort(), ['express', 'react', 'tslib']);
+      const result = detectProjectType(dir);
+      assert.deepStrictEqual(result.frameworks, ['react', 'express']);
+      assert.strictEqual(result.primary, 'fullstack');
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('uses npm alias targets instead of local names for framework detection', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'package.json', JSON.stringify({
+        dependencies: { react: 'npm:preact@10', ui: 'npm:@angular/core@^17', vue: '^3' },
+        optionalDependencies: { vue: 'npm:preact@10' },
+        devDependencies: { server: 'npm:express', mock: 'file:../npm:vue' }
+      }));
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['angular', 'express']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('accepts empty npm alias ranges and rejects malformed dependency maps', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'package.json', JSON.stringify({
+        dependencies: { local: 'npm:react@', ui: 'npm:@angular/core@', malformed: ['npm:express'] },
+        devDependencies: ['npm:vue'],
+        peerDependencies: { broken: ['npm:express'] }
+      }));
+      assert.deepStrictEqual(getPackageJsonDeps(dir).sort(), ['@angular/core', 'broken', 'malformed', 'react']);
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['react', 'angular']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   if (test('detects react from package.json', () => {
     const dir = createTempDir();
     try {

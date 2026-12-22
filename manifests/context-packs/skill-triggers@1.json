@@ -1,16 +1,16 @@
 {
   "coverage": {
-    "skills": 328,
+    "skills": 329,
     "withTriggers": 43
   },
-  "generatedAt": "2026-10-30T00:01:34.569Z",
+  "generatedAt": "2026-12-21T12:11:19.440Z",
   "id": "skill-triggers@1",
   "model": {
     "effort": null,
     "id": "hand-seeded",
     "source": "manual-curation-pending-regeneration"
   },
-  "registryDigest": "a15196cf7632c850aa9b58301c51a05f8cb86929efb60b900b15a9cb9fd73d7d",
+  "registryDigest": "784d1edeead15e3b16df0bb28b6f1d19346e83e71272c41b0261f19cca2e2f42",
   "schemaVersion": 1,
   "triggers": {
     "skill:agent-runtime-gateway-smoke-test": [
@@ -358,6 +358,16 @@
       "bounded concurrency mapper",
       "module boundary exports"
     ],
+    "skill:ui-canvas": [
+      "preview the component before committing",
+      "show me a mockup in the browser",
+      "ui canvas",
+      "let me resize and move elements myself",
+      "edit the mockup by hand then build it",
+      "check the design on mobile and desktop",
+      "approve the ui before you implement it",
+      "lovable style visual editing"
+    ],
     "skill:verification-loop": [
       "pre pr checks",
       "verification report",
@@ -376,16 +386,6 @@
       "yoruba bilingual ui",
       "test yoruba character preservation",
       "yoruba accents not rendering"
-    ],
-    "skill:ui-canvas": [
-      "preview the component before committing",
-      "show me a mockup in the browser",
-      "ui canvas",
-      "let me resize and move elements myself",
-      "edit the mockup by hand then build it",
-      "check the design on mobile and desktop",
-      "approve the ui before you implement it",
-      "lovable style visual editing"
     ]
   },
   "triggersDigest": "b00be40af04a07aec545fb55cd23ca3fce77d0613ca392a3177bbc2f0238fc9c"

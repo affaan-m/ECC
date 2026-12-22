@@ -46,60 +46,204 @@ function parseFrontmatter(content) {
   return { frontmatter, body: match[2] || '' };
 }
 
+// An unmatched run is literal. Index possible closers lazily, stopping
+// at a paragraph break or fence so later examples cannot close a span.
+function codeSpanTracker(text) {
+  const lastRun = new Map();
+  let boundary = 0;
+  return (start, width) => {
+    if (start >= boundary) {
+      lastRun.clear();
+      boundary = text.length;
+      const runs = /`+|\n[^\S\n]*(?:\n|`{3,}(?!`)(?=[^`\n]*(?:\n|$))|~{3}|(?:=+|-+)[ \t]*(?=\r?\n|$)|[#|>]|(?:[-*+]|\d{1,9}[.)])(?:\s|$)|([-*_])(?:[ \t]*\1){2,}[ \t]*(?=\r?\n|$))/g;
+      runs.lastIndex = start + width;
+      for (const match of text.matchAll(runs)) {
+        if (match[0][0] === '\n') {
+          boundary = match.index;
+          break;
+        }
+        lastRun.set(match[0].length, match.index);
+      }
+    }
+    return lastRun.get(width) > start;
+  };
+}
+
+// A fence owns its entire info string. Inline code owns all characters
+// through the closing run of the same length, including comment markers.
+function scanLine(raw, lineStart, { inComment, ticks }, hasCloser) {
+  let visible = '';
+  for (let i = 0; i < raw.length;) {
+    if (inComment) {
+      const end = raw.indexOf('-->', i);
+      if (end < 0) break;
+      i = end + 3;
+      inComment = false;
+      continue;
+    }
+    if (!ticks && !visible && /^[`~]/.test(raw[i])) {
+      const opener = /^(`{3,}|~{3,})/.exec(raw.slice(i));
+      if (opener && (opener[0][0] !== '`' || !raw.includes('`', i + opener[0].length))) {
+        return { visible: '', fence: opener[0], inComment, ticks };
+      }
+    }
+    if (!ticks && raw.startsWith('<!--', i)) {
+      inComment = true;
+      i += 4;
+    } else if (!ticks && raw[i] === '\\') {
+      visible += raw.slice(i, i + 2);
+      i += 2;
+    } else if (raw[i] === '`') {
+      const start = i;
+      while (raw[i] === '`') i++;
+      const width = i - start;
+      if (!ticks && hasCloser(lineStart + start, width)) ticks = width;
+      else if (width === ticks) ticks = 0;
+      visible += raw.slice(start, i);
+    } else if (!visible && /\s/.test(raw[i])) {
+      i++;
+    } else {
+      visible += raw[i++];
+    }
+  }
+  return { visible, fence: '', inComment, ticks };
+}
+
+const SETEXT = Symbol('setext underline');
+
+function interruptsQuote(raw) {
+  return /^(?:#{1,6}(?:\s|$)|`{3,}[^`]*$|~{3,}|<!--|(?:[-*+]|\d{1,9}[.)])(?:\s|$)|([-*_])(?:[ \t]*\1){2,}$)/.test(raw);
+}
+
+function* visibleLines(body) {
+  let quoted = false;
+  let state = { fence: '', inComment: false, ticks: 0 };
+  const hasCloser = codeSpanTracker(body);
+  for (const { 0: line, index } of body.matchAll(/[^\n]*(?:\n|$)/g)) {
+    const raw = line.trim();
+    if (state.fence) {
+      if (raw.startsWith(state.fence) && /^(`+|~+)$/.test(raw)) state = { ...state, fence: '' };
+      continue;
+    }
+    if (!raw) {
+      quoted = false;
+      state = { ...state, ticks: 0 };
+      if (!state.inComment) yield '';
+      continue;
+    }
+
+    if (!state.inComment && raw.startsWith('>')) {
+      quoted = raw.slice(1).trim().length > 0;
+      state = { ...state, ticks: 0 };
+      yield '';
+      continue;
+    }
+    if (quoted && !interruptsQuote(raw)) continue;
+    quoted = false;
+
+    // Block syntax belongs to the source line, before inline comments disappear.
+    if (!state.inComment && /^(?:=+|-+)$/.test(raw)) {
+      state = { ...state, ticks: 0 };
+      yield SETEXT;
+      continue;
+    }
+    const lineStart = index + line.indexOf(raw);
+    if (!state.ticks && !state.inComment && raw.startsWith('<!--')) yield '';
+    state = scanLine(raw, lineStart, state, hasCloser);
+    if (state.fence) yield '';
+    if (state.visible) yield state.visible.trim();
+  }
+}
+
+// Track matching delimiter runs outside code. A wildcard or unmatched
+// run is literal text and must not turn a dot into a sentence boundary.
+function sentenceMarkers(text) {
+  const hasCloser = codeSpanTracker(text);
+  const spans = [];
+  const open = new Set();
+  const closers = new Set();
+  let ticks = 0;
+  const delimiters = /`+|\\+|[*]+|_+/g;
+  let match;
+  while ((match = delimiters.exec(text)) !== null) {
+    const token = match[0];
+    const i = match.index;
+    if (token[0] === '`') {
+      if (!ticks && hasCloser(i, token.length)) {
+        ticks = token.length;
+        spans.push([i]);
+      } else if (ticks === token.length) {
+        spans[spans.length - 1].push(i);
+        ticks = 0;
+      }
+    } else if (!ticks && token[0] === '\\') {
+      if (token.length % 2) delimiters.lastIndex++;
+    } else if (!ticks) {
+      const before = text[i - 1] || ' ';
+      const after = text[i + token.length] || ' ';
+      const boundaryAfter = /[\s\p{P}\p{S}]/u.test(after);
+      const canClose = /\S/.test(before) &&
+        (boundaryAfter || (token[0] === '*' && !/[\p{P}\p{S}]/u.test(before)));
+      if (open.has(token) && canClose) {
+        closers.add(i);
+        open.delete(token);
+      } else if (/[\s([{“"']/.test(before) && /\S/.test(after)) {
+        open.add(token);
+      }
+    }
+  }
+  return { closers, spans };
+}
+
+function firstProse(body) {
+  const current = [];
+  for (const trimmed of visibleLines(body)) {
+    if (trimmed === SETEXT) {
+      current.length = 0;
+      continue;
+    }
+    if (
+      trimmed.startsWith('>') ||
+      !trimmed ||
+      trimmed.startsWith('#') ||
+      /^(?:[-*+]|\d{1,9}[.)])(?:\s|$)/.test(trimmed) ||
+      /^(?:-(?:\s*-){2,}|\*(?:\s*\*){2,}|_(?:\s*_){2,})$/.test(trimmed) ||
+      trimmed.startsWith('|')
+    ) {
+      if (current.length) break;
+      continue;
+    }
+    current.push(trimmed);
+  }
+  return current.join(' ');
+}
+
 /**
  * Extract the first meaningful paragraph from agent body as a summary.
  * Skips headings, list items, code blocks, and table rows.
  */
 function extractSummary(body, maxSentences = 1) {
-  const lines = body.split('\n');
-  const paragraphs = [];
-  let current = [];
-  let inCodeBlock = false;
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-
-    // Track fenced code blocks
-    if (trimmed.startsWith('```')) {
-      inCodeBlock = !inCodeBlock;
-      continue;
-    }
-    if (inCodeBlock) continue;
-
-    if (trimmed === '') {
-      if (current.length > 0) {
-        paragraphs.push(current.join(' '));
-        current = [];
-      }
-      continue;
-    }
-
-    // Skip headings, list items (bold, plain, asterisk), numbered lists, table rows
-    if (
-      trimmed.startsWith('#') ||
-      trimmed.startsWith('- ') ||
-      trimmed.startsWith('* ') ||
-      /^\d+\.\s/.test(trimmed) ||
-      trimmed.startsWith('|')
-    ) {
-      if (current.length > 0) {
-        paragraphs.push(current.join(' '));
-        current = [];
-      }
-      continue;
-    }
-
-    current.push(trimmed);
-  }
-  if (current.length > 0) {
-    paragraphs.push(current.join(' '));
-  }
-
-  const firstParagraph = paragraphs.find(p => p.length > 0);
+  const firstParagraph = firstProse(body);
   if (!firstParagraph) return '';
 
-  const sentences = firstParagraph.match(/[^.!?]+[.!?]+/g) || [firstParagraph];
-  return sentences.slice(0, maxSentences).map(s => s.trim()).join(' ').trim();
+  // Only break at token boundaries so .NET, Vue.js and URLs stay intact.
+  const sentences = [];
+  let span = 0;
+  const { closers, spans } = sentenceMarkers(firstParagraph);
+  let start = 0;
+  for (const match of firstParagraph.matchAll(/[.!?]["'’”)\]]*(\*+|_+)?(?=\s|$)|[。！？]+[”’」』]*(\*+|_+)?/gu)) {
+    while (span < spans.length && spans[span][1] < match.index) span++;
+    if (span < spans.length && spans[span][0] < match.index) continue;
+    let end = match.index + match[0].length;
+    if (match[2] && !closers.has(end - match[2].length)) end -= match[2].length;
+    if (match[1] && !closers.has(end - match[1].length)) continue;
+    sentences.push(firstParagraph.slice(start, end).trim());
+    if (sentences.length === maxSentences) return sentences.join(' ');
+    start = end;
+  }
+  const tail = firstParagraph.slice(start).trim();
+  if (tail) sentences.push(tail);
+  return sentences.slice(0, maxSentences).join(' ');
 }
 
 /**

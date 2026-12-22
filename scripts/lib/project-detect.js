@@ -178,7 +178,17 @@ function getPackageJsonDeps(projectDir) {
     const pkgPath = path.join(projectDir, 'package.json');
     if (!fs.existsSync(pkgPath)) return [];
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
-    return [...Object.keys(pkg.dependencies || {}), ...Object.keys(pkg.devDependencies || {})];
+    const asMap = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    // npm lets optionalDependencies override dependencies under the same key.
+    const runtime = { ...asMap(pkg.dependencies), ...asMap(pkg.optionalDependencies) };
+    const names = new Set();
+    for (const group of [runtime, asMap(pkg.devDependencies), asMap(pkg.peerDependencies)]) {
+      for (const [name, spec] of Object.entries(group)) {
+        const alias = typeof spec === 'string' && spec.match(/^npm:((?:@[^/\s@]+\/)?[^/\s@]+)(?:@.*)?$/);
+        names.add(alias ? alias[1] : name);
+      }
+    }
+    return [...names];
   } catch {
     return [];
   }
@@ -247,17 +257,90 @@ function stripTomlMultilineStrings(content) {
   return parts.concat(content.slice(start)).join('');
 }
 
+/** Visit TOML keys and table headers without entering strings or comments. */
+function* tomlKeyStarts(content) {
+  const tokens = /#[^\n]*|[^ \t\r]/g;
+  let depth = 0;
+  let keyStart = true;
+  for (let token = tokens.exec(content); token; token = tokens.exec(content)) {
+    const character = token[0][0];
+    if (character === '#') continue;
+    if (character === '\n') {
+      if (depth === 0) keyStart = true;
+      continue;
+    }
+    if (keyStart) yield { index: token.index, depth };
+    keyStart = character === '{' || character === ',';
+    if (character === '[' || character === '{') depth++;
+    if (character === ']' || character === '}') depth--;
+    if (character === '"' || character === "'") {
+      const quoted = readTomlQuotedValue(content, token.index);
+      if (!quoted) return;
+      tokens.lastIndex = quoted.end;
+    }
+  }
+}
+
+function skipTomlSpaces(content, index) {
+  while (content[index] === ' ' || content[index] === '\t') index++;
+  return index;
+}
+
+/** Match a key segment and return the position of the following delimiter. */
+function tomlKeyEnd(content, index, name) {
+  index = skipTomlSpaces(content, index);
+  const quote = content[index];
+  if (quote !== '"' && quote !== "'") {
+    return content.startsWith(name, index) ? skipTomlSpaces(content, index + name.length) : -1;
+  }
+  const quoted = readTomlQuotedValue(content, index);
+  if (!quoted) return -1;
+  // Only ASCII escapes can spell these names. Literal keys never decode escapes.
+  const value = quote === '"' ? quoted.value.replace(
+    /\\(?:u00|U000000|x)([0-7][0-9a-fA-F])/g,
+    (_, hex) => String.fromCharCode(parseInt(hex, 16))
+  ) : quoted.value;
+  return value === name ? skipTomlSpaces(content, quoted.end) : -1;
+}
+
+/** Only project.dependencies describes runtime requirements, even when a tool
+ * environment or optional group declares a dependencies array first. */
+function projectDependencyArrayStart(content) {
+  let table = 'root';
+  let inlineProject = false;
+  for (const { index, depth } of tomlKeyStarts(content)) {
+    let key = index;
+    if (depth === 0 && content[index] === '[') {
+      const end = tomlKeyEnd(content, index + 1, 'project');
+      table = content[end] === ']' ? 'project' : 'other';
+      inlineProject = false;
+      continue;
+    }
+    if (depth === 0 && table === 'root') {
+      const end = tomlKeyEnd(content, index, 'project');
+      inlineProject = content[end] === '=' && content[skipTomlSpaces(content, end + 1)] === '{';
+      if (content[end] !== '.') continue;
+      key = end + 1;
+    }
+    if (table === 'other' || depth !== (inlineProject ? 1 : 0)) continue;
+    const end = tomlKeyEnd(content, key, 'dependencies');
+    if (content[end] !== '=') continue;
+    const array = skipTomlSpaces(content, end + 1);
+    if (content[array] === '[') return array + 1;
+  }
+  return -1;
+}
+
 /**
- * Find a dependency array while keeping quoted values and comments intact.
- * This lightweight scan accepts inline tables too. Its cursor never rewinds,
- * including when an editor has not written a closing quote or bracket yet.
+ * Read the project dependency array while keeping quoted values and comments
+ * intact. The cursor never rewinds, even for unfinished quotes or brackets.
  * @param {string} content - pyproject.toml contents
  * @returns {string[]} Quoted dependency values, or an empty array if unfinished
  */
 function readTomlDependencyArray(content) {
-  const key = /dependencies\s*=\s*\[/y;
-  let values = null;
-  let index = 0;
+  let index = projectDependencyArrayStart(content);
+  if (index < 0) return [];
+  let values = { length: 0 };
   while (index < content.length) {
     const character = content[index];
     if (character === '#') {
@@ -269,25 +352,14 @@ function readTomlDependencyArray(content) {
     if (character === '"' || character === "'") {
       const quoted = readTomlQuotedValue(content, index);
       if (!quoted) return [];
-      if (values !== null) {
-        values = { value: quoted.value, previous: values, length: values.length + 1 };
-      }
+      values = { value: quoted.value, previous: values, length: values.length + 1 };
       index = quoted.end;
       continue;
     }
-    if (values === null && character === 'd' && !/[A-Za-z0-9_-]/.test(content[index - 1] || '')) {
-      key.lastIndex = index;
-      const match = key.exec(content);
-      if (match) {
-        values = { length: 0 };
-        index = key.lastIndex;
-        continue;
-      }
-    }
     // Dependency values are strings; an unquoted opening bracket here can be
     // a later table header while the dependency array is still unfinished.
-    if (values !== null && character === '[') return [];
-    if (values !== null && character === ']') {
+    if (character === '[') return [];
+    if (character === ']') {
       // Prepending immutable nodes keeps collection linear; restore source order once.
       let current = values;
       const reversed = Array.from({ length: values.length }, () => {
