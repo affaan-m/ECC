@@ -17,6 +17,7 @@ const { generateSessionSummary, getContextRemainingPct, getContextThreshold, isC
 const SUMMARY_START_MARKER = '<!-- ECC:SUMMARY:START -->';
 const SUMMARY_END_MARKER = '<!-- ECC:SUMMARY:END -->';
 const SESSION_SEPARATOR = '\n---\n';
+const LEGACY_SUMMARY_HEADINGS = new Set(['### Tasks', '### Files Modified', '### Tools Used', '### Stats']);
 
 // Harness noise: local command echoes, caveats, system reminders.
 const HARNESS_NOISE = /^<(local-command-caveat|local-command-stdout|command-name|command-message|command-args|system-reminder|task-notification)/i;
@@ -280,10 +281,13 @@ function replaceSummaryBlock(content, summaryBlock) {
       return `${summaryBlock}\n\n${edited}`;
     }
     if (heading === 'Session Summary') {
-      // Legacy summaries have no end marker. Keep the editable footer, a
-      // following section, or a compaction record instead of resetting it.
-      const tail = body.search(/\n {0,3}(?:#{1,2}[ \t]|### (?:Notes for Next Session|Context to Load)\b|---\r?\n\*\*\[Compaction\b)/);
-      if (tail !== -1) return `${summaryBlock}\n${body.slice(tail)}`;
+      // Only skip headings written by the legacy summary generator. The first
+      // other heading or compaction record starts the content to preserve.
+      const sections = /\n {0,3}(?:#{1,6}(?=\s|$)[^\r\n]*|---\r?\n\*\*\[Compaction\b)/g;
+      for (const section of body.matchAll(sections)) {
+        if (LEGACY_SUMMARY_HEADINGS.has(section[0].trim())) continue;
+        return `${summaryBlock}\n${body.slice(section.index)}`;
+      }
     }
     return `${summaryBlock}${NEXT_SESSION_FOOTER}\n`;
   });

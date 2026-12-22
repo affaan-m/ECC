@@ -206,19 +206,30 @@ function testLegacySummaryHeading() {
 
 function testLegacySummaryPreservesSections() {
   withTranscript('f011aaaa-bbbb-4ccc-8ddd-eeeeeeeee333', [], (template, session) => {
-    const summary = '## Session Summary\r\n\r\n### Tasks\r\n- Old task\r\n\r\n---\r\n### Stats\r\n- Total user messages: 5\r\n\r\n';
+    const summary = [
+      '## Session Summary', '', '### Tasks', '- Old task', '',
+      '### Files Modified', '- old.js', '', '### Tools Used', 'OldTool', '',
+      '---', '### Stats', '- Total user messages: 5', '', ''
+    ].join('\r\n');
+    const edit = { type: 'tool_use', tool_name: 'Edit', tool_input: { file_path: 'updated.js' } };
+    const custom = '### Custom\r\n- Preserve this note\r\n';
     const notes = '### Notes for Next Session\r\n- Keep $& verbatim\r\n\r\n### Context to Load\r\n```\r\nsrc/invoice.js\r\n```\r\n';
     const handoff = `## Handoff\r\n- Check totals\r\n\r\n${notes}`;
     const compaction = '---\r\n**[Compaction at 09:30]**\r\n\r\nKeep this record\r\n';
-    for (const tail of [handoff, notes, compaction]) {
-      fs.writeFileSync(session.transcript, '');
+    const customTasks = `### Tasks for Tomorrow\r\n- Check totals\r\n\r\n${notes}`;
+    for (const tail of [custom, customTasks, handoff, notes, compaction]) {
+      fs.writeFileSync(session.transcript, JSON.stringify(edit) + '\n');
       const legacy = template.replace(/## Current State[\s\S]*/, () => summary + tail);
       fs.writeFileSync(session.sessionFile, legacy);
       for (const task of ['Check invoices', 'Update the guide']) {
         const saved = appendTask(session, task);
         assert.ok(saved.includes(`- ${task}`));
-        assert.ok(!saved.includes('Old task'));
-        assert.strictEqual(countOccurrences(saved, '### Stats'), 1);
+        assert.ok(saved.includes('- updated.js') && saved.includes('### Tools Used\nEdit'));
+        assert.doesNotMatch(saved, /Old task|old\.js|OldTool|Total user messages: 5/);
+        const lines = saved.split(/\r?\n/);
+        for (const title of ['### Tasks', '### Files Modified', '### Tools Used', '### Stats']) {
+          assert.strictEqual(lines.filter(line => line === title).length, 1, title);
+        }
         assert.strictEqual(countOccurrences(saved, END), 1);
         assert.strictEqual(saved.slice(saved.indexOf(END) + END.length).trimStart(), tail);
       }
