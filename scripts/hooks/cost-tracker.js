@@ -31,7 +31,9 @@
  *   the cache is fresh (≤ 300s). The transcript-sum is kept as a safe
  *   fallback because:
  *     - the hard-coded rate table cannot represent Opus 4.7's >200K-token
- *       2x tier or the 1h-cache 2x tier (under-counts on long sessions);
+ *       2x tier, and prices 1h cache writes at 2x only when the transcript
+ *       reports the TTL split in `usage.cache_creation` (under-counts on
+ *       long sessions otherwise);
  *     - summing the full transcript double-counts work done across
  *       `--resume` boundaries while `cost.total_cost_usd` is per-process.
  *   Absent a writer, behavior is unchanged.
@@ -77,7 +79,7 @@ function readHarnessCost(sessionId, maxAgeSeconds) {
 // Approximate per-1M-token billing rates (USD).
 // Five-minute cache creation: 1.25x input rate. Cache read: usually 0.1x;
 // Opus/Sonnet 5.5 and 5.6 use 0.05x, Fable/Mythos 5.1 and 5.2 use 0.025x.
-// The harness cost remains authoritative for 1h writes.
+// One-hour cache creation: 2x input rate, read from usage.cache_creation.
 // Source: https://platform.claude.com/docs/en/about-claude/pricing
 // Current-generation list prices: Fable/Mythos 5 $10/$50, Opus 5 and
 // Opus 4.5-4.8 $5/$25, Sonnet 5 $2/$10, Sonnet 4.6 $3/$15, and Haiku 4.5
@@ -203,9 +205,14 @@ function sumUsageFromTranscript(transcriptPath) {
     outputTokens     += toNumber(u.output_tokens);
     cacheWriteTokens += toNumber(u.cache_creation_input_tokens);
     cacheReadTokens  += toNumber(u.cache_read_input_tokens);
+    // usage.cache_creation splits cache writes by TTL: one-hour writes bill at
+    // 2x the input rate, five-minute writes at the table's 1.25x cacheWrite rate.
+    const cacheWrite = toNumber(u.cache_creation_input_tokens);
+    const hourWrite = Math.min(cacheWrite,
+      toNumber(u.cache_creation && u.cache_creation.ephemeral_1h_input_tokens));
     // Long-prompt pricing applies per API request, not to session totals.
     costUsd += (toNumber(u.input_tokens) * rates.in + toNumber(u.output_tokens) * rates.out +
-      toNumber(u.cache_creation_input_tokens) * rates.cacheWrite +
+      (cacheWrite - hourWrite) * rates.cacheWrite + hourWrite * rates.in * 2 +
       toNumber(u.cache_read_input_tokens) * rates.cacheRead) / 1e6;
   }
 

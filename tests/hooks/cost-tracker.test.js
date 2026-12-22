@@ -731,6 +731,21 @@ function runTests() {
     assert.strictEqual(priceMessages([cached('global.anthropic.claude-fable-5-2')]).estimated_cost_usd, 0.0102);
     assert.strictEqual(priceMessages([message('claude-opus-5-60', 1000, 1000)]).estimated_cost_usd, 0.03);
     assert.strictEqual(priceMessages([cached('claude-fable-5-20')]).estimated_cost_usd, 0.0135);
+    // One-hour cache writes bill at 2x input; the rest stay at the 1.25x table rate.
+    const split = (hour, fiveMinutes) => ({
+      model: 'claude-opus-5-5',
+      usage: {
+        cache_creation_input_tokens: hour + fiveMinutes,
+        cache_creation: { ephemeral_1h_input_tokens: hour, ephemeral_5m_input_tokens: fiveMinutes }
+      }
+    });
+    assert.strictEqual(priceMessages([split(1000, 0)]).estimated_cost_usd, 0.008);
+    assert.strictEqual(priceMessages([split(600, 400)]).estimated_cost_usd, 0.0068);
+    assert.strictEqual(priceMessages([split(0, 1000)]).estimated_cost_usd, 0.005);
+    assert.strictEqual(priceMessages([{
+      model: 'claude-opus-5-5',
+      usage: { cache_creation_input_tokens: 1000, cache_creation: { ephemeral_1h_input_tokens: 5000 } }
+    }]).estimated_cost_usd, 0.008);
     assert.strictEqual(priceMessages([{
       model: 'claude-haiku-5-5',
       usage: { cache_creation_input_tokens: 1000, cache_read_input_tokens: 1000 }
