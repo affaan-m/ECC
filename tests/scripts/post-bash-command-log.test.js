@@ -636,6 +636,7 @@ if (
     assert.strictEqual(sanitizeCommand('cat > env.sh <<EOF\nPASSWORD="first\nsecond"\nEOF'),
       'cat > env.sh <<EOF password=<REDACTED> EOF');
     assert.strictEqual(sanitizeCommand('echo `true` PASSWORD= sample'), 'echo `true` password=<REDACTED>');
+    assert.strictEqual(sanitizeCommand('$(printf echo) PASSWORD= synthetic-value'), '$(printf echo) password=<REDACTED>');
     assert.strictEqual(sanitizeCommand('echo\\\n PASSWORD= sample'), 'echo\\  password=<REDACTED>');
     assert.strictEqual(sanitizeCommand('FOO=$(true) PASSWORD= git status'), 'FOO=$(true) PASSWORD= git status');
     assert.strictEqual(sanitizeCommand(`export PASSWORD= ${FAKE_VALUE}`), 'export password=<REDACTED>');

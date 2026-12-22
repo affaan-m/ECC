@@ -314,7 +314,8 @@ function createCommandStartTracker(text) {
           prefixOk = frame.outerPrefixOk;
           inAssignValue = frame.outerAssignValue;
         } else {
-          stack.push({ kind: 'backtick', outerPrefixOk: prefixOk, outerAssignValue: inAssignValue });
+          // A substitution outside an assignment value supplies the command word.
+          stack.push({ kind: 'backtick', outerPrefixOk: inAssignValue, outerAssignValue: inAssignValue });
           prefixOk = true;
           inAssignValue = false;
         }
@@ -322,7 +323,7 @@ function createCommandStartTracker(text) {
         continue;
       }
       if (ch === '$' && text[pos + 1] === '(') {
-        stack.push({ kind: 'paren', outerPrefixOk: prefixOk, outerAssignValue: inAssignValue });
+        stack.push({ kind: 'paren', outerPrefixOk: inAssignValue, outerAssignValue: inAssignValue });
         prefixOk = true;
         inAssignValue = false;
         pos += 2;
