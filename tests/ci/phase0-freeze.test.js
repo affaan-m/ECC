@@ -30,12 +30,18 @@ test('fixture paths cannot escape the temporary repository', () => {
 });
 
 function fixture(t) {
-  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-phase0-'));
-  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
-  const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: os.devNull };
-  for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX']) {
-    delete env[key];
-  }
+  const temp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-phase0-')));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const cwd = path.join(temp, 'repo');
+  fs.mkdirSync(cwd);
+  // Git for Windows cannot open Node's null-device path as a config file.
+  const config = path.join(temp, 'gitconfig');
+  fs.writeFileSync(config, '');
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: config,
+  };
   const git = (...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
   const write = (file, data = 'legacy\n') => {
     const full = fixtureFile(cwd, file);
@@ -47,7 +53,7 @@ function fixture(t) {
   const skills = { ...inventory,
     registry: { ...inventory.registry, skills: ['skill:extra'] },
     deprecation: { ...inventory.deprecation, skills: [] } };
-  git('init', '-q');
+  git('init', '-q', '--template=');
   for (const dir of [...policy.harnessDirectories, ...policy.compatibilityDirectories]) {
     assert.match(dir, /^\.?[a-z][a-z0-9-]*$/);
     assert.notEqual(dir, '.git');
