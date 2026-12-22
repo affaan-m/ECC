@@ -111,6 +111,24 @@ function runTests() {
   else failed++;
 
   if (
+    test('parseFrontmatter strips a quoted value that ends in a backslash', () => {
+      const { frontmatter } = parseFrontmatter("---\ndescription: 'C:\\dir\\'\n---\nB.");
+      assert.strictEqual(frontmatter.description, 'C:\\dir\\');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter keeps the whitespace inside a quoted value', () => {
+      const { frontmatter } = parseFrontmatter('---\ndescription: "  Keep this spacing  "\n---\nB.');
+      assert.strictEqual(frontmatter.description, '  Keep this spacing  ');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('parseFrontmatter keeps the quotes of separately quoted tool items', () => {
       const single = parseFrontmatter("---\ntools: 'Read', 'Grep'\n---\nB.").frontmatter;
       assert.deepStrictEqual(single.tools, ['Read', 'Grep']);
