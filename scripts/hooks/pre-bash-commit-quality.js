@@ -115,6 +115,7 @@ function findFileIssues(filePath) {
       return issues;
     }
     const lines = content.split('\n');
+    const hasDebuggerStatement = /\.[jt]sx?$/.test(filePath);
     
     lines.forEach((line, index) => {
       const lineNum = index + 1;
@@ -129,8 +130,8 @@ function findFileIssues(filePath) {
         });
       }
       
-      // Check for debugger statements
-      if (/\bdebugger\b/.test(line) && !line.trim().startsWith('//') && !line.trim().startsWith('#')) {
+      // Check for debugger statements, which only JavaScript and TypeScript have
+      if (hasDebuggerStatement && /\bdebugger\b/.test(line) && !line.trim().startsWith('//') && !line.trim().startsWith('#')) {
         issues.push({
           type: 'debugger',
           message: `debugger statement at line ${lineNum}`,
