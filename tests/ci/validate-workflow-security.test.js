@@ -410,6 +410,55 @@ function run() {
     assert.strictEqual((result.stderr.match(/: npm ci must include --ignore-scripts/g) || []).length, 3, result.stderr);
   })) passed++; else failed++;
 
+  if (test('rejects unguarded installs in folded and indented block scalars', () => {
+    const result = runValidator({
+      'unsafe-block-scalars.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: >-\n          npm\n          ci\n      - run: |2\n          npm install\n      - run: >2-\n          npm\n          ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected block-scalar installs to be flagged');
+    assert.strictEqual((result.stderr.match(/: npm ci must include --ignore-scripts/g) || []).length, 2, result.stderr);
+    assert.match(result.stderr, /: npm install must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('allows guarded installs in folded and indented block scalars', () => {
+    const result = runValidator({
+      'safe-block-scalars.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: >- # folded command\n          npm\n          ci --ignore-scripts\n      - run: |2\n          npm ci --ignore-scripts\n      - run: >2-\n          npm install\n          --ignore-scripts\n      - run: |-\n          pnpm i --ignore-scripts\n      - run: >+\n          bun i --ignore-scripts\n      - run: |+\n          npm ci --ignore-scripts\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('rejects unguarded installs under quoted run keys', () => {
+    const result = runValidator({
+      'unsafe-quoted-run-key.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - "run": npm ci\n      - 'run': npm install\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected quoted run keys to be inspected');
+    assert.match(result.stderr, /: npm ci must include --ignore-scripts/);
+    assert.match(result.stderr, /: npm install must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('allows guarded installs under quoted run keys', () => {
+    const result = runValidator({
+      'safe-quoted-run-key.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - "run": npm ci --ignore-scripts\n      - 'run': npm install --ignore-scripts\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('rejects unguarded installs in flow-style steps', () => {
+    const result = runValidator({
+      'unsafe-flow-steps.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - {run: 'npm ci'}\n      - {name: install, run: "npm install"}\n      - {"run": 'pnpm i'}\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected flow-style step run values to be inspected');
+    assert.match(result.stderr, /: npm ci must include --ignore-scripts/);
+    assert.match(result.stderr, /: npm install must include --ignore-scripts/);
+    assert.match(result.stderr, /: pnpm install must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('allows guarded installs in flow-style steps', () => {
+    const result = runValidator({
+      'safe-flow-steps.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - {run: 'npm ci --ignore-scripts'}\n      - {name: install, run: "npm install --ignore-scripts"}\n      - {"run": 'pnpm i --ignore-scripts'}\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
   console.log(`\nPassed: ${passed}`);
   console.log(`Failed: ${failed}`);
 
