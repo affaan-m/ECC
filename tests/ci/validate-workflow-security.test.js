@@ -786,6 +786,8 @@ function run() {
     false,
   )) passed++; else failed++;
 
+  const round5Result = require('./validate-workflow-security-round5').runRound5({ test, runValidator });
+  passed += round5Result.passed; failed += round5Result.failed;
   console.log(`\nPassed: ${passed}`);
   console.log(`Failed: ${failed}`);
 

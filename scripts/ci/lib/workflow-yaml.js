@@ -9,6 +9,14 @@
 const yaml = require('js-yaml');
 
 const { EVENT_ID } = yaml;
+const MAX_ALIAS_EXPANSION_NODES = 4096;
+
+class AliasExpansionError extends Error {
+  constructor(limit) {
+    super(`YAML alias expansion limit exceeded (limit ${limit})`);
+    this.reason = 'YAML alias expansion limit exceeded';
+  }
+}
 
 function parseWorkflowDocuments(source) {
   try {
@@ -18,8 +26,11 @@ function parseWorkflowDocuments(source) {
       (map, document) => ({ ...map, ...collectAnchors(document) }),
       {},
     );
-    const documents = rawDocuments.map(document => resolveAliases(document, anchors, new Set()));
-    return { ok: true, documents, error: null };
+    const resolved = rawDocuments.reduce((state, document) => {
+      const result = resolveAliases(document, anchors, new Set(), state.budget);
+      return { documents: [...state.documents, result.node], budget: result.budget };
+    }, { documents: [], budget: { cost: 0 } });
+    return { ok: true, documents: resolved.documents, error: null };
   } catch (error) {
     return { ok: false, documents: [], error };
   }
@@ -51,34 +62,56 @@ function collectAnchors(node) {
   return own;
 }
 
-function resolveAliases(node, anchors, seen) {
-  if (!node) return node;
-  if (node.kind === 'alias') return resolveAliasTarget(node, anchors, seen);
-  if (node.kind === 'scalar' || seen.has(node)) return node;
-  const nextSeen = new Set(seen);
-  nextSeen.add(node);
-  if (node.kind === 'mapping') {
-    return {
-      ...node,
-      entries: node.entries.map(entry => ({
-        key: resolveAliases(entry.key, anchors, nextSeen),
-        value: resolveAliases(entry.value, anchors, nextSeen),
-      })),
-    };
+function spendAliasBudget(budget, amount = 1) {
+  const cost = budget.cost + amount;
+  if (cost > MAX_ALIAS_EXPANSION_NODES) {
+    throw new AliasExpansionError(MAX_ALIAS_EXPANSION_NODES);
   }
-  if (node.kind === 'sequence') {
-    return {
-      ...node,
-      items: node.items.map(item => resolveAliases(item, anchors, nextSeen)),
-    };
-  }
-  return node;
+  return { ...budget, cost };
 }
 
-function resolveAliasTarget(node, anchors, seen) {
+function resolveAliases(node, anchors, seen, budget) {
+  if (!node) return { node, budget };
+  if (node.kind === 'alias') return resolveAliasTarget(node, anchors, seen, budget);
+  if (node.kind === 'scalar' || seen.has(node)) {
+    return { node, budget: spendAliasBudget(budget) };
+  }
+  const nextSeen = new Set(seen);
+  nextSeen.add(node);
+  const spent = spendAliasBudget(budget);
+  if (node.kind === 'mapping') {
+    return resolveMappingAliases(node, anchors, nextSeen, spent);
+  }
+  if (node.kind === 'sequence') {
+    return resolveSequenceAliases(node, anchors, nextSeen, spent);
+  }
+  return { node, budget: spent };
+}
+
+function resolveMappingAliases(node, anchors, seen, budget) {
+  const result = node.entries.reduce((acc, entry) => {
+    const key = resolveAliases(entry.key, anchors, seen, acc.budget);
+    const value = resolveAliases(entry.value, anchors, seen, key.budget);
+    return {
+      budget: value.budget,
+      entries: [...acc.entries, { key: key.node, value: value.node }],
+    };
+  }, { budget, entries: [] });
+  return { node: { ...node, entries: result.entries }, budget: result.budget };
+}
+
+function resolveSequenceAliases(node, anchors, seen, budget) {
+  const result = node.items.reduce((acc, item) => {
+    const resolved = resolveAliases(item, anchors, seen, acc.budget);
+    return { budget: resolved.budget, items: [...acc.items, resolved.node] };
+  }, { budget, items: [] });
+  return { node: { ...node, items: result.items }, budget: result.budget };
+}
+
+function resolveAliasTarget(node, anchors, seen, budget) {
   const target = anchors[node.anchor];
-  if (!target || seen.has(target)) return node;
-  return resolveAliases(target, anchors, seen);
+  if (!target || seen.has(target)) return { node, budget };
+  return resolveAliases(target, anchors, seen, spendAliasBudget(budget));
 }
 
 function parseDocuments(events, source) {

@@ -21,8 +21,10 @@ const {
   stripYamlComments,
 } = require('./lib/workflow-yaml');
 const {
-  analyzeShell,
   extractJavaScriptCommandStrings,
+} = require('./lib/workflow-js');
+const {
+  analyzeShell,
   flattenShellAnalysis,
 } = require('./lib/workflow-shell');
 
@@ -162,18 +164,44 @@ function makeScriptContext(rawSource, filePath, scalarNode, rootText, rootOffset
   return { rawSource, filePath, scalarNode, rootText, rootOffsetBase, analysis };
 }
 
-function buildContextsForScript(rawSource, filePath, script) {
-  if (script.kind === 'run') {
-    return [makeScriptContext(rawSource, filePath, script.node, script.text, 0, analyzeShell(script.text))];
+function makeUnresolvedScriptContext(rawSource, filePath, scalarNode, rootText, rootOffsetBase) {
+  return {
+    rawSource,
+    filePath,
+    scalarNode,
+    rootText,
+    rootOffsetBase,
+    analysis: null,
+    unresolved: true,
+  };
+}
+
+function buildGithubScriptContext(rawSource, filePath, script, command) {
+  if (command.unresolved) {
+    return makeUnresolvedScriptContext(
+      rawSource,
+      filePath,
+      script.node,
+      script.text,
+      command.start,
+    );
   }
-  return extractJavaScriptCommandStrings(script.text).map(literal => makeScriptContext(
+  return makeScriptContext(
     rawSource,
     filePath,
     script.node,
     script.text,
-    literal.start,
-    analyzeShell(literal.text),
-  ));
+    command.start,
+    analyzeShell(command.text),
+  );
+}
+
+function buildContextsForScript(rawSource, filePath, script) {
+  if (script.kind === 'run') {
+    return [makeScriptContext(rawSource, filePath, script.node, script.text, 0, analyzeShell(script.text))];
+  }
+  return extractJavaScriptCommandStrings(script.text)
+    .map(command => buildGithubScriptContext(rawSource, filePath, script, command));
 }
 
 function buildScriptContexts(rawSource, filePath, documents) {
@@ -218,11 +246,25 @@ function installViolationsForFragment(scriptContext, fragment) {
   });
 }
 
+function makeUnresolvedViolation(scriptContext) {
+  const { rawSource, filePath, scalarNode, rootText, rootOffsetBase } = scriptContext;
+  const snippet = firstTokenAt(rootText, rootOffsetBase);
+  return {
+    filePath,
+    event: 'dependency install scripts',
+    description: 'workflow dependency installs must not run lifecycle scripts: github-script command cannot be statically checked',
+    expression: 'unresolved github-script command',
+    line: lineForDecodedOffset(rawSource, scalarNode, rootText, rootOffsetBase, snippet),
+  };
+}
+
 function collectInstallViolations(context) {
   const scriptContexts = buildScriptContexts(context.rawSource, context.filePath, context.documents);
-  return scriptContexts.flatMap(scriptContext =>
-    flattenShellAnalysis(scriptContext.analysis).flatMap(fragment =>
-      installViolationsForFragment(scriptContext, fragment)));
+  return scriptContexts.flatMap(scriptContext => {
+    if (scriptContext.unresolved) return [makeUnresolvedViolation(scriptContext)];
+    return flattenShellAnalysis(scriptContext.analysis)
+      .flatMap(fragment => installViolationsForFragment(scriptContext, fragment));
+  });
 }
 
 function makeAuditHit(scriptContext, fragment, match) {
@@ -253,7 +295,8 @@ function scanAuditInScriptContext(scriptContext, state) {
 }
 
 function collectAuditViolations(context) {
-  const scriptContexts = buildScriptContexts(context.rawSource, context.filePath, context.documents);
+  const scriptContexts = buildScriptContexts(context.rawSource, context.filePath, context.documents)
+    .filter(scriptContext => !scriptContext.unresolved);
   const state = scriptContexts.reduce(
     (current, scriptContext) => scanAuditInScriptContext(scriptContext, current),
     { auditHit: null, hasSignatures: false },
