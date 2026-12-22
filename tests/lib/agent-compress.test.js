@@ -111,6 +111,30 @@ function runTests() {
   else failed++;
 
   if (
+    test('parseFrontmatter keeps a JSON tools array of apostrophe strings', () => {
+      const plainArray = parseFrontmatter('---\ntools: ["Read", "don\'t"]\n---\nB.').frontmatter;
+      assert.deepStrictEqual(plainArray.tools, ['Read', "don't"]);
+
+      const quoteOnly = parseFrontmatter('---\ntools: ["\'", "\'"]\n---\nB.').frontmatter;
+      assert.deepStrictEqual(quoteOnly.tools, ["'", "'"]);
+
+      const quoteAround = parseFrontmatter('---\ntools: ["\'", "Read", "\'"]\n---\nB.').frontmatter;
+      assert.deepStrictEqual(quoteAround.tools, ["'", 'Read', "'"]);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter keeps a quoted item with a comma inside a single-quoted tools scalar', () => {
+      const { frontmatter } = parseFrontmatter("---\ntools: '\"custom,tool\", Read'\n---\nB.");
+      assert.deepStrictEqual(frontmatter.tools, ['custom,tool', 'Read']);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('parseFrontmatter decodes apostrophes only in a single-quoted tools scalar', () => {
       const plain = parseFrontmatter("---\ntools: Read, mcp__x__y(text: don''t), Edit\n---\nB.").frontmatter;
       assert.deepStrictEqual(plain.tools, ['Read', "mcp__x__y(text: don''t)", 'Edit']);
@@ -626,6 +650,25 @@ function runTests() {
   // --- Real agents directory ---
 
   const realAgentsDir = path.resolve(__dirname, '../../agents');
+  if (
+    test('catalog keeps a quoted item with a comma inside a single-quoted tools scalar', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-catalog-quoted-'));
+      try {
+        fs.writeFileSync(
+          path.join(dir, 'quoted-agent.md'),
+          "---\nname: quoted-agent\ndescription: Quoted item\nmodel: haiku\ntools: '\"custom,tool\", Read'\n---\n\nBody."
+        );
+        const agent = loadAgent(path.join(dir, 'quoted-agent.md'));
+        assert.deepStrictEqual(agent.tools, ['custom,tool', 'Read']);
+        assert.deepStrictEqual(compressToCatalog(agent).tools, ['custom,tool', 'Read']);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
   if (
     test('catalog keeps literal doubled apostrophes in plain and double-quoted tool arguments', () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-catalog-literal-'));
