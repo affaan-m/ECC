@@ -15,6 +15,11 @@ function hasSingleSurroundingQuotePair(trimmed, quote) {
   return !escaped;
 }
 
+/** Decode the apostrophe a YAML single-quoted scalar doubles, one item at a time. */
+function decodeDoubledApostrophes(value) {
+  return value.replace(/''/g, "'");
+}
+
 function stripSurroundingQuotes(value) {
   const trimmed = value.trim();
   const quote = trimmed[0];
@@ -109,6 +114,7 @@ function normalizeAgentTools(value) {
 
   return splitTopLevelToolList(listValue)
     .map(stripSurroundingQuotes)
+    .map(decodeDoubledApostrophes)
     .filter(Boolean);
 }
 
