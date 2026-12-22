@@ -1,4 +1,5 @@
 const assert = require('assert');
+const { round6Cases } = require('./validate-workflow-security-round6');
 
 function githubScriptWorkflow(body) {
   const indented = body.split('\n').map(line => `            ${line}`).join('\n');
@@ -131,6 +132,7 @@ function runRound5({ test, runValidator }) {
     ...javascriptCommandCases(),
     ...heredocCases(),
     ...aliasCases(),
+    ...round6Cases(),
   ];
   let passed = 0;
   let failed = 0;
