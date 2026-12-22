@@ -280,6 +280,120 @@ function run() {
     assert.strictEqual(result.status, 0, result.stderr || result.stdout);
   })) passed++; else failed++;
 
+  // Regression coverage for issue #3889: install aliases and shell command
+  // separator boundaries.
+
+  if (test('rejects npm install without --ignore-scripts', () => {
+    const result = runValidator({
+      'unsafe-npm-install.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm install\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on npm install without --ignore-scripts');
+    assert.match(result.stderr, /npm install must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('rejects npm i, pnpm i, and bun i aliases without --ignore-scripts', () => {
+    const result = runValidator({
+      'unsafe-install-aliases.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm i\n          pnpm i\n          bun i\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on unguarded install aliases');
+    assert.match(result.stderr, /npm i must include --ignore-scripts/);
+    assert.match(result.stderr, /pnpm i must include --ignore-scripts/);
+    assert.match(result.stderr, /bun i must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('allows install aliases that include --ignore-scripts in the same command', () => {
+    const result = runValidator({
+      'safe-install-aliases.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm install --ignore-scripts\n          npm i --ignore-scripts\n          pnpm i --ignore-scripts\n          bun i --ignore-scripts\n          npm install --global --ignore-scripts example@1.0.0\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('rejects unguarded installs across shell separators on a shared line', () => {
+    const result = runValidator({
+      'unsafe-separator-install.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci && npm ci --ignore-scripts\n          npm ci ; npm ci --ignore-scripts\n          npm ci | npm ci --ignore-scripts\n          npm ci --ignore-scripts && npm ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail on unguarded installs sharing a line with guarded commands');
+    const matches = (result.stderr || '').match(/npm ci must include --ignore-scripts/g) || [];
+    assert.strictEqual(matches.length, 4, `Expected exactly 4 violations, got ${matches.length}: ${result.stderr}`);
+  })) passed++; else failed++;
+
+  // Regression coverage for issue #3889: commented-out mitigations must not
+  // satisfy security checks, and line numbers must stay aligned.
+
+  if (test('rejects write-scoped checkout when persist-credentials: false is only commented out', () => {
+    const result = runValidator({
+      'unsafe-commented-persist.yml': `name: Unsafe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        # persist-credentials: false\n      - run: npm ci --ignore-scripts\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail when persist-credentials: false is commented out');
+    assert.match(result.stderr, /write permissions must disable checkout credential persistence/);
+  })) passed++; else failed++;
+
+  if (test('allows persist-credentials: false on its own key line with a trailing comment', () => {
+    const result = runValidator({
+      'safe-persist-comment.yml': `name: Safe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          persist-credentials: false # keep token out of git config\n      - run: npm ci --ignore-scripts\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('rejects npm ci when --ignore-scripts only appears in comments and preserves line numbers', () => {
+    const result = runValidator({
+      'unsafe-commented-install.yml': `name: Don't bypass\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      # npm ci --ignore-scripts\n      - run: npm ci # --ignore-scripts\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail when --ignore-scripts is only in a comment');
+    assert.match(result.stderr, /npm ci must include --ignore-scripts/);
+    assert.match(result.stderr, /unsafe-commented-install\.yml:9\b/);
+  })) passed++; else failed++;
+
+  if (test('ignores fully commented-out install commands', () => {
+    const result = runValidator({
+      'safe-commented-install.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      # npm ci\n      - run: echo safe\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('rejects npm audit when npm audit signatures is only in a full-line comment', () => {
+    const result = runValidator({
+      'unsafe-commented-audit.yml': `name: Unsafe\non:\n  push:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          # npm audit signatures\n          npm audit --audit-level=high\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail when signature verification is commented out');
+    assert.match(result.stderr, /npm audit must also verify registry signatures/);
+  })) passed++; else failed++;
+
+  if (test('rejects npm audit when npm audit signatures is only in a trailing comment', () => {
+    const result = runValidator({
+      'unsafe-inline-commented-audit.yml': `name: Unsafe\non:\n  push:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm audit --audit-level=high # npm audit signatures\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail when signature verification is only a trailing comment');
+    assert.match(result.stderr, /npm audit must also verify registry signatures/);
+  })) passed++; else failed++;
+
+  // Regression coverage for issue #3889: checkout step boundaries must be
+  // indentation-aware and close on dedented parent keys.
+
+  if (test('rejects untrusted checkout ref when a deeper block-scalar bullet precedes with:', () => {
+    const result = runValidator({
+      'unsafe-checkout-block-scalar.yml': `name: Unsafe\non:\n  pull_request_target:\njobs:\n  inspect:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        env:\n          NOTE: |\n            - bullet\n        with:\n          ref: \${{ github.event.pull_request.head.sha }}\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail when checkout ref follows a deeper block-scalar bullet');
+    assert.match(result.stderr, /pull_request_target must not checkout an untrusted pull_request head ref\/repository/);
+    assert.match(result.stderr, /pull_request\.head\.sha/);
+  })) passed++; else failed++;
+
+  if (test('allows checkout with a deeper block-scalar bullet and persist-credentials: false', () => {
+    const result = runValidator({
+      'safe-checkout-block-scalar.yml': `name: Safe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        env:\n          NOTE: |\n            - bullet\n        with:\n          persist-credentials: false\n      - run: npm ci --ignore-scripts\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('does not let a later job header satisfy the previous checkout persist-credentials check', () => {
+    const result = runValidator({
+      'unsafe-checkout-bleed.yml': `name: Unsafe\non:\n  workflow_dispatch:\npermissions:\n  contents: write\njobs:\n  release:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n  observe:\n    runs-on: ubuntu-latest\n    env:\n      persist-credentials: false\n    steps:\n      - run: echo safe\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to fail when persist-credentials: false only appears in a later job');
+    assert.match(result.stderr, /write permissions must disable checkout credential persistence/);
+  })) passed++; else failed++;
+
   console.log(`\nPassed: ${passed}`);
   console.log(`Failed: ${failed}`);
 

@@ -48,20 +48,36 @@ const ID_TOKEN_WRITE_PATTERN = /^\s*id-token:\s*write\b/m;
 const TOP_LEVEL_JOBS_PATTERN = /^jobs:\s*$/m;
 const UNSAFE_INSTALL_PATTERNS = [
   {
-    pattern: /\bnpm\s+ci\b(?![^\n]*--ignore-scripts)/g,
+    pattern: /\bnpm\s+ci\b(?![^;&|\r\n]*--ignore-scripts)/g,
     description: 'npm ci must include --ignore-scripts',
   },
   {
-    pattern: /\bpnpm\s+install\b(?![^\n]*--ignore-scripts)/g,
+    pattern: /\bnpm\s+install\b(?![^;&|\r\n]*--ignore-scripts)/g,
+    description: 'npm install must include --ignore-scripts',
+  },
+  {
+    pattern: /\bnpm\s+i\b(?![^;&|\r\n]*--ignore-scripts)/g,
+    description: 'npm i must include --ignore-scripts',
+  },
+  {
+    pattern: /\bpnpm\s+install\b(?![^;&|\r\n]*--ignore-scripts)/g,
     description: 'pnpm install must include --ignore-scripts',
   },
   {
-    pattern: /\byarn\s+install\b(?![^\n]*--mode=skip-build)/g,
+    pattern: /\bpnpm\s+i\b(?![^;&|\r\n]*--ignore-scripts)/g,
+    description: 'pnpm i must include --ignore-scripts',
+  },
+  {
+    pattern: /\byarn\s+install\b(?![^;&|\r\n]*--mode=skip-build)/g,
     description: 'yarn install must use --mode=skip-build',
   },
   {
-    pattern: /\bbun\s+install\b(?![^\n]*--ignore-scripts)/g,
+    pattern: /\bbun\s+install\b(?![^;&|\r\n]*--ignore-scripts)/g,
     description: 'bun install must include --ignore-scripts',
+  },
+  {
+    pattern: /\bbun\s+i\b(?![^;&|\r\n]*--ignore-scripts)/g,
+    description: 'bun i must include --ignore-scripts',
   },
 ];
 
@@ -80,20 +96,104 @@ function getLineNumber(source, index) {
   return source.slice(0, index).split(/\r?\n/).length;
 }
 
+// Strip full-line and inline `#` comments while preserving line breaks and
+// column positions so diagnostics still point at the original source lines.
+// Comments inside single/double-quoted scalars are preserved; a quote only
+// opens at a token boundary so apostrophes in plain scalars (e.g. "Don't")
+// do not swallow the rest of the line.
+function stripComments(source) {
+  const out = [];
+  let quote = null;
+  let escaped = false;
+
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+
+    if (ch === '\n') {
+      quote = null;
+      escaped = false;
+      out.push(ch);
+      continue;
+    }
+
+    if (quote) {
+      out.push(ch);
+      if (escaped) {
+        escaped = false;
+      } else if (quote === '"' && ch === '\\') {
+        escaped = true;
+      } else if (quote === "'" && ch === "'" && source[i + 1] === "'") {
+        out.push(source[++i]);
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+
+    const prev = i === 0 ? '\n' : source[i - 1];
+    if ((ch === '"' || ch === "'") && /[\s:=,;[{(|&>]/.test(prev)) {
+      quote = ch;
+      out.push(ch);
+      continue;
+    }
+
+    if (ch === '#' && /[\s;&|()]/.test(prev)) {
+      while (i < source.length && source[i] !== '\n') {
+        out.push(source[i] === '\r' ? '\r' : ' ');
+        i++;
+      }
+      i--;
+      quote = null;
+      escaped = false;
+      continue;
+    }
+
+    out.push(ch);
+  }
+
+  return out.join('');
+}
+
 function extractCheckoutSteps(source) {
   const blocks = [];
   const lines = source.split(/\r?\n/);
   let current = null;
 
+  const flush = () => {
+    if (current) {
+      blocks.push(current);
+      current = null;
+    }
+  };
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const stepStart = line.match(/^(\s*)-\s+/);
 
-    if (stepStart) {
-      if (current) {
-        blocks.push(current);
+    if (current) {
+      if (line.trim() === '') {
+        current.lines.push(line);
+        continue;
       }
 
+      const indent = line.match(/^\s*/)[0].length;
+
+      if (stepStart) {
+        // Deeper `- ` bullets (e.g. inside a block scalar) belong to the
+        // active step; sibling or dedented list items start a new step.
+        if (stepStart[1].length > current.indent) {
+          current.lines.push(line);
+          continue;
+        }
+        flush();
+      } else if (indent <= current.indent) {
+        // A dedented mapping key is a parent key (job, workflow, etc.) and
+        // closes the active step block.
+        flush();
+      }
+    }
+
+    if (stepStart) {
       current = {
         indent: stepStart[1].length,
         startLine: i + 1,
@@ -107,9 +207,7 @@ function extractCheckoutSteps(source) {
     }
   }
 
-  if (current) {
-    blocks.push(current);
-  }
+  flush();
 
   return blocks
     .map(block => ({
@@ -119,8 +217,9 @@ function extractCheckoutSteps(source) {
     .filter(block => /uses:\s*['"]?actions\/checkout@/m.test(block.text));
 }
 
-function findViolations(filePath, source) {
+function findViolations(filePath, rawSource) {
   const violations = [];
+  const source = stripComments(rawSource);
   const checkoutSteps = extractCheckoutSteps(source);
   const jobsIndex = source.search(TOP_LEVEL_JOBS_PATTERN);
   const workflowHeader = jobsIndex >= 0 ? source.slice(0, jobsIndex) : source;
@@ -165,7 +264,7 @@ function findViolations(filePath, source) {
 
   if (WRITE_PERMISSION_PATTERN.test(source) || WRITE_ALL_PATTERN.test(source)) {
     for (const step of checkoutSteps) {
-      if (!/persist-credentials:\s*['"]?false['"]?\b/m.test(step.text)) {
+      if (!/^\s*persist-credentials:\s*['"]?false['"]?\s*$/m.test(step.text)) {
         violations.push({
           filePath,
           event: 'write-permission checkout',
