@@ -526,6 +526,48 @@ function run() {
     assert.strictEqual(result.status, 0, result.stderr || result.stdout);
   })) passed++; else failed++;
 
+  if (test('rejects unguarded installs behind command wrappers', () => {
+    const result = runValidator({
+      'unsafe-wrapped-exec.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: env bash -c 'npm ci'\n      - run: env VAR=1 bash -c "npm ci"\n      - run: command bash -c 'npm install'\n      - run: time bash -c 'pnpm i'\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected wrapped execution sources to be inspected');
+    assert.strictEqual((result.stderr.match(/: npm ci must include --ignore-scripts/g) || []).length, 2, result.stderr);
+    assert.match(result.stderr, /: npm install must include --ignore-scripts/);
+    assert.match(result.stderr, /: pnpm install must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('allows guarded installs behind command wrappers', () => {
+    const result = runValidator({
+      'safe-wrapped-exec.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: env bash -c 'npm ci --ignore-scripts'\n      - run: env VAR=1 bash -c "npm ci --ignore-scripts"\n      - run: command bash -c 'npm install --ignore-scripts'\n      - run: time bash -c 'pnpm i --ignore-scripts'\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('rejects unguarded command substitutions inside double quotes', () => {
+    const result = runValidator({
+      'unsafe-substitutions.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo "$(npm ci)"\n      - run: echo "\`npm install\`"\n      - run: echo $(pnpm i)\n      - run: echo "$(echo $(bun i))"\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected command substitutions to be inspected');
+    assert.match(result.stderr, /: npm ci must include --ignore-scripts/);
+    assert.match(result.stderr, /: npm install must include --ignore-scripts/);
+    assert.match(result.stderr, /: pnpm install must include --ignore-scripts/);
+    assert.match(result.stderr, /: bun install must include --ignore-scripts/);
+  })) passed++; else failed++;
+
+  if (test('allows guarded command substitutions inside double quotes', () => {
+    const result = runValidator({
+      'safe-substitutions.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo "$(npm ci --ignore-scripts)"\n      - run: echo "\`npm install --ignore-scripts\`"\n      - run: echo $(pnpm i --ignore-scripts)\n      - run: echo "$(echo $(bun i --ignore-scripts))"\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
+  if (test('allows single-quoted substitutions and plain double-quoted data', () => {
+    const result = runValidator({
+      'safe-quoted-data.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo '$(npm ci)'\n      - run: echo '\`npm ci\`'\n      - run: echo "npm ci"\n      - run: printf '%s\\n' "npm install"\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
   console.log(`\nPassed: ${passed}`);
   console.log(`Failed: ${failed}`);
 

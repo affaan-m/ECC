@@ -75,6 +75,15 @@ const UNSAFE_INSTALL_PATTERNS = [
   },
 ];
 const PERSIST_CREDENTIALS_FALSE_PATTERN = /^\s*persist-credentials:\s*['"]?false['"]?\s*$/m;
+const SHELL_COMMAND_PATTERN = /^(?:bash|sh|dash|zsh|ksh)$/;
+const ENV_ASSIGNMENT_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*=(?:'[^']*'|"[^"]*"|\S*)\s+/;
+const COMMAND_WRAPPERS = new Set(['env', 'command', 'time', 'exec', 'sudo', 'nohup', 'nice', 'builtin', 'xargs', 'timeout']);
+const WRAPPER_ARG_OPTIONS = {
+  env: ['-u', '-C', '-S', '-P', '--unset', '--chdir', '--split-string'],
+  exec: ['-a'], nice: ['-n', '--adjustment'], timeout: ['-s', '--signal', '-k', '--kill-after'],
+  sudo: ['-u', '-g', '-C', '-p', '-r', '-t', '-T', '-U'],
+  xargs: ['-I', '-n', '-P', '-d', '-a', '-E', '-L', '-s'],
+};
 
 function getWorkflowFiles(workflowsDir) {
   if (!fs.existsSync(workflowsDir)) {
@@ -218,12 +227,15 @@ function addShellTexts(commandLines, text, baseLine, depth = 0) {
     if (line.trim() === '') {
       return;
     }
-    commandLines.push({ line: baseLine + index, text: line });
+    const lineNumber = baseLine + index;
+    if (!commandLines.some(entry => entry.line === lineNumber && entry.text === line)) {
+      commandLines.push({ line: lineNumber, text: line });
+    }
     if (depth >= 4) {
       return;
     }
     for (const extra of extractExecutableSources(line)) {
-      addShellTexts(commandLines, extra, baseLine + index, depth + 1);
+      addShellTexts(commandLines, extra, lineNumber, depth + 1);
     }
   });
 }
@@ -312,46 +324,67 @@ function splitShellSegments(line) {
   return segments;
 }
 
-function isShellCommand(text) {
-  const match = text.match(/^(\S+)/);
-  if (!match) {
-    return false;
+function stripWrapperOptions(text, name) {
+  let rest = text.trimStart();
+  const argOptions = WRAPPER_ARG_OPTIONS[name] || [];
+  while (rest.startsWith('-')) {
+    const match = rest.match(/^(\S+)(?:\s+|$)/);
+    if (!match) return '';
+    const option = match[1];
+    rest = rest.slice(match[0].length);
+    if (option === '--') break;
+    if (argOptions.includes(option)) rest = rest.replace(/^\S+(?:\s+|$)/, '');
   }
-  const name = match[1].slice(match[1].lastIndexOf('/') + 1);
-  return /^(?:bash|sh|dash|zsh|ksh)$/.test(name);
+  if (name === 'timeout') rest = rest.replace(/^\S+(?:\s+|$)/, '');
+  while (ENV_ASSIGNMENT_PATTERN.test(rest)) rest = rest.replace(ENV_ASSIGNMENT_PATTERN, '');
+  return rest;
+}
+
+function unwrapShellCommand(text) {
+  let rest = text.trimStart();
+  for (let depth = 0; depth < 10; depth++) {
+    const match = rest.match(/^([^\s]+)([\s\S]*)$/);
+    if (!match) return null;
+    const rawName = match[1];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(rawName)) {
+      rest = match[2].trimStart();
+      continue;
+    }
+    const name = rawName.slice(rawName.lastIndexOf('/') + 1);
+    if (!COMMAND_WRAPPERS.has(name)) return { name, args: match[2] };
+    rest = stripWrapperOptions(match[2], name).trimStart();
+    if (!rest) return null;
+  }
+  return null;
+}
+
+function isShellCommand(text) {
+  const command = unwrapShellCommand(text);
+  return Boolean(command && SHELL_COMMAND_PATTERN.test(command.name));
 }
 
 function extractShellCCommand(text) {
-  if (!isShellCommand(text)) {
-    return null;
-  }
-  const match = text.match(/^(\S+)([\s\S]*)$/);
-  let rest = match[2].trimStart();
+  const command = unwrapShellCommand(text);
+  if (!command || !SHELL_COMMAND_PATTERN.test(command.name)) return null;
+  let rest = command.args.trimStart();
   while (rest.startsWith('-')) {
     const optionMatch = rest.match(/^(\S+)(?:\s+|$)/);
-    if (!optionMatch) {
-      return null;
-    }
+    if (!optionMatch) return null;
     const option = optionMatch[1];
     rest = rest.slice(optionMatch[0].length);
-    if (!option.includes('c')) {
-      continue;
-    }
-    if (rest[0] !== '"' && rest[0] !== "'") {
-      return null;
-    }
-    const quoted = extractQuotedContents(rest);
+    if (!/^-[A-Za-z]*c[A-Za-z]*$/.test(option)) continue;
+    const trimmed = rest.trimStart();
+    if (trimmed[0] !== '"' && trimmed[0] !== "'") return null;
+    const quoted = extractQuotedContents(trimmed);
     return quoted.length > 0 ? quoted[0] : null;
   }
   return null;
 }
 
 function extractEvalCommand(text) {
-  const match = text.match(/^eval(?:\s+)([\s\S]*)$/);
-  if (!match) {
-    return null;
-  }
-  const quoted = extractQuotedContents(match[1]);
+  const command = unwrapShellCommand(text);
+  if (!command || command.name !== 'eval') return null;
+  const quoted = extractQuotedContents(command.args);
   return quoted.length > 0 ? quoted.join(' ') : null;
 }
 
@@ -359,8 +392,93 @@ function isPipeSeparator(separator) {
   return separator === '|' || separator === '|&';
 }
 
+function readCommandSubstitution(line, start) {
+  let depth = 1;
+  let quote = null;
+  let content = '';
+  for (let i = start; i < line.length; i++) {
+    const ch = line[i];
+    if (quote === "'" || quote === '"') {
+      if (quote === '"' && ch === '\\' && i + 1 < line.length) {
+        content += ch + line[++i];
+        continue;
+      }
+      content += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < line.length) {
+      content += ch + line[++i];
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      content += ch;
+      continue;
+    }
+    if (ch === '(') {
+      depth++;
+    } else if (ch === ')' && --depth === 0) {
+      return { content, end: i };
+    }
+    content += ch;
+  }
+  return { content, end: line.length - 1 };
+}
+
+function readBacktickSubstitution(line, start) {
+  let content = '';
+  for (let i = start; i < line.length; i++) {
+    if (line[i] === '\\' && i + 1 < line.length) {
+      content += line[++i];
+    } else if (line[i] === '`') {
+      return { content, end: i };
+    } else {
+      content += line[i];
+    }
+  }
+  return { content, end: line.length - 1 };
+}
+
+function extractCommandSubstitutions(line) {
+  const results = [];
+  let quote = null;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === '\\') {
+      i++;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '"') quote = null;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '$' && line[i + 1] === '(') {
+      const match = readCommandSubstitution(line, i + 2);
+      results.push(match.content);
+      i = match.end;
+    } else if (ch === '`') {
+      const match = readBacktickSubstitution(line, i + 1);
+      results.push(match.content);
+      i = match.end;
+    }
+  }
+  return results;
+}
+
 function extractExecutableSources(line) {
   const sources = [];
+  for (const substitution of extractCommandSubstitutions(line)) {
+    if (!sources.includes(substitution)) {
+      sources.push(substitution);
+    }
+  }
   const segments = splitShellSegments(line);
   let pipelineStart = 0;
   for (let i = 0; i < segments.length; i++) {
@@ -483,6 +601,7 @@ function extractCheckoutSteps(source) {
 
 function collectInstallViolations(filePath, commandLines) {
   const violations = [];
+  const seen = new Set();
   for (const installRule of UNSAFE_INSTALL_PATTERNS) {
     for (const command of commandLines) {
       for (const match of command.text.matchAll(installRule.pattern)) {
@@ -494,6 +613,11 @@ function collectInstallViolations(filePath, commandLines) {
         if (command.text.slice(commandEnd, separator).includes(installRule.guard)) {
           continue;
         }
+        const key = `${command.line}\u0000${match[0]}\u0000${installRule.description}`;
+        if (seen.has(key)) {
+          continue;
+        }
+        seen.add(key);
         violations.push({
           filePath,
           event: 'dependency install scripts',
