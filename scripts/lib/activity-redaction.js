@@ -24,7 +24,7 @@ const ASSIGNMENT_SOURCE = /(?<![\w.-])([\w.-]+)(["']?)\s*([:=]|\s)\s*/.source;
 // the next space.
 const JSON_FIELD_VALUE_SOURCE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|[^\s,;}\]"']+/.source;
 const TEXT_VALUE_SOURCE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|\S+/.source;
-const DIGEST_PARAMS_SOURCE = /(?:[A-Za-z_][\w-]*=(?:"(?:\\.|[^"\\])*"|[^\s,]+)(?:,\s*|$))+/.source;
+const DIGEST_PARAMS_SOURCE = /(?:[A-Za-z_][\w-]*=(?:"(?:\\.|[^"\\])*"|[^\s,]+)(?:\s*,\s*|$))+/.source;
 
 function redactCredentialValues(text) {
   const assignment = new RegExp(ASSIGNMENT_SOURCE, 'g');
@@ -53,14 +53,22 @@ function redactCredentialValues(text) {
       : null;
     const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
     const isDigestHeader = isAuthHeader && authScheme && /^digest\s+$/i.test(authScheme[0]);
-    const valuePattern = new RegExp(
-      isDigestHeader
-        ? DIGEST_PARAMS_SOURCE
-        : (match[2] && match[3] === ':' ? JSON_FIELD_VALUE_SOURCE : TEXT_VALUE_SOURCE),
-      'y'
-    );
-    valuePattern.lastIndex = valueStart;
-    const value = valuePattern.exec(text);
+    const digestMatch = isDigestHeader
+      ? new RegExp(DIGEST_PARAMS_SOURCE, 'y')
+      : null;
+    let value = null;
+    if (digestMatch) {
+      digestMatch.lastIndex = valueStart;
+      value = digestMatch.exec(text);
+    }
+    if (!value) {
+      const valuePattern = new RegExp(
+        match[2] && match[3] === ':' ? JSON_FIELD_VALUE_SOURCE : TEXT_VALUE_SOURCE,
+        'y'
+      );
+      valuePattern.lastIndex = valueStart;
+      value = valuePattern.exec(text);
+    }
     if (!value || isTokenCount(match[1], value[0], match[3])) continue;
     const prefix = match[1].toLowerCase() === 'authorization'
       ? `${text.slice(copied, match.index)}Authorization:`
