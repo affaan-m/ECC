@@ -112,7 +112,7 @@ def validate_graph(graph):
 def load_graph(kind):
     if kind not in ('apply', 'apply-motion', 'distill', 'prop3d'):
         raise ValueError('Unknown workflow kind')
-    graph = json.loads((WORKFLOWS / f'taste-{kind}.json').read_text())
+    graph = json.loads((WORKFLOWS / f'taste-{kind}.json').read_text(encoding='utf-8'))
     validate_graph(graph)
     return graph
 
@@ -128,7 +128,7 @@ def main():
             from tasteforge.integration import build_application_bundle, load_application_request
             config = load_application_request(args.config)
         else:
-            config = json.loads(args.config.read_text())
+            config = json.loads(args.config.read_text(encoding='utf-8'))
         if not isinstance(config, dict):
             raise ValueError('config must be a JSON object')
         local_only = False
