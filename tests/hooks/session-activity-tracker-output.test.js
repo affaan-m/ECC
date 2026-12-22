@@ -129,6 +129,25 @@ function runTests() {
     }
   }) ? passed++ : failed++);
 
+  (test('preserves token counts while masking credentials and keeping command words', () => {
+    for (const name of ['MAX_PASSWORD', 'MAX_ACCESS_KEY', 'MAX_SECRET_TOKENS', 'MAX_ACCESS_TOKENS']) {
+      assert.strictEqual(summarizeOutput(name + '=123456'), name.replace(/password/i, 'password') + '=<REDACTED>');
+    }
+    assert.strictEqual(summarizeOutput('MAX_TOKENS=4096 MAX_THINKING_TOKENS=2048 100 tokens used'), 'MAX_TOKENS=4096 MAX_THINKING_TOKENS=2048 100 tokens used');
+    assert.strictEqual(summarizeOutput('ACCESS_TOKENS=bearer npm test'), 'ACCESS_TOKENS=<REDACTED> npm test');
+    assert.strictEqual(summarizeOutput('secret_tokens abc123'), 'secret_tokens <REDACTED>');
+    assert.strictEqual(summarizeOutput('--tokens-secret abc123'), '--tokens-secret <REDACTED>');
+  }) ? passed++ : failed++);
+
+  (test('validates JWT headers without masking ordinary dotted names', () => {
+    assert.strictEqual(summarizeOutput('Read eyJfooBar12.config.json'), 'Read eyJfooBar12.config.json');
+    const payload = Buffer.from('{ "sub": "fixture" }').toString('base64url');
+    for (const header of ['{"alg":"HS256"}', '{ "alg": "HS256" }', '{\n\"alg\":\"HS256\"}']) {
+      const jwt = [Buffer.from(header).toString('base64url'), payload, 'synthetic-signature'].join('.');
+      assert.strictEqual(summarizeOutput('auth ' + jwt + ' done'), 'auth <REDACTED> done');
+    }
+  }) ? passed++ : failed++);
+
   (test('redacts a JSON value after a credential name over any kind of line break', () => {
     for (const eol of ['\n', '\r\n', '\r', '\u2028', '\u2029']) {
       const output = ['client_secret: {', '  "web": "alpha-beta"', '}'].join(eol);
