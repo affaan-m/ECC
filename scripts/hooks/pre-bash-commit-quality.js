@@ -101,6 +101,10 @@ function isPlaceholderSecret(value) {
   return false;
 }
 
+// `debugger` where a statement can start and end, so that prose, strings and
+// property names that contain the word do not match.
+const DEBUGGER_STATEMENT = /(?:^|[;{}):]|\*\/|\b(?:else|do)\b)\s*debugger\s*(?:[;}]|\/[/*]|$)/;
+
 /**
  * Find issues in file content
  * @param {string} filePath
@@ -131,7 +135,7 @@ function findFileIssues(filePath) {
       }
       
       // Check for debugger statements, which only JavaScript and TypeScript have
-      if (hasDebuggerStatement && /\bdebugger\b/.test(line) && !line.trim().startsWith('//') && !line.trim().startsWith('#')) {
+      if (hasDebuggerStatement && line.includes('debugger') && DEBUGGER_STATEMENT.test(line) && !line.trim().startsWith('//')) {
         issues.push({
           type: 'debugger',
           message: `debugger statement at line ${lineNum}`,
