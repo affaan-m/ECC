@@ -54,7 +54,7 @@ function hasGenericSecretRaw(text) {
       const inner = text.slice(start + 1, i);
       const afterClose = text.slice(i + 1);
       // Exempt pure double-quoted env refs only when nothing literal is appended.
-      const literalTail = /^[^\s"'\`,;}\]]+/.exec(afterClose);
+      const literalTail = /^[^\s"'`,;}\]]+/.exec(afterClose);
       if (ENV_REF_EXACT_RE.test(inner) && !literalTail) continue;
       if (inner.length >= 8 || (ENV_REF_EXACT_RE.test(inner) && literalTail && literalTail[0].length >= 1)) {
         return true;
@@ -67,7 +67,7 @@ function hasGenericSecretRaw(text) {
     } else {
       const rest = text.slice(start);
       if (ENV_REF_PREFIX_RE.test(rest)) continue;
-      const bare = /^[^\s"'\`,;}\]]+/.exec(rest);
+      const bare = /^[^\s"'`,;}\]]+/.exec(rest);
       if (bare && bare[0].length >= 8) return true;
     }
   }
