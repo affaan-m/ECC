@@ -841,6 +841,24 @@ async function main() {
       },
     ],
     [
+      "package-manager shims start in a directory without its own npm",
+      async () => withTempProject([], async (projectDir) => {
+        const support = pathToFileURL(
+          path.join(__dirname, "..", ".opencode", "dist", "plugins", "lib", "ecc-runtime-support.js")
+        ).href
+        // A child process, so that spawn is the real one and not this file's stub.
+        const script = `const { run } = await import(${JSON.stringify(support)})
+          const result = await run("npx", ["--version"], { cwd: process.cwd() })
+          process.stderr.write(result.stderr)
+          process.exitCode = result.code`
+        const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+          cwd: projectDir,
+          encoding: "utf8",
+        })
+        assert.strictEqual(result.status, 0, result.stderr)
+      }),
+    ],
+    [
       "formatter spawn is shell-free and keeps malicious paths as one argv entry (T01)",
       async () => withTempProject([], async (projectDir) => {
         const previousProfile = process.env.ECC_HOOK_PROFILE

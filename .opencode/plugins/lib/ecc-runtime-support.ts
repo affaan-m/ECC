@@ -144,7 +144,9 @@ function spawnCommand(
     // Canonical `/s` form: wrap the whole command string in one outer pair of
     // quotes. cmd strips exactly that outer pair and executes the remainder
     // verbatim, so the quoted shim path resolves instead of being re-split.
-    const inner = [shim, ...args].map(quote).join(" ")
+    // The shim name stays unquoted: for a quoted name that cmd finds on PATH,
+    // the shim's %~dp0 is the current directory and it cannot find its own files.
+    const inner = [shim, ...args.map(quote)].join(" ")
     return {
       file: process.env.ComSpec || "cmd.exe",
       spawnArgs: ["/d", "/s", "/c", `"${inner}"`],
