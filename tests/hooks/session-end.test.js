@@ -148,6 +148,74 @@ function testKeepsMessageQuotingCompactionText() {
   });
 }
 
+// Claude Code records a slash command as a wrapper entry, then its expanded
+// body as an isMeta entry. The task is what the user typed, not the body.
+const PLAN_BODY = '# /plan\n\nRestate requirements and assess risks.';
+const PLAN_TAGS = ['<command-message>plan</command-message>', '<command-name>/plan</command-name>'];
+
+function commandEntry(content, fields = {}) {
+  return JSON.stringify({ type: 'user', ...fields, message: { role: 'user', content } });
+}
+
+function metaEntry(text, fields = {}) {
+  return commandEntry([{ type: 'text', text }], { isMeta: true, ...fields });
+}
+
+function assertTasks(uuid, lines, tasks) {
+  withTranscript(uuid, lines, out => {
+    const saved = out.includes('### Tasks\n') ? out.split('### Tasks\n')[1].split('\n\n')[0].split('\n') : [];
+    assert.deepStrictEqual(saved, tasks.map(task => `- ${task}`));
+    if (tasks.length > 0) assert.ok(out.includes(`- Total user messages: ${tasks.length}\n`), out);
+  });
+}
+
+function testRecordsTypedSlashCommand() {
+  assertTasks('5a5aaaaa-bbbb-4ccc-8ddd-eeeeeeee5a01', [
+    commandEntry([...PLAN_TAGS, '<command-args>add rate limiting to the login endpoint</command-args>'].join('\n'), { uuid: 'u1', promptId: 'p1' }),
+    metaEntry(PLAN_BODY, { uuid: 'u2', parentUuid: 'u1', promptId: 'p1' }),
+    JSON.stringify({ type: 'assistant', uuid: 'a1', parentUuid: 'u2', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Skill', input: { skill: 'tdd-workflow' } }] } }),
+    commandEntry([{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'Launching skill' }], { uuid: 'u3', parentUuid: 'a1' }),
+    metaEntry('Base directory for this skill: /skills/tdd-workflow', { uuid: 'u4', parentUuid: 'u3', promptId: 'p1', sourceToolUseID: 'toolu_1' }),
+  ], ['/plan add rate limiting to the login endpoint']);
+}
+
+function testRecordsSlashCommandVariants() {
+  const longArgs = 'x'.repeat(300);
+  const variants = [
+    [[...PLAN_TAGS].reverse().concat('<command-args>older tag order</command-args>'), '/plan older tag order'],
+    [[...PLAN_TAGS, '<command-args></command-args>'], '/plan'],
+    [PLAN_TAGS, '/plan'],
+    [[...PLAN_TAGS, '<command-args>render <b>x</b>\nif a < b, keep </command-args> too</command-args>'], '/plan render <b>x</b> if a < b, keep </command-args> too'],
+    [[...PLAN_TAGS, `<command-args>${longArgs}</command-args>`], `/plan ${longArgs}`.slice(0, 200)],
+  ];
+  for (const [tags, task] of variants) {
+    assertTasks('5a5aaaaa-bbbb-4ccc-8ddd-eeeeeeee5a02', [
+      commandEntry(tags.join('\n'), { uuid: 'u1', promptId: 'p1' }),
+      metaEntry(PLAN_BODY, { uuid: 'u2', parentUuid: 'u1', promptId: 'p1' }),
+    ], [task]);
+  }
+}
+
+function testRecordsEachSlashCommandOnce() {
+  const wrapper = (name, n) => commandEntry(`<command-name>/${name}</command-name>`, { uuid: `u${n}`, promptId: `p${n}` });
+  const body = n => metaEntry(PLAN_BODY, { parentUuid: `u${n}`, promptId: `p${n}` });
+  assertTasks('5a5aaaaa-bbbb-4ccc-8ddd-eeeeeeee5a07', [wrapper('plan', 1), wrapper('tdd', 2), body(1), body(1), body(2)], ['/plan', '/tdd']);
+}
+
+function testKeepsPromptsAroundLocalCommands() {
+  const local = commandEntry('<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args>x</command-args>', { uuid: 'u1', promptId: 'p1' });
+  const stdout = '<local-command-stdout>Set model</local-command-stdout>';
+  assertTasks('5a5aaaaa-bbbb-4ccc-8ddd-eeeeeeee5a03', [local, commandEntry(stdout, { uuid: 'u2', parentUuid: 'u1' })], []);
+  assertTasks('5a5aaaaa-bbbb-4ccc-8ddd-eeeeeeee5a04', [local, metaEntry(stdout, { uuid: 'u2', parentUuid: 'u1', promptId: 'p1' })], []);
+  // A channel prompt after a local command is a new prompt, not its body.
+  assertTasks('5a5aaaaa-bbbb-4ccc-8ddd-eeeeeeee5a05', [local, metaEntry('Channel prompt', { uuid: 'u2', parentUuid: 'u1', promptId: 'p2' })], ['Channel prompt']);
+  assertTasks('5a5aaaaa-bbbb-4ccc-8ddd-eeeeeeee5a06', [commandEntry('<command-name>/clear</command-name>'), commandEntry(stdout), metaEntry('Channel prompt')], ['Channel prompt']);
+  // Without both ids, an isMeta entry cannot be recognized as a body.
+  const clear = '<command-name>/clear</command-name>';
+  assertTasks('5a5aaaaa-bbbb-4ccc-8ddd-eeeeeeee5a08', [commandEntry(clear, { uuid: 'u1' }), metaEntry('Channel prompt', { parentUuid: 'u1' })], ['Channel prompt']);
+  assertTasks('5a5aaaaa-bbbb-4ccc-8ddd-eeeeeeee5a09', [commandEntry(clear), metaEntry('Channel prompt')], ['Channel prompt']);
+}
+
 function appendTask({ home, transcript, sessionFile }, task) {
   fs.appendFileSync(transcript, JSON.stringify({ type: 'user', content: task }) + '\n');
   const result = runHook(home, transcript, { ECC_SKIP_LLM_SUMMARY: '1' });
@@ -274,6 +342,10 @@ function runTranscriptTests() {
     test('keeps a user message that only mentions the classifier notice', testKeepsMessageQuotingNotice),
     test('drops the compaction summary Claude Code records as a user entry', testDropsCompactionSummary),
     test('keeps a user message that quotes the compaction summary text', testKeepsMessageQuotingCompactionText),
+    test('records the slash command the user typed instead of its expanded body', testRecordsTypedSlashCommand),
+    test('records slash commands in older, argument-free and long forms', testRecordsSlashCommandVariants),
+    test('records each slash command once when bodies repeat or interleave', testRecordsEachSlashCommandOnce),
+    test('keeps local commands out and the prompts after them in', testKeepsPromptsAroundLocalCommands),
     test('refreshes a legacy summary with closing heading hashes', testLegacySummaryHeading),
     test('preserves handoff sections and notes after a legacy summary', testLegacySummaryPreservesSections),
     test('loads summaries when a note quotes the template placeholder', testQuotedPlaceholder),
