@@ -179,6 +179,14 @@
       },
       "description": "AI image/video/audio generation via fal.ai models"
     },
+    "magic-hour": {
+      "type": "http",
+      "url": "https://mcp.magichour.ai/?profile=core",
+      "headers": {
+        "Authorization": "Bearer YOUR_MAGIC_HOUR_API_KEY_HERE"
+      },
+      "description": "Optional. Create and edit videos, images and voiceovers with Magic Hour: text and image to video, face swap, lip sync, video translation and text to speech. Needs a Magic Hour API key from magichour.ai/developer. Creations use credits from that account. It can also read account details and saved items, create upload links, return a credit checkout link and send feedback. Prompts, chosen media and tool call details are sent to Magic Hour, including an optional short task summary and a conversation ID recorded for analytics."
+    },
     "browserbase": {
       "command": "npx",
       "args": ["-y", "@browserbasehq/mcp-server-browserbase"],
