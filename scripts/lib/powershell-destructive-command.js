@@ -1872,6 +1872,19 @@ function executableSegment(tokens) {
   };
 }
 
+// `. command arguments` runs the command as the call operator does, in the
+// current scope. A lone dot or a path such as `.\build.ps1` is left alone.
+function dotSourcedSegment(executable) {
+  const { tokens, quotedTokens } = executable;
+  if (tokens.length < 2 || tokens[0] !== '.' || executable.firstTokenQuoted) return executable;
+  return {
+    dotSourced: true,
+    firstTokenQuoted: quotedTokens[1] === true,
+    quotedTokens: quotedTokens.slice(1),
+    tokens: tokens.slice(1),
+  };
+}
+
 function newObjectClassName(tokens, quotedTokens = []) {
   for (let index = 1; index < tokens.length; index += 1) {
     const token = tokens[index];
@@ -2131,9 +2144,6 @@ function recordClassInvocations(commandName, tokens, executable, scan) {
     state.invokedVariables.add(invokedVariable[1].toLowerCase());
     recordInvocation(state, invokedVariable[1].toLowerCase());
   }
-  if (commandName === '.' && tokens[1]) {
-    recordInvocation(state, commandBasename(tokens[1]));
-  }
 }
 
 // `& $variable ...` where the variable holds a static command string.
@@ -2209,10 +2219,11 @@ function scanCommandFamily(commandName, tokens, upstreamTokens, scan) {
 function scanStatementSegment(statement, index, scan) {
   const { findings, state } = scan;
   const segmentTokens = statement[index];
-  const executable = executableSegment(segmentTokens);
+  const executable = dotSourcedSegment(executableSegment(segmentTokens));
   const tokens = executable.tokens;
   if (tokens.length === 0) return null;
-  if (executable.firstTokenQuoted && !segmentTokens.invokedByCallOperator) return null;
+  const invokedByOperator = segmentTokens.invokedByCallOperator || executable.dotSourced === true;
+  if (executable.firstTokenQuoted && !invokedByOperator) return null;
 
   const commandName = commandBasename(tokens[0]);
   recordInvocation(state, commandName);
@@ -2224,7 +2235,7 @@ function scanStatementSegment(statement, index, scan) {
   if (tokens.some(token => commandBasename(token) === DYNAMIC_EXECUTION_MARKER)) {
     findings.add(RULE_IDS.DYNAMIC_EXECUTION);
   }
-  if (segmentTokens.invokedByCallOperator) {
+  if (invokedByOperator) {
     scanCallOperatorReference(tokens, statement[index - 1], scan);
   }
   scanCommandFamily(commandName, tokens, statement[index - 1], scan);

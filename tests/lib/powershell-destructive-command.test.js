@@ -704,6 +704,29 @@ test('classifies invoked static script-block variables but leaves assignments in
   }
 });
 
+test('scans the command that the dot operator runs', () => {
+  for (const command of [
+    '. Remove-Item -Force C:/tmp/demo',
+    ". 'Remove-Item' -Force C:/tmp/demo",
+    "$command = 'Remove-Item'\n. $command -Force C:/tmp/demo",
+    '$result = . Remove-Item -Force C:/tmp/demo',
+    '. pwsh -Command "Remove-Item -Force C:/tmp/demo"',
+    'function Clear-Demo { Remove-Item -Force C:/tmp/demo }\n. Clear-Demo',
+    '$block = { Remove-Item -Force C:/tmp/demo }\n. $block',
+  ]) expectRules(command, [RULES.REMOVE_FORCE]);
+  expectRules('. cmd /c rd /s /q C:\\tmp\\demo', [RULES.CMD_RECURSIVE_DELETE]);
+  for (const command of ['. $unknown', '. $unknown 1', '$result = . $unknown']) {
+    expectRules(command, [RULES.DYNAMIC_EXECUTION]);
+  }
+  for (const command of [
+    '. ./setup.ps1 -Verbose',
+    '. .\\profile.ps1',
+    '.\\build.ps1 -Clean',
+    '$block = { Get-Date }\n. $block',
+    'function Show-Date { Get-Date }\n. Show-Date',
+  ]) expectSafe(command);
+});
+
 test('classifies static command results reached through the call operator', () => {
   expectRules("& ('Remove-Item') -Force C:/tmp/demo", [RULES.REMOVE_FORCE]);
   expectRules("& $('Remove-Item') -Force C:/tmp/demo", [RULES.REMOVE_FORCE]);
