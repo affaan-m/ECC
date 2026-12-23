@@ -3,6 +3,7 @@ mod config;
 mod harness_eval;
 mod notifications;
 mod observability;
+mod rule_cli;
 mod session;
 mod tui;
 mod worktree;
@@ -109,6 +110,8 @@ impl OptionalWorktreePolicyArgs {
 
 #[derive(clap::Subcommand, Debug)]
 enum Commands {
+    #[command(flatten)]
+    Rules(rule_cli::Command),
     /// Run bounded, deterministic harness configuration evaluations
     HarnessEval {
         #[command(subcommand)]
@@ -1454,10 +1457,10 @@ fn read_bounded_file(path: &Path, max_bytes: u64, label: &str) -> Result<Vec<u8>
     }
     let file = options
         .open(path)
-        .with_context(|| format!("Failed to open {}", path.display()))?;
+        .with_context(|| format!("Failed to open {path:?}"))?;
     let metadata = file
         .metadata()
-        .with_context(|| format!("Failed to inspect {}", path.display()))?;
+        .with_context(|| format!("Failed to inspect {path:?}"))?;
     if !metadata.is_file() {
         anyhow::bail!("{label} must be a regular file");
     }
@@ -1468,7 +1471,7 @@ fn read_bounded_file(path: &Path, max_bytes: u64, label: &str) -> Result<Vec<u8>
     let mut content = Vec::new();
     file.take(read_limit)
         .read_to_end(&mut content)
-        .with_context(|| format!("Failed to read {}", path.display()))?;
+        .with_context(|| format!("Failed to read {path:?}"))?;
     if content.len() as u64 > max_bytes {
         anyhow::bail!("{label} exceeds the {max_bytes}-byte limit");
     }
@@ -1477,16 +1480,21 @@ fn read_bounded_file(path: &Path, max_bytes: u64, label: &str) -> Result<Vec<u8>
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    // Offline rule artifacts must not depend on logging, config or session state.
+    if let Some(Commands::Rules(command)) = cli.command {
+        return command.run();
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::from_default_env())
         .init();
-
-    let cli = Cli::parse();
 
     let cfg = config::Config::load()?;
     let db = session::store::StateStore::open(&cfg.db_path)?;
 
     match cli.command {
+        Some(Commands::Rules(_)) => unreachable!("handled before control-plane initialization"),
         Some(Commands::HarnessEval { command }) => match command {
             HarnessEvalCommands::Record {
                 config,

@@ -1,0 +1,54 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ECC rule bundle v1",
+  "description": "The compiler also checks the 1 MiB byte limit, unique rule IDs, duplicate JSON fields and integer token syntax.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "rules"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/definitions/rule" }
+    }
+  },
+  "definitions": {
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "source", "severity", "require"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 96,
+          "not": { "pattern": "\\s" },
+          "pattern": "^[a-z][a-z0-9]*([.-][a-z0-9]+)*$"
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 256,
+          "not": { "pattern": "\\s" },
+          "pattern": "^rules/[a-z0-9]+(-[a-z0-9]+)*/[a-z0-9]+(-[a-z0-9]+)*\\.md$"
+        },
+        "severity": { "enum": ["warning", "error"] },
+        "require": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "maxProperties": 1,
+          "properties": {
+            "min_coverage_percent": { "type": "integer", "minimum": 1, "maximum": 100 },
+            "max_file_lines": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+            "required_tests": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "enum": ["unit", "integration", "e2e"] }
+            }
+          }
+        }
+      }
+    }
+  }
+}
