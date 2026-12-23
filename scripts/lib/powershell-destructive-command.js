@@ -290,9 +290,12 @@ function isStopParsingToken(input, index) {
 
 function followsNativeCommand(input, index) {
   const from = Math.max(0, index - NATIVE_COMMAND_HEAD_MAX_LENGTH);
-  const head = input.slice(from, index);
+  // A simple group is one more argument.
+  const head = input.slice(from, index).replace(/\([^()'"`{};|\r\n]*\)/g, ' 0 ');
   const boundary = Math.max(...[';', '|', '{', '(', '\n', '\r'].map(char => head.lastIndexOf(char)));
   if (boundary === -1 && from > 0) return false;
+  // `$x.` goes on with a member name on the next line.
+  if (/(?:\.|::)[\s`]*$/.test(head.slice(0, boundary + 1))) return false;
   const after = input[index + 3];
   return (after === undefined || /[ \t\r\n]/.test(after)) && NATIVE_COMMAND_HEAD.test(head.slice(boundary + 1));
 }
@@ -357,23 +360,23 @@ function splitNativeArguments(text) {
   return word === null ? words : [...words, word];
 }
 
-// Replaces the word that names a stop-parsing tail with the words of the tail,
-// marked as single-quoted: this PowerShell expands nothing in them.
+// Replaces each word that names a stop-parsing tail with the words of the tail,
+// marked as single-quoted: this PowerShell expands nothing in them. The command
+// itself may contain such a word, so one that names no tail is left alone.
 function withStopParsingTail(tokens, state, split) {
-  const index = tokens.findIndex(token => STOP_PARSING_TAIL.test(token));
-  const tail = index === -1 ? undefined : state?.stopParsing?.tails[Number(tokens[index].match(STOP_PARSING_TAIL)[1])];
-  if (tail === undefined) return tokens;
-  const words = split(tail);
-  const splice = (values, replacement) => [
-    ...Array.from({ length: index }, (_, position) => values?.[position]),
-    ...replacement,
-    ...tokens.slice(index + 1).map((_, position) => values?.[index + 1 + position]),
-  ];
-  const literal = words.map(() => "'");
-  return Object.defineProperties(splice(tokens, words), {
-    quoteKinds: { value: splice(tokens.quoteKinds, literal) },
-    tokenSources: { value: splice(tokens.tokenSources, words) },
-    inlineValueQuoteKinds: { value: splice(tokens.inlineValueQuoteKinds, literal) },
+  const tails = state?.stopParsing?.tails || [];
+  const words = tokens.map(token => {
+    const name = String(token).match(STOP_PARSING_TAIL);
+    return name && tails[Number(name[1])] !== undefined ? split(tails[Number(name[1])]) : null;
+  });
+  if (words.every(entry => entry === null)) return tokens;
+  const expand = (values, replace) => tokens.flatMap((_, index) => (
+    words[index] === null ? [values?.[index]] : words[index].map(replace)
+  ));
+  return Object.defineProperties(expand(tokens, word => word), {
+    quoteKinds: { value: expand(tokens.quoteKinds, () => "'") },
+    tokenSources: { value: expand(tokens.tokenSources, word => word) },
+    inlineValueQuoteKinds: { value: expand(tokens.inlineValueQuoteKinds, () => "'") },
   });
 }
 

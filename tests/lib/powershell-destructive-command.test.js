@@ -993,6 +993,7 @@ test('fails closed past the bound on ambiguous stop-parsing tokens', () => {
   // A native command decides the reading, so any number of these is fine.
   expectSafe(Array.from({ length: 40 }, () => 'icacls "C:\\tmp\\a b" --% /grant Users:(F)').join('\n'));
   expectSafe(Array.from({ length: 40 }, () => 'icacls $path --% /grant Users:(F)').join('\n'));
+  expectSafe(Array.from({ length: 40 }, () => 'icacls (Join-Path $root logs) --% /grant Users:(F)').join('\n'));
 });
 
 test('keeps text printed through a stop-parsing tail inert', () => {
@@ -1037,6 +1038,19 @@ test('finds the stop-parsing token where PowerShell does', () => {
     `cmd /c echo a--% ; ${remove}`,
     `cmd /c echo '--%' ; ${remove}`,
   ]) expectRules(command, [RULES.REMOVE_FORCE]);
+});
+
+test('finds the command in a stop-parsing tail whatever surrounds it', () => {
+  const remove = 'rd /s /q C:\\tmp\\demo';
+  for (const command of [
+    `& { foo --% x\ncmd __ecc_stop_parsing_tail_0__ --% /c echo ' & ${remove}\n}`,
+    `& { foo --% x\ncmd __ecc_stop_parsing_tail_9__ --% /c echo ' & ${remove}\n}`,
+    `& { $x.\nfoo --% 3; cmd --% /c echo ' & ${remove}\n}`,
+    `& { [int]::\nfoo --% 3; cmd --% /c echo ' & ${remove}\n}`,
+    `Set-Alias shell cmd; shell --% /c echo ' & ${remove}`,
+    `$shell = 'cmd'; & $shell --% /c echo ' & ${remove}`,
+    `$out = cmd --% /c echo ' & ${remove}`,
+  ]) expectRules(command, [RULES.CMD_RECURSIVE_DELETE]);
 });
 
 test('still scans a stop-parsing tail as PowerShell', () => {
