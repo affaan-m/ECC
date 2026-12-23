@@ -155,14 +155,22 @@ function cellAlign(spec) {
   return '';
 }
 
-function openListItem(text) {
-  const task = text.match(/^\[([ xX])\]\s+(.*)$/);
+// Join the lines of a paragraph. Two spaces at the end of a line force a break.
+function joinLines(lines) {
+  return lines.map((line, index) => {
+    const hardBreak = index < lines.length - 1 && line.endsWith('  ');
+    return line.trim() + (hardBreak ? '  ' : '');
+  }).join('\n');
+}
+
+function openListItem(content) {
+  const task = content[0].match(/^\[([ xX])\]\s+(.*)$/);
   if (task) {
     const checked = task[1].trim() ? ' checked' : '';
     return '<li class="task"><input type="checkbox" disabled' + checked + '> ' +
-      renderInline(task[2]);
+      renderInline(joinLines([task[2], ...content.slice(1)]));
   }
-  return '<li>' + renderInline(text);
+  return '<li>' + renderInline(joinLines(content));
 }
 
 function listTag(marker) {
@@ -175,7 +183,7 @@ function buildListBlock(items) {
   const stack = [];
   const parts = [];
   const closeList = () => parts.push('</li>\n</' + stack.pop().tag + '>\n');
-  for (const { indent, marker, text } of items) {
+  for (const { indent, marker, content } of items) {
     const tag = listTag(marker);
     while (stack.length && stack.at(-1).indent > indent) closeList();
     if (stack.at(-1)?.indent === indent && stack.at(-1).tag !== tag) closeList();
@@ -190,7 +198,7 @@ function buildListBlock(items) {
       parts.push('<' + tag + start + '>\n');
       stack.push({ indent, tag });
     }
-    parts.push(openListItem(text));
+    parts.push(openListItem(content));
   }
   while (stack.length) closeList();
   return parts.join('').trimEnd();
@@ -203,6 +211,23 @@ function startsBlock(line, nextLine) {
     /^ {0,3}>/.test(line) ||
     LIST_ITEM_RE.test(line) ||
     (line.includes('|') && isAlignmentRow(nextLine || ''));
+}
+
+// Read the run of list items that begins at `start`. A wrapped line has no
+// marker of its own and goes on with the item above it.
+function readListItems(lines, start) {
+  const isItem = (line) => LIST_ITEM_RE.test(line);
+  const isWrapped = (line, next) => line.trim() !== '' && !startsBlock(line, next);
+  let end = start + 1;
+  while (end < lines.length && (isItem(lines[end]) || isWrapped(lines[end], lines[end + 1]))) end += 1;
+
+  const run = lines.slice(start, end);
+  const markers = run.flatMap((line, index) => (isItem(line) ? [index] : []));
+  const items = markers.map((at, n) => {
+    const [, space, marker, text] = run[at].match(LIST_ITEM_RE);
+    return { indent: space.length, marker, content: [text, ...run.slice(at + 1, markers[n + 1])] };
+  });
+  return { items, end };
 }
 
 function headingId(text, ids) {
@@ -310,13 +335,8 @@ function renderBlocks(text, ids) {
     }
 
     if (LIST_ITEM_RE.test(line)) {
-      const items = [];
-      while (i < lines.length) {
-        const m = lines[i].match(LIST_ITEM_RE);
-        if (!m) break;
-        items.push({ indent: m[1].length, marker: m[2], text: m[3] });
-        i += 1;
-      }
+      const { items, end } = readListItems(lines, i);
+      i = end;
       // An outdent below the first item's indentation ends that list. Render
       // the remaining run as a sibling list so malformed indentation cannot
       // silently drop content or create an empty parent item.
@@ -331,11 +351,7 @@ function renderBlocks(text, ids) {
       para.push(lines[i]);
       i += 1;
     }
-    const paragraph = para.map((part, index) => {
-      const hardBreak = index < para.length - 1 && part.endsWith('  ');
-      return part.trim() + (hardBreak ? '  ' : '');
-    });
-    out.push('<p>' + renderInline(paragraph.join('\n')) + '</p>');
+    out.push('<p>' + renderInline(joinLines(para)) + '</p>');
   }
 
   return out.join('\n');
