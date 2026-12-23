@@ -204,12 +204,78 @@ impl Default for WebhookTarget {
 impl WebhookTarget {
     fn sanitized(self) -> Option<Self> {
         let url = self.url.trim().to_string();
-        if url.starts_with("https://") || url.starts_with("http://") {
-            Some(Self { url, ..self })
-        } else {
-            None
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            return None;
         }
+        // SSRF guard: a webhook target must never reach a loopback,
+        // link-local, or RFC1918 private host (metadata services, intranet).
+        if host_of(&url).is_some_and(is_private_host) {
+            return None;
+        }
+        Some(Self { url, ..self })
     }
+}
+
+// shortcut: blocks literal private IP hosts only (no DNS resolution);
+// upgrade: add an allowlist of allowed hosts, or resolve-and-recheck before
+// delivering, to also catch DNS-rebind private targets.
+fn host_of(url: &str) -> Option<&str> {
+    let after = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))?;
+    let authority = after.split(|c| c == '/' || c == '?' || c == '#').next()?;
+    // Strip userinfo (user@host → host) so user@127.0.0.1 yields 127.0.0.1
+    let authority = authority.rsplit_once('@').map(|(_, rest)| rest).unwrap_or(authority);
+    let host = if authority.starts_with('[') {
+        authority.trim_start_matches('[').split(']').next()?
+    } else if let Some((head, port)) = authority.rsplit_once(':') {
+        if !port.is_empty() && port.chars().all(char::is_numeric) {
+            head
+        } else {
+            authority
+        }
+    } else {
+        authority
+    };
+    let host = host.trim();
+    if host.is_empty() {
+        return None;
+    }
+    Some(host)
+}
+
+/// true when `host` is a loopback, link-local, or RFC1918 private address
+/// that a webhook must never reach. Hostnames that resolve privately are not
+/// caught here.
+fn is_private_host(host: &str) -> bool {
+    let host = host.to_lowercase();
+    if host == "localhost"
+        || host == "localhost.localdomain"
+        || host == "ip6-loopback"
+        || host == "::1"
+        || host.starts_with("fe80:")
+    {
+        return true;
+    }
+    // IPv4-mapped IPv6 (::ffff:a.b.c.d): classify the embedded IPv4 address
+    // instead of rejecting every mapped address (public ones are allowed).
+    let host = host.strip_prefix("::ffff:").unwrap_or(&host);
+    let octets: Vec<&str> = host.split('.').collect();
+    if octets.len() != 4 {
+        return false;
+    }
+    let nums: Option<Vec<u8>> = octets
+        .iter()
+        .map(|o| (*o).parse::<u8>().ok())
+        .collect();
+    let Some(nums) = nums else {
+        return false;
+    };
+    nums[0] == 127
+        || nums[0] == 10
+        || (nums[0] == 172 && nums[1] >= 16 && nums[1] <= 31)
+        || (nums[0] == 192 && nums[1] == 168)
+        || (nums[0] == 169 && nums[1] == 254)
 }
 
 impl Default for WebhookNotificationConfig {
@@ -557,6 +623,69 @@ mod tests {
 
         assert_eq!(config.targets.len(), 1);
         assert_eq!(config.targets[0].provider, WebhookProvider::Slack);
+    }
+
+    #[test]
+    fn webhook_sanitization_blocks_private_hosts() {
+        let private = [
+            "http://127.0.0.1/",
+            "http://127.0.0.1:8080/",
+            "http://localhost/",
+            "http://localhost:3000/",
+            "http://169.254.169.254/",
+            "http://10.0.0.5/",
+            "http://172.16.0.1/",
+            "http://192.168.1.1/",
+            "http://[::1]/",
+            "http://[fe80::1]/",
+            // userinfo must be stripped before the host check
+            "http://user@127.0.0.1/",
+            "http://user@[::1]/",
+            // IPv4-mapped IPv6 addresses: embedded private IPv4 is blocked
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::ffff:10.0.0.5]/",
+            "http://[::ffff:192.168.1.1]/",
+        ];
+        for url in private {
+            let config = WebhookNotificationConfig {
+                enabled: true,
+                targets: vec![WebhookTarget {
+                    provider: WebhookProvider::Slack,
+                    url: url.to_string(),
+                }],
+                ..WebhookNotificationConfig::default()
+            }
+            .sanitized();
+            assert_eq!(
+                config.targets.len(),
+                0,
+                "private URL should be rejected: {url}"
+            );
+        }
+
+        let public = [
+            "https://hooks.slack.test/services/abc",
+            "https://example.com/",
+            // public IPv4-mapped IPv6 addresses are allowed
+            "https://[::ffff:8.8.8.8]/",
+            "https://[::ffff:1.1.1.1]/",
+        ];
+        for url in public {
+            let config = WebhookNotificationConfig {
+                enabled: true,
+                targets: vec![WebhookTarget {
+                    provider: WebhookProvider::Slack,
+                    url: url.to_string(),
+                }],
+                ..WebhookNotificationConfig::default()
+            }
+            .sanitized();
+            assert_eq!(
+                config.targets.len(),
+                1,
+                "public URL should be kept: {url}"
+            );
+        }
     }
 
     #[test]
