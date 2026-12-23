@@ -234,11 +234,12 @@ _clv2_pick_pyenv_win_interpreter() {
   if [ -z "$_resolved" ]; then
     _resolved="$(command -v "$_candidate" 2>/dev/null || true)"
   fi
+  # Windows paths ignore case, so PATH may spell these directories differently.
   case "$_resolved" in
-    */pyenv-win/shims/*) ;;
+    */[Pp][Yy][Ee][Nn][Vv]-[Ww][Ii][Nn]/[Ss][Hh][Ii][Mm][Ss]/*) ;;
     *) return 1 ;;
   esac
-  _root="${_resolved%/shims/*}"
+  _root="${_resolved%/[Ss][Hh][Ii][Mm][Ss]/*}"
   [ -r "$_root/version" ] || return 2
   IFS= read -r _version < "$_root/version" || true
   _version="${_version%$'\r'}"
