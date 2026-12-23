@@ -395,6 +395,18 @@ function runTests() {
       assert.strictEqual(renderMarkdown(`![x](${target})`), '<p>x</p>', target);
     }
     assert.strictEqual(renderMarkdown('![a [b]](data:x)(c)'), '<p>a [b](c)</p>');
+    assert.strictEqual(renderMarkdown('![**x**](data:x)'), '<p><strong>x</strong></p>');
+  })) passed++; else failed++;
+
+  if (test('an image or code span cannot be part of an address', () => {
+    for (const target of ['![javascript:alert(1)](data:x)', '![a](b.png)', '`a`', 'docs/`a`.md "t"', '<`a b`>']) {
+      assert.strictEqual(renderMarkdown(`[x](${target})`), '<p>x</p>', target);
+    }
+    assert.strictEqual(renderMarkdown('![x](`a`.png)'), '<p>x</p>');
+    assert.strictEqual(
+      renderMarkdown('[![a](b.png) `c`](d.md)'),
+      '<p><a href="d.md"><img src="b.png" alt="a"> <code>c</code></a></p>'
+    );
   })) passed++; else failed++;
 
   if (test('data: and vbscript: links are blocked', () => {
@@ -485,6 +497,10 @@ function runTests() {
       assert.strictEqual(renderMarkdown(`![docs](a.png ${title})`), '<p><img src="a.png" alt="docs"></p>');
     }
     assert.strictEqual(renderMarkdown('[spec](<docs/my spec.md> "Spec")'), '<p><a href="docs/my spec.md">spec</a></p>');
+    assert.strictEqual(
+      renderMarkdown('[docs](a(1).md "Step 1)") and ![docs](a.png \'2) or (3\')'),
+      '<p><a href="a(1).md">docs</a> and <img src="a.png" alt="docs"></p>'
+    );
   })) passed++; else failed++;
 
   if (test('inline formatting works inside link labels', () => {
