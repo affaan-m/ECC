@@ -6,18 +6,23 @@ const MAX_RULE_CONDITIONS = 16;
 const BLOCK_SCALAR_PATTERN = /^[|>][+-]?$/;
 
 function stripInlineComment(value) {
+  // Only a quote mark that starts the value opens a quoted scalar. Inside a
+  // plain one (don't, password=") it is an ordinary character.
+  const start = value.length - value.trimStart().length;
   let quote = null;
   for (let index = 0; index < value.length; index += 1) {
     const char = value[index];
-    if (quote === '"' && char === '\\') {
-      index += 1;
+    if (quote) {
+      const escaped = quote === '"' ? char === '\\' : char === "'" && value[index + 1] === "'";
+      if (escaped) index += 1;
+      else if (char === quote) quote = null;
       continue;
     }
-    if ((char === '"' || char === "'") && (!quote || quote === char)) {
-      quote = quote ? null : char;
+    if (index === start && (char === '"' || char === "'")) {
+      quote = char;
       continue;
     }
-    if (!quote && char === '#' && (index === 0 || /\s/.test(value[index - 1]))) {
+    if (char === '#' && (index === 0 || /\s/.test(value[index - 1]))) {
       return value.slice(0, index);
     }
   }
@@ -38,8 +43,7 @@ function parseScalar(rawValue) {
   if (value.startsWith("'") && value.endsWith("'")) {
     return value.slice(1, -1).replace(/''/g, "'");
   }
-  if (value.startsWith('"') || value.endsWith('"')
-    || value.startsWith("'") || value.endsWith("'")) {
+  if (value.startsWith('"') || value.startsWith("'")) {
     throw new Error('unterminated quoted scalar');
   }
   if (value.startsWith('[') || value.startsWith('{')) {
