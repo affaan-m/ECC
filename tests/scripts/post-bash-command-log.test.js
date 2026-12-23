@@ -343,6 +343,91 @@ if (
 else failed++;
 
 if (
+  test('sanitizeCommand redacts the password in a URL and keeps the rest', () => {
+    const cases = [
+      ['psql postgres://app:PASS@db.example.com:5432/prod -c \'select 1\'', FAKE_VALUE],
+      ['DATABASE_URL=postgres://app:PASS@db.example.com/prod npm run migrate', FAKE_VALUE],
+      ['git clone https://deploy:PASS@git.example.com/org/repo.git', FAKE_VALUE],
+      ['redis-cli -u redis://:PASS@cache.example.com:6379 ping', FAKE_VALUE],
+      ["mongosh 'mongodb+srv://app:PASS@cluster0.example.net/prod'", FAKE_VALUE],
+      ['psql "postgres://app:PASS@db.example.com/prod"', FAKE_VALUE],
+      ['pg_dump POSTGRES://app:PASS@a.example.com/x | psql postgres://app:PASS@b.example.com/x', FAKE_VALUE],
+      ['psql postgres://app:PASS@db.example.com/prod', 'fake%40pass%2Fword'],
+      ['psql postgres://app:PASS@db.example.com/prod', '12345'],
+      // An unescaped @ or an escaped shell character is still password text.
+      ['psql postgres://app:PASS@db.example.com/prod', 'fake@pass'],
+      ['psql "postgres://app:PASS@db.example.com/prod"', 'fake\\$pass'],
+      // So is everything after the first colon when the user name holds an @.
+      ['psql postgres://app@srv:PASS@srv.example.com/db', FAKE_VALUE],
+      ['git clone https://john@corp.example:PASS@git.example.com/o/r.git', FAKE_VALUE],
+      // Cloud database and registry tokens used as passwords pass 1,000 characters.
+      ['psql postgres://app:PASS@db.example.com/prod', 'x'.repeat(2000)],
+    ];
+    for (const [command, password] of cases) {
+      assert.strictEqual(
+        sanitizeCommand(command.replaceAll('PASS', () => password)),
+        command.replaceAll('PASS', '<REDACTED>')
+      );
+    }
+  })
+)
+  passed++;
+else failed++;
+
+if (
+  test('sanitizeCommand redacts a named credential with an @ after a URL port', () => {
+    const cases = [
+      ['sqlcmd jdbc:sqlserver://db.example.com:1433;user=sa;password=fake@pass', 'sqlcmd jdbc:sqlserver://db.example.com:1433;user=sa;password=<REDACTED>'],
+      ['curl http://localhost:8080?user=a&password=fake@pass', 'curl http://localhost:8080?user=a&password=<REDACTED>'],
+      ['curl http://localhost:8080?token=fake@pass', 'curl http://localhost:8080?token=<REDACTED>'],
+      ['curl http://localhost:8080?api_key=fake@pass', 'curl http://localhost:8080?api_key=<REDACTED>'],
+      ['TOKEN_URL=https://app:fake@pass@example.com/x npm start', 'TOKEN_URL=<REDACTED> npm start'],
+    ];
+    for (const [command, expected] of cases) {
+      assert.strictEqual(sanitizeCommand(command), expected);
+    }
+  })
+)
+  passed++;
+else failed++;
+
+if (
+  test('sanitizeCommand leaves URLs without a password untouched', () => {
+    const commands = [
+      'curl http://localhost:3000/a@b',
+      'curl https://example.com:8443/path?email=a@b.example',
+      'git clone git@github.com:org/repo.git',
+      'git clone ssh://git@github.com/org/repo.git',
+      'git clone ssh://git@git.example.com:2222/org/repo.git',
+      'curl https://user@example.com',
+      'curl http://localhost:3000 && scp user@host:/path .',
+      'curl -d \'{"url":"http://localhost:3000","email":"a@b.example"}\' http://localhost:4000',
+      'npm i pkg@1.2.3',
+      'docker pull img:tag@sha256:abc',
+      'echo file:///tmp/x :// done',
+    ];
+    for (const command of commands) {
+      assert.strictEqual(sanitizeCommand(command), command);
+    }
+  })
+)
+  passed++;
+else failed++;
+
+if (
+  test('sanitizeCommand stays linear on long URL-like runs', () => {
+    for (const command of ['://a:'.repeat(40000), `://a:${'x'.repeat(200000)}`, '://'.repeat(60000), `://a:${'@x'.repeat(100000)}/`]) {
+      const start = Date.now();
+      sanitizeCommand(command);
+      const elapsed = Date.now() - start;
+      assert.ok(elapsed < 2000, `took ${elapsed}ms`);
+    }
+  })
+)
+  passed++;
+else failed++;
+
+if (
   test('audit mode does not write bare API keys to the log (#3846)', () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-log-'));
     const payload = {
@@ -358,6 +443,33 @@ if (
       const logContent = fs.readFileSync(path.join(homeDir, '.claude', 'bash-commands.log'), 'utf8');
       assert.ok(logContent.includes('echo <REDACTED> > key.txt'), logContent);
       assert.ok(!logContent.includes(FAKE_ANTHROPIC_KEY), logContent);
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  })
+)
+  passed++;
+else failed++;
+
+if (
+  test('audit and cost modes do not write URL passwords to the logs', () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-log-'));
+
+    try {
+      for (const [mode, fileName] of [['audit', 'bash-commands.log'], ['cost', 'cost-tracker.log']]) {
+        for (const command of [
+          `psql postgres://app:${FAKE_VALUE}@db.example.com/prod`,
+          `curl "http://localhost:8080?user=a&password=fake@${FAKE_VALUE}"`,
+        ]) {
+          const result = runHook(mode, { tool_input: { command } }, homeDir);
+          assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+        }
+
+        const logContent = fs.readFileSync(path.join(homeDir, '.claude', fileName), 'utf8');
+        assert.ok(!logContent.includes(FAKE_VALUE), logContent);
+        assert.ok(logContent.includes('postgres://app:<REDACTED>@db.example.com/prod'), logContent);
+        assert.ok(logContent.includes('password=<REDACTED>'), logContent);
+      }
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });
     }

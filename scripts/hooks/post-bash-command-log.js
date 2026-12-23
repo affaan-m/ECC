@@ -209,6 +209,13 @@ function redactAssignments(text) {
   return out + text.slice(copied);
 }
 
+// The password in `scheme://user:PASSWORD@host`; scheme, user and host stay
+// readable. A match cannot run past the next `/`, space or `"`, so `host:port/a@b` is
+// kept and no text is scanned from two `://` starts. Applied last: after a
+// port, a named credential whose value has an `@` would otherwise lose the
+// name the rules above look for.
+const URL_PASSWORD = /(:\/\/[^\s:/"]{0,256}:)[^\s/"]{1,4096}(?=@)/g;
+
 function sanitizeCommand(command) {
   const masked = String(command || '')
     .replace(/\n/g, ' ')
@@ -222,7 +229,8 @@ function sanitizeCommand(command) {
     .replace(/\bghp_[A-Za-z0-9_]+\b/g, '<REDACTED>')
     .replace(/\bgho_[A-Za-z0-9_]+\b/g, '<REDACTED>')
     .replace(/\bghs_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>');
+    .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>')
+    .replace(URL_PASSWORD, '$1<REDACTED>');
 }
 
 // The logs hold every Bash command, so they are owner-only and size-capped:
