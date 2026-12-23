@@ -23,6 +23,24 @@ const SECRET_VALUE_PATTERNS = [
 // A CLI flag whose following value is a secret (e.g. --modelApiKey sk-...).
 const SECRET_FLAG_PATTERN = /(^|[-_])(api[-_]?key|apikey|token|secret|password|passwd|auth|credential|access[-_]?key|private[-_]?key)$/i;
 
+// A header argument, alone or inline: "Authorization: x", --header=X-Api-Key:x.
+// Image references such as auth:latest have no capitals or spaces, so that form
+// counts as a header only after a header flag.
+const HEADER_FLAG_PATTERN = /^(?:-H|--(?:[a-z0-9-]+-)?headers?)$/i;
+const HEADER_ARG_PATTERN = /^(-H=?|--?[A-Za-z0-9_-]+=)?([A-Za-z0-9_-]+):(\s*)\S/;
+const IMAGE_REF_PATTERN = /^[a-z0-9_-]+:\S+$/;
+const SECRET_HEADER_PATTERN = /(authorization|cookie|(?<!idempotency-)key)$/i;
+
+function redactHeaderArg(arg, previous) {
+  const match = arg.match(HEADER_ARG_PATTERN);
+  if (!match) return null;
+  const [, prefix = '', name, space] = match;
+  const flag = prefix ? prefix.replace(/=$/, '') : previous;
+  if (IMAGE_REF_PATTERN.test(arg.slice(prefix.length)) && !HEADER_FLAG_PATTERN.test(flag || '')) return null;
+  if (!SECRET_HEADER_PATTERN.test(name) && !SECRET_FLAG_PATTERN.test(name)) return null;
+  return `${prefix}${name}:${space}${REDACTED}`;
+}
+
 function looksLikeSecretValue(value) {
   if (typeof value !== 'string') {
     return false;
@@ -69,6 +87,12 @@ function redactArgs(args) {
 
     if (followsSecretFlag || looksLikeSecretValue(current)) {
       result.push(REDACTED);
+      continue;
+    }
+
+    const header = redactHeaderArg(current, previous);
+    if (header) {
+      result.push(header);
       continue;
     }
 

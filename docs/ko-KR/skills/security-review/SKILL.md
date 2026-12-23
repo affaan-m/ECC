@@ -182,7 +182,21 @@ CREATE POLICY "Users view own data"
 CREATE POLICY "Users update own data"
   ON users FOR UPDATE
   USING (auth.uid() = id);
+
+-- RLS limits rows, not columns. Grant updates only on safe profile columns
+-- so users cannot change role/is_admin on their own row. Include PUBLIC and
+-- inherited grants in the effective-privilege check.
+REVOKE UPDATE ON TABLE users FROM PUBLIC, anon, authenticated;
+GRANT UPDATE (display_name, avatar_url) ON TABLE users TO authenticated;
+
+-- Keep profile creation on a trusted server path that sets authorization fields.
+-- Do not grant INSERT to clients unless its policy enforces the same restriction.
+REVOKE INSERT ON TABLE users FROM PUBLIC, anon, authenticated;
 ```
+
+역할은 RLS를 켜고 `anon`이나 `authenticated`용 정책을 두지 않은 별도 테이블에
+보관하는 것이 좋습니다. 자세한 내용은 Supabase의
+[RBAC 가이드](https://supabase.com/docs/guides/database/postgres/custom-claims-and-role-based-access-control-rbac)를 참고하세요.
 
 #### 확인 단계
 - [ ] 토큰이 httpOnly 쿠키에 저장됨 (localStorage가 아닌)
