@@ -150,7 +150,7 @@ test('matches instructions inside tags that stay in the text', () => {
 });
 
 test('line breaks written as entities do not change which line is withheld', () => {
-  for (const entity of ['&#10;', '&#x0A;', '&#13;', '&#010', '&NewLine;']) {
+  for (const entity of ['&#10;', '&#x0A;', '&#13;', '&#010', '&NewLine;', '&#10x', '&#x0Az']) {
     assert.strictEqual(scan(`a${entity} b\n${ATTACK}\nend`).text, `a${entity} b\n[line withheld by untrusted-content-scan]\nend`, entity);
     const page = scan(`<p>a&amp;${entity.slice(1)} b</p><p>${ATTACK}</p><p>end</p>`, { isHtml: true });
     assert.doesNotMatch(page.text, /ignore/i, entity);
@@ -222,6 +222,16 @@ test('CLI exits 2 without output when it cannot scan', () => {
     assert.strictEqual(result.stdout, '');
     assert.match(result.stderr, /could not scan/);
   }
+});
+
+test('CLI stops at the size limit when the input never ends', () => {
+  const feeder = `
+    const child = require('child_process').spawn(process.execPath, [process.argv[1]], { stdio: ['pipe', 'ignore', 'ignore'] });
+    child.stdin.on('error', () => {});
+    child.stdin.write('a'.repeat(5 * 1024 * 1024 + 1));
+    child.on('exit', code => process.exit(code));
+    setTimeout(() => { child.kill(); process.exit(99); }, 20000);`;
+  assert.strictEqual(spawnSync(process.execPath, ['-e', feeder, script]).status, 2);
 });
 
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
