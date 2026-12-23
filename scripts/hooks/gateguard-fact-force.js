@@ -402,9 +402,13 @@ function tokenizeAllowlistedShellWords(input) {
 }
 
 const SHELL_SEGMENT_SEPARATORS = new Set([';', '|', '&', '\n', '\r']);
-// Keep only the lexical information needed for Bash's reserved word `time`.
-// Quoted/escaped `time` is an external command, not a shell pipeline prefix.
+// Keep only the lexical information needed for Bash's reserved word `time`
+// and the command prefix words below. Quoted/escaped, each is an external
+// command, not shell syntax.
 const SHELL_TIME_TOKENS = new WeakMap();
+// Shell reserved words that a command can follow in the same segment:
+// `if x; then rm -rf dist; fi` splits into `then rm -rf dist`.
+const SHELL_COMMAND_PREFIX_WORDS = new Set(['!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'coproc']);
 
 /**
  * Quote-aware split of a command line into segments, with quotes removed from
@@ -430,7 +434,7 @@ function quoteAwareSegments(input) {
 
   const flushWord = () => {
     if (hasWord) {
-      if (literalWord && ['time', '-p', '--'].includes(current)) timeTokens.add(words.length);
+      if (literalWord && (['time', '-p', '--'].includes(current) || SHELL_COMMAND_PREFIX_WORDS.has(current))) timeTokens.add(words.length);
       words.push(current);
     }
     current = '';
@@ -637,9 +641,6 @@ function isSudoEnvAssignment(arg) {
 const EXEC_VALUE_FLAGS = new Set(['-a']);
 const ENV_VALUE_FLAGS = new Set(['-u', '--unset', '-C', '--chdir', '-a', '--argv0', '-S', '--split-string']);
 const SHELL_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
-// Shell reserved words that a command can follow in the same segment:
-// `if x; then rm -rf dist; fi` splits into `then rm -rf dist`.
-const SHELL_COMMAND_PREFIX_WORDS = new Set(['!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'coproc']);
 
 /**
  * Split one literal env -S argument into argv, never into shell programs.
@@ -976,8 +977,9 @@ function unwrapLeadWrappers(tokens, allowShellBuiltins = true, allowDdLaunchers 
   }
   function leadWrapperFor(base) {
     if (isReservedTime()) return skipReservedTime;
-    // Like `time`, these are reserved only until a wrapper or an assignment.
-    if (allowShellTime && SHELL_COMMAND_PREFIX_WORDS.has(argv[index])) return skipReservedWord;
+    // Like `time`, these are reserved only as raw words (a quoted or escaped
+    // one names a program) and only until a wrapper or an assignment.
+    if (allowShellTime && timeTokens && timeTokens.has(index) && SHELL_COMMAND_PREFIX_WORDS.has(argv[index])) return skipReservedWord;
     if (allowShellBuiltins && base === 'command') return skipCommandBuiltin;
     if (allowShellBuiltins && base === 'exec') return skipExecBuiltin;
     if (allowDdLaunchers && Object.prototype.hasOwnProperty.call(DD_LAUNCHER_OPTIONS, base)) return skipDdLauncher;

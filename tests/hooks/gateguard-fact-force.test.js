@@ -764,7 +764,12 @@ function runDdRegressionTests() {
       "printf '%s' 'if true; then rm -rf dist; fi'",
       // Past a wrapper or an assignment these are ordinary command names.
       'env then rm -rf dist',
-      'FOO=1 then rm -rf dist'
+      'FOO=1 then rm -rf dist',
+      // Quoted or escaped, the word names a program instead of being reserved.
+      "'then' rm -rf dist",
+      '"do" rm -rf dist',
+      '\\! rm -rf dist',
+      "th''en rm -rf dist"
     ];
     for (const [commands, expected] of [
       [reservedWordDestructive, ['gateguard.bash-compatible-destructive']],
