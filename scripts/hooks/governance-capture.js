@@ -33,12 +33,95 @@ function classifyDestructiveCommand(toolName, command) {
 }
 
 // Patterns that indicate potential hardcoded secrets
+const ENV_REF_EXEMPTION = String.raw`(?:\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)|process\.env(?:\.[A-Za-z_$][\w$]*|\[\\?["'][A-Za-z_$][\w$]*\\?["']\]))`;
+const ENV_REF_EXACT_RE = new RegExp(`^${ENV_REF_EXEMPTION}$`, 'i');
+const GENERIC_SECRET_KEY_RE = /(?:secret|password|token|api[_-]?key)\s*[:=]\s*/gi;
+
+function hasGenericSecretRaw(text) {
+  GENERIC_SECRET_KEY_RE.lastIndex = 0;
+  let match;
+  while ((match = GENERIC_SECRET_KEY_RE.exec(text))) {
+    let i = match.index + match[0].length;
+    if (!text[i]) continue;
+    let sawEnvRef = false;
+    let hasLiteral = false;
+    let totalLen = 0;
+    let firstSegIsSingle = false;
+    let firstSegLen = 0;
+    let first = true;
+    while (i < text.length && !/[\s,;}\]]/.test(text[i])) {
+      const ch = text[i];
+      if (ch === '"') {
+        const segStart = i + 1;
+        i = segStart;
+        while (i < text.length && text[i] !== '"') {
+          if (text[i] === '\\' && i + 1 < text.length) i += 2;
+          else i += 1;
+        }
+        const inner = text.slice(segStart, i);
+        if (i < text.length && text[i] === '"') i += 1;
+        if (ENV_REF_EXACT_RE.test(inner)) {
+          sawEnvRef = true;
+        } else if (inner.length > 0) {
+          hasLiteral = true;
+          totalLen += inner.length;
+        }
+        if (first) firstSegLen = inner.length;
+      } else if (ch === "'") {
+        // Single-quoted shell strings are literal values (not expansions).
+        const end = text.indexOf("'", i + 1);
+        const inner = end < 0 ? text.slice(i + 1) : text.slice(i + 1, end);
+        i = end < 0 ? text.length : end + 1;
+        if (inner.length > 0) {
+          hasLiteral = true;
+          totalLen += inner.length;
+        }
+        if (first) {
+          firstSegIsSingle = true;
+          firstSegLen = inner.length;
+        }
+      } else {
+        const rest = text.slice(i);
+        const envMatch = new RegExp(`^${ENV_REF_EXEMPTION}`, 'i').exec(rest);
+        if (envMatch && (rest.length === envMatch[0].length || /[\s"'`,;}\]]/.test(rest[envMatch[0].length]))) {
+          sawEnvRef = true;
+          i += envMatch[0].length;
+        } else {
+          const bare = /^[^\s"'`,;}\]]+/.exec(rest);
+          if (!bare) break;
+          // Stop before chained method calls on a quoted literal (e.g. "short".trim()).
+          if (!first && !sawEnvRef && /^\.[A-Za-z_$][\w$]*\s*\(/.test(bare[0])) break;
+          hasLiteral = true;
+          totalLen += bare[0].length;
+          if (first) firstSegLen = bare[0].length;
+          i += bare[0].length;
+        }
+      }
+      first = false;
+    }
+    if (sawEnvRef) {
+      // Adjoining literal content or a fallback operator after whitespace (||, ??, +).
+      if (hasLiteral || /^[ \t]+(?:\|\||\?\?|\+)/.test(text.slice(i))) return true;
+      continue;
+    }
+    if (hasLiteral && (totalLen >= 8 || (firstSegIsSingle && firstSegLen >= 8))) return true;
+  }
+  return false;
+}
+
+const GENERIC_SECRET_SERIALIZED = new RegExp(
+  String.raw`(?:secret|password|token|api[_-]?key)\s*[:=]\s*(?:\\"(?!${ENV_REF_EXEMPTION}\\")(?:\\\\\\\\|\\\\\\"|\\\\(?!")|\\(?!")|[^"\\]){8,}|"(?!${ENV_REF_EXEMPTION}")(?:\\"|[^"]){8,}|'[^']{8,}|(?!${ENV_REF_EXEMPTION}(?=$|[\r\n,;}\]]|"(?=$|[,}\]])|\\(?:[nrftbv]|u00(?:0[9a-dA-D]|20))|[ \t]+(?:$|[\r\n;,}\]]|"(?=$|[,}\]])|\\(?:[nrftbv]|u00(?:0[9a-dA-D]|20))|(?![ \t]|\|\||\?\?|\+))))(?:\\\\|\\(?![nrftbv]|u00(?:0[9a-dA-D]|20))|[^\s"'\`,;}\]\\]){8,})`,
+  'i'
+);
+
 const SECRET_PATTERNS = [
   { name: 'aws_key', pattern: /(?:AKIA|ASIA)[A-Z0-9]{16}/i },
-  { name: 'generic_secret', pattern: /(?:secret|password|token|api[_-]?key)\s*[:=]\s*["'][^"']{8,}/i },
-  { name: 'private_key', pattern: /-----BEGIN (?:RSA |EC |DSA )?PRIVATE KEY-----/ },
+  { name: 'generic_secret', test: hasGenericSecretRaw, serializedPattern: GENERIC_SECRET_SERIALIZED },
+  { name: 'private_key', pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/ },
   { name: 'jwt', pattern: /eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/ },
-  { name: 'github_token', pattern: /gh[pousr]_[A-Za-z0-9_]{36,}/ },
+  // JSON.stringify escapes control characters; tokens after those escapes still count.
+  { name: 'github_token', pattern: /(?:\b|(?<=\\(?:[nrftbv0]|u00[01][0-9a-fA-F])))(?:gh[pousr]_[A-Za-z0-9_]{36,}|github_pat_[A-Za-z0-9_]{12,})/ },
+  { name: 'api_key', pattern: /(?:\b|(?<=\\(?:[nrftbv0]|u00[01][0-9a-fA-F])))sk-[A-Za-z0-9_-]{20,}/ },
 ];
 
 // Tool names that represent security-relevant operations
@@ -73,16 +156,43 @@ function generateEventId() {
   return `gov-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
 }
 
+function collectStrings(value, out = []) {
+  if (typeof value === 'string') {
+    out.push(value);
+  } else if (Array.isArray(value)) {
+    for (const item of value) collectStrings(item, out);
+  } else if (value && typeof value === 'object') {
+    for (const val of Object.values(value)) collectStrings(val, out);
+  }
+  return out;
+}
+
+function stripAnsi(str) {
+  if (typeof str !== 'string') return '';
+  // eslint-disable-next-line no-control-regex
+  return str.replace(/\x1b(?:\[[0-9;?]*[A-Za-z]|\][^\x07\x1b]*(?:\x07|\x1b\\)|\([A-Z]|[A-Z])/g, '');
+}
+
 /**
  * Scan text content for hardcoded secrets.
  * Returns array of { name, match } for each detected secret.
  */
-function detectSecrets(text) {
+function detectSecrets(text, options = {}) {
   if (!text || typeof text !== 'string') return [];
 
+  const normalized = stripAnsi(text);
+  const candidates = normalized === text ? [text] : [text, normalized];
+  const serialized = Boolean(options && options.serialized);
   const findings = [];
-  for (const { name, pattern } of SECRET_PATTERNS) {
-    if (pattern.test(text)) {
+  for (const { name, pattern, serializedPattern, test } of SECRET_PATTERNS) {
+    const matched = candidates.some(candidate =>
+      serialized && serializedPattern
+        ? serializedPattern.test(candidate)
+        : test
+          ? test(candidate)
+          : pattern.test(candidate)
+    );
+    if (matched) {
       findings.push({ name });
     }
   }
@@ -182,12 +292,21 @@ function analyzeForGovernanceEvents(input, context = {}) {
   const sessionId = context.sessionId || null;
   const hookPhase = context.hookPhase || 'unknown';
 
-  // 1. Secret detection in tool input content
-  const inputText = typeof toolInput === 'object'
-    ? JSON.stringify(toolInput)
-    : String(toolInput);
-
-  const inputSecrets = detectSecrets(inputText);
+  // 1. Secret detection in raw tool input string values (avoids JSON.stringify
+  // escape and length mismatches across backslashes, quotes, and control chars)
+  const inputStrings = typeof toolInput === 'object' && toolInput !== null
+    ? collectStrings(toolInput)
+    : [String(toolInput)];
+  const inputSecrets = [];
+  const seenInputTypes = new Set();
+  for (const str of inputStrings) {
+    for (const finding of detectSecrets(str)) {
+      if (!seenInputTypes.has(finding.name)) {
+        seenInputTypes.add(finding.name);
+        inputSecrets.push(finding);
+      }
+    }
+  }
   const outputSecrets = detectSecrets(toolOutput);
   const allSecrets = [...inputSecrets, ...outputSecrets];
 

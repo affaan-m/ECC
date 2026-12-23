@@ -50,10 +50,110 @@ async function runTests() {
     assert.ok(findings.some(f => f.name === 'private_key'));
   })) passed += 1; else failed += 1;
 
+  if (await test('detectSecrets finds OpenSSH, encrypted, and PGP private key blocks', async () => {
+    const KEY = ['PRIV', 'ATE KEY'].join('');
+    for (const label of [`OPENSSH ${KEY}`, `ENCRYPTED ${KEY}`, `PGP ${KEY} BLOCK`]) {
+      const findings = detectSecrets(`-----BEGIN ${label}-----\nbody`);
+      assert.ok(findings.some(f => f.name === 'private_key'), `Expected private_key for ${label}`);
+    }
+  })) passed += 1; else failed += 1;
+
   if (await test('detectSecrets finds GitHub tokens', async () => {
     const findings = detectSecrets('token: ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghij');
     assert.ok(findings.length > 0);
     assert.ok(findings.some(f => f.name === 'github_token'));
+  })) passed += 1; else failed += 1;
+
+  if (await test('detectSecrets finds fine-grained GitHub tokens, sk- keys, and unquoted secrets', async () => {
+    const pat = 'github_pat_' + '11AABBCCDDEE_0123456789abcdef';
+    assert.ok(detectSecrets(`curl -H "Authorization: Bearer ${pat}"`).some(f => f.name === 'github_token'));
+    const skKey = 'sk-proj-' + 'a1B2c3D4e5F6g7H8i9J0';
+    assert.ok(detectSecrets(`export key=${skKey}`).some(f => f.name === 'api_key'));
+    assert.ok(detectSecrets('API_KEY=abcdefgh12345678').some(f => f.name === 'generic_secret'));
+    assert.ok(detectSecrets('SECRET=supersecretvalue').some(f => f.name === 'generic_secret'));
+  })) passed += 1; else failed += 1;
+
+  if (await test('detectSecrets ignores unquoted environment references but detects literal fallback values', async () => {
+    for (const text of [
+      'API_KEY=${API_KEY}',
+      'token: ${VAULT_TOKEN}',
+      'API_KEY=$API_KEY',
+      'const apiKey = process.env.API_KEY;',
+      'const apiKey = process.env["API_KEY"];',
+    ]) {
+      assert.deepStrictEqual(detectSecrets(text), [], text);
+    }
+    for (const text of [
+      'API_KEY=${API_KEY:-example-only-value}',
+      'API_KEY=$API_KEY/example-only-value',
+      "PASSWORD=${PREFIX}'example-only-value'",
+      'API_KEY=$API_KEY"example-only-value"',
+      "const token = process.env.TOKEN || 'example-only-value'",
+      'const apiKey = process.env.API_KEY || "example-only-value";',
+      'const apiKey = process.env.API_KEY; const password = example-only-value;',
+      'const token = process.env.TOKEN  || "example-only-value"',
+    ]) {
+      assert.ok(detectSecrets(text).some(f => f.name === 'generic_secret'), text);
+    }
+    // Raw line breaks after complete env references must remain exempt
+    for (const rawOutput of ['API_KEY=$API_KEY\nnext=ok', 'API_KEY=$API_KEY\r\nnext=ok']) {
+      assert.deepStrictEqual(detectSecrets(rawOutput), [], JSON.stringify(rawOutput));
+    }
+    // Serialized short value followed by newline/vtab must NOT cross separator
+    for (const content of ['API_KEY=short\nNEXT=ok', 'API_KEY=short\vNEXT=ok']) {
+      const ev = analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content } });
+      assert.ok(!ev.some(e => e.eventType === 'secret_detected'), JSON.stringify(content));
+    }
+    // Quoted secret in serialized object input + literal backslashes must be detected
+    for (const content of [
+      'API_KEY="' + 'ex_val_1' + '"',
+      'PASSWORD=pass\\tword123',
+      'PASSWORD="' + 'pass\\t12' + '"',
+    ]) {
+      const ev = analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content } });
+      assert.ok(ev.some(e => e.eventType === 'secret_detected'), JSON.stringify(content));
+    }
+    assert.ok(detectSecrets('PASSWORD=pass\\tword123').some(f => f.name === 'generic_secret'));
+    // Single-quoted shell literals are NOT env expansions and must be detected
+    assert.ok(detectSecrets("export PASSWORD='$API_KEY'").some(f => f.name === 'generic_secret'));
+    // Linear-time check on long whitespace run before fallback operator
+    const started = Date.now();
+    assert.ok(detectSecrets('TOKEN=process.env.TOKEN' + ' '.repeat(64000) + '|| "fallback"').some(f => f.name === 'generic_secret'));
+    assert.ok(Date.now() - started < 1000, 'Whitespace backtracking exceeded 1s budget');
+  })) passed += 1; else failed += 1;
+
+  if (await test('analyzeForGovernanceEvents detects tokens after serialized line breaks', async () => {
+    const examples = [
+      ['ghp_' + 'EXAMPLE'.repeat(6), 'github_token'],
+      ['github_pat_' + 'EXAMPLE'.repeat(3), 'github_token'],
+      ['sk-' + 'EXAMPLE'.repeat(4), 'api_key'],
+    ];
+    for (const sep of ['\n', '\r', '\t', '\f', '\b', '\v', '\x00', '\x1b']) {
+      for (const [token, type] of examples) {
+        const events = analyzeForGovernanceEvents({
+          tool_name: 'Write',
+          tool_input: { content: 'some text' + sep + token },
+        });
+        const secretEvent = events.find(e => e.eventType === 'secret_detected');
+        assert.ok(secretEvent?.payload.secretTypes.includes(type), `${JSON.stringify(sep)} ${type}`);
+      }
+    }
+  })) passed += 1; else failed += 1;
+
+  if (await test('analyzeForGovernanceEvents ignores environment references in tool input', async () => {
+    for (const content of [
+      'API_KEY=${API_KEY}',
+      'token: ${VAULT_TOKEN}',
+      'const apiKey = process.env.API_KEY;',
+      'const apiKey = process.env["API_KEY"];',
+      'API_KEY=$API_KEY\nexport OTHER=visible',
+    ]) {
+      const events = analyzeForGovernanceEvents({
+        tool_name: 'Write',
+        tool_input: { content },
+      });
+      assert.ok(!events.some(e => e.eventType === 'secret_detected'), content);
+    }
   })) passed += 1; else failed += 1;
 
   if (await test('detectSecrets returns empty array for clean text', async () => {
