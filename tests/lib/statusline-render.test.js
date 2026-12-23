@@ -267,6 +267,26 @@ function runTests() {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+  t('reads plugin inventory and settings saved with a UTF-8 BOM', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-render-bom-test-'));
+    try {
+      fs.mkdirSync(path.join(tmpDir, 'plugins'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, 'plugins', 'installed_plugins.json'), '\uFEFF' + JSON.stringify({
+        version: 2,
+        plugins: {
+          'ecc@ecc': [{ version: '2.2.3', scope: 'user' }],
+          'off-plugin@market': [{ version: '9.9.9', scope: 'user' }],
+        },
+      }));
+      fs.writeFileSync(path.join(tmpDir, 'settings.json'), '\uFEFF' + JSON.stringify({
+        enabledPlugins: { 'ecc@ecc': true, 'off-plugin@market': false },
+      }));
+
+      assert.deepStrictEqual(readInstalledPlugins(tmpDir), [{ name: 'ecc', version: '2.2.3' }]);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 
   console.log('\ngetHooksSummary:');
   t('defaults to enabled standard profile', () => {
