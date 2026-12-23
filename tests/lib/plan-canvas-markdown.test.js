@@ -182,7 +182,15 @@ function runTests() {
       renderMarkdown('**Phase 1 (*optional*)**, *a **b** c*, **a *b***'),
       '<p><strong>Phase 1 (<em>optional</em>)</strong>, <em>a <strong>b</strong> c</em>, <strong>a <em>b</em></strong></p>'
     );
-    assert.strictEqual(renderMarkdown('***both***'), '<p><strong><em>both</em></strong></p>');
+    assert.strictEqual(renderMarkdown('***both***'), '<p><em><strong>both</strong></em></p>');
+    assert.strictEqual(renderMarkdown('**2*3** is 6'), '<p><strong>2*3</strong> is 6</p>');
+  })) passed++; else failed++;
+
+  if (test('a mark closes the nearest open one, so elements never overlap', () => {
+    assert.strictEqual(renderMarkdown('*a***b***a*'), '<p><em>a</em><strong>b</strong><em>a</em></p>');
+    assert.strictEqual(renderMarkdown('~~* c *b~~*'), '<p><del>* c *b</del>*</p>');
+    assert.strictEqual(renderMarkdown('*a ~~b* c~~'), '<p><em>a ~~b</em> c~~</p>');
+    assert.strictEqual(renderMarkdown('~~*b*~~ *~~b~~*'), '<p><del><em>b</em></del> <em><del>b</del></em></p>');
   })) passed++; else failed++;
 
   if (test('inline code contents are not parsed further', () => {
