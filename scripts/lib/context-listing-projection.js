@@ -18,7 +18,7 @@ const { parseSettings, readSettings, runWithSettingsLock, updateSettingsAtomic }
 const { assertWithinTrustedRoot } = require('./path-safety');
 
 const SCHEMA = 'ecc.context-listing-projection.v1';
-const RECEIPT_KEYS = ['carrierDigest', 'createdClaudeDir', 'createdSettingsFile', 'keys', 'profileId', 'schemaVersion', 'settingsPath'];
+const RECEIPT_KEYS = ['carrierDigest', 'createdClaudeDir', 'createdOverrides', 'createdSettingsFile', 'keys', 'profileId', 'schemaVersion', 'settingsPath'];
 const NAME_ONLY = 'name-only';
 const DIGEST = /^[a-f0-9]{64}$/;
 const KEY = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -97,6 +97,15 @@ function storedSelection(stateRoot, repoRoot) {
     stale: carrier.carrierDigest !== status.carrierDigest, entries: registry.entries.filter(entry => unlisted.has(entry.id)) };
 }
 
+// `ecc profile set` takes the store's lock, not the settings one, so the profile
+// can move, or be caught halfway, at any point of an apply.
+function assertProfileUnchanged(stateRoot, selection) {
+  const status = getStoreStatus({ stateRoot });
+  if (status.recoveryRequired || status.carrierDigest !== selection.carrierDigest) {
+    throw new Error('Stored profile changed while applying the listing; run it again');
+  }
+}
+
 function currentOverrides(settings, settingsPath) {
   if (!Object.hasOwn(settings, 'skillOverrides')) return {};
   const overrides = settings.skillOverrides;
@@ -125,14 +134,20 @@ function readReceipt(receiptPath, settingsPath) {
   if (!receipt || typeof receipt !== 'object' || stableStringify(Object.keys(receipt).sort()) !== stableStringify(RECEIPT_KEYS)
     || receipt.schemaVersion !== SCHEMA || receipt.settingsPath !== settingsPath
     || !Array.isArray(receipt.keys) || !receipt.keys.every(key => typeof key === 'string' && KEY.test(key))
-    || typeof receipt.createdSettingsFile !== 'boolean' || typeof receipt.createdClaudeDir !== 'boolean' || typeof receipt.profileId !== 'string'
-    || typeof receipt.carrierDigest !== 'string' || !DIGEST.test(receipt.carrierDigest)) throw invalid();
+    || ['createdClaudeDir', 'createdOverrides', 'createdSettingsFile'].some(key => typeof receipt[key] !== 'boolean')
+    || typeof receipt.profileId !== 'string' || typeof receipt.carrierDigest !== 'string' || !DIGEST.test(receipt.carrierDigest)) throw invalid();
   return receipt;
 }
 
 function writeReceipt(receiptPath, receipt) {
   io.mkdir(path.dirname(receiptPath));
   io.atomicJson(receiptPath, receipt);
+}
+
+function restoreReceipt(receiptPath, previous) {
+  if (previous) return writeReceipt(receiptPath, previous);
+  fs.unlinkSync(receiptPath);
+  io.syncDirectory(path.dirname(receiptPath));
 }
 
 // Compares the keys ECC owns with the keys it wants. Only a value that is still
@@ -158,10 +173,11 @@ function reconcile(owned, desired, overrides) {
   return { next, add, remove: remove.sort(), kept: kept.sort(), keys };
 }
 
-function withOverrides(settings, outcome) {
-  const next = { ...settings };
-  if (Object.keys(outcome.next).length) next.skillOverrides = outcome.next;
-  else if (outcome.remove.length) delete next.skillOverrides;
+// An empty `skillOverrides` stays only when it was there before ECC and still is.
+function withOverrides(settings, outcome, createdOverrides) {
+  const next = { ...settings, skillOverrides: outcome.next };
+  const keepEmpty = !createdOverrides && Object.hasOwn(settings, 'skillOverrides');
+  if (!keepEmpty && !Object.keys(outcome.next).length) delete next.skillOverrides;
   return next;
 }
 
@@ -195,9 +211,9 @@ function withLock({ settingsPath, checkpoint }, callback) {
 
 // Order matters for crashes: the intent receipt names every key that may be in
 // the settings before they are written, and the final one narrows it afterwards.
-function applyListing(target, { desired, selection }) {
+// `evaluate` reads the skills and the other settings files each time it runs.
+function applyListing(target, { evaluate, selection }) {
   const { projectDir, settingsPath, receiptPath, stateRoot, checkpoint } = target;
-  const evaluate = (receipt, settings) => reconcile(receipt?.keys || [], desired, currentOverrides(settings, settingsPath));
   const changes = (receipt, outcome) => outcome.add.length > 0 || outcome.remove.length > 0
     || stableStringify(receipt?.keys || []) !== stableStringify(outcome.keys);
   const receipt = readReceipt(receiptPath, settingsPath);
@@ -205,25 +221,32 @@ function applyListing(target, { desired, selection }) {
   if (!changes(receipt, planned)) return planned;
   return withLock(target, createdFolder => {
     settingsTarget(projectDir);
-    if (getStoreStatus({ stateRoot }).carrierDigest !== selection.carrierDigest) {
-      throw new Error('Stored profile changed while applying the listing; run it again');
-    }
+    assertProfileUnchanged(stateRoot, selection);
     const current = readReceipt(receiptPath, settingsPath);
     let outcome = evaluate(current, readSettings(settingsPath));
     if (!changes(current, outcome)) return outcome;
     let createdSettingsFile = current?.createdSettingsFile || false;
+    let createdOverrides = current?.createdOverrides || false;
     const createdClaudeDir = current?.createdClaudeDir || createdFolder;
-    const record = keys => ({ schemaVersion: SCHEMA, settingsPath, keys, createdSettingsFile, createdClaudeDir,
+    const record = keys => ({ schemaVersion: SCHEMA, settingsPath, keys, createdSettingsFile, createdOverrides, createdClaudeDir,
       carrierDigest: selection.carrierDigest, profileId: selection.profileId });
     if (outcome.add.length || outcome.remove.length) {
       // May be retried on a concurrent edit, so always start from `current`.
       updateSettingsAtomic(settingsPath, settings => {
         createdSettingsFile = Boolean(current?.createdSettingsFile) || !fs.existsSync(settingsPath);
+        createdOverrides = Boolean(current?.createdOverrides) || !Object.hasOwn(settings, 'skillOverrides');
         outcome = evaluate(current, settings);
-        return { settings: withOverrides(settings, outcome) };
+        return { settings: withOverrides(settings, outcome, createdOverrides) };
       }, { lockHeld: true, beforeCommit() {
         writeReceipt(receiptPath, record([...new Set([...(current?.keys || []), ...outcome.add])].sort()));
         checkpoint('intent-written');
+        // Last look before the write. A profile set after this needs another apply, as always.
+        try { assertProfileUnchanged(stateRoot, selection); }
+        catch (error) {
+          // Nothing was written, so the intent receipt would claim too much.
+          restoreReceipt(receiptPath, current);
+          throw error;
+        }
       } });
       checkpoint('settings-written');
     }
@@ -257,7 +280,7 @@ function removeListing(target, dryRun) {
     if (outcome.remove.length) {
       updateSettingsAtomic(settingsPath, settings => {
         outcome = evaluate(current, settings);
-        return { settings: withOverrides(settings, outcome) };
+        return { settings: withOverrides(settings, outcome, current.createdOverrides) };
       }, { lockHeld: true });
       checkpoint('settings-written');
     }
@@ -304,21 +327,19 @@ function projectListing({ stateRoot, projectDir, remove = false, dryRun = false,
   const claudeRoot = claudeHome.resolveRoot({ env, homeDir });
   const folders = [...new Set([claudeRoot, path.join(project, '.claude')].map(root => path.join(root, 'skills')))];
   const eccCopies = eccCopyKeys(selection.registry);
-  const found = folders.flatMap(folder => installedSkills(folder, eccCopies));
-  const receipt = readReceipt(receiptPath, settingsPath);
-  requireEccCopies(found, selection.registry, folders, Boolean(receipt));
-  const { keys, counts } = ownedKeys(selection.entries, found);
-  const elsewhere = overriddenElsewhere(claudeRoot, project);
-  const desired = keys.filter(key => !elsewhere.has(key));
-  // A key on its way out of the local file is reported as removed, not as kept too.
-  const finish = (outcome, status) => {
+  const evaluate = (receipt, settings) => {
+    const found = folders.flatMap(folder => installedSkills(folder, eccCopies));
+    requireEccCopies(found, selection.registry, folders, Boolean(receipt));
+    const { keys, counts } = ownedKeys(selection.entries, found);
+    const elsewhere = overriddenElsewhere(claudeRoot, project);
+    const outcome = reconcile(receipt?.keys || [], keys.filter(key => !elsewhere.has(key)), currentOverrides(settings, settingsPath));
+    // A key on its way out of the local file is reported as removed, not as kept too.
     const left = keys.filter(key => elsewhere.has(key) && !outcome.remove.includes(key));
-    return report({ ...outcome, status, kept: [...new Set([...outcome.kept, ...left])].sort() }, counts, selection.stale);
+    return { ...outcome, kept: [...new Set([...outcome.kept, ...left])].sort(), counts };
   };
-  if (dryRun) {
-    return finish(reconcile(receipt?.keys || [], desired, currentOverrides(readSettings(settingsPath), settingsPath)), 'proposed');
-  }
-  const outcome = applyListing(target, { desired, selection });
+  const finish = (outcome, status) => report({ ...outcome, status }, outcome.counts, selection.stale);
+  if (dryRun) return finish(evaluate(readReceipt(receiptPath, settingsPath), readSettings(settingsPath)), 'proposed');
+  const outcome = applyListing(target, { evaluate, selection });
   return finish(outcome, outcome.add.length || outcome.remove.length ? 'applied' : 'unchanged');
 }
 

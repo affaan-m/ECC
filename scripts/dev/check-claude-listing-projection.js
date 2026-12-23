@@ -52,7 +52,8 @@ function parseArgs(argv) {
     else if (arg === '--claude') {
       const value = argv[index += 1];
       if (!value || value.startsWith('-')) throw new Error('Missing value for --claude');
-      options.claude = value;
+      // The sessions run in a temporary project, so a relative path must not follow them there.
+      options.claude = path.basename(value) === value ? value : path.resolve(value);
     } else throw new Error(`Unknown argument: ${arg}`);
   }
   return options;
@@ -175,7 +176,8 @@ function prepareUserSkill({ skillsDir, content }) {
       if (!stat.isDirectory()) return left;
       const fileStat = lstatIfPresent(file);
       if (fileStat) {
-        if (!fileStat.isFile() || !fs.readFileSync(file).equals(content)) return left;
+        if (!fileStat.isFile() || !fs.readFileSync(file).equals(content)
+          || fs.readdirSync(destination).length > 1) return left;
         fs.unlinkSync(file);
       }
       if (!removeIfEmpty(destination)) return left;
@@ -218,7 +220,7 @@ function createRunner({ spawn, signals }) {
   return {
     async exec(label, command, args, options) {
       const result = spawn(command, args, { encoding: 'utf8', shell: false, windowsHide: true,
-        input: '', maxBuffer: MAX_BUFFER, ...options });
+        input: '', maxBuffer: MAX_BUFFER, killSignal: 'SIGKILL', ...options });
       // spawnSync blocks the event loop; yield so a signal that arrived
       // meanwhile is delivered before the next paid or mutating step.
       await new Promise(resolve => setTimeout(resolve, 20));

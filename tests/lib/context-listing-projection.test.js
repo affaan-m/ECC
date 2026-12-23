@@ -368,6 +368,36 @@ test('a settings file the user already had is never deleted', () => installed(({
   assert.deepEqual(readJson(settings), {});
 }));
 
+test('an empty skillOverrides the user already had is put back', () => {
+  for (const before of [{ skillOverrides: {} }, { model: 'opus' }]) {
+    installed(({ projectSkills, settings, run, install }) => {
+      saveSettings(settings, before);
+      run();
+      install(projectSkills, 'alpha');
+      run();
+      run({ remove: true });
+      assert.deepEqual(readJson(settings), before);
+    });
+  }
+});
+
+test('an apply that only narrows the receipt remembers what ECC created', () => installed(({ settings, run }) => {
+  run();
+  saveSettings(settings, { skillOverrides: { feature: 'off', shared: 'name-only' } });
+  const narrowed = run();
+  assert.deepEqual([narrowed.status, owned(narrowed)], ['unchanged', ['shared']]);
+  const { createdSettingsFile, createdOverrides } = readJson(narrowed.receiptPath);
+  assert.deepEqual([createdSettingsFile, createdOverrides], [true, true]);
+}));
+
+test('an apply that takes every key back also keeps that empty skillOverrides', () => installed(({ project, settings, run }) => {
+  saveSettings(settings, { skillOverrides: {} });
+  run();
+  saveSettings(path.join(project, '.claude', 'settings.json'), { skillOverrides: { feature: 'off', shared: 'off' } });
+  assert.deepEqual(run().remove, ['feature', 'shared']);
+  assert.deepEqual(readJson(settings), { skillOverrides: {} });
+}));
+
 test('remove works when the profile is stale, needs recovery, or no ECC copy remains', () => installed((context) => {
   const { repoRoot, stateRoot, projectSkills, settings, run } = context;
   run();
@@ -489,7 +519,8 @@ test('an edit made while the settings are being written is merged, not lost', ()
   const applied = run(during('intent-written', () => saveSettings(settings, { model: 'opus', skillOverrides: { feature: 'off' } })));
   assert.deepEqual([applied.add, applied.kept], [['shared'], ['feature']]);
   assert.deepEqual(readJson(settings), { model: 'opus', skillOverrides: { feature: 'off', shared: 'name-only' } });
-  assert.deepEqual([owned(applied), readJson(applied.receiptPath).createdSettingsFile], [['shared'], false]);
+  const { createdSettingsFile, createdOverrides } = readJson(applied.receiptPath);
+  assert.deepEqual([owned(applied), createdSettingsFile, createdOverrides], [['shared'], false, false]);
 }));
 
 test('nothing is written while another ECC process holds the settings lock', () => installed(({ stateRoot, settings, run }) => {
@@ -515,6 +546,80 @@ test('a profile changed while applying stops the apply', () => installed(({ repo
   assert.deepEqual(run().add, ['shared']);
 }));
 
+test('a profile update caught halfway stops the apply', () => {
+  for (const point of ['planned', 'intent-written']) {
+    installed(({ stateRoot, settings, run }) => {
+      const lock = path.join(stateRoot, '.lock');
+      assert.throws(() => run(during(point, () => fs.writeFileSync(lock, '{}'))), /profile changed.*run it again/i, point);
+      assert.equal(fs.existsSync(settings), false);
+      // Seen on taking the lock, not even the receipt is written.
+      if (point === 'planned') assert.equal(fs.existsSync(path.join(stateRoot, 'listing-projections')), false);
+      fs.rmSync(lock);
+      assert.deepEqual(run().add, ['feature', 'shared']);
+    });
+  }
+});
+
+test('a profile changed after the intent receipt stops the apply, and a rerun follows the new one', () => installed(({ repoRoot, stateRoot, settings, run }) => {
+  const change = () => store.applyStore({ repoRoot, stateRoot, target: 'claude', include: ['skill:feature'] });
+  assert.throws(() => run(during('intent-written', change)), /profile changed.*run it again/i);
+  assert.equal(fs.existsSync(settings), false);
+  const rerun = run();
+  assert.deepEqual([rerun.add, owned(rerun)], [['shared'], ['shared']]);
+}));
+
+test('an apply refused at the last check leaves the receipt as it was', () => {
+  installed(({ repoRoot, stateRoot, settings, run }) => {
+    const change = include => () => store.applyStore({ repoRoot, stateRoot, target: 'claude', include });
+    assert.throws(() => run(during('intent-written', change(['skill:feature']))), /profile changed/i);
+    // Created by the user after the refusal, so ECC must not claim it.
+    saveSettings(settings, { skillOverrides: {} });
+    const { receiptPath } = run();
+    const receipt = bytesOf(receiptPath);
+    store.applyStore({ repoRoot, stateRoot, target: 'claude' });
+    assert.throws(() => run(during('intent-written', change(['skill:shared']))), /profile changed/i);
+    assert.equal(bytesOf(receiptPath), receipt);
+    run({ remove: true });
+    assert.deepEqual(readJson(settings), { skillOverrides: {} });
+  });
+  // Refused on the second attempt, after the first one left its intent receipt.
+  installed(({ repoRoot, stateRoot, settings, run }) => {
+    let attempts = 0;
+    assert.throws(() => run({ onCheckpoint(name) {
+      if (name !== 'intent-written') return;
+      attempts += 1;
+      if (attempts === 1) saveSettings(settings, { skillOverrides: {} });
+      else store.applyStore({ repoRoot, stateRoot, target: 'claude', include: ['skill:feature'] });
+    } }), /profile changed/i);
+    assert.equal(attempts, 2);
+    run();
+    run({ remove: true });
+    assert.deepEqual(readJson(settings), { skillOverrides: {} });
+  });
+});
+
+test('skills and other settings files are read again under the lock and on a retry', () => {
+  for (const point of ['planned', 'intent-written']) {
+    installed(({ project, settings, run }) => {
+      const result = run(during(point, () => {
+        saveSettings(path.join(project, '.claude', 'settings.json'), { skillOverrides: { feature: 'off' } });
+        // A changed local file is what makes the settings writer try again.
+        saveSettings(settings, { model: 'opus' });
+      }));
+      assert.deepEqual([result.add, result.kept, owned(result)], [['shared'], ['feature'], ['shared']], point);
+      assert.deepEqual(readJson(settings), { model: 'opus', skillOverrides: { shared: 'name-only' } });
+    });
+    installed(({ projectSkills, settings, run, install }) => {
+      const result = run(during(point, () => {
+        install(projectSkills, 'feature', { description: 'Rewritten.' });
+        saveSettings(settings, { model: 'opus' });
+      }));
+      assert.deepEqual([result.add, result.descriptionDiffers], [['shared'], 1], point);
+      assert.deepEqual(readJson(settings), { model: 'opus', skillOverrides: { shared: 'name-only' } });
+    });
+  }
+});
+
 test('projects sharing one state root stay independent', () => installed(({ repoRoot, root, stateRoot, home, settings, run, install }) => {
   const other = path.join(root, 'other');
   fs.mkdirSync(other);
@@ -537,7 +642,7 @@ test('a tampered receipt is refused and nothing is changed', () => installed(({ 
   const bytes = bytesOf(settings);
   for (const tampered of ['{', { ...receipt, settingsPath: `${settings}.other` }, { ...receipt, keys: ['../x'] },
     { ...receipt, keys: 'feature' }, { ...receipt, schemaVersion: 'x' }, { ...receipt, extra: true },
-    { ...receipt, createdSettingsFile: 'yes' }, { ...receipt, carrierDigest: 'x' }, { ...receipt, profileId: 1 }, null]) {
+    { ...receipt, createdSettingsFile: 'yes' }, { ...receipt, createdOverrides: 'yes' }, { ...receipt, carrierDigest: 'x' }, { ...receipt, profileId: 1 }, null]) {
     fs.writeFileSync(applied.receiptPath, typeof tampered === 'string' ? tampered : JSON.stringify(tampered));
     for (const extra of [{}, { remove: true }]) {
       assert.throws(() => run(extra), /receipt/i, JSON.stringify(tampered));
