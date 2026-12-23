@@ -69,6 +69,11 @@
       "env": { "DEJA_OFFLINE": "1" },
       "description": "Opt-in recall over local coding-session transcripts, including older sessions and other projects. Index persists under ~/.cache/deja; recalled text is sent to the connected model. Enable only with permission to read those histories; configure source/project exclusions for private sessions. Reviewed package version is pinned and offline mode is set. No LLM, embeddings or API key required by the local index. Not enabled by default."
     },
+    "claude-mem": {
+      "command": "npx",
+      "args": ["-y", "claude-mem@17.18.1", "mcp"],
+      "description": "Opt-in persistent cross-session memory via Claude-Mem's local MCP server (search, timeline, get_observations, save_memory, work_state_read, work_state_write). Connects to your local Claude-Mem worker under ~/.claude-mem with no API key required for local MCP reads (or use https://cmem.ai/api/mcp on hosts with MCP OAuth 2.1). Recalled observations go to the connected model; review project scope before enabling. Package version is pinned. Docs: https://github.com/thedotmack/claude-mem. Not enabled by default."
+    },
     "sequential-thinking": {
       "command": "npx",
       "args": ["-y", "@modelcontextprotocol/server-sequential-thinking"],
