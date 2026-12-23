@@ -61,12 +61,64 @@ function classifyUrl(rawUrl) {
   return 'blocked';
 }
 
-function applyEmphasis(s) {
-  return s
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/~~([^~]+)~~/g, '<del>$1</del>')
-    .replace(/\*([^*]+)\*/g, '<em>$1</em>')
-    .replace(/(^|[^\w])_([^_]+)_(?!\w)/g, '$1<em>$2</em>');
+// Runs of marks. One opens only before a non-space and closes only after one,
+// so the asterisks in `rows * columns * 8` are text, as is `_` inside a word.
+function readMarks(text) {
+  return Array.from(text.matchAll(/\*+|(?<!_)_(?!_)|(?<!~)~~(?!~)/g), ({ 0: run, index: start }) => {
+    const end = start + run.length;
+    const inWord = (at) => run === '_' && /\w/.test(text.charAt(at));
+    return {
+      start, end, mark: run[0], size: run.length, left: run.length, before: '', after: '',
+      opens: /\S/.test(text.charAt(end)) && !inWord(start - 1),
+      closes: /\S/.test(text.charAt(start - 1)) && !inWord(end)
+    };
+  });
+}
+
+// CommonMark's "rule of 3" keeps `**a*b**` bold instead of pairing its `*`.
+function canPair(opener, closer) {
+  return opener.mark === closer.mark &&
+    (!(opener.closes || closer.opens) || closer.size % 3 === 0 || (opener.size + closer.size) % 3 !== 0);
+}
+
+// The nearest open run that `run` can close. `searched` remembers where a run
+// of the same kind found none, so no opener is looked at twice in vain.
+function findOpener(open, run, searched) {
+  const kind = run.mark + (run.size % 3) + run.opens;
+  const from = searched.get(kind) ?? 0;
+  for (let i = open.length - 1; i >= 0 && open[i].start >= from; i--) {
+    if (canPair(open[i], run)) return i;
+  }
+  searched.set(kind, run.start);
+  return -1;
+}
+
+// Pair each closing run with the nearest open one. Openers in between stay
+// text, so elements never overlap.
+function applyEmphasis(text) {
+  const marks = readMarks(text);
+  const paired = new Map();
+  const searched = new Map();
+  const open = [];
+  for (const mark of marks) {
+    let run = mark;
+    while (run.closes && run.left) {
+      const at = findOpener(open, run, searched);
+      if (at < 0) break;
+      const width = Math.min(open[at].left, run.left, 2);
+      const tag = run.mark === '~' ? 'del' : width === 2 ? 'strong' : 'em';
+      const opener = { ...open[at], left: open[at].left - width, after: '<' + tag + '>' + open[at].after };
+      run = { ...run, left: run.left - width, before: run.before + '</' + tag + '>' };
+      paired.set(opener.start, opener);
+      open.length = at;
+      if (opener.left) open.push(opener);
+    }
+    paired.set(run.start, run);
+    if (run.opens && run.left) open.push(run);
+  }
+  const parts = Array.from(paired.values()).map((run, i) =>
+    run.before + run.mark.repeat(run.left) + run.after + text.slice(run.end, marks[i + 1]?.start));
+  return text.slice(0, marks[0]?.start) + parts.join('');
 }
 
 // Record the next delimiter of each width once. An unmatched opener
@@ -115,7 +167,7 @@ function renderInline(rawText) {
   s = s.replace(/\[([^\]]+)\]\(([^)]*)\)/g, (_m, label, url) => {
     const kind = classifyUrl(url);
     const text = applyEmphasis(label).replace(/ {2}\n/g, '<br>\n');
-    if (kind === 'blocked') return text;
+    if (kind === 'blocked') return stash(text);
     const extra = kind === 'http' ? ' target="_blank" rel="noopener"' : '';
     return stash('<a href="' + url.trim() + '"' + extra + '>' + text + '</a>');
   });
