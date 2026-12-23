@@ -569,6 +569,98 @@ if (
   passed++;
 else failed++;
 
+if (
+  test('redacts PGP keys, mismatched END labels, ghu_/ghr_ tokens, and colon passwords', () => {
+    const { sanitizeCommand } = require('../../scripts/hooks/post-bash-command-log');
+
+    const pgp = sanitizeCommand(
+      'cat <<EOF\n-----BEGIN PGP PRIVATE KEY BLOCK-----\nSECRET_PGP_BODY_123\n-----END PGP PRIVATE KEY BLOCK-----\nEOF'
+    );
+    assert.ok(!pgp.includes('SECRET_PGP_BODY_123'), pgp);
+    assert.ok(pgp.includes('<REDACTED>'), pgp);
+
+    const mismatched = sanitizeCommand(
+      '-----BEGIN RSA PRIVATE KEY-----\nPART1\n-----END FAKE PRIVATE KEY-----\nSECRET_PART2\n-----END RSA PRIVATE KEY-----'
+    );
+    assert.ok(!mismatched.includes('PART1'), mismatched);
+    assert.ok(!mismatched.includes('SECRET_PART2'), mismatched);
+    assert.strictEqual(mismatched, '<REDACTED>');
+
+    const fakeUserToken = 'ghu_TEST_EXAMPLE';
+    const fakeRefreshToken = 'ghr_TEST_EXAMPLE';
+    assert.strictEqual(sanitizeCommand(`curl -H ${fakeUserToken} -H ${fakeRefreshToken}`),
+      'curl -H <REDACTED> -H <REDACTED>');
+
+    for (const prefix of ['X_', 'A', '1', '']) {
+      assert.strictEqual(sanitizeCommand(`echo ${prefix}${fakeUserToken}`),
+        `echo ${prefix}<REDACTED>`);
+    }
+
+    for (const value of [FAKE_VALUE, '"sample two words"', "'sample two words'", 'sample\\two\\ words']) {
+      assert.strictEqual(sanitizeCommand(`login --password: ${value} --next`),
+        'login --password=<REDACTED> --next');
+    }
+    assert.strictEqual(sanitizeCommand('PASSWORD= git status'), 'PASSWORD= git status');
+    assert.strictEqual(sanitizeCommand(`echo password= ${FAKE_VALUE} > app.ini`),
+      'echo password=<REDACTED> > app.ini');
+    for (const key of ['password', 'api_key']) {
+      assert.strictEqual(sanitizeCommand(`cat > app.ini <<EOF\n${key}= ${FAKE_VALUE}\nEOF`),
+        `cat > app.ini <<EOF ${key}=${key === 'password' ? '' : ' '}<REDACTED> EOF`);
+    }
+    assert.strictEqual(sanitizeCommand(`PASSWORD= cat <<'EOF'\npassword= ${FAKE_VALUE}\nEOF`),
+      "PASSWORD= cat <<'EOF' password=<REDACTED> EOF");
+    assert.strictEqual(sanitizeCommand(`cat > app.ini <<EOF\npassword=&${FAKE_VALUE}\nEOF`),
+      'cat > app.ini <<EOF password=<REDACTED> EOF');
+    assert.strictEqual(sanitizeCommand(`cat > app.ini <<EOF\npassword=a&b;c|d\nEOF`),
+      'cat > app.ini <<EOF password=<REDACTED> EOF');
+    assert.strictEqual(sanitizeCommand(`cat > app.ini <<EOF\npassword=correct horse battery staple\nEOF`),
+      'cat > app.ini <<EOF password=<REDACTED> EOF');
+    assert.strictEqual(sanitizeCommand(`cat <<EOF\nhello\nEOF\napp --password=first\\ second --next`),
+      'cat <<EOF hello EOF app --password=<REDACTED> --next');
+    assert.strictEqual(sanitizeCommand(`cat <<\\EOF\npassword= ${FAKE_VALUE}\nEOF`),
+      'cat <<\\EOF password=<REDACTED> EOF');
+    assert.strictEqual(sanitizeCommand(`cat <<'END-TAG'\npassword= ${FAKE_VALUE}\nEND-TAG`),
+      "cat <<'END-TAG' password=<REDACTED> END-TAG");
+    assert.strictEqual(sanitizeCommand(`cat <<A <<B\nhello\nA\npassword= ${FAKE_VALUE}\nB`),
+      'cat <<A <<B hello A password=<REDACTED> B');
+    assert.strictEqual(sanitizeCommand('env PASSWORD= git status'), 'env PASSWORD= git status');
+    assert.strictEqual(sanitizeCommand('FOO=1 PASSWORD= git status'), 'FOO=1 PASSWORD= git status');
+    assert.strictEqual(sanitizeCommand('(PASSWORD= cmd)'), '(PASSWORD= cmd)');
+    assert.strictEqual(sanitizeCommand('echo $(PASSWORD= cmd)'), 'echo $(PASSWORD= cmd)');
+    assert.strictEqual(sanitizeCommand(`cat <<'A\\B'\npassword= ${FAKE_VALUE}\nA\\B`),
+      "cat <<'A\\B' password=<REDACTED> A\\B");
+    assert.strictEqual(sanitizeCommand(`cat <<''\npassword= ${FAKE_VALUE}\n\napp --password=${FAKE_VALUE}`),
+      "cat <<'' password=<REDACTED>  app --password=<REDACTED>");
+    assert.strictEqual(sanitizeCommand(`cat <<EOF\npassword="unclosed\nEOF\napp --password=${FAKE_VALUE}`),
+      'cat <<EOF password=<REDACTED> EOF app --password=<REDACTED>');
+    assert.strictEqual(sanitizeCommand('cat > env.sh <<EOF\nPASSWORD="first\nsecond"\nEOF'),
+      'cat > env.sh <<EOF password=<REDACTED> EOF');
+    assert.strictEqual(sanitizeCommand('echo `true` PASSWORD= sample'), 'echo `true` password=<REDACTED>');
+    assert.strictEqual(sanitizeCommand('$(printf echo) PASSWORD= synthetic-value'), '$(printf echo) password=<REDACTED>');
+    assert.strictEqual(sanitizeCommand('echo\\\n PASSWORD= sample'), 'echo\\  password=<REDACTED>');
+    assert.strictEqual(sanitizeCommand('FOO=$(true) PASSWORD= git status'), 'FOO=$(true) PASSWORD= git status');
+    assert.strictEqual(sanitizeCommand(`export PASSWORD= ${FAKE_VALUE}`), 'export password=<REDACTED>');
+    // Repeated empty assignments and nested substitutions stay linear.
+    const repeatedEmpty = 'PASSWORD= '.repeat(2500) + 'git status';
+    const started = Date.now();
+    assert.strictEqual(sanitizeCommand(repeatedEmpty), repeatedEmpty);
+    const nested = 'A=x$('.repeat(4000) + 'PASSWORD= cmd' + ')'.repeat(4000);
+    assert.strictEqual(sanitizeCommand(nested), nested);
+    assert.ok(Date.now() - started < 1000, 'Repeated empty assignments / nested substitutions exceeded 1s budget');
+    assert.strictEqual(sanitizeCommand(`login --private_key=${FAKE_VALUE} --next`),
+      `login --private_key=<REDACTED> --next`);
+    assert.strictEqual(sanitizeCommand(`AWS_ACCESS_KEY=${FAKE_VALUE} cmd`),
+      'AWS_ACCESS_KEY=<REDACTED> cmd');
+    assert.strictEqual(sanitizeCommand(`passwd=${FAKE_VALUE} DB_PASSWD: ${FAKE_VALUE}`),
+      'password=<REDACTED> DB_password=<REDACTED>');
+    assert.strictEqual(sanitizeCommand('MAX_TOKENS=4096 app'), 'MAX_TOKENS=4096 app');
+    assert.strictEqual(sanitizeCommand('MAX_PASSWORD=123 app'), 'MAX_password=<REDACTED> app');
+    assert.strictEqual(sanitizeCommand('PASSWORD=bearer npm test'), 'password=<REDACTED> npm test');
+  })
+)
+  passed++;
+else failed++;
+
 console.log(`\nPassed: ${passed}`);
 console.log(`Failed: ${failed}`);
 process.exit(failed > 0 ? 1 : 0);

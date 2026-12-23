@@ -92,14 +92,16 @@ function redactJwtsInChain(chain) {
 }
 
 // A name that carries a credential word anywhere (`AWS_SECRET_ACCESS_KEY`,
-// `NPM_TOKEN`, `ACCESS_TOKENS`, `--access-token`). `tokenizer` is not one.
-const CREDENTIAL_WORD = /secret|token(?!iz)|api[_-]?key|authorization|credentials?|auth\b|auth[_-]?config/i;
+// `NPM_TOKEN`, `ACCESS_TOKENS`, `--access-token`, `DB_PASSWD`, `--private_key`).
+// `tokenizer` is not one.
+const CREDENTIAL_WORD = /secret|token(?!iz)|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credentials?|auth\b|auth[_-]?config/i;
 // A plain number after a limit such as `max_tokens` or `MAX_THINKING_TOKENS`
 // is a token count, not a credential. Only names that matched CREDENTIAL_WORD
 // get here, so once secret, API key and a single token are ruled out, as in
 // `MAX_TOKENS_BOT_TOKEN`, the name has a plural `tokens`.
 function isTokenCount(name, value) {
-  return /^\d+$/.test(value) && /max/i.test(name) && !/secret|api[_-]?key|token(?!s)/i.test(name);
+  return /^\d+$/.test(value) && /max/i.test(name) && /tokens/i.test(name)
+    && !/secret|api[_-]?key|access[_-]?key|private[_-]?key|token(?!s)|passw(?:or)?d|authorization|credentials?|auth\b|auth[_-]?config/i.test(name);
 }
 // A whole name and its separator. A name starts only where a run of name
 // characters starts, so each run is scanned once and long commands stay linear.
@@ -141,6 +143,113 @@ function wordEnd(text, start) {
   return Math.min(i, text.length);
 }
 
+// End of a literal data value inside a confirmed heredoc body: consumes an
+// unquoted value through the line boundary (preserving shell operators and
+// spaces inside data like `password=correct horse battery staple`), while
+// keeping quoted-value scanning clamped to the same body line.
+function dataValueEnd(text, start, bodyEnd = text.length) {
+  const limit = Math.min(bodyEnd, text.length);
+  let i = start;
+  let quote = null;
+  let escapes = false;
+  while (i < limit) {
+    if (quote === null) {
+      if (text[i] === '\n' || text[i] === '\r') break;
+      if (isQuoteStart(text, i)) {
+        const ansi = text[i] === '$';
+        quote = ansi ? "'" : text[i];
+        escapes = ansi || quote === '"';
+        i += ansi ? 2 : 1;
+        continue;
+      }
+      i++;
+    } else if (escapes && text[i] === '\\' && i + 1 < limit) {
+      i += 2;
+    } else {
+      if (text[i] === quote) quote = null;
+      i++;
+    }
+  }
+  while (i > start && (text[i - 1] === '\n' || text[i - 1] === '\r')) i--;
+  return Math.min(i, limit);
+}
+
+// Unquote a bash heredoc delimiter, preserving literal backslashes inside
+// single quotes and only unescaping bash-special characters inside double quotes.
+function unquoteHeredocDelim(raw) {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "'") {
+      const end = raw.indexOf("'", i + 1);
+      if (end < 0) {
+        out += raw.slice(i + 1);
+        break;
+      }
+      out += raw.slice(i + 1, end);
+      i = end;
+    } else if (ch === '"') {
+      i++;
+      while (i < raw.length && raw[i] !== '"') {
+        if (raw[i] === '\\' && i + 1 < raw.length && /[$`"\\]/.test(raw[i + 1])) i++;
+        out += raw[i++];
+      }
+    } else if (ch === '\\' && i + 1 < raw.length) {
+      out += raw[++i];
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+// Compute exact [bodyStart, bodyEnd) character ranges of confirmed heredoc bodies
+// so assignments after a closing delimiter revert to normal shell parsing.
+// Handles multiple heredocs declared on one line and escaped/quoted delimiters
+// such as `<<\EOF` or `<<'END-TAG'`.
+function findHeredocRanges(text) {
+  const ranges = [];
+  const pending = [];
+  const headerRe = /<<(-?)[ \t]*((?:\\.|'(?:[^']*)'|"(?:\\.|[^"\\])*"|[^\s;|&<>()\\'"])+)/g;
+  let pos = 0;
+  let active = null;
+  let bodyStart = -1;
+  while (pos <= text.length) {
+    const nl = text.indexOf('\n', pos);
+    const lineEnd = nl < 0 ? text.length : nl;
+    const rawLine = text.slice(pos, lineEnd);
+    const line = rawLine.replace(/\r$/, '');
+    if (active) {
+      const candidate = active.stripTabs ? line.replace(/^\t+/, '') : line;
+      if (candidate === active.delim) {
+        ranges.push([bodyStart, pos]);
+        active = pending.shift() || null;
+        bodyStart = active ? (nl < 0 ? text.length : nl + 1) : -1;
+      }
+    } else {
+      headerRe.lastIndex = 0;
+      let m;
+      while ((m = headerRe.exec(line))) {
+        pending.push({ stripTabs: m[1] === '-', delim: unquoteHeredocDelim(m[2]) });
+      }
+      if (pending.length > 0 && nl >= 0) {
+        active = pending.shift();
+        bodyStart = nl + 1;
+      }
+    }
+    if (nl < 0) break;
+    pos = nl + 1;
+  }
+  if (active && bodyStart >= 0 && bodyStart < text.length) {
+    ranges.push([bodyStart, text.length]);
+  }
+  return ranges;
+}
+
+function findContainingRange(ranges, index) {
+  return ranges.find(([start, end]) => index >= start && index < end) || null;
+}
+
 // End of a value that sits inside an enclosing quoted string, e.g.
 // `-H "x-api-key: VALUE"`: the value runs to the enclosing closing quote.
 function enclosedEnd(text, start, open) {
@@ -164,19 +273,150 @@ function enclosedEnd(text, start, open) {
   return joined > i + 1 ? joined : i;
 }
 
+// An empty shell assignment can occur at the start of a command, after prior
+// NAME=value assignments, or after command wrappers like `env` (never `export`).
+const SHELL_WRAPPERS = new Set(['env', 'sudo', 'command', 'exec', 'nohup']);
+const ASSIGN_PREFIX_RE = /[A-Za-z_]\w*=/y;
+const CMD_WORD_RE = /[^\s;|&()`\\]+/y;
+
+function createCommandStartTracker(text) {
+  let pos = 0;
+  let prefixOk = true;
+  let inAssignValue = false;
+  let quote = null;
+  const stack = [];
+
+  return function startsShellCommandAt(index) {
+    while (pos < index) {
+      if (quote !== null) {
+        if (quote !== "'" && text[pos] === '\\') {
+          pos += 2;
+        } else {
+          if (text[pos] === (quote === '"' ? '"' : "'")) quote = null;
+          pos++;
+        }
+        continue;
+      }
+      const ch = text[pos];
+      if (ch === '\\') {
+        if (text[pos + 1] === '\n') {
+          // Escaped newline is a line continuation: preserve command context.
+          pos += 2;
+        } else {
+          if (!inAssignValue) prefixOk = false;
+          pos += 2;
+        }
+        continue;
+      }
+      if (ch === '`') {
+        if (stack.length > 0 && stack[stack.length - 1].kind === 'backtick') {
+          const frame = stack.pop();
+          prefixOk = frame.outerPrefixOk;
+          inAssignValue = frame.outerAssignValue;
+        } else {
+          // A substitution outside an assignment value supplies the command word.
+          stack.push({ kind: 'backtick', outerPrefixOk: inAssignValue, outerAssignValue: inAssignValue });
+          prefixOk = true;
+          inAssignValue = false;
+        }
+        pos++;
+        continue;
+      }
+      if (ch === '$' && text[pos + 1] === '(') {
+        stack.push({ kind: 'paren', outerPrefixOk: inAssignValue, outerAssignValue: inAssignValue });
+        prefixOk = true;
+        inAssignValue = false;
+        pos += 2;
+        continue;
+      }
+      if (ch === '(') {
+        stack.push({ kind: 'paren', outerPrefixOk: false, outerAssignValue: false });
+        prefixOk = true;
+        inAssignValue = false;
+        pos++;
+        continue;
+      }
+      if (ch === ')') {
+        if (stack.length > 0 && stack[stack.length - 1].kind === 'paren') {
+          const frame = stack.pop();
+          prefixOk = frame.outerPrefixOk;
+          inAssignValue = frame.outerAssignValue;
+        } else {
+          prefixOk = false;
+          inAssignValue = false;
+        }
+        pos++;
+        continue;
+      }
+      if (inAssignValue) {
+        if (ch === ' ' || ch === '\t' || ch === '\r') {
+          inAssignValue = false;
+          pos++;
+        } else if (ch === '\n' || ch === ';' || ch === '|' || ch === '&') {
+          inAssignValue = false;
+          prefixOk = true;
+          pos++;
+        } else if (isQuoteStart(text, pos)) {
+          quote = text[pos] === '$' ? "$'" : text[pos];
+          pos += quote.length;
+        } else {
+          pos++;
+        }
+        continue;
+      }
+      if (ch === ' ' || ch === '\t' || ch === '\r') {
+        pos++;
+      } else if (ch === '\n' || ch === ';' || ch === '|' || ch === '&') {
+        prefixOk = true;
+        pos++;
+      } else if (isQuoteStart(text, pos)) {
+        prefixOk = false;
+        quote = text[pos] === '$' ? "$'" : text[pos];
+        pos += quote.length;
+      } else if (prefixOk) {
+        ASSIGN_PREFIX_RE.lastIndex = pos;
+        const eq = ASSIGN_PREFIX_RE.exec(text);
+        if (eq && pos + eq[0].length <= index) {
+          pos += eq[0].length;
+          inAssignValue = true;
+          continue;
+        }
+        CMD_WORD_RE.lastIndex = pos;
+        const word = CMD_WORD_RE.exec(text);
+        if (word && pos + word[0].length <= index && SHELL_WRAPPERS.has(word[0])) {
+          pos += word[0].length;
+          continue;
+        }
+        prefixOk = false;
+        if (word && pos + word[0].length <= index) {
+          pos += word[0].length;
+        } else {
+          pos++;
+        }
+      } else {
+        pos++;
+      }
+    }
+    return prefixOk;
+  };
+}
+
 // Redact credential values in one pass, tracking the enclosing quote.
 function redactAssignments(text) {
   let out = '';
   let copied = 0;
   let scan = 0;
   let open = null; // '"', "'", "$'" or null
+  const heredocRanges = text.includes('<<') ? findHeredocRanges(text) : [];
+  const startsShellCommandAt = createCommandStartTracker(text);
   ASSIGNMENT_KEY.lastIndex = 0;
   let match;
   while ((match = ASSIGNMENT_KEY.exec(text))) {
     if (!CREDENTIAL_WORD.test(match[1])) continue;
     if (match[1].toLowerCase() === 'auth' && !match[0].includes('=') && !match[0].includes(':')) continue;
-    if (!match[0].includes('=') && !match[0].includes(':') && !/password|token|authorization/i.test(match[1])) continue;
-    const authScheme = match[1].toLowerCase() === 'authorization'
+    if (!match[0].includes('=') && !match[0].includes(':') && !/passw(?:or)?d|token|authorization/i.test(match[1])) continue;
+    const password = /passw(?:or)?d/i.test(match[1]);
+    const authScheme = password ? null : match[1].toLowerCase() === 'authorization'
       ? /^\S+\s+/.exec(text.slice(match.index + match[0].length))
       : /^(?:bearer|basic|token|bot)(?:\s+|[-_](?=<REDACTED>))/i.exec(text.slice(match.index + match[0].length));
     const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
@@ -192,14 +432,23 @@ function redactAssignments(text) {
         scan++;
       }
     }
-    const end = open === null ? wordEnd(text, valueStart) : enclosedEnd(text, valueStart, open);
+    const heredocRange = findContainingRange(heredocRanges, match.index);
+    // A shell assignment ending at the equals sign has no value. Spaces
+    // between it and the next command must not make that command a password.
+    if (open === null && !heredocRange
+      && /^[A-Za-z_]\w*$/.test(match[1])
+      && match[0].slice(match[1].length).startsWith('=')
+      && /=\s+$/.test(match[0]) && startsShellCommandAt(match.index)) continue;
+    const end = open === null
+      ? (heredocRange ? dataValueEnd(text, valueStart, heredocRange[1]) : wordEnd(text, valueStart))
+      : enclosedEnd(text, valueStart, open);
     if (end > valueStart && !isTokenCount(match[1], text.slice(valueStart, end))) {
       const prefix = match[1].toLowerCase() === 'authorization'
         ? `${text.slice(copied, match.index)}Authorization:`
         : match[1].toLowerCase() === '--token'
           ? `${text.slice(copied, match.index)}--token=`
-        : /password/i.test(match[1])
-          ? `${text.slice(copied, match.index)}${match[1].replace(/password/i, 'password')}${match[0].slice(match[1].length)}`
+        : password
+          ? `${text.slice(copied, match.index)}${match[1].replace(/passw(?:or)?d/i, 'password')}=`
           : text.slice(copied, valueStart);
       out += `${prefix}<REDACTED>`;
       copied = end;
@@ -211,18 +460,15 @@ function redactAssignments(text) {
 
 function sanitizeCommand(command) {
   const masked = String(command || '')
-    .replace(/\n/g, ' ')
-    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '<REDACTED>')
+    .replace(/-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g, '<REDACTED>')
     .replace(/\bsk-[A-Za-z0-9_-]{20,}/g, '<REDACTED>')
     .replace(/[A-Za-z0-9_.-]+/g, redactJwtsInChain);
   return redactAssignments(masked)
     .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
-    .replace(/password[= ][^ ]*/gi, 'password=<REDACTED>')
-    .replace(/\bghp_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bgho_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bghs_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>');
+    .replace(/gh[pousr]_[A-Za-z0-9_]+/g, '<REDACTED>')
+    .replace(/github_pat_[A-Za-z0-9_]+/g, '<REDACTED>')
+    .replace(/\n/g, ' ');
 }
 
 // The logs hold every Bash command, so they are owner-only and size-capped:
