@@ -11,12 +11,16 @@ const io = require('./context-profile-store-fs');
 const { planContextCarrier } = require('./context-carriers');
 const { classifySkillDirectory, eccCopyKeys } = require('./context-neighbors');
 const { loadContextRegistry } = require('./context-pack-registry');
-const { getStoreStatus } = require('./context-profile-store');
-const { DEFAULT_REPO_ROOT } = require('./context-profile-support');
+const { getStoreStatus, ownership } = require('./context-profile-store');
+const { DEFAULT_REPO_ROOT, stableStringify } = require('./context-profile-support');
 const claudeHome = require('./install-targets/claude-home');
-const { readSettings } = require('./install/claude-settings');
+const { parseSettings, readSettings, runWithSettingsLock, updateSettingsAtomic } = require('./install/claude-settings');
 const { assertWithinTrustedRoot } = require('./path-safety');
 
+const SCHEMA = 'ecc.context-listing-projection.v1';
+const RECEIPT_KEYS = ['carrierDigest', 'createdSettingsFile', 'keys', 'profileId', 'schemaVersion', 'settingsPath'];
+const NAME_ONLY = 'name-only';
+const DIGEST = /^[a-f0-9]{64}$/;
 const KEY = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const LIMITATIONS = Object.freeze([
   'Plugin skills are unaffected: Claude Code applies skillOverrides only to skills in a skills folder.',
@@ -114,10 +118,145 @@ function currentOverrides(settings, settingsPath) {
   return overrides;
 }
 
-/** Plan (and, unless `dryRun`, apply or remove) the listing projection. */
-function projectListing({ stateRoot, projectDir, dryRun = false, repoRoot = DEFAULT_REPO_ROOT,
-  env = process.env, homeDir = os.homedir() } = {}) {
+// The receipt is what lets ECC take a key back, so a damaged one stops the
+// command instead of reading as "ECC owns nothing".
+function readReceipt(receiptPath, settingsPath) {
+  if (!io.inspect(path.dirname(receiptPath), true).stat || !io.inspect(receiptPath, true).stat) return null;
+  const invalid = () => new Error(`Listing receipt integrity mismatch: ${receiptPath}`);
+  let receipt;
+  try { receipt = io.readJson(receiptPath); } catch { throw invalid(); }
+  if (!receipt || typeof receipt !== 'object' || stableStringify(Object.keys(receipt).sort()) !== stableStringify(RECEIPT_KEYS)
+    || receipt.schemaVersion !== SCHEMA || receipt.settingsPath !== settingsPath
+    || !Array.isArray(receipt.keys) || !receipt.keys.every(key => typeof key === 'string' && KEY.test(key))
+    || typeof receipt.createdSettingsFile !== 'boolean' || typeof receipt.profileId !== 'string'
+    || typeof receipt.carrierDigest !== 'string' || !DIGEST.test(receipt.carrierDigest)) throw invalid();
+  return receipt;
+}
+
+function writeReceipt(receiptPath, receipt) {
+  io.mkdir(path.dirname(receiptPath));
+  io.atomicJson(receiptPath, receipt);
+}
+
+// Compares the keys ECC owns with the keys it wants. Only a value that is still
+// ECC's own `name-only` is ever removed; anything else belongs to the user.
+function reconcile(owned, desired, overrides) {
+  const next = { ...overrides };
+  const add = [];
+  const remove = [];
+  const kept = [];
+  const keys = [];
+  for (const key of owned) {
+    if (desired.includes(key) || !Object.hasOwn(overrides, key)) continue;
+    if (overrides[key] === NAME_ONLY) { delete next[key]; remove.push(key); }
+    else kept.push(key);
+  }
+  for (const key of desired) {
+    // A wanted key that is missing is added even when the receipt already lists
+    // it: that is how an apply stopped after its intent receipt recovers.
+    if (!Object.hasOwn(overrides, key)) { next[key] = NAME_ONLY; add.push(key); keys.push(key); }
+    else if (owned.includes(key) && overrides[key] === NAME_ONLY) keys.push(key);
+    else kept.push(key);
+  }
+  return { next, add, remove: remove.sort(), kept: kept.sort(), keys };
+}
+
+function withOverrides(settings, outcome) {
+  const next = { ...settings };
+  if (Object.keys(outcome.next).length) next.skillOverrides = outcome.next;
+  else if (outcome.remove.length) delete next.skillOverrides;
+  return next;
+}
+
+function removeEmptySettings(settingsPath) {
+  const contents = () => {
+    try { return fs.readFileSync(settingsPath, 'utf8'); }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    }
+  };
+  const before = contents();
+  if (before === null || Object.keys(parseSettings(before, settingsPath)).length) return;
+  // The settings lock only holds off ECC writers, so look again before deleting.
+  if (contents() === before) fs.unlinkSync(settingsPath);
+}
+
+// Order matters for crashes: the intent receipt names every key that may be in
+// the settings before they are written, and the final one narrows it afterwards.
+function applyListing({ projectDir, settingsPath, receiptPath, desired, selection, checkpoint }) {
+  const evaluate = (receipt, settings) => reconcile(receipt?.keys || [], desired, currentOverrides(settings, settingsPath));
+  const changes = (receipt, outcome) => outcome.add.length > 0 || outcome.remove.length > 0
+    || stableStringify(receipt?.keys || []) !== stableStringify(outcome.keys);
+  const receipt = readReceipt(receiptPath, settingsPath);
+  const planned = evaluate(receipt, readSettings(settingsPath));
+  // Nothing to change means no lock either: acquiring it creates `.claude`.
+  if (!changes(receipt, planned)) return planned;
+  return runWithSettingsLock(settingsPath, () => {
+    settingsTarget(projectDir);
+    const current = readReceipt(receiptPath, settingsPath);
+    let outcome = evaluate(current, readSettings(settingsPath));
+    if (!changes(current, outcome)) return outcome;
+    let createdSettingsFile = current?.createdSettingsFile || false;
+    const record = keys => ({ schemaVersion: SCHEMA, settingsPath, keys, createdSettingsFile,
+      carrierDigest: selection.carrierDigest, profileId: selection.profileId });
+    if (outcome.add.length || outcome.remove.length) {
+      // May be retried on a concurrent edit, so always start from `current`.
+      updateSettingsAtomic(settingsPath, settings => {
+        createdSettingsFile = Boolean(current?.createdSettingsFile) || !fs.existsSync(settingsPath);
+        outcome = evaluate(current, settings);
+        return { settings: withOverrides(settings, outcome) };
+      }, { lockHeld: true, beforeCommit() {
+        writeReceipt(receiptPath, record([...new Set([...(current?.keys || []), ...outcome.add])].sort()));
+        checkpoint('intent-written');
+      } });
+      checkpoint('settings-written');
+    }
+    writeReceipt(receiptPath, record(outcome.keys));
+    return outcome;
+  });
+}
+
+// Needs only the receipt, so a stale or broken profile can still be undone.
+function removeListing({ projectDir, settingsPath, receiptPath, dryRun, checkpoint }) {
+  const evaluate = (receipt, settings) => reconcile(receipt.keys, [], currentOverrides(settings, settingsPath));
+  const nothing = { add: [], remove: [], kept: [] };
+  const receipt = readReceipt(receiptPath, settingsPath);
+  if (!receipt) return { status: dryRun ? 'proposed' : 'unchanged', ...nothing };
+  const planned = evaluate(receipt, readSettings(settingsPath));
+  if (dryRun) return { status: 'proposed', ...planned };
+  return runWithSettingsLock(settingsPath, () => {
+    settingsTarget(projectDir);
+    const current = readReceipt(receiptPath, settingsPath);
+    if (!current) return { status: 'unchanged', ...nothing };
+    let outcome = evaluate(current, readSettings(settingsPath));
+    if (outcome.remove.length) {
+      updateSettingsAtomic(settingsPath, settings => {
+        outcome = evaluate(current, settings);
+        return { settings: withOverrides(settings, outcome) };
+      }, { lockHeld: true });
+      checkpoint('settings-written');
+    }
+    if (current.createdSettingsFile) removeEmptySettings(settingsPath);
+    fs.unlinkSync(receiptPath);
+    io.syncDirectory(path.dirname(receiptPath));
+    return { status: 'removed', ...outcome };
+  });
+}
+
+/** Apply the stored profile to a project's skill listing, or take it back.
+ * `dryRun` reports what would change and writes nothing. */
+function projectListing({ stateRoot, projectDir, remove = false, dryRun = false, repoRoot = DEFAULT_REPO_ROOT,
+  env = process.env, homeDir = os.homedir(), onCheckpoint = () => {} } = {}) {
   const { project, settingsPath } = settingsTarget(projectDir);
+  const receiptPath = path.join(stateRoot, 'listing-projections', `${io.hash(settingsPath)}.json`);
+  const target = { projectDir, settingsPath, receiptPath, checkpoint: onCheckpoint };
+  const report = ({ status, add, remove: removed, kept }, counts, stale) => ({ status, settingsPath, receiptPath,
+    add, remove: removed, kept, ...counts, stale, limitations: [...LIMITATIONS] });
+  if (remove) {
+    if (!path.isAbsolute(stateRoot) || !ownership(stateRoot)) throw new Error(`Not an ECC managed store: ${stateRoot}`);
+    return report(removeListing({ ...target, dryRun }), { conflict: 0, descriptionDiffers: 0, absent: 0 }, false);
+  }
   const selection = storedSelection(stateRoot, repoRoot);
   if (selection.stale && !dryRun) {
     throw new Error('Stored profile source is stale; set the current generation before applying the listing');
@@ -127,15 +266,18 @@ function projectListing({ stateRoot, projectDir, dryRun = false, repoRoot = DEFA
   const found = folders.flatMap(folder => installedSkills(folder, eccCopies));
   if (!found.some(skill => skill.kind === 'ecc')) {
     throw new Error(`No ECC skill copy found in ${folders.join(' or ')}. `
-      + 'Claude Code ignores skillOverrides for plugin skills, so a plugin install cannot be narrowed this way.');
+      + 'Claude Code ignores skillOverrides for plugin skills, so a plugin install cannot be narrowed this way.'
+      + (readReceipt(receiptPath, settingsPath) ? ' Run again with --remove to drop the keys ECC wrote earlier.' : ''));
   }
-  const { keys, counts } = ownedKeys(selection.entries, found);
-  const overrides = currentOverrides(readSettings(settingsPath), settingsPath);
-  const receiptPath = path.join(stateRoot, 'listing-projections', `${io.hash(settingsPath)}.json`);
-  if (!dryRun) throw new Error('Applying the listing is not implemented yet');
-  return { status: 'proposed', settingsPath, receiptPath, add: keys.filter(key => !Object.hasOwn(overrides, key)),
-    remove: [], kept: keys.filter(key => Object.hasOwn(overrides, key)), ...counts, stale: selection.stale,
-    limitations: [...LIMITATIONS] };
+  const { keys: desired, counts } = ownedKeys(selection.entries, found);
+  if (dryRun) {
+    const receipt = readReceipt(receiptPath, settingsPath);
+    const planned = reconcile(receipt?.keys || [], desired, currentOverrides(readSettings(settingsPath), settingsPath));
+    return report({ ...planned, status: 'proposed' }, counts, selection.stale);
+  }
+  const outcome = applyListing({ ...target, desired, selection });
+  const status = outcome.add.length || outcome.remove.length ? 'applied' : 'unchanged';
+  return report({ ...outcome, status }, counts, selection.stale);
 }
 
 module.exports = { projectListing };
