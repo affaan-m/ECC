@@ -362,6 +362,9 @@ if (
       ['git clone https://john@corp.example:PASS@git.example.com/o/r.git', FAKE_VALUE],
       // Cloud database and registry tokens used as passwords pass 1,000 characters.
       ['psql postgres://app:PASS@db.example.com/prod', 'x'.repeat(2000)],
+      // No length is too long to hide, for the password or for the user before it.
+      ['psql postgres://app:PASS@db.example.com/prod', 'x'.repeat(20000)],
+      [`psql postgres://${'u'.repeat(1000)}:PASS@db.example.com/prod`, FAKE_VALUE],
     ];
     for (const [command, password] of cases) {
       assert.strictEqual(

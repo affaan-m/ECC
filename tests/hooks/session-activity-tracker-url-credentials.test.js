@@ -104,6 +104,7 @@ function runTests() {
       ['git clone https://john@corp.example:PASS@git.example.com/o/r.git', password],
       // Longer than the summary: the password goes before the text is cut.
       ['psql postgres://app:PASS@db.example.com/prod', 'x'.repeat(2000)],
+      ['psql postgres://app:PASS@db.example.com/prod', 'x'.repeat(20000)],
     ]) {
       const expected = command.replaceAll('PASS', '<REDACTED>');
       assert.deepStrictEqual(recorded(command.replaceAll('PASS', () => value)), [expected, expected, expected]);

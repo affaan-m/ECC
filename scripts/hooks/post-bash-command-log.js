@@ -214,7 +214,7 @@ function redactAssignments(text) {
 // kept and no text is scanned from two `://` starts. Applied last: after a
 // port, a named credential whose value has an `@` would otherwise lose the
 // name the rules above look for.
-const URL_PASSWORD = /(:\/\/[^\s:/"]{0,256}:)[^\s/"]{1,4096}(?=@)/g;
+const URL_PASSWORD = /(:\/\/[^\s:/"]*:)[^\s/"]+(?=@)/g;
 
 function sanitizeCommand(command) {
   const masked = String(command || '')
