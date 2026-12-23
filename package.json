@@ -555,6 +555,8 @@
     "operator:dashboard": "node scripts/operator-readiness-dashboard.js",
     "preview-pack:smoke": "node scripts/preview-pack-smoke.js",
     "release:approval-gate": "node scripts/release-approval-gate.js",
+    "qualify": "node scripts/ecc-qualify.js",
+    "qualify:write": "node scripts/ecc-qualify.js --write",
     "release:video-suite": "node scripts/release-video-suite.js",
     "control:pane": "node scripts/control-pane.js",
     "platform:audit": "node scripts/platform-audit.js",
