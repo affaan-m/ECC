@@ -235,28 +235,6 @@ function readTomlQuotedValue(content, start) {
   return null;
 }
 
-function stripTomlMultilineStrings(content) {
-  const tokens = /#[^\r\n]*|["']/g;
-  const parts = [];
-  let start = 0;
-  for (let token = tokens.exec(content); token; token = tokens.exec(content)) {
-    if (token[0].startsWith('#')) continue;
-    const quoted = readTomlQuotedValue(content, token.index);
-    if (!quoted) {
-      if (content.startsWith(token[0].repeat(3), token.index)) {
-        return parts.concat(content.slice(start, token.index)).join('');
-      }
-      continue;
-    }
-    tokens.lastIndex = quoted.end;
-    if (content.slice(token.index, quoted.end).includes('\n')) {
-      parts.push(content.slice(start, token.index), '""');
-      start = quoted.end;
-    }
-  }
-  return parts.concat(content.slice(start)).join('');
-}
-
 /**
  * Find a dependency array while keeping quoted values and comments intact.
  * This lightweight scan accepts inline tables too. Its cursor never rewinds,
@@ -434,52 +412,6 @@ function getGoDeps(projectDir) {
   }
 }
 
-// Read only a TOML key path. Quoted cfg selectors may contain dots, spaces or '='.
-function cargoKeyPath(line, header) {
-  const token = /[ \t]*(?:([a-zA-Z0-9_-]+)|'([^']*)'|"((?:[^"\\]|\\.)*)")[ \t]*/y;
-  token.lastIndex = header ? 1 : 0;
-  const parts = [];
-  while (parts.length < 5) {
-    const match = token.exec(line);
-    if (!match) return {};
-    const key = match[1] ?? match[2] ?? match[3].replace(/\\(?:u([\da-fA-F]{4})|U([\da-fA-F]{8})|.)/g, (escape, short, long) => {
-      const code = Number.parseInt(short || long, 16);
-      return code <= 0x7f ? String.fromCodePoint(code) : escape;
-    });
-    parts.push(key);
-    const separator = line[token.lastIndex++];
-    if (separator === (header ? ']' : '=')) {
-      if (header && !/^[ \t]*(?:#.*)?$/.test(line.slice(token.lastIndex))) return {};
-      return { parts, value: line.slice(token.lastIndex).trimStart() };
-    }
-    if (separator !== '.') return {};
-  }
-  return {};
-}
-
-// Only top-level inline fields can rename a crate. Skip strings and nested values.
-function cargoInlinePackage(value) {
-  if (!value.startsWith('{')) return;
-  let depth = 0;
-  let quote = '';
-  for (let i = 0; i < value.length; i++) {
-    const ch = value[i];
-    if (quote) {
-      if (ch === quote) quote = '';
-      else if (quote === '"' && ch === '\\') i++;
-      continue;
-    }
-    if (ch === '"' || ch === "'") quote = ch;
-    if (ch === '{' || ch === '[') depth++;
-    if (ch === '}' || ch === ']') depth--;
-    if (!depth || ch === '#') break;
-    if (depth === 1 && (ch === '{' || ch === ',')) {
-      const { parts, value: field } = cargoKeyPath(value.slice(i + 1), false);
-      if (parts?.length === 1 && parts[0] === 'package') return field;
-    }
-  }
-}
-
 /**
  * Read Cargo.toml for Rust crate dependencies
  * @param {string} projectDir - Project root directory
@@ -489,29 +421,18 @@ function getRustDeps(projectDir) {
   try {
     const cargoPath = path.join(projectDir, 'Cargo.toml');
     if (!fs.existsSync(cargoPath)) return [];
-    const content = fs.readFileSync(cargoPath, 'utf8');
-    const deps = new Map();
-    let table = [];
-    for (const rawLine of stripTomlMultilineStrings(content).split(/\r?\n/)) {
-      const line = rawLine.trimStart();
-      const header = line.startsWith('[');
-      const { parts, value } = cargoKeyPath(line, header);
-      if (header) table = parts;
-      if (!table || !parts) continue;
-      const pathParts = header ? table : [...table, ...parts];
-      const target = pathParts[0] === 'target';
-      const keys = target ? pathParts.slice(2) : pathParts;
-      const [section, crate, field] = keys;
-      if (!['dependencies', 'dev-dependencies', 'build-dependencies'].includes(section)) continue;
-      if (!crate || !/^[a-zA-Z0-9_-]+$/.test(crate) || keys.length > (header ? 2 : 3)) continue;
-      const id = JSON.stringify(pathParts.slice(0, target ? 4 : 2));
-      if (!deps.has(id)) deps.set(id, crate);
-      if (header) continue;
-      const declared = field === 'package' ? value : !field && cargoInlinePackage(value);
-      const match = declared && declared.match(/^(["'])([a-zA-Z0-9_-]+)\1/);
-      if (match) deps.set(id, match[2]);
-    }
-    return [...new Set(deps.values())];
+    const { parse } = require('@iarna/toml');
+    const manifest = parse(fs.readFileSync(cargoPath, 'utf8'));
+    const workspace = manifest.workspace?.dependencies;
+    const scopes = [manifest, ...Object.values(manifest.target ?? {})];
+    const sections = ['dependencies', 'dev-dependencies', 'build-dependencies'];
+    const deps = scopes.flatMap(scope => sections.flatMap(section =>
+      Object.entries(scope[section] ?? {}).map(([name, spec]) => {
+        const inherited = spec.workspace === true && workspace?.[name];
+        return spec.package ?? inherited?.package ?? name;
+      })
+    ));
+    return [...new Set(deps.filter(name => typeof name === 'string' && /^[a-zA-Z0-9_-]+$/.test(name)))];
   } catch {
     return [];
   }

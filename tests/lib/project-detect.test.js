@@ -589,6 +589,31 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('resolves multiline, escaped and inherited Cargo package names', () => {
+    const dir = createTempDir();
+    try {
+      for (const manifest of [
+        '[target.\'cfg(unix)\'.dependencies]\naxum = { features = [\n "derive"\n], package = "serde" }',
+        '[dependencies]\naxum = { package = "se\\u0072de" }',
+        '[dependencies.axum]\npackage = """serde"""',
+        '[dependencies]\naxum.workspace = true\n[workspace.dependencies]\naxum = { package = "serde" }',
+      ]) {
+        writeTestFile(dir, 'Cargo.toml', manifest);
+        assert.deepStrictEqual(getRustDeps(dir), ['serde'], manifest);
+      }
+      writeTestFile(dir, 'Cargo.toml', [
+        '[dependencies]',
+        'server = { workspace = true }',
+        '[workspace.dependencies]',
+        'server = { package = "axum" }',
+        'unused = { package = "actix-web" }',
+      ].join('\n'));
+      assert.deepStrictEqual(getRustDeps(dir), ['axum']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   if (test('detects a workspace dependency once across dotted Cargo fields', () => {
     const dir = createTempDir();
     try {
