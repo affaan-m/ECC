@@ -70,11 +70,19 @@ const execute = (box, argv, fake, extra = {}) => check.runCheck(check.parseArgs(
 
 test('argument parsing requires known flags and values', () => {
   assert.deepEqual(check.parseArgs([]), { run: false, userSkill: false, json: false, claude: 'claude', help: false });
-  const parsed = check.parseArgs(['--run', '--user-skill', '--json', '--claude', '/x/claude']);
-  assert.deepEqual(parsed, { run: true, userSkill: true, json: true, claude: '/x/claude', help: false });
+  const claude = path.resolve('/x/claude');
+  const parsed = check.parseArgs(['--run', '--user-skill', '--json', '--claude', claude]);
+  assert.deepEqual(parsed, { run: true, userSkill: true, json: true, claude, help: false });
   assert.throws(() => check.parseArgs(['--claude']), /Missing value for --claude/);
   assert.throws(() => check.parseArgs(['--claude', '--run']), /Missing value for --claude/);
   assert.throws(() => check.parseArgs(['--bogus']), /Unknown argument: --bogus/);
+});
+
+test('a relative --claude path is fixed to the starting folder, a bare name stays a PATH lookup', () => {
+  const claudeOf = value => check.parseArgs(['--claude', value]).claude;
+  assert.equal(claudeOf('./bin/claude'), path.resolve('bin/claude'));
+  assert.equal(claudeOf('../claude'), path.resolve('../claude'));
+  assert.equal(claudeOf('claude-next'), 'claude-next');
 });
 
 test('without --run the script prints usage and does nothing', () => sandbox(({ homeDir, tmpDir }) => {
@@ -170,6 +178,14 @@ test('cleanup removes only the unchanged copy and the folders it had to create',
   assert.equal(fs.readFileSync(file, 'utf8'), 'edited meanwhile');
 }));
 
+test('cleanup leaves the whole folder when a file was added to it', () => sandbox(({ skillsDir }) => {
+  const created = check.prepareUserSkill({ skillsDir, content: Buffer.from('ecc') });
+  const folder = path.join(skillsDir, 'python-patterns');
+  fs.writeFileSync(path.join(folder, 'notes.md'), 'mine');
+  assert.match(created.cleanup(), /left in place/);
+  assert.deepEqual(fs.readdirSync(folder).sort(), ['SKILL.md', 'notes.md']);
+}));
+
 test('a full default run passes and leaves the claude environment alone', () => sandbox(async box => {
   const fake = fakeSpawn(box);
   const report = await execute(box, ['--run'], fake);
@@ -184,6 +200,11 @@ test('a full default run passes and leaves the claude environment alone', () => 
     assert.deepEqual(call.options.env, {});
     assert.equal(call.args[call.args.indexOf('--setting-sources') + 1], 'project,local');
     assert.equal(call.options.shell, false);
+  }
+  // spawnSync waits for the child to exit, so a timeout has to be one it cannot ignore.
+  for (const call of fake.calls) {
+    assert.ok(call.options.timeout > 0);
+    assert.equal(call.options.killSignal, 'SIGKILL');
   }
   const listings = fake.calls.filter(call => call.args.includes('listing'));
   assert.equal(listings.length, 2);

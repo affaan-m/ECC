@@ -97,15 +97,15 @@ Applying changes nothing in these cases:
 - No ECC skill copy is found in the user or project skills folder. The message separates the two causes: skills with ECC names whose text differs (edited, or from another ECC version), and none at all. Claude Code ignores `skillOverrides` for plugin skills, so a plugin install cannot be narrowed this way.
 - The settings file or `.claude` is a symlink or resolves outside the project.
 - The user, project or local settings file does not parse, or holds a `skillOverrides` value that is not an object.
-- The stored profile changes, or another ECC process holds the settings lock, while it runs.
+- The stored profile changes or is caught mid-update, or another ECC process holds the settings lock, while it runs.
 
 `--remove` needs only the receipt and the local settings file. It is stopped by a symlink, a held lock, a damaged receipt, or a local settings file it cannot read, but not by the state of the profile, the skill copies or the other settings files.
 
 An override applies to a name, so a key is written only when every same-named skill in those two folders is an ECC copy: folder name, frontmatter name and description all match the registry. The result counts what was left alone as `conflict` (an ECC copy and another skill share the name), `descriptionDiffers` (skills of that name exist, but none is an ECC copy: edited, from another version, in a renamed folder, or unreadable) and `absent`. Skills outside ECC are never written. Skills folders above or below the project folder are not checked.
 
-Claude Code merges `skillOverrides` from the user, project and local settings key by key, and the local file wins. A skill that the user or project `settings.json` already sets is therefore left to that setting and reported under `kept`; otherwise a skill turned off there would be listed again. This is checked when the command runs: after setting an ECC skill there, apply again, because until then the earlier `name-only` key still wins.
+Claude Code merges `skillOverrides` from the user, project and local settings key by key, and the local file wins. A skill that the user or project `settings.json` already sets is therefore left to that setting and reported under `kept`; otherwise a skill turned off there would be listed again. This is checked when the command runs, and again under the settings lock, together with the installed skill copies. After setting an ECC skill there, apply again, because until then the earlier `name-only` key still wins.
 
-A receipt in the profile store, one per project settings file, records the keys ECC wrote. Applying again adds and removes only the difference. A key that was already in the local file, or whose value the user changed, belongs to the user from then on and is reported under `kept`. `--remove` takes back the keys that still hold ECC's value. If apply created the settings file and nothing else is left in it, the file is deleted, even when the user has since replaced it. Remove restores content, not the original formatting, and an empty `.claude` folder goes too if apply created it. The receipt is written before the settings and narrowed after them, so an interrupted run is completed by running the command again. Until an interrupted or failed run is repeated, and whenever the file is rewritten by hand, a key named on the receipt is treated as ECC's if its value is `name-only`.
+A receipt in the profile store, one per project settings file, records the keys ECC wrote. Applying again adds and removes only the difference. A key that was already in the local file, or whose value the user changed, belongs to the user from then on and is reported under `kept`. `--remove` takes back the keys that still hold ECC's value. If apply created the settings file and nothing else is left in it, the file is deleted, even when the user has since replaced it. Remove restores content, not the original formatting: an empty `skillOverrides` that was there before stays. An empty `.claude` folder goes too if apply created it. The receipt is written before the settings and narrowed after them, so an interrupted run is completed by running the command again. Until an interrupted or failed run is repeated, and whenever the file is rewritten by hand, a key named on the receipt is treated as ECC's if its value is `name-only`.
 
 The receipt belongs to one settings path and one profile store. Run `--remove` before moving or renaming a project; afterwards, or with another `--state-root`, the command cannot tell whose the remaining keys are. It then changes nothing, returns `no-receipt` and lists the name-only keys under `kept`, to be deleted by hand.
 
@@ -125,8 +125,8 @@ Claude Code reads the change when a new session starts. `node scripts/dev/check-
 
 | Skill copies in | Claude Code | Result |
 | --- | --- | --- |
-| Project skills folder | 2.1.321, 2.1.355 | pass |
-| User skills folder | 2.1.321 | pass |
+| Project skills folder | 2.1.321, 2.1.355, 2.1.357 | pass |
+| User skills folder | 2.1.321, 2.1.357 | pass |
 
 Other versions and platforms have not been checked live.
 
