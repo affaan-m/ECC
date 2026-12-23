@@ -19,6 +19,7 @@ const { generateSessionSummary } = require('../lib/llm-summary');
 
 const SUMMARY_START_MARKER = '<!-- ECC:SUMMARY:START -->';
 const SUMMARY_END_MARKER = '<!-- ECC:SUMMARY:END -->';
+const TRANSCRIPT_UUID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -90,6 +91,20 @@ function selectActiveSessionPath(sessions, cwd, currentProject, readFn = readFil
   return projectMatch;
 }
 
+/**
+ * Path of the session file session-end.js named after this transcript
+ * (`YYYY-MM-DD-<last 8 chars of the UUID>-session.tmp`), or null.
+ * Mirrors session-end.js#sessionShortId, which cannot be imported because that
+ * hook reads stdin on load.
+ */
+function findOwnSessionPath(sessions, transcriptPath) {
+  const m = transcriptPath ? path.basename(transcriptPath).match(TRANSCRIPT_UUID) : null;
+  if (!m) return null;
+  const suffix = `${m[1].slice(-8).toLowerCase()}-session.tmp`;
+  const own = sessions.find(s => path.basename(s.path).slice('YYYY-MM-DD-'.length) === suffix);
+  return own ? own.path : null;
+}
+
 const MAX_STDIN = 1024 * 1024;
 let stdinData = '';
 
@@ -135,10 +150,12 @@ async function main() {
     process.exit(0);
   }
 
-  // Select the session for THIS worktree, not merely the newest across all
-  // projects (the sessions dir is shared). Skip when none matches rather than
-  // writing the summary into a foreign project's session file.
-  const activeSession = selectActiveSessionPath(sessions, process.cwd(), getProjectName());
+  // Prefer the file of the session being compacted: another session may be open
+  // in the same worktree. Otherwise select the session for THIS worktree, not
+  // merely the newest across all projects (the sessions dir is shared). Skip
+  // when none matches rather than writing the summary into a foreign project's
+  // session file.
+  const activeSession = findOwnSessionPath(sessions, transcriptPath) || selectActiveSessionPath(sessions, process.cwd(), getProjectName());
   if (!activeSession) {
     log('[PreCompact] No session matches the current worktree; skipping annotation');
     process.exit(0);
