@@ -34,6 +34,8 @@ ecc profile prepare-native --state-root /absolute/dedicated/profile-store --nati
 ecc profile native-status --state-root /absolute/dedicated/profile-store --native-root /absolute/dedicated/native-store --json
 ecc profile run --state-root /absolute/dedicated/profile-store --native-root /absolute/dedicated/native-store --task-input task.json --dry-run --json
 ecc profile start --state-root /absolute/dedicated/profile-store --native-root /absolute/dedicated/native-store
+ecc profile listing --state-root /absolute/dedicated/profile-store --project . --dry-run --json
+ecc profile listing --state-root /absolute/dedicated/profile-store --project . --remove --json
 ```
 
 `set` materializes a verified generation and records the configured choice. `generationRoot` identifies the provider-shaped payload. A configured generation does not claim a running provider loaded it. Provider-owned skills can remain visible alongside ECC skills.
@@ -84,6 +86,22 @@ The hook is inert unless `ECC_CONTEXT_STATE_ROOT` names the store, and it is not
 
 Both hooks honor `ECC_HOOKS_ENABLED`, `ECC_HOOK_PROFILE` and `ECC_DISABLED_HOOKS` through `run-with-flags`.
 
+## Claude listing projection (skills-folder installs)
+
+Claude Code lists the name and description of every installed skill in each session. `ecc profile listing` carries the stored Claude profile into that listing for ECC skills copied into a skills folder: the skills the profile routes or excludes are listed by name only, and stay installed and invocable. It writes `"name-only"` entries under `skillOverrides` in the project's `.claude/settings.local.json`. The profile store remains the only authority; the command compiles the stored selection from current sources and keeps no list of its own.
+
+The command changes nothing in these cases:
+
+- The store holds no Claude profile, needs recovery, or no longer matches the canonical sources. `--dry-run` still reports a stale store, with `stale: true`.
+- No ECC skill copy is found in the user or project skills folder. Claude Code ignores `skillOverrides` for plugin skills, so a plugin install cannot be narrowed this way.
+- The settings file does not parse, is a symlink, resolves outside the project, or holds a `skillOverrides` value that is not an object.
+
+An override applies to a name, so a key is written only when every same-named skill in those two folders is an ECC copy: folder name, frontmatter name and description all match the registry. The result counts what was left alone as `conflict` (an ECC copy and another skill share the name), `descriptionDiffers` (the installed text is not this registry's, for example an edited or older copy) and `absent`. Skills outside ECC are never written.
+
+A receipt in the profile store, one per project settings file, records the keys ECC wrote. Applying again adds and removes only the difference. A key whose value the user changed belongs to the user from then on and is reported under `kept`. `--remove` needs only the receipt, so it also works when the profile is stale; it takes back the keys that still hold ECC's value and deletes the settings file only if ECC created it and nothing else is in it. Remove restores content, not the original formatting. The receipt is written before the settings and narrowed after them, so an interrupted run is completed by running the command again.
+
+Claude Code reads the change when a new session starts. `node scripts/dev/check-claude-listing-projection.js --run` checks the effect against an installed, signed-in Claude Code; it starts three short sessions and is not part of the test suite or the package.
+
 ## Isolated native Codex generations
 
 `prepare-native` registers the managed carrier in a fresh ECC-owned home, verifies exact discovery through the allowlisted Codex 0.154.0 or 0.155.1 binary, and only then selects that native generation. It writes a bounded `AGENTS.md` bootstrap bound to the installed CLI source, managed roots, carrier, executable and receipt. It copies no credentials or user configuration and never rewrites the user's provider home. `native-status` checks the recorded generation, executable fingerprint, bootstrap source identity and managed-store binding. A launch pins that verified binary instead of resolving a different executable from PATH. Explicit preparation can refresh a changed executable or installed-source binding while preserving the prior generation and receipts.
@@ -119,6 +137,8 @@ These are attributed adaptations of concepts; contributor commits have not been 
 The store recovers actual process exits at five durable boundaries: prepared journal, file publication, generation publication, receipt publication and state publication. An interruption before the initial ownership marker is published, or a corrupted partial kernel write, is preserved for inspection. These cases do not receive an automatic recovery claim.
 
 Small authenticated Claude pilots now provide task and token observations, but they are descriptive and the evaluation gate remains `review-required`. Adequately powered task-quality canaries and whole-context measurements need additional evidence. The opt-in interactive bootstrap has local source, discovery and terminal-start evidence, but authenticated task behavior and native skill invocation remain unobserved. Isolated Codex registration, switching, refresh and rollback have local native evidence; changing a live user installation still requires its own ownership and recovery contract. Fresh-install default changes, existing-user migration, other-provider activation, hook plans, ECC Tools compatibility, hosted rollout and package publication remain outside this local preview.
+
+The Claude listing projection changes one project's local settings and no user-level file. It relies on Claude Code honoring `skillOverrides` for skills-folder skills, which is host behavior ECC cannot enforce, so the live check must be repeated when that behavior changes. Plugin installs, user-level settings and skills outside ECC are outside its contract.
 
 The optional routing index binds its advisory metadata, including its trigger snapshot, to the current managed receipt. Trigger content is not part of the carrier generation itself, so rebuilding can use newly curated triggers without changing that generation. No skill body or permission is admitted by the index; the resolver re-verifies canonical sources. Suggestions also require an exact name or the fallback's absolute evidence floor, plus the routing policy's name/trigger anchor, so weak ranking matches remain silent.
 
