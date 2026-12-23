@@ -115,9 +115,9 @@ Measured with Claude Code 2.1.321 on Windows 11, Haiku, one run each, with all 3
 | --- | --- | --- |
 | Skill listing | 29,987 characters | 15,742 characters |
 | Cache-creation tokens at session start | 20,888 | 16,187 |
-| ECC skills listed with a description | 49, chosen by Claude Code | 3, the profile's selection |
+| ECC skills listed with a description | 50, chosen by Claude Code | 3, the profile's selection |
 
-These are descriptive single runs, not a benchmark. The trade-off is in the last row: without the projection Claude Code fills its listing budget with descriptions it ranks itself, and none of Lean's three selected skills was among those 49. With it, the profile decides, and every other ECC skill is a bare name that the model must recognize or the user must name. Task quality under that trade-off has not been measured.
+These are descriptive single runs, not a benchmark. The trade-off is in the last row: without the projection Claude Code described the first skills in alphabetical order that fit its listing budget, and none of Lean's three selected skills was among those 50. With it, the profile decides, and every other ECC skill is a bare name that the model must recognize or the user must name. Task quality under that trade-off has not been measured.
 
 Uninstalling ECC does not take the keys back. Run `--remove` in each project first, while the profile store still exists.
 
