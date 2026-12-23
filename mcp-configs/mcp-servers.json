@@ -122,6 +122,14 @@
       "url": "https://search.parallel.ai/mcp",
       "description": "Parallel Web Search — LLM-optimized web_search and web_fetch tools that take an objective + queries and return citation-backed excerpts in a single call (replaces multiple keyword searches). Works key-free for anonymous use. For higher rate limits, add a headers block: { \"Authorization\": \"Bearer YOUR_PARALLEL_API_KEY_HERE\" } using a key from platform.parallel.ai."
     },
+    "serpapi": {
+      "type": "http",
+      "url": "https://mcp.serpapi.com/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_SERPAPI_API_KEY_HERE"
+      },
+      "description": "SerpApi search — results from Google, Google Maps, Amazon, YouTube and 100+ other engines through SerpApi's hosted MCP server. Needs a SerpApi API key (the free plan includes 250 searches a month): replace the placeholder in the headers block with a key from serpapi.com/dashboard."
+    },
     "arcmira": {
       "type": "http",
       "url": "https://mcp.arcmira.com/mcp",
