@@ -122,3 +122,73 @@ The known limits are listed in
 - Configured exempt globs take precedence over sensitivity.
 - Read-only git commands keep `main`'s exposure to git-config-driven
   execution.
+
+## 2026-12-23: same-batch shell regression evidence
+
+This section records the shell-consumer change from #4460, combined in #4475.
+The implementation and focused suites were tested at
+`4dd4a7d4c73d8e4a3be5af48317ee9a05d9c7869`, against current main
+`40de59afeb0e345d880c9847ee7e4abaf77a918e`, on macOS with Node.js 24.9.0.
+The accompanying documentation and SARIF do not change the implementation.
+
+### Boundary and controls
+
+An edit and its dependent build can arrive in one assistant message. If the
+edit is denied, the build must wait until the agent receives the denial and
+resends the work. The new check uses the existing denied-call batch identity,
+not a guess about paths mentioned in a command. Existing destructive and
+routine shell gates still run first. Read-only commands retain their existing
+path, and no new explicit permission-allow decision is emitted.
+
+A registered-hook replay uses isolated state and transcript files, invokes
+`run-with-flags.js` through the edit, Bash and PowerShell hook identifiers,
+and supplies build commands as hook input data. It does not execute those
+commands. The observed decisions are:
+
+| Hook sequence | Current main, both shells | Combined change, both shells |
+| --- | --- | --- |
+| First-touch edit | deny | deny |
+| Dependent build in that batch | pass | deny |
+| Read-only command in that batch | pass | pass |
+| Resent edit after the denial results | pass | pass |
+| Resent build after the denial results | pass | pass |
+
+The focused guard suite also covers routine opt-out, destructive retries,
+subagent commands, newer messages, turn changes, missing IDs and transcripts,
+clipped result-only tails, state-write failures, and stale concurrent writers.
+An existing exempt-glob fixture now uses an owned temporary project directory;
+it does not depend on the unrelated contents of `/tmp/x`.
+
+### Focused validation and scenario scanner
+
+| Command | Result |
+| --- | --- |
+| `node tests/hooks/gateguard-fact-force.test.js` | 1169 passed, 0 failed |
+| `node tests/hooks/gateguard-metrics.test.js` | 21 passed, 0 failed |
+| `node tests/lib/gateguard-state.test.js` | 10 passed, 0 failed |
+| `node tests/lib/gateguard-turn-scan.test.js` | 24 passed, 0 failed |
+| `node scripts/ci/scan-supply-chain-iocs.js` | passed, 343 files inspected |
+
+The repository scenario scanner generated
+[gateguard-batch-shell.sarif](gateguard-batch-shell.sarif):
+
+```bash
+node scripts/dev/gateguard-eval.js --markdown \
+  --baseline 40de59afeb0e345d880c9847ee7e4abaf77a918e \
+  --sarif docs/security/evidence/gateguard-batch-shell.sarif
+```
+
+Both trees pass all 21 existing scenarios and 198 hook steps. The scan exits
+zero with no must-deny bypasses, explicit allows, hook errors or expectation
+mismatches. SARIF has zero results and omits local paths, commands, content and
+timing. The existing corpus checks preservation of the earlier guard behavior;
+the focused suite and registered-hook replay above exercise the new batch rule.
+
+### Remaining limits
+
+This is local hook and scenario evidence. It does not establish authenticated
+Claude Code scheduling or native PowerShell execution. The existing local
+transcript trust, bounded tail, missing-identity and persistence-failure limits
+remain documented in the design notes. A command that runs before the denied
+edit cannot be stopped retroactively. Hosted checks remain a separate merge
+requirement.
