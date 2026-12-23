@@ -29,6 +29,29 @@ function stripSurroundingQuotes(value) {
   return trimmed;
 }
 
+/**
+ * Find the quote that closes the one at openIndex inside a tool argument, or -1
+ * when that character is not a quote. A single quote next to a word character on
+ * its outer side is an apostrophe, on either end of the string.
+ */
+function findArgumentQuoteEnd(value, openIndex) {
+  const quote = value[openIndex];
+  const isApostrophe = outerCharacter => quote === "'" && /\w/.test(outerCharacter || '');
+
+  if (value[openIndex - 1] === '\\' || isApostrophe(value[openIndex - 1])) {
+    return -1;
+  }
+
+  for (let index = openIndex + 1; index < value.length; index += 1) {
+    if (value[index] === '\\') {
+      index += 1;
+    } else if (value[index] === quote && !isApostrophe(value[index + 1])) {
+      return index;
+    }
+  }
+  return -1;
+}
+
 function splitTopLevelToolList(value) {
   const items = [];
   const delimiters = [];
@@ -50,11 +73,18 @@ function splitTopLevelToolList(value) {
       continue;
     }
 
-    // Inside a parenthesised argument the quotes belong to the argument, not to
-    // the item list: an apostrophe there must not open a quote that swallows the
-    // tools after it.
-    if ((character === '"' || character === "'") && delimiters.length === 0) {
-      quote = character;
+    // Inside a parenthesised argument an apostrophe may be plain text ("don't"),
+    // so a quote only opens there when the argument also closes it. Otherwise it
+    // would swallow the tools after it.
+    if (character === '"' || character === "'") {
+      if (delimiters.length === 0) {
+        quote = character;
+      } else {
+        const closingIndex = findArgumentQuoteEnd(value, index);
+        if (closingIndex !== -1) {
+          index = closingIndex;
+        }
+      }
       continue;
     }
 
