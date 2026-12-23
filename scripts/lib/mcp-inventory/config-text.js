@@ -11,8 +11,9 @@ function isRegularFile(filePath) {
 }
 
 /**
- * Text of a configuration file, or null when the path is missing or is not a
- * regular file. Throws when the file is there but cannot be read.
+ * Text of a configuration file without a byte order mark, or null when the path
+ * is missing or is not a regular file. Throws when the file is there but cannot
+ * be read.
  *
  * The check and the read use one descriptor. A path that is replaced in between
  * therefore gives the file that was checked, never the other one.
@@ -30,7 +31,8 @@ function readConfigText(filePath) {
     return null;
   }
   try {
-    return fs.fstatSync(descriptor).isFile() ? fs.readFileSync(descriptor, 'utf8') : null;
+    if (!fs.fstatSync(descriptor).isFile()) return null;
+    return fs.readFileSync(descriptor, 'utf8').replace(/^\uFEFF/, '');
   } finally {
     fs.closeSync(descriptor);
   }
