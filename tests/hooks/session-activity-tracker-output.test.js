@@ -261,6 +261,7 @@ function runTests() {
       { input: 'authorization=Custom "zx canary-q1"', leaked: ['zx', 'canary-q1'] },
       { input: "authorization=DPoP 'yv canary-q2'", leaked: ['yv', 'canary-q2'] },
       { input: 'authorization=Custom+Scheme "wj canary-q3"', leaked: ['wj', 'canary-q3'] },
+      { input: 'authorization=CustomScheme /slash-canary-q4', leaked: ['slash-canary-q4'] },
     ];
     const tmpHome = makeTempDir();
     const env = { ...withTempHome(tmpHome), CLAUDE_HOOK_EVENT_NAME: 'PostToolUse', ECC_SESSION_ID: 'sess-auth-shapes' };

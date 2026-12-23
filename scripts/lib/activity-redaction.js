@@ -30,7 +30,7 @@ const TEXT_VALUE_SOURCE = /[{[].*|(?:\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\
 const DIGEST_PARAMS_SOURCE = /(?:[A-Za-z_][\w-]*=(?:"(?:\\.|[^"\\])*"|[^\s,]+)(?:\s*,\s*|(?=\s*$)))+/.source;
 const KNOWN_AUTH_SCHEME = /^(?:bearer|basic|token|bot|negotiate|digest|ntlm)\s+/i;
 const AUTH_SCHEME_TOKEN = /^[A-Za-z][A-Za-z0-9!#$%&'*+\-.^_`|~]*\s+/;
-const AUTH_COMMAND_FOLLOW = /^(?:\.\/|\/|(?:npm|yarn|pnpm|bun|node|python3?|pytest|curl|wget|git|docker|sh|bash|env|echo|cat|ls|go|cargo|make|npx|uv|pip3?|jest|vitest)\s+\S)/i;
+const AUTH_COMMAND_FOLLOW = /^(?:npm|yarn|pnpm|bun|node|python3?|pytest|curl|wget|git|docker|sh|bash|env|echo|cat|ls|go|cargo|make|npx|uv|pip3?|jest|vitest)(?:\s|$)/i;
 const NEXT_ASSIGNMENT = /^([\w.-]+)\s*([:=])\s*([^\s]+)/;
 
 function matchAuthScheme(afterMatch, isAuthHeader, isAuth, separator) {

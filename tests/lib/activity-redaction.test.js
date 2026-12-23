@@ -85,6 +85,18 @@ test('redacts credential after Negotiate in authorization assignments', () => {
     'Authorization:<REDACTED> npm test'
   );
   assert.strictEqual(
+    redactSecrets('authorization=opaque-canary-value make'),
+    'Authorization:<REDACTED> make'
+  );
+  assert.strictEqual(
+    redactSecrets('authorization=CustomScheme /opaque-canary-value'),
+    'Authorization:<REDACTED>'
+  );
+  assert.strictEqual(
+    redactSecrets('authorization=CustomScheme ./opaque-canary-value'),
+    'Authorization:<REDACTED>'
+  );
+  assert.strictEqual(
     redactSecrets('authorization=DPoP abc'),
     'Authorization:<REDACTED>'
   );
