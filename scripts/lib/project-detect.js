@@ -439,9 +439,9 @@ function cargoKeyPath(line, header) {
   const token = /[ \t]*(?:([a-zA-Z0-9_-]+)|'([^']*)'|"((?:[^"\\]|\\.)*)")[ \t]*/y;
   token.lastIndex = header ? 1 : 0;
   const parts = [];
-  while (parts.length < 4) {
+  while (parts.length < 5) {
     const match = token.exec(line);
-    if (!match) return [];
+    if (!match) return {};
     const key = match[1] ?? match[2] ?? match[3].replace(/\\(?:u([\da-fA-F]{4})|U([\da-fA-F]{8})|.)/g, (escape, short, long) => {
       const code = Number.parseInt(short || long, 16);
       return code <= 0x7f ? String.fromCodePoint(code) : escape;
@@ -449,12 +449,35 @@ function cargoKeyPath(line, header) {
     parts.push(key);
     const separator = line[token.lastIndex++];
     if (separator === (header ? ']' : '=')) {
-      if (header && !/^[ \t]*(?:#.*)?$/.test(line.slice(token.lastIndex))) return [];
-      return parts;
+      if (header && !/^[ \t]*(?:#.*)?$/.test(line.slice(token.lastIndex))) return {};
+      return { parts, value: line.slice(token.lastIndex).trimStart() };
     }
-    if (separator !== '.') return [];
+    if (separator !== '.') return {};
   }
-  return [];
+  return {};
+}
+
+// Only top-level inline fields can rename a crate. Skip strings and nested values.
+function cargoInlinePackage(value) {
+  if (!value.startsWith('{')) return;
+  let depth = 0;
+  let quote = '';
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (quote) {
+      if (ch === quote) quote = '';
+      else if (quote === '"' && ch === '\\') i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") quote = ch;
+    if (ch === '{' || ch === '[') depth++;
+    if (ch === '}' || ch === ']') depth--;
+    if (!depth || ch === '#') break;
+    if (depth === 1 && (ch === '{' || ch === ',')) {
+      const { parts, value: field } = cargoKeyPath(value.slice(i + 1), false);
+      if (parts?.length === 1 && parts[0] === 'package') return field;
+    }
+  }
 }
 
 /**
@@ -467,22 +490,28 @@ function getRustDeps(projectDir) {
     const cargoPath = path.join(projectDir, 'Cargo.toml');
     if (!fs.existsSync(cargoPath)) return [];
     const content = fs.readFileSync(cargoPath, 'utf8');
-    const deps = new Set();
-    let inDependencySection = false;
+    const deps = new Map();
+    let table = [];
     for (const rawLine of stripTomlMultilineStrings(content).split(/\r?\n/)) {
       const line = rawLine.trimStart();
-      if (line.startsWith('[')) {
-        const parts = cargoKeyPath(line, true);
-        const keys = parts[0] === 'target' ? parts.slice(2) : parts;
-        const section = ['dependencies', 'dev-dependencies', 'build-dependencies'].includes(keys[0]);
-        inDependencySection = section && keys.length === 1;
-        if (section && keys.length === 2 && /^[a-zA-Z0-9_-]+$/.test(keys[1])) deps.add(keys[1]);
-      } else if (inDependencySection) {
-        const keys = cargoKeyPath(line, false);
-        if (keys.length <= 2 && keys[0] && /^[a-zA-Z0-9_-]+$/.test(keys[0])) deps.add(keys[0]);
-      }
+      const header = line.startsWith('[');
+      const { parts, value } = cargoKeyPath(line, header);
+      if (header) table = parts;
+      if (!table || !parts) continue;
+      const pathParts = header ? table : [...table, ...parts];
+      const target = pathParts[0] === 'target';
+      const keys = target ? pathParts.slice(2) : pathParts;
+      const [section, crate, field] = keys;
+      if (!['dependencies', 'dev-dependencies', 'build-dependencies'].includes(section)) continue;
+      if (!crate || !/^[a-zA-Z0-9_-]+$/.test(crate) || keys.length > (header ? 2 : 3)) continue;
+      const id = JSON.stringify(pathParts.slice(0, target ? 4 : 2));
+      if (!deps.has(id)) deps.set(id, crate);
+      if (header) continue;
+      const declared = field === 'package' ? value : !field && cargoInlinePackage(value);
+      const match = declared && declared.match(/^(["'])([a-zA-Z0-9_-]+)\1/);
+      if (match) deps.set(id, match[2]);
     }
-    return [...deps];
+    return [...new Set(deps.values())];
   } catch {
     return [];
   }

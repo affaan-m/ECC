@@ -549,6 +549,46 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('limits dotted Cargo keys to local and target dependency paths', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'Cargo.toml', [
+        'dependencies.serde.version = "1"',
+        'target.linux.dependencies.tokio = "1"',
+        '[target.windows]',
+        'dependencies.tower = "1"',
+        '[workspace]',
+        'dependencies.axum = "0.8"',
+        '[package.metadata]',
+        'dependencies.actix-web = "4"',
+      ].join('\n'));
+      assert.deepStrictEqual(getRustDeps(dir), ['serde', 'tokio', 'tower']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('uses explicit Cargo package names before mapping frameworks', () => {
+    const dir = createTempDir();
+    try {
+      for (const manifest of [
+        'dependencies.axum = { package = "serde" }',
+        'dependencies.axum.package = "serde"\ndependencies.axum.version = "1"',
+        '[dependencies.axum]\npackage = "serde"',
+        '[target.linux.dependencies]\naxum = { features = ["a", "b"], package = "serde" }',
+        '[build-dependencies]\naxum = { version = "1", "package" = \'serde\' }',
+      ]) {
+        writeTestFile(dir, 'Cargo.toml', manifest);
+        assert.deepStrictEqual(getRustDeps(dir), ['serde'], manifest);
+        assert(!detectProjectType(dir).frameworks.includes('axum'), manifest);
+      }
+      writeTestFile(dir, 'Cargo.toml', '[dependencies]\nserver = { package = "axum" }');
+      assert.strictEqual(detectProjectType(dir).primary, 'axum');
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   if (test('detects a workspace dependency once across dotted Cargo fields', () => {
     const dir = createTempDir();
     try {
