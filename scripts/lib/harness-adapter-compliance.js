@@ -474,6 +474,35 @@ const ADAPTER_RECORDS = Object.freeze([
     ],
   },
   {
+    id: 'atomcode',
+    harness: 'AtomCode',
+    state: 'Adapter-backed',
+    supported_assets: [
+      'explicitly selected skills installed under ~/.atomcode/skills/',
+    ],
+    unsupported_surfaces: [
+      'Claude agents are not converted: AtomCode role files require permission/difficulty fields that ECC agents lack, and unparseable role files are skipped, so agents-core is not installed',
+      'commands, rules, hooks, platform configs, and MCP configs are not installed for this target',
+      'installer never mutates ~/.atomcode/config.toml or .mcp.json automatically',
+    ],
+    install_or_onramp: [
+      '`./install.sh --target atomcode --skills accessibility`',
+    ],
+    verification_commands: [
+      '`node tests/lib/atomcode-install-target.test.js`',
+      '`node tests/lib/install-targets.test.js`',
+    ],
+    risk_notes: [
+      'AtomCode skips role files that do not parse; ECC Claude agents are intentionally not copied into ~/.atomcode/agents/. Keep this target skills-only until a reviewed agent-to-role conversion with loader fixtures exists.',
+    ],
+    last_verified_at: '2026-12-15',
+    owner: 'ECC maintainers',
+    source_docs: [
+      'scripts/lib/install-targets/atomcode-home.js',
+      'tests/lib/atomcode-install-target.test.js',
+    ],
+  },
+  {
     id: 'orca',
     harness: 'Orca',
     state: 'Reference-only',

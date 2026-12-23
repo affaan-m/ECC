@@ -18,29 +18,31 @@
  *   session transcript, compared against a window-scaled token threshold
  *   (COMPACT_CONTEXT_THRESHOLD; default 160k on a 200k window, 250k on 1M),
  *   re-reminding after every COMPACT_CONTEXT_INTERVAL tokens of growth
- *   (default 60k). Tool count is a weak proxy for window pressure — a few
- *   large reads can fill the window in very few calls, and many tiny calls
- *   can cross 50 while the window is barely used.
+ *   (default 60k). Dropping back below the threshold (e.g. after /compact)
+ *   re-arms the reminder. Tool count is a weak proxy for window pressure —
+ *   a few large reads can fill the window in very few calls, and many tiny
+ *   calls can cross 50 while the window is barely used.
  */
 
 const fs = require('fs');
 const path = require('path');
 const {
   getTempDir,
-  writeFile,
   readStdinJson,
   log,
   output
 } = require('../lib/utils');
 const {
   readLatestContextTokens,
+  readFileTail,
   resolveContextWindow,
   resolveContextThreshold,
   resolveContextInterval,
   computeContextBucket,
   formatWindowLabel
 } = require('../lib/transcript-context');
-const { isGateActive, gateOwnsTranscript } = require('../lib/context-gate-state');
+const { isGateActive, isGateEnabled, gateOwnsTranscript } = require('../lib/context-gate-state');
+const { buildPreToolUseAdditionalContext } = require('./pretooluse-visible-output');
 
 const COUNTER_FILE_PREFIX = 'claude-tool-count-';
 const CONTEXT_BUCKET_FILE_PREFIX = 'claude-context-bucket-';
@@ -76,8 +78,8 @@ function cleanupOldCounters(tempDir, retentionDays, currentStateFiles) {
   let entries;
   try {
     entries = fs.readdirSync(tempDir, { withFileTypes: true });
-  } catch (err) {
-    log(`[StrategicCompact] Skipping counter sweep; readdir failed: ${err.message}`);
+  } catch {
+    log('[StrategicCompact] Skipping counter sweep; directory read failed');
     return;
   }
 
@@ -105,9 +107,23 @@ function cleanupOldCounters(tempDir, retentionDays, currentStateFiles) {
 
     try {
       fs.rmSync(fullPath, { force: true });
-    } catch (err) {
-      log(`[StrategicCompact] Warning: failed to prune stale counter ${fullPath}: ${err.message}`);
+    } catch {
+      log('[StrategicCompact] Warning: failed to prune a stale counter');
     }
+  }
+}
+
+/** Write only regular reminder state, without waiting on a FIFO open. */
+function writeRegularState(filePath, value) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const fd = fs.openSync(filePath,
+    fs.constants.O_WRONLY | fs.constants.O_CREAT | (fs.constants.O_NONBLOCK || 0), 0o600);
+  try {
+    if (!fs.fstatSync(fd).isFile()) throw new Error('Non-regular reminder state');
+    fs.ftruncateSync(fd, 0);
+    fs.writeFileSync(fd, value);
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
@@ -120,8 +136,10 @@ function incrementToolCallCount(counterFile) {
   let count = 1;
 
   try {
-    const fd = fs.openSync(counterFile, 'a+');
+    const fd = fs.openSync(counterFile,
+      fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_APPEND | (fs.constants.O_NONBLOCK || 0), 0o600);
     try {
+      if (!fs.fstatSync(fd).isFile()) return count;
       const buf = Buffer.alloc(64);
       const bytesRead = fs.readSync(fd, buf, 0, 64, 0);
       if (bytesRead > 0) {
@@ -139,24 +157,48 @@ function incrementToolCallCount(counterFile) {
       fs.closeSync(fd);
     }
   } catch {
-    // Fallback: just use writeFile if fd operations fail
-    writeFile(counterFile, String(count));
+    // Preserve the regular-file fallback when descriptor operations fail
+    writeRegularState(counterFile, String(count));
   }
 
   return count;
 }
 
 /**
- * Read the last context bucket this session already fired for (-1 when the
- * suggestion has not fired yet or the state file is unreadable/corrupted).
+ * Read the last context bucket and whether a missing prior usage left an
+ * uncertain drop. The marker remains one integer in the existing state file.
  */
-function readLastContextBucket(bucketFile) {
+function readContextBucketState(bucketFile) {
+  const fallback = { bucket: -1, uncertainDrop: false, lastTokens: null };
+  let lastTokens = null;
   try {
-    const parsed = parseInt(fs.readFileSync(bucketFile, 'utf8').trim(), 10);
-    return Number.isInteger(parsed) && parsed >= 0 && parsed <= 1000000 ? parsed : -1;
+    const tail = readFileTail(`${bucketFile}.last-tokens`, 64);
+    if (tail && !tail.truncated) {
+      const parsed = parseInt(tail.text.trim(), 10);
+      if (Number.isInteger(parsed) && parsed >= 0) lastTokens = parsed;
+    }
   } catch {
-    return -1;
+    // The observation file is optional and never blocks the reminder.
   }
+  try {
+    const tail = readFileTail(bucketFile, 64);
+    if (!tail || tail.truncated) return { ...fallback, lastTokens };
+    const parsed = parseInt(tail.text.trim(), 10);
+    if (!Number.isInteger(parsed)) return { ...fallback, lastTokens };
+    if (parsed >= 0 && parsed <= 1000000) return { bucket: parsed, uncertainDrop: false, lastTokens };
+    const encoded = -parsed - 2;
+    const bucket = Math.floor(encoded / 1000000000);
+    const lowTokens = encoded % 1000000000;
+    return Number.isInteger(bucket) && bucket >= 0 && bucket <= 1000000
+      ? { bucket, uncertainDrop: true, lowTokens, lastTokens }
+      : { ...fallback, lastTokens };
+  } catch {
+    return { ...fallback, lastTokens };
+  }
+}
+
+function uncertainDropState(bucket, lowTokens) {
+  return String(-(bucket * 1000000000 + lowTokens + 2));
 }
 
 /**
@@ -170,7 +212,7 @@ function readLastContextBucket(bucketFile) {
  */
 function buildContextSuggestion(transcriptPath, bucketFile, env) {
   try {
-    const usage = readLatestContextTokens(transcriptPath);
+    const usage = readLatestContextTokens(transcriptPath, { ignoreSidechain: true, includePreviousUsage: true });
     if (!usage) return null;
 
     const { windowTokens, inferred } = resolveContextWindow(usage.tokens, usage.model, env);
@@ -179,19 +221,45 @@ function buildContextSuggestion(transcriptPath, bucketFile, env) {
     // checkpoint-and-restart there, and a /compact suggestion in the same
     // band is a contradictory instruction (compaction is the lossy path the
     // gate exists to preempt).
-    if (isGateActive({ tokens: usage.tokens, windowTokens, env })) return null;
+    if (isGateActive({ tokens: usage.tokens, windowTokens, env })
+        || (isGateEnabled(env) && gateOwnsTranscript(transcriptPath, env))) return null;
 
     const threshold = resolveContextThreshold(env, windowTokens);
     if (threshold <= 0) return null; // COMPACT_CONTEXT_THRESHOLD=0 disables
 
     const interval = resolveContextInterval(env);
     const bucket = computeContextBucket(usage.tokens, threshold, interval);
-    if (bucket < 0) return null;
+    const state = readContextBucketState(bucketFile);
+    const lastBucket = state.bucket;
+    const missingPriorDrop = !Number.isFinite(usage.previousTokens)
+      && (state.lastTokens === null || usage.tokens < state.lastTokens);
+    if (bucket < 0) {
+      // Back below the threshold, for example after /compact (which keeps the
+      // session id). Forget the fired bucket only when the transcript proves
+      // the downward crossing. Tail eviction and window inference can produce
+      // the same low reading without a compaction, and must not erase the
+      // existing integer bucket state.
+      const observedDrop = Number.isFinite(usage.previousTokens)
+        && usage.previousTokens >= threshold && usage.previousTokens > usage.tokens;
+      if (lastBucket >= 0 && observedDrop) writeRegularState(bucketFile, '-1');
+      else if (lastBucket >= 0 && missingPriorDrop) {
+        writeRegularState(bucketFile, uncertainDropState(lastBucket, usage.tokens));
+      }
+      return null;
+    }
 
-    const lastBucket = readLastContextBucket(bucketFile);
-    if (bucket <= lastBucket) return null;
+    if (lastBucket >= 0 && missingPriorDrop && bucket <= lastBucket) {
+      writeRegularState(bucketFile, uncertainDropState(lastBucket, usage.tokens));
+    }
+    // A fresh upward crossing is independent evidence after an uncertain drop.
+    // It preserves the integer bucket while allowing regrowth into the same
+    // bucket after tail eviction or inferred window changes.
+    const crossedThreshold = state.uncertainDrop && usage.tokens > state.lowTokens
+      && usage.tokens >= threshold;
+    if (bucket <= lastBucket && !crossedThreshold) return null;
 
-    writeFile(bucketFile, String(bucket));
+    writeRegularState(bucketFile, String(bucket));
+    writeRegularState(`${bucketFile}.last-tokens`, String(usage.tokens));
 
     const approxTokens = `${Math.round(usage.tokens / 1000)}k`;
     // Only quote a percentage when the window size was actually detected.
@@ -201,23 +269,47 @@ function buildContextSuggestion(transcriptPath, bucketFile, env) {
       ? ''
       : ` (${Math.round((usage.tokens / windowTokens) * 100)}% of ${formatWindowLabel(windowTokens)} window)`;
     return `[StrategicCompact] Context ~${approxTokens} tokens${scale} - consider /compact at the next logical boundary`;
-  } catch (err) {
-    log(`[StrategicCompact] Context signal skipped: ${err.message}`);
+  } catch {
+    log('[StrategicCompact] Context signal skipped: state update failed');
     return null;
   }
 }
 
-async function main() {
+/**
+ * Secondary signal: tool-call count at threshold, then every 25 calls.
+ * Also silenced while the context-gate is active — the gate check reads
+ * the transcript, so it only runs when a count message would fire.
+ */
+function buildCountSuggestion(count, threshold, transcriptPath) {
+  const countWouldFire = count === threshold || (count > threshold && (count - threshold) % 25 === 0);
+  if (!countWouldFire || gateOwnsTranscript(transcriptPath, process.env)) return null;
+  if (count === threshold) {
+    return `[StrategicCompact] ${threshold} tool calls reached - consider /compact if transitioning phases`;
+  }
+  return `[StrategicCompact] ${count} tool calls - good checkpoint for /compact if context is stale`;
+}
+
+function parseHookInput(inputOrRaw) {
+  if (inputOrRaw && typeof inputOrRaw === 'object') return inputOrRaw;
+  if (typeof inputOrRaw !== 'string' || !inputOrRaw.trim()) return {};
+  try {
+    return JSON.parse(inputOrRaw);
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Exportable run() for in-process execution via run-with-flags.js, which
+ * skips the second Node process a stdin-only hook costs on every Edit/Write.
+ * Accepts the raw stdin string or a parsed payload.
+ */
+function runWithInput(inputOrRaw) {
   // Claude Code passes hook input via stdin JSON; session_id is the
   // canonical field (legacy env var, then 'default', as fallbacks) and
   // transcript_path points at the session transcript JSONL used by the
   // context-size signal.
-  let input = {};
-  try {
-    input = await readStdinJson({ timeoutMs: 1000 });
-  } catch {
-    input = {};
-  }
+  const input = parseHookInput(inputOrRaw);
 
   const rawSessionId = (input && typeof input.session_id === 'string' && input.session_id)
     ? input.session_id
@@ -250,41 +342,46 @@ async function main() {
     messages.push(contextSuggestion);
   }
 
-  // Secondary signal: tool-call count at threshold, then every 25 calls.
-  // Also silenced while the context-gate is active — the gate check reads
-  // the transcript, so it only runs when a count message would fire.
-  const countWouldFire = count === threshold || (count > threshold && (count - threshold) % 25 === 0);
-  if (countWouldFire && !gateOwnsTranscript(transcriptPath, process.env)) {
-    if (count === threshold) {
-      messages.push(`[StrategicCompact] ${threshold} tool calls reached - consider /compact if transitioning phases`);
-    } else {
-      messages.push(`[StrategicCompact] ${count} tool calls - good checkpoint for /compact if context is stale`);
-    }
+  const countSuggestion = buildCountSuggestion(count, threshold, transcriptPath);
+  if (countSuggestion) {
+    messages.push(countSuggestion);
   }
 
-  // log() writes to stderr (debug log). Per the Claude Code hooks guide,
-  // non-blocking PreToolUse stderr (exit 0) is only written to the debug log;
-  // it does not reach the model. To inject a user-facing suggestion without
-  // blocking the tool call, emit structured JSON to stdout with
-  // hookSpecificOutput.additionalContext — the documented mechanism for
-  // PreToolUse hooks to add context to the next model turn. Hooks must emit
-  // at most one stdout JSON payload per run, so both signals share it.
-  if (messages.length > 0) {
-    for (const msg of messages) {
-      log(msg);
-    }
-    output({
-      hookSpecificOutput: {
-        hookEventName: 'PreToolUse',
-        additionalContext: messages.join('\n')
-      }
-    });
-  }
+  // Non-blocking PreToolUse stderr only reaches the debug log, so the
+  // suggestion is returned as hookSpecificOutput.additionalContext, the
+  // documented way to add context to the next model turn. Both signals share
+  // the one stdout payload a hook may emit.
+  if (messages.length === 0) return { exitCode: 0 };
+  return { exitCode: 0, stderr: messages.join('\n'), additionalContext: messages };
+}
 
+function run(inputOrRaw) {
+  try {
+    return runWithInput(inputOrRaw);
+  } catch {
+    return { exitCode: 0, stderr: '[StrategicCompact] Error: Unable to update compaction reminder state' };
+  }
+}
+
+async function main() {
+  let input = {};
+  try {
+    input = await readStdinJson({ timeoutMs: 1000 });
+  } catch {
+    input = {};
+  }
+  const result = run(input);
+  if (result.stderr) log(result.stderr);
+  const stdout = buildPreToolUseAdditionalContext(result.additionalContext);
+  if (stdout) output(stdout);
   process.exit(0);
 }
 
-main().catch(err => {
-  console.error('[StrategicCompact] Error:', err.message);
-  process.exit(0);
-});
+if (require.main === module) {
+  main().catch(() => {
+    console.error('[StrategicCompact] Error: Unable to update compaction reminder state');
+    process.exit(0);
+  });
+}
+
+module.exports = { run };

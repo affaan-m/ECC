@@ -405,7 +405,10 @@ function stripMarkerBlock(content) {
   const markers = [];
   let fence = null;
   let offset = 0;
-  for (const lineWithEnding of content.match(/.*(?:\r?\n|$)/g) || []) {
+  // Split on \n alone, as the awk in sync-ecc-to-codex.sh does. `.` does not
+  // match \r, U+2028 or U+2029, so /.*(?:\r?\n|$)/ dropped the text up to
+  // one of those and left `offset` short.
+  for (const lineWithEnding of content.match(/[^\n]*(?:\n|$)/g) || []) {
     if (lineWithEnding === '') continue;
     const line = lineWithEnding.replace(/\r?\n$/, '');
     const fenceMatch = line.match(/^\s*(`{3,}|~{3,})(.*)$/);

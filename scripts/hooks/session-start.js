@@ -36,6 +36,7 @@ const path = require('path');
 const fs = require('fs');
 
 const DEFAULT_INSTINCT_CONFIDENCE_THRESHOLD = 0.7;
+const FALLBACK_INSTINCT_CONFIDENCE = 0.5;
 const DEFAULT_MAX_INJECTED_INSTINCTS = 6;
 const MAX_INJECTED_LEARNED_SKILLS = 6;
 const MAX_LEARNED_SKILL_SUMMARY_CHARS = 220;
@@ -368,6 +369,17 @@ function selectMatchingSession(sessions, cwd, currentProject) {
   return null;
 }
 
+function parseInstinctConfidence(value) {
+  // Parse the whole decimal. A numeric prefix like "95" in "95%" would
+  // otherwise outrank valid scores. Use the CLI's fallback for invalid values.
+  const score = value.trim();
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(score)) {
+    return FALLBACK_INSTINCT_CONFIDENCE;
+  }
+  const parsed = Number(score);
+  return parsed >= 0 && parsed <= 1 ? parsed : FALLBACK_INSTINCT_CONFIDENCE;
+}
+
 function parseInstinctFile(content) {
   const instincts = [];
   let current = null;
@@ -383,7 +395,7 @@ function parseInstinctFile(content) {
           current.content = contentLines.join('\n').trim();
           instincts.push(current);
         }
-        current = {};
+        current = { confidence: FALLBACK_INSTINCT_CONFIDENCE };
         contentLines = [];
         inFrontmatter = true;
       }
@@ -399,8 +411,7 @@ function parseInstinctFile(content) {
         value = value.slice(1, -1);
       }
       if (key === 'confidence') {
-        const parsed = Number.parseFloat(value);
-        current[key] = Number.isFinite(parsed) ? parsed : 0.5;
+        current = { ...current, confidence: parseInstinctConfidence(value) };
       } else {
         current[key] = value;
       }
@@ -497,7 +508,7 @@ function summarizeActiveInstincts(observerContext) {
     }
   }
 
-  const ranked = Array.from(deduped.values())
+  const candidates = Array.from(deduped.values())
     .map(instinct => ({
       ...instinct,
       action: extractInstinctAction(instinct.content),
@@ -514,8 +525,19 @@ function summarizeActiveInstincts(observerContext) {
       if (rightScore !== leftScore) return rightScore - leftScore;
       if (left._scopeLabel !== right._scopeLabel) return left._scopeLabel === 'project' ? -1 : 1;
       return String(left.id).localeCompare(String(right.id));
-    })
-    .slice(0, maxInjected);
+    });
+
+  // Different IDs can render the same instruction. Keep the highest-ranked
+  // copy in each scope before applying the cap.
+  let ranked = [];
+  for (const instinct of candidates) {
+    const duplicate = ranked.some(selected =>
+      selected._scopeLabel === instinct._scopeLabel && selected.action === instinct.action
+    );
+    if (duplicate) continue;
+    ranked = [...ranked, instinct];
+    if (ranked.length === maxInjected) break;
+  }
 
   if (ranked.length === 0) {
     return '';
@@ -645,6 +667,13 @@ function summarizeLearnedSkills(learnedDir, learnedSkillFiles = collectLearnedSk
   ].join('\n');
 }
 
+function isUnfinishedTemplate(content) {
+  if (!content.includes('[Session context goes here]')) return false;
+  // A completed summary or a saved note can quote the placeholder.
+  const start = content.search(/^<!-- ECC:SUMMARY:START -->$/m);
+  return start === -1 || !/^<!-- ECC:SUMMARY:END -->$/m.test(content.slice(start));
+}
+
 async function main() {
   const sessionsDir = getSessionsDir();
   const sessionSearchDirs = getSessionSearchDirs();
@@ -721,7 +750,7 @@ async function main() {
 
           // Use the already-read content from selectMatchingSession (no duplicate I/O)
           const content = stripAnsi(result.content);
-          if (content && !content.includes('[Session context goes here]')) {
+          if (content && !isUnfinishedTemplate(content)) {
             // STALE-REPLAY GUARD: wrap the summary in a historical-only marker so
             // the model does not re-execute stale skill invocations / ARGUMENTS
             // from a prior compaction boundary. Observed in practice: after

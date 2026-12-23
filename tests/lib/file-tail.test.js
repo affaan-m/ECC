@@ -9,6 +9,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawnSync } = require('child_process');
 
 const { readFileTail, DEFAULT_TRANSCRIPT_TAIL_BYTES } = require(path.join(__dirname, '..', '..', 'scripts', 'lib', 'file-tail.js'));
 
@@ -164,6 +165,27 @@ test('context detection retains the latest usage record after short reads', () =
     });
   });
 });
+
+test('directories are not transcript files', () => {
+  assert.strictEqual(readFileTail(dir, 1024), null);
+});
+
+if (process.platform !== 'win32') {
+  test('FIFO transcripts and symlinked FIFOs return without waiting for a writer', () => {
+    const fifo = path.join(dir, 'fifo');
+    assert.strictEqual(spawnSync('mkfifo', [fifo]).status, 0);
+    const link = path.join(dir, 'fifo-link');
+    fs.symlinkSync(fifo, link);
+    for (const target of [fifo, link]) {
+      const result = spawnSync(process.execPath, ['-e',
+        `const {readFileTail}=require(${JSON.stringify(path.join(__dirname, '../../scripts/lib/file-tail.js'))});process.stdout.write(JSON.stringify(readFileTail(process.argv[1],1024)));`, target],
+      { encoding: 'utf8', timeout: 1500 });
+      assert.ifError(result.error);
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.strictEqual(result.stdout, 'null');
+    }
+  });
+}
 
 fs.rmSync(dir, { recursive: true, force: true });
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);

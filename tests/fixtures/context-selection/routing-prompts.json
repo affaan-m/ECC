@@ -355,8 +355,7 @@
     {
       "query": "the numbers in the dashboard disagree with what finance has",
       "expected": [
-        "skill:benchmark-methodology",
-        "skill:production-audit"
+        "skill:metric-reconciliation"
       ]
     },
     {

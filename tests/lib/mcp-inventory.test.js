@@ -14,6 +14,7 @@ const {
   redactArgs,
   redactUrl,
   normalizeServerEntry,
+  mergeServers,
   buildInventory
 } = require('../../scripts/lib/mcp-inventory/canonical-mcp');
 const { readClaudeCodeMcp } = require('../../scripts/lib/mcp-inventory/readers/claude-code');
@@ -100,6 +101,48 @@ test('redactArgs strips secrets in args (value, --flag value, --flag=value forms
 test('redactUrl strips userinfo and token query params', () => {
   assert.strictEqual(redactUrl('https://user:pass@mcp.example.com/sse'), 'https://***@mcp.example.com/sse');
   assert.ok(!redactUrl('https://mcp.example.com/sse?token=ghp_FAKEFAKEFAKEFAKEFAKE').includes('ghp_abcdef'));
+});
+
+test('redacts query params named like a secret, in url fields and URL args', () => {
+  const value = ['not', 'a', 'real', 'value'].join('-');
+  assert.strictEqual(redactUrl(`https://mcp.exa.ai/mcp?exaApiKey=${value}`), 'https://mcp.exa.ai/mcp?exaApiKey=***');
+  assert.strictEqual(redactUrl(`https://git.example.com/mcp?scope=read&private_token=${value}`),
+    'https://git.example.com/mcp?scope=read&private_token=***');
+  assert.strictEqual(redactUrl('https://mcp.example.com/sse?region=eu'), 'https://mcp.example.com/sse?region=eu');
+  assert.strictEqual(redactUrl('https://example.test/mcp?author=alice'), 'https://example.test/mcp?author=alice');
+  for (const name of ['access_key', 'secret_key', 'private_key', 'credentials']) {
+    assert.strictEqual(redactUrl(`https://example.test/mcp?${name}=plain-canary-value`),
+      `https://example.test/mcp?${name}=***`);
+  }
+  assert.strictEqual(redactUrl('https://ops:secret@gw.example/mcp?upstream=https://svc.example?token=prefix@suffix'),
+    'https://***@gw.example/mcp?upstream=https://svc.example?token=***');
+  // A URL in another param's value, a fragment and a percent-encoded name.
+  assert.strictEqual(redactUrl(`https://gw.example/mcp?upstream=https://svc.example/mcp?token=${value}`),
+    'https://gw.example/mcp?upstream=https://svc.example/mcp?token=***');
+  assert.strictEqual(redactUrl(`https://h.example/mcp?token=${value}#tools`), 'https://h.example/mcp?token=***#tools');
+  assert.strictEqual(redactUrl(`https://h.example/mcp?token=${value}&api_key=${value}`), 'https://h.example/mcp?token=***&api_key=***');
+  assert.strictEqual(redactUrl(`https://h.example/mcp?%74oken=${value}`), 'https://h.example/mcp?%74oken=***');
+  for (const url of ['https://h.example/mcp?%E0%A4%A=1', 'https://h.example/mcp?token=&region=eu']) {
+    assert.strictEqual(redactUrl(url), url);
+  }
+  assert.deepStrictEqual(redactArgs(['-y', 'mcp-remote', `https://mcp.exa.ai/mcp?api_key=${value}`]),
+    ['-y', 'mcp-remote', 'https://mcp.exa.ai/mcp?api_key=***']);
+  const record = normalizeServerEntry({ name: 'exa', type: 'http', url: `https://mcp.exa.ai/mcp?exaApiKey=${value}` });
+  assert.ok(!JSON.stringify(record).includes(value), 'URL secret must not appear anywhere');
+  assert.strictEqual(record.hasSecrets, true);
+  const withSecret = normalizeServerEntry({ name: 'same', type: 'http', url: 'https://example.test/mcp', env: { TOKEN: 'fake' }, source: { harness: 'h0' } });
+  const withoutSecret = normalizeServerEntry({ name: 'same', type: 'http', url: 'https://example.test/mcp', source: { harness: 'h1' } });
+  assert.strictEqual(mergeServers([withSecret, withoutSecret])[0].consistent, false);
+});
+
+test('masks userinfo in a URL inside a param value too', () => {
+  const pass = ['not', 'a', 'real', 'pass'].join('-');
+  const url = `https://ops:${pass}@gw.example/mcp?upstream=https://svc:${pass}@svc.example/mcp`;
+  const masked = 'https://***@gw.example/mcp?upstream=https://***@svc.example/mcp';
+  assert.strictEqual(redactUrl(url), masked);
+  assert.deepStrictEqual(redactArgs(['-y', 'mcp-remote', url]), ['-y', 'mcp-remote', masked]);
+  const record = normalizeServerEntry({ name: 'gw', type: 'http', url });
+  assert.ok(!JSON.stringify(record).includes(pass), 'nested userinfo must not appear anywhere');
 });
 
 test('normalizeServerEntry redacts secrets hidden in args, not just env, and flags hasSecrets', () => {
@@ -307,6 +350,61 @@ test('CLI parseArgs + human report render fragmentation', () => {
   const report = formatHumanReport(inventory);
   assert.ok(report.includes('github'), 'report names the fragmented server');
   assert.ok(report.includes('x2'), 'report shows the harness count');
+});
+
+test('multiple sources in one harness do not count as cross-harness fragmentation', () => {
+  for (const projectCommand of ['npx', 'docker']) {
+    const records = [
+      normalizeServerEntry({ name: 'github', ...GITHUB_STDIO, source: { harness: 'claude-code', scope: 'user' } }),
+      normalizeServerEntry({ name: 'github', ...GITHUB_STDIO, command: projectCommand,
+        source: { harness: 'claude-code', scope: 'project' } }),
+    ];
+    const before = JSON.stringify(records);
+    const inventory = buildInventory(records);
+    assert.strictEqual(inventory.servers[0].harnessCount, 1);
+    assert.strictEqual(inventory.servers[0].sources.length, 2);
+    assert.strictEqual(inventory.servers[0].consistent, projectCommand === 'npx');
+    assert.deepStrictEqual(inventory.fragmentation, []);
+    assert.strictEqual(inventory.aggregates.duplicateServerCount, 0);
+    assert.strictEqual(inventory.aggregates.inconsistentServerCount, 0);
+    assert.ok(formatHumanReport(inventory).includes('0 configured in 2+ harnesses'));
+    assert.strictEqual(JSON.stringify(records), before);
+  }
+});
+
+test('file-backed inventory counts each harness once while retaining every source', () => {
+  const home = tmpHome();
+  try {
+    const userFile = path.join(home, '.claude.json');
+    const projectFile = path.join(home, '.mcp.json');
+    fs.writeFileSync(userFile, JSON.stringify({ mcpServers: { github: GITHUB_STDIO } }));
+    fs.writeFileSync(projectFile, JSON.stringify({ mcpServers: {
+      github: { ...GITHUB_STDIO, env: { GITHUB_TOKEN: 'test-only-secret' } },
+    } }));
+    fs.mkdirSync(path.join(home, '.codex'));
+    const codexFile = path.join(home, '.codex', 'config.toml');
+    fs.writeFileSync(codexFile, '[mcp_servers.github]\ncommand = "docker"\nargs = ["run", "github-server"]\n');
+    const inventory = collectMcpInventory({
+      readers: { 'claude-code': readClaudeCodeMcp, codex: readCodexMcp },
+      readerOptions: { 'claude-code': { homeDir: home, projectConfigPaths: [projectFile] }, codex: { homeDir: home } },
+    });
+    const output = JSON.stringify(inventory);
+    const github = JSON.parse(output).servers[0];
+    assert.strictEqual(github.harnessCount, 2);
+    assert.deepStrictEqual(github.sources.map(source => source.configPath), [userFile, projectFile, codexFile]);
+    assert.strictEqual(github.consistent, false);
+    assert.strictEqual(github.hasSecrets, true);
+    assert.ok(!output.includes('test-only-secret'));
+    assert.deepStrictEqual(inventory.fragmentation[0], {
+      name: 'github', harnessCount: 2, harnesses: ['claude-code', 'codex'], consistent: false,
+    });
+    assert.strictEqual(inventory.aggregates.harnessCount, 2);
+    assert.strictEqual(inventory.aggregates.duplicateServerCount, 1);
+    assert.strictEqual(inventory.aggregates.inconsistentServerCount, 1);
+    assert.ok(formatHumanReport(inventory, { fragmentedOnly: true }).includes('github  x2  [claude-code, codex]  DRIFT'));
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
 });
 
 

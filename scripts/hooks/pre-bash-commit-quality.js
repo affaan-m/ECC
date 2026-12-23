@@ -26,14 +26,17 @@ const MAX_STDIN = 1024 * 1024; // 1MB limit
  * @returns {string[]} Array of staged file paths
  */
 function getStagedFiles() {
-  const result = spawnSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMR'], {
+  // -z: without it Git quotes non-ASCII and special names, and the quoted
+  // name matches no extension below. diff.relative=false keeps every name
+  // relative to the repository root, whatever the session's directory.
+  const result = spawnSync('git', ['-c', 'diff.relative=false', 'diff', '--cached', '--name-only', '-z', '--diff-filter=ACMR'], {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe']
   });
   if (result.status !== 0) {
     return [];
   }
-  return result.stdout.trim().split('\n').filter(f => f.length > 0);
+  return result.stdout.split('\0').filter(f => f.length > 0);
 }
 
 function getStagedFileContent(filePath) {
@@ -45,6 +48,24 @@ function getStagedFileContent(filePath) {
     return null;
   }
   return result.stdout;
+}
+
+/**
+ * Full paths for linters. Git lists staged files from the repository root,
+ * and the session can run in a subdirectory of it.
+ * @param {string[]} files - Paths from the repository root
+ * @returns {string[]} Absolute paths, or the input when the root is unknown
+ */
+function toLintPaths(files) {
+  const result = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+    encoding: 'utf8',
+    stdio: ['pipe', 'pipe', 'pipe']
+  });
+  if (result.status !== 0) {
+    return files;
+  }
+  const root = result.stdout.replace(/\r?\n$/, '');
+  return files.map(file => path.join(root, file));
 }
 
 /**
@@ -393,6 +414,12 @@ function getLinterInvocation(command, args, platform = process.platform) {
   const useCmd = platform === 'win32' && /\.(?:cmd|bat)$/i.test(command);
 
   if (useCmd) {
+    const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+    const normalizedRoot = systemRoot.replace(/\\+$/, '');
+    if (systemRoot.length > 248 || !/^[A-Za-z]:\\[^\\/:*?"<>|\0\r\n]+(?:\\[^\\/:*?"<>|\0\r\n]+)*$/.test(normalizedRoot)) {
+      throw new Error('Invalid SystemRoot for Windows linter invocation');
+    }
+    const commandInterpreter = path.win32.resolve(normalizedRoot, 'System32', 'cmd.exe');
     const environment = { ...process.env };
     for (const name of Object.keys(environment)) {
       if (name.toUpperCase().startsWith(CMD_TOKEN_ENV_PREFIX)) {
@@ -417,7 +444,7 @@ function getLinterInvocation(command, args, platform = process.platform) {
     }
     const commandLine = tokenReferences.join(' ');
     return {
-      command: process.env.ComSpec || process.env.COMSPEC || 'cmd.exe',
+      command: commandInterpreter,
       args: ['/d', '/v:off', '/s', '/c', `"${commandLine}"`],
       options: {
         encoding: 'utf8',
@@ -532,13 +559,23 @@ function runLinter(files) {
  * @param {string} rawInput - Raw JSON string from stdin
  * @returns {{output:string, exitCode:number}} Pass-through output and exit code
  */
+/**
+ * True when evaluate() would run git or linters for this command. Exported so
+ * an in-process caller can route such commands to a supervised child process.
+ * @param {string} command - The Bash command
+ * @returns {boolean}
+ */
+function mayRunChildProcess(command) {
+  return command.includes('git commit');
+}
+
 function evaluate(rawInput) {
   try {
     const input = JSON.parse(rawInput);
     const command = input.tool_input?.command || '';
     
     // Only run for git commit commands
-    if (!command.includes('git commit')) {
+    if (!mayRunChildProcess(command)) {
       return { output: rawInput, exitCode: 0 };
     }
     
@@ -594,7 +631,7 @@ function evaluate(rawInput) {
     }
     
     // Run linter
-    const lintResults = runLinter(filesToCheck);
+    const lintResults = runLinter(toLintPaths(filesToCheck));
     
     if (lintResults.eslint && !lintResults.eslint.success) {
       console.error('\nESLint Issues:');
@@ -670,6 +707,7 @@ if (require.main === module) {
 module.exports = {
   run,
   evaluate,
+  mayRunChildProcess,
   validateCommitMessage,
   findFileIssues,
   isPlaceholderSecret,

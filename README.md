@@ -35,7 +35,8 @@
   <a href="docs/uk-UA/README.md">Українська</a> |
   <a href="docs/pl/README.md">Polski</a> |
   <a href="docs/bn/README.md">বাংলা</a> |
-  <a href="docs/it-IT/README.md">Italiano</a>
+  <a href="docs/it-IT/README.md">Italiano</a> |
+  <a href="docs/fr-FR/README.md">Français</a>
 </p>
 
 <p align="center">
@@ -142,12 +143,12 @@ Instead of rebuilding that process in every prompt, you install it once and make
 
 ECC is MIT-licensed open source. It works best with Claude Code today, has native Codex and Qoder plugin paths, and provides capability-limited adapters for Cursor, OpenCode, Gemini, Zed, GitHub Copilot, Antigravity, Qwen, and other harnesses. See the [support status matrix](#platform-support) before assuming feature parity.
 
-Access to 72 agents, 328 skills, and 99 legacy command shims, plus hooks, rules, memory, continuous learning, and AgentShield security scanning. The agents are specialized for planning, review, build repair, security, architecture, and domain work.
+Access to 72 agents, 329 skills, and 99 legacy command shims, plus hooks, rules, memory, continuous learning, and AgentShield security scanning. The agents are specialized for planning, review, build repair, security, architecture, and domain work.
 
 | Included         |       Count | What it gives you                                                                    |
 | ---------------- | ----------: | ------------------------------------------------------------------------------------ |
 | Agents           |   72 agents | Planning, review, build repair, security, architecture, and domain work              |
-| Skills           |  328 skills | TDD, research, security, docs, frontend, data, ML, operations, and more              |
+| Skills           |  329 skills | TDD, research, security, docs, frontend, data, ML, operations, and more              |
 | Commands         | 99 commands | Convenient entry points while ECC moves to a skills-first surface                    |
 | Hooks and memory |     Runtime | Enforcement, session summaries, continuous learning, instincts, and context controls |
 | Rules            |   Selective | Always-loaded standards you choose by language or project                            |
@@ -187,6 +188,7 @@ If you are new to command-line tools, use this copy-and-paste path:
 
    ```powershell
    node --version
+   npx.cmd --version
    git --version
    claude --version
    ```
@@ -194,19 +196,21 @@ If you are new to command-line tools, use this copy-and-paste path:
 4. Run the guided installer:
 
    ```powershell
-   npx ecc-universal@2.2.3 setup
+   npx.cmd ecc-universal@2.2.3 setup
    ```
 
 5. For a typical personal setup, choose **Global user**, choose **Standard** hooks, and confirm.
 6. Start a new Claude Code session and run `/plugin list` to verify that `ecc@ecc` is enabled.
 
-This path does not require cloning the repository. If any prerequisite command is not found, install or repair that prerequisite before rerunning ECC setup.
+This path does not require cloning the repository. The `npx.cmd` command selects the Windows launcher explicitly because PowerShell can resolve bare `npx` to `npx.ps1`, which is blocked when script execution is disabled. If any prerequisite command is not found, install or repair that prerequisite before rerunning ECC setup.
 
 If npm reports a version or cache error, confirm the registry version before retrying:
 
 ```bash
 npm view ecc-universal version
 ```
+
+In Windows PowerShell, run `npm.cmd view ecc-universal version` for the same reason as `npx.cmd` above.
 
 ECC 2.2 supports the same guided setup through modern package runners:
 
@@ -410,6 +414,16 @@ hook profile into Qoder: blocking tool hooks, async stop jobs, and
 Claude-specific matchers remain outside this initial native integration. See
 the [.qoder-plugin notes](.qoder-plugin/README.md) for the exact boundary.
 
+### Devin
+
+ECC ships an experimental native Devin plugin as a generated bundle in `plugins/devin/`: the curated cross-harness skills, every agent with Devin tool allowlists, `AGENTS.md`, and `.mcp.json`, without the Claude Code hooks. Install it with the `#plugins/devin` suffix:
+
+```bash
+devin plugins install affaan-m/ECC#plugins/devin
+```
+
+Or in the Devin web app: **Customize > Plugins > Add plugin > From repository**, then enter `affaan-m/ECC#plugins/devin`. See the [Devin guide](docs/DEVIN-GUIDE.md) for what it loads, the verified subagent permissions, and known limitations.
+
 ### Other agents and editors
 
 <details>
@@ -436,6 +450,7 @@ cd ECC
 | Kimi Code CLI | `./install.sh --profile minimal --target kimi` | Project-local `.kimi-code/` install · [Get Kimi Code](https://www.kimi.ai/code?aff=ecc) |
 | Mistral Vibe | `./install.sh --target mistral-vibe --skills tdd-workflow` | Project-local `.vibe/skills/` install · [Mistral Vibe guide](docs/MISTRAL-VIBE-GUIDE.md) |
 | Continue CLI | `./install.sh --target continue --skills tdd-workflow` | Project-local `.continue/skills/` install · [Continue CLI guide](docs/CONTINUE-CLI-GUIDE.md) |
+| AtomCode | `./install.sh --target atomcode --skills accessibility` | Managed home-directory install into `~/.atomcode/` |
 | CodeBuddy | `./install.sh --profile minimal --target codebuddy` | Project-local `.codebuddy/` install |
 | JoyCode | `./install.sh --profile minimal --target joycode` | Project-local `.joycode/` install |
 | GitHub Copilot | `./install.sh --profile full --target copilot` | Installs skills to `.github/skills/` and agents to `.github/agents/` for Copilot CLI |
@@ -517,7 +532,7 @@ You can also install explicit skills or capabilities:
 node scripts/ecc.js install --profile minimal --target claude --with capability:machine-learning
 ```
 
-Manual component-by-component copying also works. Each component is fully independent:
+To copy selected components by hand, run the commands you need from the ECC checkout.
 
 ```bash
 # Just agents
@@ -529,16 +544,16 @@ mkdir -p ~/.claude/rules/ecc
 cp -r rules/common ~/.claude/rules/ecc/
 cp -r rules/typescript ~/.claude/rules/ecc/   # pick your stack
 
-# Core/general skills only (Claude Code loads skills from direct children
-# of ~/.claude/skills; do not nest manual installs under ~/.claude/skills/ecc/)
+# Selected skills (copy whole directories so supporting files travel with them)
 mkdir -p ~/.claude/skills
-cp -r .agents/skills/* ~/.claude/skills/
-cp -r skills/search-first ~/.claude/skills/
+cp -R skills/search-first skills/coding-standards ~/.claude/skills/
 
 # Optional: maintained slash-command compatibility during migration
 mkdir -p ~/.claude/commands
 cp commands/*.md ~/.claude/commands/
 ```
+
+Choose additional skills from the canonical `skills/` directory. Claude Code discovers each skill at `~/.claude/skills/<skill-name>/SKILL.md`. If a skill calls an ECC helper, follow the setup instructions in that skill for the helper.
 
 Retired shims live in `legacy-command-shims/`. Copy individual files from there only if you still need old names such as `/tdd`.
 </details>
@@ -694,9 +709,10 @@ Start with the workflow you need, not the full catalog.
 
 | What you are doing | Start here |
 |---|---|
-| Building a feature | `/ecc:plan "describe the feature"`, then `tdd-workflow` |
+| Building a feature | `/ecc:plan "describe the feature"`, create a feature branch, then `tdd-workflow` |
 | Fixing a bug | Reproduce it with a failing test, then use `tdd-workflow` |
-| Reviewing new code | `/code-review` for a fresh-context review |
+| Reviewing new code | `/code-review` for an in-session checklist review |
+| Reviewing a pull request | `/ecc:review-pr` for a review by specialized agents |
 | Triaging a GitHub issue | `/ecc:issue-review <number>` (plugin) or `/issue-review <number>` (manual install) to verify it against the code and draft a reply |
 | Repairing a build | `/build-fix` |
 | Cleaning a codebase | `/refactor-clean` |
@@ -732,12 +748,12 @@ Skills are the primary workflow surface. Commands remain convenient entry points
 
 Skills are the canonical workflow surface; maintained slash entries stay available for command-first workflows.
 
-| I want to... | Use this surface | Agent used |
+| I want to... | Use this surface | Agent or behavior |
 |--------------|-----------------|------------|
 | Plan a new feature | `/ecc:plan "Add auth"` | planner |
 | Design system architecture | `/ecc:plan` + architect agent | architect |
-| Write code with tests first | `tdd-workflow` skill | tdd-guide |
-| Review code I just wrote | `/code-review` | code-reviewer |
+| Write code with tests first | `tdd-workflow` skill | Guides the test-first workflow |
+| Review code I just wrote | `/code-review` | Runs the in-session checklist |
 | Review a GitHub issue | `/ecc:issue-review` (plugin), `/issue-review` (manual install) | — (issue-review skill) |
 | Fix a failing build | `/build-fix` | build-error-resolver |
 | Run end-to-end tests | `e2e-testing` skill | e2e-runner |
@@ -763,15 +779,17 @@ Slash forms below are shown where they remain part of the maintained command sur
 ```
 /ecc:plan "Add user authentication with OAuth"
                                               -> planner creates implementation blueprint
-tdd-workflow skill                            -> tdd-guide enforces write-tests-first
-/code-review                                  -> code-reviewer checks your work
+git switch -c feat/oauth-login                -> keep TDD checkpoint commits off main
+tdd-workflow skill                            -> confirm RED before implementation: a test fails for the expected reason, or compilation fails because the test references missing functionality
+/code-review                                  -> run the in-session review checklist
+/ecc:pr main (plugin) or /pr main (manual)   -> push the branch and open a pull request against main; pass the repository's actual base branch
 ```
 
 **Fixing a bug:**
 ```
-tdd-workflow skill                            -> tdd-guide: write a failing test that reproduces it
+tdd-workflow skill                            -> write a failing test that reproduces the bug
                                               -> implement the fix, verify test passes
-/code-review                                  -> code-reviewer: catch regressions
+/code-review                                  -> review the fix with the in-session checklist
 ```
 
 **Preparing for production:**
@@ -865,7 +883,7 @@ Stable graduation of the 2.0 line: control-pane substrate, worktree lifecycle se
 ```text
 ECC/
 |-- agents/           # 72 specialized subagents for delegation
-|-- skills/           # 328 reusable workflows loaded on demand
+|-- skills/           # 329 reusable workflows loaded on demand
 |-- commands/         # 99 maintained slash-command shims
 |-- rules/            # opt-in common and language standards
 |-- hooks/            # runtime automation and enforcement
@@ -877,7 +895,7 @@ ECC/
 |-- docs/             # public setup, architecture, and operating guides
 ```
 
-The root is the source of truth. Platform adapters package or map these same workflows instead of maintaining separate copies.
+The root directories are the source of truth. Some harnesses ship adapted copies of these workflows. Use the installer or setup guide for your harness to get its intended layout.
 
 <details>
 <summary><strong>Annotated component catalog</strong></summary>
@@ -1231,8 +1249,8 @@ This repo is the raw code. The guides explain everything.
 | Without a system                                        | With ECC                                                              |
 | ------------------------------------------------------- | --------------------------------------------------------------------- |
 | Plans disappear into chat history                       | Plans become editable artifacts before implementation starts          |
-| "Please use TDD" is an instruction the model may forget | TDD becomes a gated RED -> GREEN -> REFACTOR workflow with evidence   |
-| The same context writes and reviews the code            | A fresh-context reviewer looks for regressions and blind spots        |
+| "Please use TDD" is an instruction the model may forget | `tdd-workflow` guides you to record evidence for RED, GREEN, and REFACTOR |
+| The same context writes and reviews the code            | `/ecc:review-pr` brings in specialized reviewers for a separate PR review |
 | Memory means saving an enormous transcript              | Sessions are distilled into summaries, instincts, and reusable skills |
 | Quality checks depend on reminders                      | Hooks can enforce deterministic checks outside the prompt             |
 | Agent configuration is trusted by default               | AgentShield scans the harness itself as an attack surface             |
@@ -1336,6 +1354,7 @@ Treat `stable`, `beta`, `experimental`, and `instruction-only` below as capabili
 | Codex | Supported native plugin | Codex marketplace plugin or repo config | Native hooks require an explicit trust decision and do not use Claude's hook profiles. The legacy sync is compatibility-only. |
 | Antigravity | Experimental native plugin adapter | Antigravity 2.0/IDE plugin (`~/.gemini/config/plugins/ecc`) or project `.agents/` | Profile-gated lifecycle hooks, rules, workflows, skills, and memory MCP. CLI 1.3.5 validates local import; authenticated native tool and Stop execution remain unverified. |
 | Qoder | Supported native plugin | Local plugin directory in Qoder CLI or ZIP upload in Qoder IDE | Loads the canonical skills, agents, commands, and MCP config; only the reviewed SessionStart hook is enabled, and Node.js 18+ must be on the non-interactive PATH. |
+| Devin | Experimental native plugin | `devin plugins install affaan-m/ECC#plugins/devin` or Customize > Plugins > From repository | Generated `plugins/devin/` bundle: curated skills, agents with Devin `allowed-tools` (local Devin only), `AGENTS.md`, and `.mcp.json`. No hooks, command shims, or `rules/` packs. |
 | Cursor | Beta project adapter | Selective installer into `.cursor/` | Agent discovery varies by Cursor build; hook events use profile-gated dispatchers, but full Claude feature parity is not claimed. |
 | OpenCode | Beta built plugin | Build plugin, then selective installer | ECC ships a subset of the catalog; connect a provider and select a model in OpenCode ([#2617](https://github.com/affaan-m/ECC/issues/2617)). |
 | GitHub Copilot Chat | Instruction-only | Checked-in instructions and prompt files | ECC hooks are not adapted. |
@@ -1492,7 +1511,7 @@ ECC provides Cursor IDE support with hooks, rules, agents, skills, commands, and
 |-----------|-------|---------|
 | Hook Events | 15 | sessionStart, beforeShellExecution, afterFileEdit, beforeMCPExecution, beforeSubmitPrompt, and 10 more |
 | Hook Entrypoints | 15 | Thin Node.js event dispatchers delegating to `scripts/hooks/` via shared adapter |
-| Rules | 34 | 9 common (alwaysApply) + 25 language-specific (TypeScript, Python, Go, Swift, PHP) |
+| Rules | 39 | 9 common (alwaysApply) + 30 language-specific (TypeScript, Python, Go, Swift, PHP, Kotlin) |
 | Agents | 48 | `.cursor/agents/ecc-*.md` when installed; prefixed to avoid collisions with user or marketplace agents |
 | Skills | Shared + Bundled | `.cursor/skills/` for translated additions |
 | Commands | Shared | `.cursor/commands/` if installed |

@@ -72,6 +72,7 @@
         "scripts/harness-audit.js",
         "scripts/skills-health.js",
         "scripts/lib/skill-evolution",
+        "scripts/lib/atomic-write.js",
         "scripts/lib/install/claude-settings-lock.js",
         "scripts/lib/astra-review",
         "scripts/ci/validate-skill-host-compat.js",
@@ -663,7 +664,8 @@
         "skills/brand-discovery",
         "skills/competitive-platform-analysis",
         "skills/competitive-report-structure",
-        "skills/marketing-campaign"
+        "skills/marketing-campaign",
+        "skills/metric-reconciliation"
       ],
       "targets": [
         "claude",

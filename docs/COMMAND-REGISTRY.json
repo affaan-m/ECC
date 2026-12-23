@@ -170,7 +170,7 @@
     },
     {
       "command": "epic-unblock",
-      "description": "Sweep blocked epic issues and reopen anything whose dependencies are closed.",
+      "description": "Sweep blocked epic issues and move coordination state to ready when dependencies are closed. Does not reopen GitHub issues.",
       "type": "testing",
       "primaryAgents": [],
       "allAgents": [],
@@ -179,7 +179,7 @@
     },
     {
       "command": "epic-validate",
-      "description": "Validate epic readiness, dependencies, and coordination policy.",
+      "description": "Check epic dependencies and record the result in coordination state.",
       "type": "testing",
       "primaryAgents": [],
       "allAgents": [],
@@ -640,7 +640,7 @@
     },
     {
       "command": "orch-review",
-      "description": "Run the orch-review native Workflow over a diff (local changes or a GitHub PR) and report blocking vs advisory findings. Surface for the orch-review workflow. Use for a native-Workflow, adversarially-verified multi-dimension review with fan-out and dedup; for the step-by-step checklist pass use /code-review, and for the multi-agent pass use /review-pr.",
+      "description": "Run the orch-review native Workflow over a diff (local changes or a GitHub PR) and report blocking vs advisory findings. Accepts blank (local uncommitted changes), a PR number, or a GitHub PR URL, and invokes workflows/orch-review.workflow.js with structured args { diff, changedFiles?, language? }. Use for a native-Workflow, adversarially-verified multi-dimension review with fan-out and dedup; for the step-by-step checklist pass use /code-review, and for the multi-agent pass use /review-pr.",
       "type": "review",
       "primaryAgents": [],
       "allAgents": [],
@@ -1005,7 +1005,7 @@
     {
       "command": "skill-host-compat",
       "description": "Lint ECC skills for Codex/Cursor-safe frontmatter and Claude-only substitutions before a skill PR.",
-      "type": "general",
+      "type": "review",
       "primaryAgents": [],
       "allAgents": [],
       "skills": [
@@ -1024,7 +1024,7 @@
     },
     {
       "command": "token-card",
-      "description": "Render a token-usage stat card from local agent session logs and commit it to the repo. Invokes the token-card skill.",
+      "description": "Render a token-usage stat card from local agent session logs and write the SVG file, reporting its path. Invokes the token-card skill.",
       "type": "general",
       "primaryAgents": [],
       "allAgents": [],
@@ -1084,11 +1084,11 @@
   "statistics": {
     "byType": {
       "build": 2,
-      "general": 9,
+      "general": 8,
       "orchestration": 12,
       "planning": 2,
       "refactoring": 1,
-      "review": 12,
+      "review": 13,
       "testing": 61
     },
     "topAgents": [

@@ -22,7 +22,7 @@ function parseSection(content, heading) {
     return '';
   }
 
-  const lines = content.split('\n');
+  const lines = content.split(/\r?\n/);
   const headingLines = new Set([`## ${heading}`, `**${heading}**`]);
   const startIndex = lines.findIndex(line => headingLines.has(line.trim()));
 
@@ -69,7 +69,7 @@ function parseWorkerStatus(content) {
     return status;
   }
 
-  for (const line of content.split('\n')) {
+  for (const line of content.split(/\r?\n/)) {
     const match = line.match(/^- ([A-Za-z ]+):\s*(.+)$/);
     if (!match) {
       continue;

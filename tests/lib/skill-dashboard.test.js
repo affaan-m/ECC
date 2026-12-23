@@ -322,6 +322,138 @@ function runTests() {
 
     console.log('\nFull dashboard:');
 
+    if (test('trend arrows use the configured threshold and rounded report delta', () => {
+      const options = { skillsRoot, learnedRoot, importedRoot, runsFilePath: runsFile, now };
+      const { data } = dashboard.renderDashboard({ ...options, warnThreshold: 0.2 });
+      const alpha = data.panels['success-rate'].skills.find(skill => skill.skill_id === 'alpha');
+      assert.strictEqual(alpha.trend, '\u2192');
+
+      // 3/5 recent successes vs 7/10 overall: the raw delta is just above -0.1.
+      const runs = Array.from({ length: 10 }, (_, i) => ({
+        skill_id: 'alpha',
+        outcome: [0, 1, 5].includes(i) ? 'failure' : 'success',
+        recorded_at: i < 5 ? now : '2026-03-01T00:00:00Z',
+      }));
+      const panel = dashboard.renderSuccessRatePanel(runs, [], { now });
+      assert.strictEqual(panel.data.skills[0].trend, '\u2198');
+      const equal = dashboard.renderSuccessRatePanel(runs.slice(0, 5), [], { now, warnThreshold: 0 });
+      assert.strictEqual(equal.data.skills[0].trend, '\u2192');
+    })) passed++; else failed++;
+
+    if (test('default-like thresholds agree between panels and the shared summary', () => {
+      const rows = Array.from({ length: 11 }, (_, i) => ({
+        skill_id: 'alpha', outcome: i === 0 ? 'failure' : 'success',
+        recorded_at: i === 10 ? '2026-03-01T00:00:00Z' : now,
+      }));
+      for (const warnThreshold of [null, '', undefined, '0.1']) {
+        const options = { skillsRoot, learnedRoot, importedRoot, now, warnThreshold,
+          stateStore: { listSkillExecutionRecords: () => rows } };
+        const report = health.collectSkillHealth(options);
+        const panel = dashboard.renderDashboard(options).data.panels['success-rate'];
+        assert.strictEqual(report.skills[0].failure_trend, 'stable');
+        assert.strictEqual(panel.skills[0].trend, '\u2192');
+        assert.strictEqual(dashboard.renderSuccessRatePanel(rows, [], options).data.skills[0].trend, '\u2192');
+      }
+      const zero = dashboard.renderSuccessRatePanel(rows, [], { now, warnThreshold: 0 });
+      assert.strictEqual(zero.data.skills[0].trend, '\u2198');
+    })) passed++; else failed++;
+
+    if (test('dashboard reads the run log and skill inventory only once per render', () => {
+      const read = fs.readFileSync;
+      const list = fs.readdirSync;
+      let reads = 0;
+      let scans = 0;
+      try {
+        fs.readFileSync = (file, ...args) => {
+          if (file === runsFile) reads++;
+          return read(file, ...args);
+        };
+        fs.readdirSync = (dir, ...args) => {
+          if (dir === skillsRoot) scans++;
+          return list(dir, ...args);
+        };
+        dashboard.renderDashboard({ skillsRoot, learnedRoot, importedRoot, runsFilePath: runsFile, now });
+      } finally {
+        fs.readFileSync = read;
+        fs.readdirSync = list;
+      }
+
+      assert.strictEqual(reads, 1);
+      assert.strictEqual(scans, 1);
+    })) passed++; else failed++;
+
+    if (test('telemetry panels avoid unrelated version and amendment reads', () => {
+      const options = { skillsRoot, learnedRoot, importedRoot, runsFilePath: runsFile, now };
+      const currentVersion = versioning.getCurrentVersion;
+      const evolutionLog = versioning.getEvolutionLog;
+      const report = health.collectSkillHealth(options);
+      assert.strictEqual(report.skills[0].current_version, 'v2');
+      assert.strictEqual(report.skills[0].pending_amendments, 1);
+      try {
+        versioning.getCurrentVersion = () => assert.fail('unexpected version read');
+        versioning.getEvolutionLog = () => assert.fail('unexpected amendment read');
+        for (const panel of ['success-rate', 'failures']) {
+          const result = dashboard.renderDashboard({ ...options, panel });
+          assert.deepStrictEqual(result.data.summary, health.summarizeHealthReport(report));
+        }
+      } finally {
+        versioning.getCurrentVersion = currentVersion;
+        versioning.getEvolutionLog = evolutionLog;
+      }
+    })) passed++; else failed++;
+
+    if (test('historical reports exclude later runs from last run, inventory and failure counts', () => {
+      const older = { skill_id: 'alpha', outcome: 'success', recorded_at: '2026-01-01T00:00:00Z' };
+      const future = { skill_id: 'alpha', outcome: 'failure', recorded_at: '2026-03-15T12:00:00.001Z' };
+      const options = {
+        skillsRoot, learnedRoot, importedRoot, now,
+        stateStore: { listSkillExecutionRecords: () => [future, { ...future, skill_id: 'new' }, older] },
+      };
+      const report = health.collectSkillHealth(options);
+      assert.strictEqual(report.skills[0].last_run, older.recorded_at);
+      assert.deepStrictEqual(report.skills.map(skill => skill.skill_id), ['alpha', 'beta']);
+      const result = dashboard.renderDashboard(options);
+      assert.strictEqual(result.data.panels.failures.total_failures, 0);
+      assert.match(result.text, /All 1 retained run /);
+
+      const beforeFirstRun = dashboard.renderDashboard({ ...options, now: '2025-12-31T00:00:00Z' });
+      assert.match(beforeFirstRun.text, /No runs recorded by/);
+      assert.doesNotMatch(beforeFirstRun.text, /ever been recorded|aged out/);
+    })) passed++; else failed++;
+
+    if (test('failure clusters fold multiline reasons and preserve malformed historical failures', () => {
+      const rows = [' Build\n  Timeout ', 'build\ttimeout', 42, '   ', null].map((reason, i) => ({
+        skill_id: i % 2 ? 'alpha' : 'beta',
+        outcome: 'failure',
+        failure_reason: reason,
+      }));
+      const result = dashboard.renderFailureClusterPanel(rows);
+      assert.strictEqual(result.data.total_failures, 5);
+      assert.deepStrictEqual(result.data.clusters, [
+        { pattern: 'unknown', count: 3, skill_ids: ['alpha', 'beta'], percentage: 60 },
+        { pattern: 'build timeout', count: 2, skill_ids: ['alpha', 'beta'], percentage: 40 },
+      ]);
+      assert.strictEqual(result.text.split('\n').length, 4);
+    })) passed++; else failed++;
+
+    if (test('daily counts consume streamed rows immediately and round rates like the health report', () => {
+      function* streamRows() {
+        const row = { recorded_at: now, outcome: 'success' };
+        yield row;
+        row.outcome = 'failure';
+        yield row;
+        yield row;
+        yield { recorded_at: 'invalid', outcome: 'success' };
+      }
+
+      const buckets = dashboard.bucketByDay(streamRows(), Date.parse(now), 2);
+      assert.deepStrictEqual(buckets, [
+        { date: '2026-03-14', runs: 0, rate: null },
+        { date: '2026-03-15', runs: 3, rate: 0.3333 },
+      ]);
+      assert.deepStrictEqual(dashboard.bucketByDay(streamRows(), Date.parse(now), 0), []);
+    })) passed++; else failed++;
+
     if (test('renderDashboard produces all four panels', () => {
       const result = dashboard.renderDashboard({
         skillsRoot,

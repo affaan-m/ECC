@@ -12,9 +12,11 @@ try:
 except ImportError:
     sys.stderr.write(
         "ECC Dashboard requires Tkinter, which is missing from this Python install.\n"
-        "Install it, then re-run `npm run dashboard`:\n"
+        "Install it, then re-run the dashboard with the matching interpreter:\n"
         "  Debian/Ubuntu: sudo apt-get install python3-tk\n"
         "  Fedora:        sudo dnf install python3-tkinter\n"
+        "  openSUSE Leap 15.6: sudo zypper install python311-tk; python3.11 ecc_dashboard.py\n"
+        "  openSUSE Leap 16.1: sudo zypper install python3-tk; python3 ecc_dashboard.py\n"
         "  macOS (brew):  brew install python-tk\n"
         "  Windows:       re-run the python.org installer and enable 'tcl/tk and IDLE'\n"
         "Alternatively, use the browser dashboard (no Tkinter needed): npm run dashboard:web\n"
@@ -28,7 +30,7 @@ from typing import Dict, List, Optional
 import logging
 import webbrowser
 
-from scripts.lib.ecc_dashboard_runtime import launch_terminal, maximize_window
+from scripts.lib.ecc_dashboard_runtime import catalog_metadata, launch_terminal, maximize_window
 
 logger = logging.getLogger(__name__)
 
@@ -56,22 +58,11 @@ def load_agents(project_path: str) -> List[Dict]:
             if not item.endswith('.md'):
                 continue
             agent_path = os.path.join(agents_dir, item)
-            name = os.path.splitext(item)[0]
-            description = ''
-            try:
-                with open(agent_path, 'r', encoding='utf-8') as f:
-                    content = f.read()
-            except OSError:
-                content = ''
-            if content.startswith('---'):
-                end = content.find('\n---', 3)
-                if end != -1:
-                    for fm_line in content[3:end].splitlines():
-                        stripped = fm_line.strip()
-                        if stripped.startswith('name:'):
-                            name = stripped.split(':', 1)[1].strip().strip('"\'')
-                        elif stripped.startswith('description:'):
-                            description = stripped.split(':', 1)[1].strip().strip('"\'')
+            if not os.path.isfile(agent_path):
+                continue
+            fields = catalog_metadata(agent_path)
+            name = fields.get("name") or os.path.splitext(item)[0]
+            description = fields.get("description", "")
             agents.append({
                 'name': name,
                 'purpose': description,
@@ -80,7 +71,7 @@ def load_agents(project_path: str) -> List[Dict]:
             })
 
     # Fallback default agents if directory not found
-    if not agents:
+    if not os.path.isdir(agents_dir):
         agents = [
             {'name': 'planner', 'purpose': 'Implementation planning', 'when_to_use': 'Complex features, refactoring'},
             {'name': 'architect', 'purpose': 'System design and scalability', 'when_to_use': 'Architectural decisions'},
@@ -110,28 +101,16 @@ def load_skills(project_path: str) -> List[Dict]:
     skills_dir = os.path.join(project_path, "skills")
     skills = []
     
-    if os.path.exists(skills_dir):
+    if os.path.isdir(skills_dir):
         for item in os.listdir(skills_dir):
             skill_path = os.path.join(skills_dir, item)
             if os.path.isdir(skill_path):
                 skill_file = os.path.join(skill_path, "SKILL.md")
+                if not os.path.isfile(skill_file):
+                    continue
                 description = item.replace('-', ' ').title()
                 
-                if os.path.exists(skill_file):
-                    try:
-                        with open(skill_file, 'r', encoding='utf-8') as f:
-                            content = f.read()
-                            # Extract description from first lines
-                            lines = content.split('\n')
-                            for line in lines:
-                                if line.strip() and not line.startswith('#'):
-                                    description = line.strip()[:100]
-                                    break
-                                if line.startswith('# '):
-                                    description = line[2:].strip()[:100]
-                                    break
-                    except Exception:
-                        logger.debug("Failed to parse skill file %s", skill_file, exc_info=True)
+                description = catalog_metadata(skill_file, allow_prose=True).get("description") or description
 
                 # Determine category
                 category = "General"
@@ -165,7 +144,7 @@ def load_skills(project_path: str) -> List[Dict]:
                 })
     
     # Fallback if directory doesn't exist
-    if not skills:
+    if not os.path.isdir(skills_dir):
         skills = [
             {'name': 'tdd-workflow', 'description': 'Test-driven development workflow', 'category': 'Testing'},
             {'name': 'coding-standards', 'description': 'Baseline coding conventions', 'category': 'General'},
@@ -190,22 +169,11 @@ def load_commands(project_path: str) -> List[Dict]:
     commands_dir = os.path.join(project_path, "commands")
     commands = []
     
-    if os.path.exists(commands_dir):
+    if os.path.isdir(commands_dir):
         for item in os.listdir(commands_dir):
-            if item.endswith('.md'):
+            if item.endswith('.md') and os.path.isfile(os.path.join(commands_dir, item)):
                 cmd_name = item[:-3]
-                description = ""
-                
-                try:
-                    with open(os.path.join(commands_dir, item), 'r', encoding='utf-8') as f:
-                        content = f.read()
-                        lines = content.split('\n')
-                        for line in lines:
-                            if line.startswith('# '):
-                                description = line[2:].strip()
-                                break
-                except Exception:
-                    logger.debug("Failed to parse command file %s", item, exc_info=True)
+                description = catalog_metadata(os.path.join(commands_dir, item)).get("description")
 
                 commands.append({
                     'name': cmd_name,
@@ -213,7 +181,7 @@ def load_commands(project_path: str) -> List[Dict]:
                 })
     
     # Fallback commands
-    if not commands:
+    if not os.path.isdir(commands_dir):
         commands = [
             {'name': 'plan', 'description': 'Create implementation plan'},
             {'name': 'tdd', 'description': 'Test-driven development workflow'},
@@ -239,31 +207,21 @@ def load_rules(project_path: str) -> List[Dict]:
     rules_dir = os.path.join(project_path, "rules")
     rules = []
     
-    if os.path.exists(rules_dir):
+    if os.path.isdir(rules_dir):
         for item in os.listdir(rules_dir):
             item_path = os.path.join(rules_dir, item)
             if os.path.isdir(item_path):
-                # Common rules
-                if item == "common":
-                    for file in os.listdir(item_path):
-                        if file.endswith('.md'):
-                            rules.append({
-                                'name': file[:-3],
-                                'language': 'Common',
-                                'path': os.path.join(item_path, file)
-                            })
-                else:
-                    # Language-specific rules
-                    for file in os.listdir(item_path):
-                        if file.endswith('.md'):
-                            rules.append({
-                                'name': file[:-3],
-                                'language': item.title(),
-                                'path': os.path.join(item_path, file)
-                            })
-    
+                for file in os.listdir(item_path):
+                    path = os.path.join(item_path, file)
+                    if file.endswith('.md') and os.path.isfile(path):
+                        rules.append({
+                            'name': file[:-3],
+                            'language': item.title(),
+                            'path': path
+                        })
+
     # Fallback rules
-    if not rules:
+    if not os.path.isdir(rules_dir):
         rules = [
             {'name': 'coding-style', 'language': 'Common', 'path': ''},
             {'name': 'git-workflow', 'language': 'Common', 'path': ''},
@@ -610,7 +568,7 @@ Category: {skill['category']}
 
 Description: {skill['description']}
 
-Path: {skill['path']}
+Path: {skill.get('path', '')}
 
 ---
 Usage: This skill is automatically activated when working with related technologies."""
@@ -872,12 +830,20 @@ Project: github.com/affaan-m/ECC"""
         self.notebook.tab(2, text=f"Commands ({len(self.commands)})")
         self.notebook.tab(3, text=f"Rules ({len(self.rules)})")
         
-        # Repopulate
-        self.populate_agents(self.agents)
-        self.populate_skills(self.skills)
+        # Preserve active filters only when the new project still offers them.
+        for widget, choices in ((self.skill_category, self.get_categories()),
+                                (self.rules_language, self.get_rule_languages())):
+            values = ['All'] + choices
+            widget.configure(values=values)
+            if widget.get() not in values:
+                widget.set('All')
+        self.agent_details.delete('1.0', tk.END)
+        self.skill_details.delete('1.0', tk.END)
+        self.filter_agents()
+        self.filter_skills()
         self.populate_commands(self.commands)
-        self.populate_rules(self.rules)
-        
+        self.filter_rules()
+
         # Update status
         self.status_label.config(
             text=f"Ready | Agents: {len(self.agents)} | Skills: {len(self.skills)} | Commands: {len(self.commands)}"
