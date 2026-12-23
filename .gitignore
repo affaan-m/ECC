@@ -48,6 +48,8 @@ lerna-debug.log*
 *.tgz
 
 # Build outputs
+# OpenCode agent projections are produced by scripts/build-opencode-agents.js.
+/.opencode/agents/
 dist/
 build/
 *.tsbuildinfo
