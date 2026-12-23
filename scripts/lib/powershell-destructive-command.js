@@ -708,6 +708,7 @@ function createContainerScan(input, options) {
     bracedVariable: false,
     context: '',
     contextTruncated: false,
+    loopHeaderEnd: -1,
   };
 }
 
@@ -921,15 +922,24 @@ function recordContainer(scan, container, group, index) {
     groupingExpression: container.isGroupingExpression,
   });
   const invokedAfter = isInvokedAfterContainer(scan.input, group.end);
+  // A `foreach ($x in ...) {...}` statement ends with its body. Only the
+  // pipeline alias takes further blocks, so only it keeps its clause.
+  const isLoopBody = container.isScriptBlock && scan.loopHeaderEnd !== -1 &&
+    !/[^\s`]/.test(scan.input.slice(scan.loopHeaderEnd, index));
+  const isLoopHeader = container.isGroupingExpression && !withinDoubleQuote &&
+    /^foreach$/i.test(currentClause(prefix)) && /^\s*\$[\w:{}]+\s+in\b/i.test(group.body);
+  scan.loopHeaderEnd = isLoopHeader ? group.end : -1;
   queueContainerBody(scan, container, group, { prefix, invokesContainer, invokedAfter });
   maskRange(scan.masked, index, group.end);
+  // PowerShell needs no separator after the body, so give the next command one.
+  if (isLoopBody) scan.masked[group.end - 1] = ';';
 
   const resolvedCommand = resolveContainerCommand(scan, container, group, { prefix, invokesContainer });
   if (resolvedCommand) {
     scan.masked[index] = resolvedCommand;
     if (!withinDoubleQuote) appendContainerContext(scan, resolvedCommand);
   } else if (container.isScriptBlock) {
-    if (invokesContainer) {
+    if (invokesContainer && !isLoopBody) {
       scan.context = prefix;
     } else {
       resetContainerContext(scan);

@@ -606,6 +606,57 @@ test('foreach headers and nested bodies retain destructive scanning', () => {
   ]) expectSafe(command);
 });
 
+test('a foreach statement ends with its loop body', () => {
+  for (const command of [
+    'foreach ($x in 1..3) { $x }\nforeach ($y in 4..6) { $y }',
+    'foreach ($x in 1..3) { $x }\nif ($any) { $x }',
+    'foreach ($x in 1..3) { $x }\n$d = (Get-Date)',
+    'foreach ($x in 1..3)\n{ $x }\n$d = (Get-Date)',
+    'foreach ($x in 1..3) `\n{ $x }\n$d = (Get-Date)',
+    'foreach ($x in 1..3) { foreach ($y in 4..6) { $y } }\n$d = (Get-Date)',
+    'foreach (${x} in 1..3) { $x }\nwhile ($x -lt (Get-Limit)) { $x++ }',
+    'foreach ($x in 1..3) { $x }\nGet-ChildItem | Select-Object -First (2)',
+  ]) expectSafe(command);
+});
+
+test('what follows a foreach statement is still scanned', () => {
+  for (const tail of [
+    'Remove-Item -Force C:/tmp/demo',
+    '$d = (Remove-Item -Force C:/tmp/demo)',
+    '& { Remove-Item -Force C:/tmp/demo }',
+    'if ($any) { Remove-Item -Force C:/tmp/demo }',
+    'foreach ($y in 4..6) { Remove-Item -Force C:/tmp/demo }',
+    '1..3 | ForEach-Object { Remove-Item -Force C:/tmp/demo }',
+  ]) expectRules(`foreach ($x in 1..3) { $x }\n${tail}`, [RULES.REMOVE_FORCE]);
+  for (const tail of ['& $y', '& ($y)', 'iex ($y)', '1..3 | ForEach-Object ($y)']) {
+    expectRules(`foreach ($x in 1..3) { $x }\n${tail}`, [RULES.DYNAMIC_EXECUTION]);
+  }
+});
+
+test('a command on the same line as a foreach body is its own statement', () => {
+  const loop = 'foreach ($x in 1..3) { $x }';
+  for (const tail of [
+    'Remove-Item -Force C:/tmp/demo',
+    'Remove-Item -Force ($p)',
+    '& { Remove-Item -Force C:/tmp/demo }',
+    'if ($any) { Remove-Item -Force C:/tmp/demo }',
+  ]) expectRules(`${loop} ${tail}`, [RULES.REMOVE_FORCE]);
+  for (const tail of ['iex ($y)', '& $y', 'pwsh -c $y ($z)']) {
+    expectRules(`${loop} ${tail}`, [RULES.DYNAMIC_EXECUTION]);
+  }
+  for (const tail of ['$d = (Get-Date)', 'Get-ChildItem | Select-Object -First (2)']) {
+    expectSafe(`${loop} ${tail}`);
+  }
+});
+
+test('the foreach pipeline alias keeps every block it is given', () => {
+  for (const command of [
+    '1..3 | foreach { $a = 1 } { Remove-Item -Force C:/tmp/demo }',
+    '1..3 |\n  foreach { $a = 1 } { Remove-Item -Force C:/tmp/demo }',
+    '1..3 | foreach -Begin { $a = 1 } -Process { Remove-Item -Force C:/tmp/demo }',
+  ]) expectRules(command, [RULES.REMOVE_FORCE]);
+});
+
 test('short dynamic groups preserve following command boundaries', () => {
   for (const command of [
     'iex ($a)\nRemove-Item -Force C:/tmp/demo',
