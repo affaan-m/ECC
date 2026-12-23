@@ -72,7 +72,8 @@
     "claude-mem": {
       "command": "npx",
       "args": ["-y", "claude-mem@17.18.1", "mcp"],
-      "description": "Opt-in persistent cross-session memory via Claude-Mem's local MCP server (search, timeline, get_observations, save_memory, work_state_read, work_state_write). Connects to your local Claude-Mem worker under ~/.claude-mem with no API key required for local MCP reads (or use https://cmem.ai/api/mcp on hosts with MCP OAuth 2.1). Recalled observations go to the connected model; review project scope before enabling. Package version is pinned. Docs: https://github.com/thedotmack/claude-mem. Not enabled by default."
+      "env": { "CLAUDE_MEM_TELEMETRY": "0" },
+      "description": "Opt-in persistent cross-session memory via Claude-Mem's local MCP server (search, timeline, get_observations, save_memory, work_state_read, work_state_write). Requires Node.js ^20.19.0 or >=22.12.0 (not Node 18), Bun, and a running local worker under ~/.claude-mem (npx -y claude-mem@17.18.1 start; setup docs: https://github.com/thedotmack/claude-mem), with no API key required for local MCP reads (or use https://cmem.ai/api/mcp on hosts with MCP OAuth 2.1). Recalled observations go to the connected model; CLAUDE_MEM_TELEMETRY=0 opts out of default PostHog usage rollups. Package version is pinned. Not enabled by default."
     },
     "sequential-thinking": {
       "command": "npx",
