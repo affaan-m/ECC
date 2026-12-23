@@ -78,6 +78,8 @@ function runBackgroundJobTests() {
       // The blank before the & is escaped, so it is part of the argument.
       ['npm run dev -- --name a\\ &', 'npm run dev -- --name a\\ '],
       ['npm run dev -- --port $((3000 & 4095)) &', 'npm run dev -- --port $((3000 & 4095))'],
+      // A no-break space is not a shell blank: it stays in the last argument.
+      ['npm run dev -- --port 3000\u00a0&', 'npm run dev -- --port 3000\u00a0'],
     ]) {
       (test(`drops the trailing & of a background job: ${JSON.stringify(command)}`, () => {
         const rewritten = rewriteOnUnix(command);
@@ -94,6 +96,8 @@ function runBackgroundJobTests() {
       // The part before the last job runs in the foreground: its output is kept.
       'npm run build; npm run dev &',
       'npm run build\nnpm run dev &',
+      // An apostrophe in a comment does not hide the job that follows it.
+      "# the app's server\nnpm run dev & sleep 5 && curl 'http://localhost:3000'",
     ]) {
       (test(`leaves a command with a job and a foreground part alone: ${JSON.stringify(command)}`, () => {
         assert.strictEqual(rewriteOnUnix(command), command);
@@ -114,6 +118,12 @@ function runBackgroundJobTests() {
       // An & inside an arithmetic or parameter expansion is an operator or text.
       'npm run dev -- --port $((3000 & 4095))',
       'npm run dev -- --name ${NAME//&/and}',
+      // So is one inside a command substitution or a comment.
+      'npm run dev -- --name $(echo a & b)',
+      'npm run dev # start & watch output',
+      // An expansion that cannot be read whole: wrapped as before, nothing dropped.
+      'npm run dev -- --name ${NAME:-"}"} & sleep "60" &',
+      'npm run dev -- --port $((1 + (2 & 3))) &',
     ]) {
       (test(`wraps a command whose & is not a job separator as written: ${command}`, () => {
         const rewritten = rewriteOnUnix(command);

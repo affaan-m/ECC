@@ -41,20 +41,25 @@ function mayRunChildProcess(command, platform = process.platform) {
 }
 
 // Text in which `&` does not end a background job: escapes, quoted strings,
-// arithmetic and parameter expansions (`$((a & b))`, `${x//&/y}`), `&&`, `|&`
-// and redirections (`2>&1`, `&>`, `<&`).
-const NOT_A_JOB_RE = /\\[\s\S]|\$'(?:\\[\s\S]|[^\\'])*'|'[^']*'|"(?:\\[\s\S]|[^\\"])*"|\$\(\([^()]*\)\)|\$\{[^{}]*\}|&&|&>|[|<>]&/g;
+// comments, expansions and substitutions with nothing quoted or nested inside
+// (`$((a & b))`, `${x//&/y}`, `$(a & b)`), `&&`, `|&` and redirections
+// (`2>&1`, `&>`, `<&`).
+const NOT_A_JOB_RE = /\\[\s\S]|\$'(?:\\[\s\S]|[^\\'])*'|'[^']*'|"(?:\\[\s\S]|[^\\"])*"|\$\(\([^()'"`\\]*\)\)|\$\([^()'"`\\]*\)|\$\{[^{}'"`\\]*\}|`[^`'"\\]*`|(?<![^\s;&|()])#[^\n]*|&&|&>|[|<>]&/g;
+// What is left of an expansion or substitution that could not be read whole.
+const UNREAD_EXPANSION_RE = /\$[({]|`/;
 
 /**
  * The command to run in the pane, or null when it must be left as written.
  * A pane ends when its shell exits, so a trailing `&` is dropped: tmux already
  * detaches the job. Any other use of `&` is left as written: when a
- * foreground part follows the job, the pane would hide its output.
+ * foreground part follows the job, the pane would hide its output. A command
+ * whose expansions cannot be read is wrapped unchanged, as before.
  */
 function paneCommand(cmd) {
-  const masked = cmd.replace(NOT_A_JOB_RE, text => '_'.repeat(text.length)).trimEnd();
-  if (!masked.includes('&')) return cmd;
-  const job = masked.slice(0, -1).trimEnd();
+  const masked = cmd.replace(NOT_A_JOB_RE, text => '_'.repeat(text.length)).replace(/[ \t\r\n]+$/, '');
+  if (!masked.includes('&') || UNREAD_EXPANSION_RE.test(masked)) return cmd;
+  // Only shell blanks: any other space character belongs to the last argument.
+  const job = masked.slice(0, -1).replace(/[ \t]+$/, '');
   if (!masked.endsWith('&') || /[&;\n]/.test(job)) return null;
   return cmd.slice(0, job.length);
 }
