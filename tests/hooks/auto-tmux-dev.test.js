@@ -290,6 +290,7 @@ function runTests() {
       ['npm run dev \\\n  --port 3000 &', 'npm run dev \\\n  --port 3000'],
       // The blank before the & is escaped, so it is part of the argument.
       ['npm run dev -- --name a\\ &', 'npm run dev -- --name a\\ '],
+      ['npm run dev -- --port $((3000 & 4095)) &', 'npm run dev -- --port $((3000 & 4095))'],
     ]) {
       (test(`drops the trailing & of a background job: ${JSON.stringify(command)}`, () => {
         const rewritten = rewriteOnUnix(command);
@@ -323,6 +324,9 @@ function runTests() {
       "npm run dev -- --name 'a &'",
       'npm run dev -- --name a\\&',
       "npm run dev -- --name $'it\\'s & b'",
+      // An & inside an arithmetic or parameter expansion is an operator or text.
+      'npm run dev -- --port $((3000 & 4095))',
+      'npm run dev -- --name ${NAME//&/and}',
     ]) {
       (test(`wraps a command whose & is not a job separator as written: ${command}`, () => {
         const rewritten = rewriteOnUnix(command);

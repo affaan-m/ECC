@@ -41,8 +41,9 @@ function mayRunChildProcess(command, platform = process.platform) {
 }
 
 // Text in which `&` does not end a background job: escapes, quoted strings,
-// `&&`, `|&` and redirections (`2>&1`, `&>`, `<&`).
-const NOT_A_JOB_RE = /\\[\s\S]|\$'(?:\\[\s\S]|[^\\'])*'|'[^']*'|"(?:\\[\s\S]|[^\\"])*"|&&|&>|[|<>]&/g;
+// arithmetic and parameter expansions (`$((a & b))`, `${x//&/y}`), `&&`, `|&`
+// and redirections (`2>&1`, `&>`, `<&`).
+const NOT_A_JOB_RE = /\\[\s\S]|\$'(?:\\[\s\S]|[^\\'])*'|'[^']*'|"(?:\\[\s\S]|[^\\"])*"|\$\(\([^()]*\)\)|\$\{[^{}]*\}|&&|&>|[|<>]&/g;
 
 /**
  * The command to run in the pane, or null when it must be left as written.
