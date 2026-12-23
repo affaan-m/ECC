@@ -518,6 +518,35 @@ test('rejects traversal IDs, oversized bodies, NUL bytes, and suspected secrets'
   }
 });
 
+test('rejects JWTs and credentials embedded in URLs as suspected secrets', () => {
+  const fixture = createFixture();
+  try {
+    const jwt = `eyJ${'h'.repeat(20)}.${'p'.repeat(24)}.${'s'.repeat(24)}`;
+    assert.deepStrictEqual(findPotentialSecrets(`Bearer ${jwt}`), ['JSON Web Token']);
+    assert.throws(
+      () => saveMemory({ title: 'JWT', body: `Authorization: Bearer ${jwt}` }, fixedOptions(fixture.roots)),
+      /suspected secret/i
+    );
+    for (const url of [
+      'https://deploy:fixture-pass@example.invalid/repo.git',
+      'postgresql://fixture-token@db.example.invalid/app',
+    ]) {
+      assert.ok(findPotentialSecrets(`remote ${url}`).includes('URL embedded credentials'), url);
+      assert.throws(
+        () => saveMemory({ title: 'Remote URL', body: `clone ${url}` }, fixedOptions(fixture.roots)),
+        /suspected secret/i
+      );
+    }
+    assert.deepStrictEqual(
+      findPotentialSecrets('https://example.invalid/@scope/package and https://example.invalid/docs'),
+      []
+    );
+    assert.deepStrictEqual(findPotentialSecrets('The token rotation note is not a secret.'), []);
+  } finally {
+    fs.rmSync(fixture.root, { force: true, recursive: true });
+  }
+});
+
 test('rejects GitHub user-to-server (ghu_) tokens as suspected secrets', () => {
   const fixture = createFixture();
   try {
