@@ -87,6 +87,14 @@ function planSourcePathOperations(module, sourceRelativePath, targetRoot, repoRo
     ];
   }
 
+  if (normalizedSourcePath === 'skills/configure-ecc' || normalizedSourcePath === 'skills/configure-ecc/SKILL.md') {
+    return [createManagedOperation({
+      moduleId: module.id,
+      sourceRelativePath: 'manifests/install-assets/copilot-configure-ecc-skill.md',
+      destinationPath: path.join(targetRoot, 'skills', 'configure-ecc', 'SKILL.md'),
+    })];
+  }
+
   if (hasPrefix(normalizedSourcePath, 'agents')) {
     return [
       createManagedOperation({
