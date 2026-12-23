@@ -142,6 +142,7 @@
     "scripts/feedback.js",
     "scripts/memory.js",
     "scripts/memory-mcp.mjs",
+    "scripts/mcp-inventory.js",
     "scripts/gemini-adapt-agents.js",
     "scripts/gateguard-report.js",
     "scripts/github-coordination.js",

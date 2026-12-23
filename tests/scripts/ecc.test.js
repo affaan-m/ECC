@@ -71,6 +71,7 @@ function main() {
       assert.match(result.stdout, /auto-update/);
       assert.match(result.stdout, /consult/);
       assert.match(result.stdout, /control-pane/);
+      assert.match(result.stdout, /mcp-inventory/);
       assert.match(result.stdout, /loop-status/);
       assert.match(result.stdout, /work-items/);
       assert.match(result.stdout, /platform-audit/);
@@ -373,6 +374,34 @@ function main() {
       assert.strictEqual(result.status, 0, result.stderr);
       const payload = parseJson(result.stdout);
       assert.deepStrictEqual(payload.findings, []);
+    }],
+    ['delegates mcp-inventory command', () => {
+      const homeDir = createTempDir('ecc-cli-mcp-home-');
+      try {
+        fs.writeFileSync(path.join(homeDir, '.claude.json'), JSON.stringify({
+          mcpServers: { github: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'] } }
+        }), 'utf8');
+        const result = runCli(['mcp-inventory', '--json'], {
+          env: {
+            HOME: homeDir,
+            USERPROFILE: homeDir,
+            CLAUDE_CONFIG_DIR: path.join(homeDir, 'claude-config'),
+            OPENCODE_CONFIG_DIR: '',
+            XDG_CONFIG_HOME: path.join(homeDir, 'xdg-config'),
+          },
+        });
+        assert.strictEqual(result.status, 0, result.stderr);
+        const payload = parseJson(result.stdout);
+        assert.strictEqual(payload.schemaVersion, 'ecc.mcp.v1');
+        assert.ok(payload.servers.some(server => server.name === 'github'));
+      } finally {
+        fs.rmSync(homeDir, { force: true, recursive: true });
+      }
+    }],
+    ['supports help for the mcp-inventory subcommand', () => {
+      const result = runCli(['help', 'mcp-inventory']);
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.match(result.stdout, /Usage: mcp-inventory/);
     }],
     ['fails on unknown commands instead of treating them as installs', () => {
       const result = runCli(['bogus']);
