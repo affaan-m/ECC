@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { sameFileIdentity } = require('./path-safety');
 
 const SCHEMA = 'ecc.codex-legacy-sync.v1';
 const BEGIN_MARKER = '<!-- BEGIN ECC -->';
@@ -53,8 +54,7 @@ function openRegularFileNoFollow(filePath, writable = false) {
     !descriptorStat.isFile()
     || !finalPathStat.isFile()
     || finalPathStat.isSymbolicLink()
-    || descriptorStat.dev !== finalPathStat.dev
-    || descriptorStat.ino !== finalPathStat.ino
+    || !sameFileIdentity(descriptorStat, finalPathStat)
     || descriptorStat.nlink !== 1n
     || finalPathStat.nlink !== 1n
   ) {
