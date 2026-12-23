@@ -246,10 +246,6 @@ function findHeredocRanges(text) {
   return ranges;
 }
 
-function findContainingRange(ranges, index) {
-  return ranges.find(([start, end]) => index >= start && index < end) || null;
-}
-
 // End of a value that sits inside an enclosing quoted string, e.g.
 // `-H "x-api-key: VALUE"`: the value runs to the enclosing closing quote.
 function enclosedEnd(text, start, open) {
@@ -408,6 +404,7 @@ function redactAssignments(text) {
   let scan = 0;
   let open = null; // '"', "'", "$'" or null
   const heredocRanges = text.includes('<<') ? findHeredocRanges(text) : [];
+  let heredocRangeIndex = 0;
   const startsShellCommandAt = createCommandStartTracker(text);
   ASSIGNMENT_KEY.lastIndex = 0;
   let match;
@@ -432,7 +429,13 @@ function redactAssignments(text) {
         scan++;
       }
     }
-    const heredocRange = findContainingRange(heredocRanges, match.index);
+    while (heredocRangeIndex < heredocRanges.length && heredocRanges[heredocRangeIndex][1] <= match.index) {
+      heredocRangeIndex++;
+    }
+    const candidateRange = heredocRanges[heredocRangeIndex];
+    const heredocRange = candidateRange && match.index >= candidateRange[0] && match.index < candidateRange[1]
+      ? candidateRange
+      : null;
     // A shell assignment ending at the equals sign has no value. Spaces
     // between it and the next command must not make that command a password.
     if (open === null && !heredocRange

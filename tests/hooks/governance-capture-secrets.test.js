@@ -46,12 +46,15 @@ test('exempts pure/concatenated env refs while detecting adjoining literal segme
     'PASSWORD="${PREFIX}"',
     'PASSWORD="${PREFIX}""${SUFFIX}"',
     'PASSWORD="${PREFIX}"""',
+    'PASSWORD=$PREFIX$SUFFIX',
+    'PASSWORD=${PREFIX}${SUFFIX}',
   ]) {
     assert.deepStrictEqual(detectSecrets(content), [], content);
     assert.ok(!analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content } }).some(e => e.eventType === 'secret_detected'), content);
   }
   for (const content of [
     'PASSWORD="$VALUE"hardcoded-fixture',
+    'PASSWORD=$PREFIX-hardcoded-fixture',
     'PASSWORD="${PREFIX}"\'hardcoded-fixture\'',
     'PASSWORD="${PREFIX}""hardcoded-fixture"',
   ]) {

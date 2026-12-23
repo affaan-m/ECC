@@ -83,7 +83,7 @@ function hasGenericSecretRaw(text) {
       } else {
         const rest = text.slice(i);
         const envMatch = new RegExp(`^${ENV_REF_EXEMPTION}`, 'i').exec(rest);
-        if (envMatch && (rest.length === envMatch[0].length || /[\s"'`,;}\]]/.test(rest[envMatch[0].length]))) {
+        if (envMatch && (rest.length === envMatch[0].length || rest[envMatch[0].length] === '$' || /[\s"'`,;}\]]/.test(rest[envMatch[0].length]))) {
           sawEnvRef = true;
           i += envMatch[0].length;
         } else {

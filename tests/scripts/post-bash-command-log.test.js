@@ -19,10 +19,11 @@ function test(name, fn) {
   }
 }
 
-function runHook(mode, payload, homeDir) {
+function runHook(mode, payload, homeDir, timeout = 5000) {
   return spawnSync('node', [scriptPath, mode], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
+    timeout,
     env: {
       ...process.env,
       HOME: homeDir,
@@ -656,6 +657,23 @@ if (
     assert.strictEqual(sanitizeCommand('MAX_TOKENS=4096 app'), 'MAX_TOKENS=4096 app');
     assert.strictEqual(sanitizeCommand('MAX_PASSWORD=123 app'), 'MAX_password=<REDACTED> app');
     assert.strictEqual(sanitizeCommand('PASSWORD=bearer npm test'), 'password=<REDACTED> npm test');
+  })
+)
+  passed++;
+else failed++;
+
+if (
+  test('audit hook stays bounded after many heredocs and empty assignments', () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-log-'));
+    const command = `${'cat <<EOF\nx\nEOF\n'.repeat(20000)}${'PASSWORD= '.repeat(60000)}git status`;
+    try {
+      const result = runHook('audit', { tool_input: { command } }, homeDir, 3000);
+      assert.strictEqual(result.status, 0, `status ${result.status}: ${result.error?.code || result.stderr.slice(0, 200)}`);
+      assert.strictEqual(result.stdout, JSON.stringify({ tool_input: { command } }));
+      assert.ok(fs.existsSync(path.join(homeDir, '.claude', 'bash-commands.log')));
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
   })
 )
   passed++;
