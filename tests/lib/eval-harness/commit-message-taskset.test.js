@@ -22,6 +22,9 @@ const ISSUE_TYPES = ['capitalization', 'format', 'length', 'punctuation', 'shell
 const MIN_PASS_RATE = gate.DEFAULT_THRESHOLDS.min_pass_rate;
 
 const key = value => JSON.stringify(value);
+// -m with its value attached (-m"msg", -mWIP), and -m ending a short-flag cluster (-am).
+const ATTACHED_M = /^git commit -m[^\s=]/;
+const CLUSTERED_M = /^git commit -[a-z]+m\s/;
 
 /** What the shipped validator reports for a command, in the task set's label form. */
 function shippedLabel(input) {
@@ -84,10 +87,27 @@ test('each known gap is a -m the shipped validator does not read', () => {
     const task = taskset.tasks.find(candidate => candidate.id === id);
     assert.strictEqual(shippedLabel(task.input), null, id);
     assert.notStrictEqual(task.expected, null, id);
-    assert.match(task.input, /git commit -[a-z]*m(?:"|\s)/, id);
+    assert.ok(ATTACHED_M.test(task.input) || CLUSTERED_M.test(task.input), id);
   }
-  assert.ok(taskset.reference.known_gaps.some(id => heldOut.some(task => task.id === id)),
-    'a fix that memorizes the visible gaps must still face one held out');
+  // Only while gaps exist: a validator that reads every form has none left.
+  if (taskset.reference.known_gaps.length > 0) {
+    assert.ok(taskset.reference.known_gaps.some(id => heldOut.some(task => task.id === id)),
+      'a fix that memorizes the visible gaps must still face one held out');
+  }
+});
+
+test('the held-out split covers attached and clustered -m on its own', () => {
+  assert.ok(heldOut.filter(task => ATTACHED_M.test(task.input)).length >= 2, 'attached -m');
+  assert.ok(heldOut.filter(task => CLUSTERED_M.test(task.input)).length >= 2, 'clustered -m');
+});
+
+test('a validator that reads only one of the two -m forms stays below the pass rate', () => {
+  // Correct everywhere, except that it finds no message in the form it does not read.
+  const readsOnly = unread => input => (unread.test(input) ? null : taskset.tasks.find(task => task.input === input).expected);
+  for (const [name, unread] of [['clustered only', ATTACHED_M], ['attached only', CLUSTERED_M]]) {
+    const rate = passRate(heldOut, readsOnly(unread));
+    assert.ok(rate < MIN_PASS_RATE, `${name}: held-out ${rate}`);
+  }
 });
 
 test('memorizing the visible split does not pass the held-out split', () => {
