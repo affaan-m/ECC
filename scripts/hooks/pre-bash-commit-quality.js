@@ -304,6 +304,8 @@ function validateCommitMessage(command) {
   // attached (-m"msg", -m=msg), and not a value another option consumes (-F -m.txt).
   const found = findCommitMessage(command);
   if (!found) return null;
+  // Quoting around the option itself (`"-mFix"`) leaves only the decoded value.
+  if (found.message !== undefined) return checkMessage(found.message, null);
   const { text, start } = found;
 
   // A message written as -m "$(cat <<'EOF' ... EOF)", as Claude Code writes them, is the
@@ -317,11 +319,20 @@ function validateCommitMessage(command) {
   const word = fromHeredoc ? null : readWord(text, start);
   const message = fromHeredoc?.message ?? word?.word;
   if (typeof message !== 'string') return null;
-  // The format rules apply to the subject.
+  return checkMessage(message, fromHeredoc?.note ?? null);
+}
+
+/**
+ * Check a commit message against the format rules, which apply to its subject.
+ * @param {string} message
+ * @param {object|null} note An issue found while reading the message, reported first
+ * @returns {{message: string, issues: object[]}}
+ */
+function checkMessage(message, note) {
   const subject = subjectOf(message);
   const issues = [];
 
-  if (fromHeredoc?.note) issues.push(fromHeredoc.note);
+  if (note) issues.push(note);
   
   // Check conventional commit format
 const conventionalCommit = /^(feat|fix|docs|style|refactor|test|chore|build|ci|perf|revert)(\(.+\))?!?:\s*.+/;

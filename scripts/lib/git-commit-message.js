@@ -1,17 +1,20 @@
 'use strict';
 
 /**
- * Find where the commit message of a `git commit` command starts, reading the
- * arguments the way Git's option parser does, so that only a real -m or
- * --message value is treated as the message.
+ * Find the commit message of a `git commit` command, reading the arguments
+ * the way Bash passes them and Git's option parser reads them, so that only a
+ * real -m or --message value is treated as the message.
  *
- * - Only the git commit command itself is read, not other commands on the
- *   same line (`echo -am x && git commit ...`).
+ * - Only git commit commands are read, not other commands on the line
+ *   (`echo -am x && git commit ...`, `printf x | git commit ...`).
+ * - Words are read after quote removal (`"-am" x` is -am), and redirections
+ *   with their targets are not arguments (`-m 2>/dev/null "msg"`).
  * - `--` ends the options: what follows is a pathspec.
  * - An option that takes a value consumes it (`-F -message.txt`), including
  *   the rest of a short-flag cluster (`-Cm`).
  * - -m may end a cluster of value-less short flags (`-am`, `-sm`) and may have
- *   its value attached (`-m"msg"`, `-mmsg`, `-m=msg`).
+ *   its value attached (`-m"msg"`, `-mmsg`, `-m=msg`); an empty attached value
+ *   (`-m""`) leaves -m bare, so the next word is the message.
  */
 
 const { readWord, splitShellSegments } = require('./shell-split');
@@ -21,8 +24,6 @@ const { readWord, splitShellSegments } = require('./shell-split');
 const NO_VALUE_SHORT = new Set('aeinopqsvz');
 // Short flags whose value is the rest of the cluster or the next word.
 const VALUE_SHORT = new Set('CcFt');
-// Short flags whose optional value can only be attached (-S<keyid>, -u<mode>).
-const ATTACHED_VALUE_SHORT = new Set('Su');
 // Long options whose value may be the next word.
 const VALUE_LONG = new Set([
   '--author', '--cleanup', '--date', '--file', '--fixup', '--pathspec-from-file',
@@ -35,24 +36,47 @@ const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const WRAPPERS = new Set(['command', 'env', 'exec', 'nohup', 'time']);
 // env options that take the next word as their value.
 const ENV_VALUE_OPTIONS = new Set(['-C', '-S', '-u', '--chdir', '--split-string', '--unset']);
+// A redirection operator, with an optional file-descriptor number before it.
+const REDIRECTION = /\d*(?:&>>|&>|>>|>&|<&|<<<|<<-|<<|<>|>\||>|<)/y;
+const PIPE = /\|&?/y;
 
-/** Each shell word of `segment` with its raw start and end offsets, or null on unclosed quoting. */
+function skipSpace(segment, index) {
+  while (index < segment.length && /[ \t\n]/.test(segment[index])) index++;
+  return index;
+}
+
+/**
+ * The shell words of one command segment, as { word, start, end } with raw
+ * offsets, and { pipe: true } at each `|`. A redirection and its target are
+ * left out. A word whose quote does not close runs to the end, with word null.
+ */
 function* words(segment) {
-  let index = 0;
+  let index = skipSpace(segment, 0);
   while (index < segment.length) {
-    if (/\s/.test(segment[index])) {
-      index++;
-      continue;
+    PIPE.lastIndex = index;
+    REDIRECTION.lastIndex = index;
+    if (PIPE.test(segment)) {
+      yield { pipe: true };
+      index = PIPE.lastIndex;
+    } else if (REDIRECTION.test(segment)) {
+      // The target is the next word: a file, a file descriptor, or a here-document delimiter.
+      const target = readWord(segment, skipSpace(segment, REDIRECTION.lastIndex));
+      index = target === null ? segment.length : target.end;
+    } else {
+      const read = readWord(segment, index);
+      if (read === null) {
+        yield { word: null, start: index, end: segment.length };
+        return;
+      }
+      if (read.end === index) {
+        // A character readWord stops at without reading anything, such as a stray `(`.
+        index++;
+      } else {
+        yield { word: read.word, start: index, end: read.end };
+        index = read.end;
+      }
     }
-    const read = readWord(segment, index);
-    if (read === null) return;
-    if (read.end === index) {
-      // A redirection operator such as > or <: not part of any word.
-      index++;
-      continue;
-    }
-    yield { word: read.word, start: index, end: read.end };
-    index = read.end;
+    index = skipSpace(segment, index);
   }
 }
 
@@ -70,9 +94,8 @@ function commandWordIndex(list) {
   }
 }
 
-/** The arguments after `git [options] commit`, or null when the segment is not a git commit. */
-function commitArguments(segment) {
-  const list = [...words(segment)];
+/** The arguments after `git [options] commit` in one simple command, or null. */
+function commitArguments(list) {
   let index = commandWordIndex(list);
   if (!list[index] || !/(?:^|[\\/])git(?:\.exe)?$/.test(list[index].word || '')) return null;
   index++;
@@ -82,38 +105,63 @@ function commitArguments(segment) {
   return list[index] && list[index].word === 'commit' ? list.slice(index + 1) : null;
 }
 
+/** The arguments of each git commit in a segment, split at its pipes. */
+function* commitsIn(segment) {
+  let command = [];
+  for (const item of [...words(segment), { pipe: true }]) {
+    if (!item.pipe) {
+      command.push(item);
+      continue;
+    }
+    const args = commitArguments(command);
+    if (args) yield args;
+    command = [];
+  }
+}
+
+/** Where the value after `prefix` starts: its raw offset, or the decoded value when quoting hides it. */
+function valueOf(segment, arg, prefix) {
+  const raw = segment.slice(arg.start, arg.start + prefix.length);
+  return raw === prefix ? { start: arg.start + prefix.length } : { message: arg.word.slice(prefix.length) };
+}
+
 /**
- * Read one short-flag cluster such as -am or -Cm. Returns { message } with the
- * raw offset of an attached message, { nextIsMessage } when -m takes the next
+ * Read one short-flag cluster such as -am or -Cm, after quote removal. Returns
+ * { value } for an attached message, { nextIsMessage } when -m takes the next
  * word, { nextIsValue } when another flag does, or {} otherwise.
  */
 function readCluster(segment, arg) {
-  for (let index = arg.start + 1; index < arg.end; index++) {
-    const flag = segment[index];
-    if (flag === 'm') return index + 1 < arg.end ? { message: index + 1 } : { nextIsMessage: true };
-    if (VALUE_SHORT.has(flag)) return index + 1 < arg.end ? {} : { nextIsValue: true };
-    if (!NO_VALUE_SHORT.has(flag) || ATTACHED_VALUE_SHORT.has(flag)) return {};
+  const word = arg.word;
+  for (let index = 1; index < word.length; index++) {
+    const flag = word[index];
+    if (flag === 'm') {
+      return index + 1 < word.length
+        ? { value: valueOf(segment, arg, word.slice(0, index + 1)) }
+        : { nextIsMessage: true };
+    }
+    if (VALUE_SHORT.has(flag)) return index + 1 < word.length ? {} : { nextIsValue: true };
+    if (!NO_VALUE_SHORT.has(flag)) return {};
   }
   return {};
 }
 
-/** The raw offset where the message value starts in one git commit's arguments, or null. */
-function messageStart(segment, args) {
+/** The message of one git commit's arguments, as { start } or { message }, or null. */
+function messageOf(segment, args) {
+  const next = index => (args[index + 1] ? { start: args[index + 1].start } : null);
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
     const word = arg.word || '';
     if (word === '--') return null;
-    if (segment.startsWith('--message=', arg.start)) return arg.start + '--message='.length;
-    if (word === '--message') return args[index + 1] ? args[index + 1].start : null;
+    if (word.startsWith('--message=')) return valueOf(segment, arg, '--message=');
+    if (word === '--message') return next(index);
     if (VALUE_LONG.has(word)) {
       index++;
       continue;
     }
-    // A cluster is read from the raw text, so a quoted word such as "-am" is not one.
-    if (/^-[A-Za-z]/.test(segment.slice(arg.start, arg.start + 2))) {
+    if (/^-[A-Za-z]/.test(word)) {
       const cluster = readCluster(segment, arg);
-      if (cluster.message !== undefined) return cluster.message;
-      if (cluster.nextIsMessage) return args[index + 1] ? args[index + 1].start : null;
+      if (cluster.value) return cluster.value;
+      if (cluster.nextIsMessage) return next(index);
       if (cluster.nextIsValue) index++;
     }
   }
@@ -121,10 +169,11 @@ function messageStart(segment, args) {
 }
 
 /**
- * The first git commit command in `command` that has a commit message, as
- * { text, start }: the text to read the message from and the offset in it where
- * the first -m/--message value starts (an opening quote, or the first character
- * of an unquoted or attached value). Null when no git commit gives one.
+ * The message of the first git commit in `command` that has one. Either
+ * { text, start }: the text to read the message from and the offset in it of
+ * the first -m/--message value (an opening quote, or the first character of an
+ * unquoted or attached value); or { message } when quoting around the option
+ * itself leaves no raw offset (`"-mFix"`). Null when no git commit gives one.
  *
  * `text` is the whole command whenever the segment can be placed in it, so the
  * message is read from the original characters: a literal quote inside a
@@ -139,12 +188,13 @@ function findCommitMessage(command) {
     const firstLine = segment.split('\n', 1)[0];
     const at = command.indexOf(firstLine, cursor);
     if (at !== -1) cursor = at + firstLine.length;
-    const args = commitArguments(segment);
-    if (!args) continue;
-    const start = messageStart(segment, args);
-    if (start === null) return null;
-    const placed = at !== -1 && command.startsWith(segment.slice(0, start), at);
-    return placed ? { text: command, start: at + start } : { text: segment, start };
+    for (const args of commitsIn(segment)) {
+      const found = messageOf(segment, args);
+      if (found === null) continue;
+      if (found.message !== undefined) return found;
+      const placed = at !== -1 && command.startsWith(segment.slice(0, found.start), at);
+      return placed ? { text: command, start: at + found.start } : { text: segment, start: found.start };
+    }
   }
   return null;
 }
