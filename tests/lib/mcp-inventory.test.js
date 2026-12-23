@@ -452,7 +452,7 @@ function captureStdout(fn) {
   return lines.join('\n');
 }
 
-test('JSON readers accept configs saved with a UTF-8 BOM', () => {
+test('readers accept configs saved with a UTF-8 BOM', () => {
   const home = tmpHome();
   fs.writeFileSync(path.join(home, '.claude.json'), '\uFEFF' + JSON.stringify({ mcpServers: { a: { command: 'x', args: ['--header', 'Authorization: Bearer fixture-secret'] } } }), 'utf8');
   fs.writeFileSync(path.join(home, '.opencode.json'), '\uFEFF' + JSON.stringify({ mcp: { b: { type: 'local', command: ['y'] } } }), 'utf8');
@@ -460,6 +460,9 @@ test('JSON readers accept configs saved with a UTF-8 BOM', () => {
   assert.strictEqual(claude.name, 'a');
   assert.ok(!JSON.stringify(normalizeServerEntry(claude)).includes('fixture-secret'));
   assert.deepStrictEqual(readOpencodeMcp({ homeDir: home }).map(r => r.name), ['b']);
+  fs.mkdirSync(path.join(home, '.codex'));
+  fs.writeFileSync(path.join(home, '.codex', 'config.toml'), '\uFEFF[mcp_servers.c]\ncommand = "z"\n', 'utf8');
+  assert.deepStrictEqual(readCodexMcp({ homeDir: home }).map(r => r.name), ['c']);
 });
 
 test('readers return [] for missing files, malformed JSON, and missing blocks', () => {
@@ -481,6 +484,71 @@ test('readers return [] for missing files, malformed JSON, and missing blocks', 
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
   fs.writeFileSync(path.join(home, '.codex', 'config.toml'), 'this = = broken', 'utf8');
   assert.deepStrictEqual(readCodexMcp({ homeDir: home }), []);
+});
+
+test('readers return the config they checked when the path is replaced in between', () => {
+  const home = tmpHome();
+  for (const [relativePath, read, configWith] of [
+    ['.claude.json', readClaudeCodeMcp, name => JSON.stringify({ mcpServers: { [name]: GITHUB_STDIO } })],
+    ['.codex/config.toml', readCodexMcp, name => `[mcp_servers.${name}]\ncommand = "npx"\n`],
+    ['.config/opencode/opencode.json', readOpencodeMcp, name => JSON.stringify({ mcp: { [name]: { type: 'local', command: ['npx'] } } })]
+  ]) {
+    const file = path.join(home, relativePath);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, configWith('checked'), 'utf8');
+    fs.writeFileSync(`${file}.new`, configWith('unchecked'), 'utf8');
+    const { statSync, fstatSync } = fs;
+    let replaced = false;
+    // Another file takes the path as soon as the reader has checked what is there.
+    const thenReplace = stats => {
+      if (!replaced) {
+        replaced = true;
+        fs.renameSync(file, `${file}.old`);
+        fs.renameSync(`${file}.new`, file);
+      }
+      return stats;
+    };
+    fs.statSync = (target, ...rest) => (target === file ? thenReplace(statSync(target, ...rest)) : statSync(target, ...rest));
+    fs.fstatSync = (...args) => thenReplace(fstatSync(...args));
+    let names;
+    try {
+      names = read({ homeDir: home }).map(record => record.name);
+    } finally {
+      Object.assign(fs, { statSync, fstatSync });
+    }
+    assert.ok(replaced, `${relativePath}: replaced after the check`);
+    assert.deepStrictEqual(names, ['checked'], relativePath);
+    assert.deepStrictEqual(read({ homeDir: home }).map(record => record.name), ['unchecked'], `${relativePath}: next read`);
+  }
+});
+
+test('opencode reader skips a path that cannot be opened unless it is a file', () => {
+  const home = tmpHome();
+  const root = path.join(home, '.config', 'opencode');
+  const first = path.join(root, 'opencode.json');
+  fs.mkdirSync(root, { recursive: true });
+  fs.writeFileSync(path.join(root, 'config.json'), JSON.stringify({ mcp: { fallback: { type: 'local', command: ['npx'] } } }), 'utf8');
+  const namesWhenOpenFails = code => {
+    const { openSync } = fs;
+    fs.openSync = (target, ...rest) => {
+      if (target === first) throw Object.assign(new Error(code), { code });
+      return openSync(target, ...rest);
+    };
+    try {
+      return readOpencodeMcp({ homeDir: home }).map(record => record.name);
+    } finally {
+      fs.openSync = openSync;
+    }
+  };
+
+  // POSIX refuses a directory without read permission, a socket and a link loop this way.
+  fs.mkdirSync(first);
+  for (const code of ['EACCES', 'ENXIO', 'ELOOP']) {
+    assert.deepStrictEqual(namesWhenOpenFails(code), ['fallback'], code);
+  }
+  fs.rmdirSync(first);
+  fs.writeFileSync(first, '{}', 'utf8');
+  assert.deepStrictEqual(namesWhenOpenFails('EACCES'), [], 'an unreadable config is not replaced by the next one');
 });
 
 test('codex reader returns [] when no TOML parser is available', () => {
