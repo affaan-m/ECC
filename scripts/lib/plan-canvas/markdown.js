@@ -53,7 +53,11 @@ function classifyUrl(rawUrl) {
     .join('')
     .toLowerCase();
   if (compact.startsWith('#')) return 'anchor';
-  if (compact.startsWith('//')) return 'blocked';
+  // Browsers parse `\` as `/` in http(s) URLs, so `\\host`, `/\host`, and
+  // `\/host` are protocol-relative just like the blocked `//host` form. Treat
+  // any leading backslash prefix as blocked instead of letting it through as
+  // a relative path that leaves the reviewed artifact's origin.
+  if (/^[\\/]{2}/.test(compact) || compact.startsWith('\\')) return 'blocked';
   const scheme = compact.match(/^[a-z][a-z0-9+.-]*:/);
   if (!scheme) return 'relative';
   if (scheme[0] === 'http:' || scheme[0] === 'https:') return 'http';

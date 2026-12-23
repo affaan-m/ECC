@@ -400,6 +400,22 @@ function runTests() {
     assert.ok(!out.includes('javascript'), 'Payload URL must be dropped');
   })) passed++; else failed++;
 
+  if (test('backslash protocol-relative links and images are blocked', () => {
+    // Browsers normalize backslashes to slashes, so each of these resolves to
+    // https://evil.example/ instead of a path inside the plan canvas origin.
+    for (const target of ['\\\\evil.example/x', '/\\evil.example/x', '\\/evil.example/x', '\\evil.example']) {
+      const link = renderMarkdown(`[click](${target})`);
+      assert.ok(!link.includes('<a'), `No anchor expected for ${JSON.stringify(target)}, got ${link}`);
+      assert.ok(link.includes('click'), 'Label text should remain');
+      const image = renderMarkdown(`![pixel](${target})`);
+      assert.ok(!image.includes('<img'), `No image expected for ${JSON.stringify(target)}, got ${image}`);
+      assert.ok(image.includes('pixel'), 'Alt text should remain');
+    }
+    for (const target of ['a\\b.png', './diagram.png']) {
+      assert.ok(renderMarkdown(`![ok](${target})`).includes('<img'), `ordinary relative path should remain allowed: ${target}`);
+    }
+  })) passed++; else failed++;
+
   if (test('raw <img onerror> HTML is escaped', () => {
     const out = renderMarkdown('<img src=x onerror=alert(1)>');
     assert.strictEqual(out, '<p>&lt;img src=x onerror=alert(1)&gt;</p>');
