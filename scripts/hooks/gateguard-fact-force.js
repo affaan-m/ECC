@@ -133,6 +133,8 @@ const ECC_ENABLE_VALUES = new Set(['1', 'true', 'on', 'enabled', 'enable', 'yes'
 // DROP COLUMN arm is bounded by `;` so it cannot join two separate statements,
 // and it requires the explicit COLUMN keyword so `ALTER COLUMN ... DROP
 // DEFAULT` / `DROP NOT NULL` (metadata-only changes) stay passive.
+const DESTRUCTIVE_SQL_STATEMENTS =
+  /\b(drop\s+(?:table|database|schema)|delete\s+from|alter\s+table\b[^;]*?\bdrop\s+column)\b/i;
 const DESTRUCTIVE_SQL =
   /\b(drop\s+(?:table|database|schema)|delete\s+from|truncate|alter\s+table\b[^;]*?\bdrop\s+column)\b/i;
 
@@ -1529,27 +1531,147 @@ function isDestructiveFindExecCommand(argv) {
 }
 
 // Search tools read their pattern as data: `grep -r truncate src/` runs no SQL.
-// The SQL exemption applies only when the whole command is provably passive:
-// one bare grep/rg, optionally piped into display filters, with no other shell
-// syntax. Anything else keeps the conservative whole-command SQL match.
+// Similarly, bare read-only file viewers, safe git subcommands, and test runners
+// naming a file or branch with `truncate` (e.g. `cat src/utils/truncate.ts`,
+// `git add src/utils/truncate.ts`, `npx vitest run truncate.test.ts`) do not run
+// SQL or the `truncate` CLI. Each exemption applies only to a single bare
+// pipeline with no shell metacharacters, redirections, or non-passive targets.
 const SQL_SEARCH_COMMANDS = new Set(['grep', 'egrep', 'fgrep', 'rg']);
 const SQL_PASSIVE_PIPE_TARGETS = new Set([...SQL_SEARCH_COMMANDS, 'head', 'tail', 'wc', 'cut']);
-function isPassiveSearchPipeline(raw) {
+const TRUNCATE_READONLY_COMMANDS = new Set(['cat', 'head', 'tail', 'wc', 'nl', 'ls', 'stat', 'diff', 'cmp']);
+const TRUNCATE_SAFE_GIT_GLOBAL_FLAGS = new Set([
+  '--no-pager', '-P', '--literal-pathspecs', '--glob-pathspecs',
+  '--noglob-pathspecs', '--icase-pathspecs', '--no-optional-locks'
+]);
+const TRUNCATE_SAFE_GIT_SUBCOMMANDS = new Set([
+  'add', 'blame', 'branch', 'checkout', 'diff', 'log',
+  'ls-files', 'merge', 'mv', 'push', 'show', 'status', 'switch'
+]);
+const TRUNCATE_BLOCKED_GIT_LONG_OPTIONS = [
+  '--output', '--ext-diff', '--textconv', '--exec', '--receive-pack', '--upload-pack', '--strategy'
+];
+const TRUNCATE_JS_TEST_RUNNERS = new Set(['vitest', 'jest', 'mocha', 'playwright', 'ava', 'tap']);
+const TRUNCATE_BLOCKED_TEST_LONG_OPTIONS = [
+  '--output', '--outputfile', '--output-file', '--junitxml', '--resultlog', '--basetemp',
+  '--override-ini', '--preload', '--script-shell', '--userconfig', '--globalconfig', '--eval', '--print',
+  '--require', '--import', '--loader', '--experimental-loader', '--exec', '--call', '--shell'
+];
+const TRUNCATE_SQL_FILE_EXT = /\.(?:sql|cql|hql|ddl)$/i;
+
+function matchesLongOptionOrPrefix(token, blockedOptions) {
+  if (!token.startsWith('--') || token === '--') return false;
+  const optName = token.split('=')[0].toLowerCase();
+  return optName.length >= 3 && blockedOptions.some(blocked => blocked.startsWith(optName));
+}
+
+function parsePassivePipeline(raw) {
   // Expansions and escapes stay active inside double quotes and can rebuild options.
-  if (/[$`\\]/.test(raw)) return false;
+  if (/[$`\\]/.test(raw)) return null;
   // Quoted text is literal; outside it, separators, redirections, groups, braces and globs could hide execution or writes.
   const unquoted = stripQuotedStrings(raw);
-  if (/[\n\r;&<>(){}*?[\]'"]|\|\|/.test(unquoted.replace(/''|""/g, ''))) return false;
+  if (/[\n\r;&<>(){}*?[\]'"]|\|\|/.test(unquoted.replace(/''|""/g, ''))) return null;
   // rg launches programs via --pre/--hostname-bin, even when the option is quoted.
-  if (/--(?:pre|hostname-bin)\b/.test(raw.replace(/["']/g, ''))) return false;
+  if (/--(?:pre|hostname-bin)\b/.test(raw.replace(/["']/g, ''))) return null;
+  const rawHeads = unquoted.split('|').map(segment => segment.trim().split(/\s+/)[0] || '');
+  if (rawHeads.some(head => !head)) return null;
+  const segments = quoteAwareSegments(raw);
+  if (segments.length !== rawHeads.length) return null;
+  if (segments.some((words, idx) => words[0] !== rawHeads[idx])) return null;
   // Inherited ripgrep configuration can also launch a preprocessor. Only a
   // leading --no-config is unambiguously an option, rather than another
   // option's value or a filename after --. Apply this to downstream rg too.
-  if (process.env.RIPGREP_CONFIG_PATH && quoteAwareSegments(raw).some(
+  if (process.env.RIPGREP_CONFIG_PATH && segments.some(
     words => words[0] === 'rg' && words[1] !== '--no-config'
-  )) return false;
-  const segments = unquoted.split('|').map(segment => segment.trim().split(/\s+/)[0]);
-  return SQL_SEARCH_COMMANDS.has(segments[0]) && segments.slice(1).every(name => SQL_PASSIVE_PIPE_TARGETS.has(name));
+  )) return null;
+  if (!rawHeads.slice(1).every(name => SQL_PASSIVE_PIPE_TARGETS.has(name))) return null;
+  return segments;
+}
+
+function isSafeTruncateGitCommand(argv) {
+  let subcommand = null;
+  let rest = [];
+  for (let i = 1; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === '-C') {
+      if (i + 1 >= argv.length || !argv[i + 1]) return false;
+      i += 1;
+      continue;
+    }
+    if (TRUNCATE_SAFE_GIT_GLOBAL_FLAGS.has(token)) continue;
+    if (token.startsWith('-')) return false;
+    subcommand = token.toLowerCase();
+    rest = argv.slice(i + 1);
+    break;
+  }
+  if (!subcommand || !TRUNCATE_SAFE_GIT_SUBCOMMANDS.has(subcommand)) return false;
+  for (const arg of rest) {
+    if (subcommand === 'merge' && hasShortFlag(arg, 's')) return false;
+    if (subcommand === 'mv' && (hasShortFlag(arg, 'f') || matchesLongOptionOrPrefix(arg, ['--force']))) return false;
+    if (matchesLongOptionOrPrefix(arg, TRUNCATE_BLOCKED_GIT_LONG_OPTIONS)) return false;
+  }
+  return true;
+}
+
+function resolveTruncateTestRunner(argv) {
+  const cmd = argv[0];
+  if (TRUNCATE_JS_TEST_RUNNERS.has(cmd) || cmd === 'pytest') {
+    return { runner: cmd, args: argv.slice(1) };
+  }
+  if (cmd === 'npx') {
+    let i = 1;
+    while (i < argv.length && (argv[i] === '--no' || argv[i] === '--no-install')) i += 1;
+    if (argv[i] === '--') i += 1;
+    if (i >= argv.length || !TRUNCATE_JS_TEST_RUNNERS.has(argv[i])) return null;
+    return { runner: argv[i], args: argv.slice(i + 1) };
+  }
+  if (cmd === 'npm' || cmd === 'bun' || cmd === 'go' || cmd === 'cargo') {
+    return argv[1] === 'test' ? { runner: `${cmd}-test`, args: argv.slice(2) } : null;
+  }
+  if (cmd === 'pnpm' || cmd === 'yarn') {
+    return (argv[1] === 'test' || TRUNCATE_JS_TEST_RUNNERS.has(argv[1]))
+      ? { runner: argv[1], args: argv.slice(2) }
+      : null;
+  }
+  if (cmd === 'node') {
+    return argv[1] === '--test' ? { runner: 'node-test', args: argv.slice(2) } : null;
+  }
+  return null;
+}
+
+function isBlockedTruncateTestArg(runner, arg) {
+  if (TRUNCATE_SQL_FILE_EXT.test(arg)) return true;
+  if (matchesLongOptionOrPrefix(arg, TRUNCATE_BLOCKED_TEST_LONG_OPTIONS)) return true;
+  if (runner === 'node-test') {
+    return arg.split('=')[0].toLowerCase().startsWith('--test-reporter-')
+      || (arg.startsWith('-') && !arg.startsWith('--') && /[eprc]/.test(arg.slice(1)));
+  }
+  if (runner === 'go-test') return /^--?(?:exec|o|trace|[a-z]*profile)(?:=|$)/i.test(arg);
+  if (runner === 'cargo-test') return matchesLongOptionOrPrefix(arg, ['--config']);
+  if (runner === 'mocha') return hasShortFlag(arg, 'r') || hasShortFlag(arg, 'o');
+  if (runner === 'bun-test') return hasShortFlag(arg, 'r');
+  if (runner === 'pytest') return hasShortFlag(arg, 'o');
+  return false;
+}
+
+function isSafeTruncateTestRunner(argv) {
+  const resolved = resolveTruncateTestRunner(argv);
+  if (!resolved || resolved.args.length === 0) return false;
+  return !resolved.args.some(arg => isBlockedTruncateTestArg(resolved.runner, arg));
+}
+
+function isSafeTruncateCommand(argv) {
+  if (!argv || argv.length === 0) return false;
+  if (TRUNCATE_READONLY_COMMANDS.has(argv[0])) return true;
+  if (argv[0] === 'git') return isSafeTruncateGitCommand(argv);
+  return isSafeTruncateTestRunner(argv);
+}
+
+function destructiveSqlPattern(raw, searchExemption) {
+  if (!searchExemption) return DESTRUCTIVE_SQL;
+  const passivePipeline = parsePassivePipeline(raw);
+  if (!passivePipeline) return DESTRUCTIVE_SQL;
+  if (SQL_SEARCH_COMMANDS.has(passivePipeline[0][0])) return null;
+  return isSafeTruncateCommand(passivePipeline[0]) ? DESTRUCTIVE_SQL_STATEMENTS : DESTRUCTIVE_SQL;
 }
 
 function isDestructiveBash(command, { searchExemption = false } = {}) {
@@ -1562,8 +1684,8 @@ function isDestructiveBash(command, { searchExemption = false } = {}) {
   // command. dd is no longer part of this regex — see DESTRUCTIVE_SQL.
   const executable = stripHeredocBodies(raw);
   const flattened = explodeSubshells(stripQuotedStrings(executable));
-  const sqlIsData = searchExemption && isPassiveSearchPipeline(raw);
-  if (!sqlIsData && DESTRUCTIVE_SQL.test(flattened)) return true;
+  const sqlPattern = destructiveSqlPattern(raw, searchExemption);
+  if (sqlPattern && sqlPattern.test(flattened)) return true;
 
   // Operator-supplied additional destructive patterns. Same scope as the
   // built-in SQL regex: matched against the quote-stripped, subshell-
@@ -1590,7 +1712,7 @@ function isDestructiveBash(command, { searchExemption = false } = {}) {
   const segments = bodies.flatMap(splitCommandSegments);
   for (const segment of segments) {
     const stripped = stripQuotedStrings(segment);
-    if (!sqlIsData && DESTRUCTIVE_SQL.test(stripped)) return true;
+    if (sqlPattern && sqlPattern.test(stripped)) return true;
     if (extra && extra.test(stripped)) return true;
     if (isDestructiveRmOrGit(tokenize(segment))) return true;
   }

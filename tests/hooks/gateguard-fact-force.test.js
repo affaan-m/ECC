@@ -2501,6 +2501,27 @@ function runTests() {
   else failed++;
 
   if (
+    test('allows file, branch, and test-runner names containing truncate without dropping real truncation (#4500)', () => {
+      expectAllow('git add src/utils/truncate.ts', 'git add truncate file');
+      expectAllow('cat src/utils/truncate.ts', 'cat truncate file');
+      expectAllow('npx vitest run truncate.test.ts', 'vitest truncate test file');
+      expectAllow('git checkout -b fix/truncate-names', 'git branch containing truncate');
+      expectAllow('git checkout -b fix/truncate', 'git branch ending in truncate');
+      expectAllow('git log --grep=truncate', 'git log grep truncate');
+      expectDestructiveDeny('cat truncate.sql | psql app', 'cat sql piped to psql');
+      expectDestructiveDeny('docker exec -i db psql app < truncate.sql', 'docker psql sql file');
+      expectDestructiveDeny('kubectl exec db -- psql -f truncate.sql', 'kubectl psql sql file');
+      expectDestructiveDeny('echo -s 0 data.db | sudo -u git xargs bin/truncate', 'sudo git xargs truncate');
+      expectDestructiveDeny('./truncate.sh', 'executable truncate script');
+      expectDestructiveDeny('npm run truncate-db', 'npm run truncate task');
+      expectDestructiveDeny('make truncate-db', 'make truncate target');
+      expectDestructiveDeny('loader --mode=truncate-all', 'flag mode truncate');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('allows destructive SQL prose inside a quoted heredoc', () => {
       expectAllow(
         [
