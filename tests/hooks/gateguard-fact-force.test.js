@@ -730,6 +730,59 @@ function runDdRegressionTests() {
         });
       }
     }
+    // `then rm -rf dist` is one `;` segment, so the reserved word read as the
+    // command and hid the one it introduces from every detector.
+    const reservedWordDestructive = [
+      'if [ -d dist ]; then rm -rf dist; fi',
+      'for d in a b; do rm -rf "$d"; done',
+      'if true; then git reset --hard; fi',
+      'if true\nthen rm -rf dist\nfi',
+      '! rm -rf dist',
+      'if rm -rf dist; then echo ok; fi',
+      'if false; then :; elif rm -rf dist; then :; fi',
+      'if false; then :; else rm -rf dist; fi',
+      'while rm -rf dist; do :; done',
+      'until rm -rf dist; do :; done',
+      'coproc rm -rf dist',
+      'if ! time rm -rf dist; then :; fi',
+      'time ! rm -rf dist',
+      'while true; do sudo rm -rf dist; done',
+      'if true; then FOO=1 rm -rf dist; fi',
+      'if true; then dd if=/dev/zero of=/dev/sda; fi',
+      'if true; then psql -c "drop table users"; fi',
+      'if true; then find . -exec sudo rm {} \\;; fi',
+      "if true; then bash -c 'rm -rf dist'; fi",
+      "sh -c 'if true; then rm -rf dist; fi'",
+      // An apostrophe in a comment sends the line to the plain tokenizer.
+      "# don't change this\nif true; then rm -rf dist; fi"
+    ];
+    const reservedWordPassive = [
+      'if grep -q then file; then echo ok; fi',
+      'if true; then rm notes.txt; fi',
+      'if true; then echo rm -rf dist; fi',
+      'for f in rm -rf dist; do echo "$f"; done',
+      'if command -v rm; then git status; fi',
+      'echo then rm -rf dist',
+      "printf '%s' 'if true; then rm -rf dist; fi'",
+      // Past a wrapper or an assignment these are ordinary command names.
+      'env then rm -rf dist',
+      'FOO=1 then rm -rf dist',
+      // Quoted or escaped, the word names a program instead of being reserved.
+      "'then' rm -rf dist",
+      '"do" rm -rf dist',
+      '\\! rm -rf dist',
+      "th''en rm -rf dist"
+    ];
+    for (const [commands, expected] of [
+      [reservedWordDestructive, ['gateguard.bash-compatible-destructive']],
+      [reservedWordPassive, []]
+    ]) {
+      for (const command of commands) {
+        check(`shell reserved word classification: ${JSON.stringify(command)}`, () => {
+          assert.deepStrictEqual(hook.classifyDestructiveCommand('Bash', command), expected);
+        });
+      }
+    }
     // #2832: find execs its action argv directly, so a wrapper or a nested
     // shell there runs rm/Git exactly like a bare `-exec rm {} \;`.
     const findExecWrappedDestructive = [
