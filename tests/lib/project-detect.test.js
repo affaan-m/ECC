@@ -549,6 +549,97 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('resolves local Cargo scopes and package aliases in declaration order', () => {
+    const dir = createTempDir();
+    try {
+      const check = (manifest, expected) => {
+        writeTestFile(dir, 'Cargo.toml', manifest);
+        assert.deepStrictEqual(getRustDeps(dir), expected, manifest);
+      };
+      check('[dev-dependencies]\ntower = "1"\n[dependencies]\nserde = "1"', ['tower', 'serde']);
+      check('dependencies.serde.version = "1"\ntarget.linux.dependencies.tokio = "1"', ['serde', 'tokio']);
+      check('[target.windows]\ndependencies.tower = "1"', ['tower']);
+      check('[workspace]\ndependencies.axum = "1"\n[package.metadata]\ndependencies.actix-web = "4"', []);
+      for (const manifest of [
+        'dependencies.axum = { package = "serde" }',
+        'dependencies.axum.package = "serde"\ndependencies.axum.version = "1"',
+        '[dependencies.axum]\npackage = "serde"',
+        '[target.linux.dependencies]\naxum = { features = [\n "derive"\n], package = "serde" }',
+        '[build-dependencies]\naxum = { version = "1", "package" = \'serde\' }',
+        '[dependencies]\naxum = { package = "se\\u0072de" }',
+        '[dependencies.axum]\npackage = """serde"""',
+        '[dependencies]\naxum.workspace = true\n[workspace.dependencies]\naxum = { package = "serde" }',
+      ]) check(manifest, ['serde']);
+      check('[dependencies]\nserver = { package = "axum" }', ['axum']);
+      assert.strictEqual(detectProjectType(dir).primary, 'axum');
+      check('[dependencies]\nserver.workspace = true\n[workspace.dependencies]\nserver.package = "axum"', ['axum']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('detects a workspace dependency once across dotted Cargo fields', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'Cargo.toml', [
+        '[package]',
+        'name = "service"',
+        'version = "0.1.0"',
+        '[dependencies]',
+        'axum.workspace = true',
+        'axum . features = ["macros"]',
+        '[workspace.dependencies]',
+        'actix-web = "4"',
+        'axum = "0.8"',
+      ].join('\n'));
+      assert.deepStrictEqual(getRustDeps(dir), ['axum']);
+      assert.strictEqual(detectProjectType(dir).primary, 'axum');
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('reads quoted Cargo keys without splitting dots inside a quoted key', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'Cargo.toml', [
+        '[dev-dependencies]',
+        '"actix-web" = "4"',
+        "'tower-http' . 'version' = '0.6'",
+        '"axum.workspace" = true',
+        '[package.metadata]',
+        'axum.version = "0.8"',
+      ].join('\r\n'));
+      assert.deepStrictEqual(getRustDeps(dir), ['actix-web', 'tower-http']);
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['actix']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('reads target and build dependencies with escaped basic keys', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'Cargo.toml', [
+        '[build-dependencies]',
+        'cc = "1"',
+        '[target.\'cfg(target_os = "linux")\'.dependencies]',
+        '"a\\u0078um".workspace = true',
+        '[target.x86_64-pc-windows-msvc.dev-dependencies."actix\\U0000002Dweb"]',
+        'version = "4"',
+        '[target."cfg(unix)".build-dependencies]',
+        "'literal\\u0078' = '1'",
+        'pkg-config = "0.3"',
+        '[package.metadata.target.foo.dependencies]',
+        'ignore = "1"',
+      ].join('\n'));
+      assert.deepStrictEqual(getRustDeps(dir), ['cc', 'axum', 'actix-web', 'pkg-config']);
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['actix', 'axum']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   if (test('returns empty arrays for missing files', () => {
     const dir = createTempDir();
     try {
