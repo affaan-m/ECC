@@ -1,0 +1,49 @@
+{
+  "schema": "ecc.mission-contract.v1",
+  "mission_id": "mission-tenant-isolation",
+  "version": 2,
+  "objective": "Resolve tenant isolation defects in the invoices API",
+  "scope": { "in": ["GET/PUT /invoices/{id}", "tenant filter in the repository layer"], "out": ["billing UI", "schema redesign"] },
+  "constraints": ["preserve-backward-compatibility", "prevent-cross-tenant-data-access"],
+  "assumptions": ["Every invoice row already carries tenant_id"],
+  "deliverables": ["root-cause-analysis", "code-corrections", "regression-tests", "validation-report"],
+  "complexity_level": "L4",
+  "autonomy_level": "A2",
+  "budget": { "max_input_tokens": 400000, "max_output_tokens": 60000, "max_model_calls": 80, "max_tool_calls": 300,
+    "max_execution_time_seconds": 5400, "max_estimated_cost": null, "max_retries": 2 },
+  "permissions": { "max_level": "P3", "approvals_required_from": "P4" },
+  "requirements": [
+    { "id": "REQ-001", "text": "A user can never read or modify another tenant's invoice", "mandatory": true, "acceptance_criteria": ["AC-001", "AC-002"] },
+    { "id": "REQ-002", "text": "Existing clients keep the same response contract", "mandatory": true, "acceptance_criteria": ["AC-003"] },
+    { "id": "REQ-003", "text": "The root cause is documented for the team", "mandatory": false, "acceptance_criteria": ["AC-004"] }
+  ],
+  "acceptance_criteria": [
+    { "id": "AC-001", "description": "Cross-tenant GET returns 404 in the regression suite", "mandatory": true, "eliminatory": true },
+    { "id": "AC-002", "description": "Cross-tenant PUT is rejected and nothing is written", "mandatory": true, "eliminatory": true },
+    { "id": "AC-003", "description": "Contract tests for /invoices pass unchanged", "mandatory": true },
+    { "id": "AC-004", "description": "Root-cause note exists in docs/", "mandatory": false }
+  ],
+  "tasks": [
+    { "id": "T1", "objective": "Analyze the data-access path and locate the missing tenant filter", "dependencies": [], "requirements": ["REQ-003"],
+      "acceptance_criteria": ["AC-004"], "owner": "architect", "reviewer": "security-reviewer", "state": "VERIFIED", "attempts": 0, "estimate": 2, "permission_level": "P0" },
+    { "id": "T2", "objective": "Write failing cross-tenant regression tests", "dependencies": ["T1"], "requirements": ["REQ-001"],
+      "acceptance_criteria": ["AC-001", "AC-002"], "owner": "tdd-guide", "reviewer": "security-reviewer", "state": "VERIFIED", "attempts": 0, "estimate": 2, "permission_level": "P2" },
+    { "id": "T3", "objective": "Enforce tenant scoping in the repository layer", "dependencies": ["T2"], "requirements": ["REQ-001"],
+      "acceptance_criteria": ["AC-001", "AC-002"], "owner": "fastapi-developer", "reviewer": "security-reviewer", "state": "COMPLETED", "attempts": 1, "estimate": 3, "permission_level": "P2" },
+    { "id": "T4", "objective": "Run contract tests against the patched API", "dependencies": ["T3"], "requirements": ["REQ-002"],
+      "acceptance_criteria": ["AC-003"], "owner": "fastapi-developer", "reviewer": "code-reviewer", "state": "PLANNED", "attempts": 0, "estimate": 1, "permission_level": "P3" },
+    { "id": "T5", "objective": "Write the root-cause note", "dependencies": ["T1"], "requirements": ["REQ-003"],
+      "acceptance_criteria": ["AC-004"], "owner": "doc-updater", "reviewer": "code-reviewer", "state": "PLANNED", "attempts": 0, "estimate": 1, "permission_level": "P2" }
+  ],
+  "evidence": [
+    { "id": "E1", "criterion": "AC-001", "type": "automated-test", "reference": "pytest tests/test_tenant_isolation.py::test_get_other_tenant_404", "result": "PASS", "produced_by": "ci" },
+    { "id": "E2", "criterion": "AC-002", "type": "self-report", "reference": "implementer says PUT is now rejected", "result": "PASS", "produced_by": "fastapi-developer" },
+    { "id": "E3", "criterion": "AC-004", "type": "artifact", "reference": "docs/incidents/tenant-isolation.md", "result": "PASS", "produced_by": "architect" }
+  ],
+  "review": { "status": "PENDING", "reviewer": "security-reviewer" },
+  "failures": [
+    { "task": "T3", "category": "IMPLEMENTATION_DEFECT", "summary": "First patch filtered GET but not PUT", "confirmed": true }
+  ],
+  "stop_conditions": ["Any write outside tenant scope observed in tests", "Need for a schema migration (out of scope)"],
+  "known_limitations": []
+}

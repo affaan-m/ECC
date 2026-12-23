@@ -1,0 +1,155 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "ecc.mission-contract.v1",
+  "title": "ECC Mission Contract",
+  "description": "A verifiable engineering mission: scope, requirements, acceptance criteria, a task DAG with explicit states, budget, permissions, and the evidence that decides completion. Structural rules live here; graph, state, budget and evidence rules live in scripts/lib/mission-contract.js.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "mission_id", "version", "objective", "scope", "requirements", "acceptance_criteria", "tasks"],
+  "properties": {
+    "schema": { "const": "ecc.mission-contract.v1" },
+    "mission_id": { "$ref": "#/definitions/id" },
+    "version": { "type": "integer", "minimum": 1, "description": "Contract revision; bump on every significant change." },
+    "objective": { "type": "string", "minLength": 1 },
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["in"],
+      "properties": {
+        "in": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "out": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "constraints": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "assumptions": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "deliverables": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "complexity_level": { "enum": ["L0", "L1", "L2", "L3", "L4", "L5"] },
+    "autonomy_level": { "enum": ["A1", "A2", "A3", "A4", "A5"] },
+    "budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "null means not configured, never unlimited: the execution policy default applies.",
+      "properties": {
+        "max_input_tokens": { "$ref": "#/definitions/limit" },
+        "max_output_tokens": { "$ref": "#/definitions/limit" },
+        "max_model_calls": { "$ref": "#/definitions/limit" },
+        "max_tool_calls": { "$ref": "#/definitions/limit" },
+        "max_execution_time_seconds": { "$ref": "#/definitions/limit" },
+        "max_estimated_cost": { "oneOf": [{ "type": "null" }, { "type": "number", "minimum": 0 }] },
+        "max_retries": { "$ref": "#/definitions/limit" }
+      }
+    },
+    "permissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_level": { "$ref": "#/definitions/permissionLevel" },
+        "approvals_required_from": { "$ref": "#/definitions/permissionLevel" }
+      }
+    },
+    "requirements": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "text", "mandatory", "acceptance_criteria"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^REQ-[0-9A-Za-z-]+$" },
+          "text": { "type": "string", "minLength": 1 },
+          "mandatory": { "type": "boolean" },
+          "acceptance_criteria": { "type": "array", "items": { "type": "string", "pattern": "^AC-[0-9A-Za-z-]+$" } }
+        }
+      }
+    },
+    "acceptance_criteria": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "description", "mandatory"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^AC-[0-9A-Za-z-]+$" },
+          "description": { "type": "string", "minLength": 1 },
+          "mandatory": { "type": "boolean" },
+          "eliminatory": { "type": "boolean", "description": "A FAIL blocks the mission whatever the other results." }
+        }
+      }
+    },
+    "tasks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "objective", "dependencies", "state"],
+        "properties": {
+          "id": { "$ref": "#/definitions/id" },
+          "objective": { "type": "string", "minLength": 1 },
+          "dependencies": { "type": "array", "items": { "$ref": "#/definitions/id" } },
+          "required_capabilities": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+          "requirements": { "type": "array", "items": { "type": "string", "pattern": "^REQ-[0-9A-Za-z-]+$" } },
+          "acceptance_criteria": { "type": "array", "items": { "type": "string", "pattern": "^AC-[0-9A-Za-z-]+$" } },
+          "owner": { "type": "string", "minLength": 1 },
+          "reviewer": { "type": "string", "minLength": 1 },
+          "state": { "$ref": "#/definitions/taskState" },
+          "attempts": { "type": "integer", "minimum": 0 },
+          "estimate": { "type": "number", "exclusiveMinimum": 0, "description": "Relative effort used for the critical path; defaults to 1." },
+          "reversible": { "type": "boolean" },
+          "permission_level": { "$ref": "#/definitions/permissionLevel" }
+        }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "criterion", "type", "reference", "result", "produced_by"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "criterion": { "type": "string", "pattern": "^AC-[0-9A-Za-z-]+$" },
+          "type": { "enum": ["automated-test", "command-output", "static-analysis", "independent-review", "manual-check", "artifact", "self-report"] },
+          "reference": { "type": "string", "minLength": 1 },
+          "result": { "enum": ["PASS", "FAIL"] },
+          "produced_by": { "type": "string", "minLength": 1 },
+          "recorded_at": { "type": "string" }
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status"],
+      "properties": {
+        "status": { "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "reviewer": { "type": "string", "minLength": 1 },
+        "notes": { "type": "string" }
+      }
+    },
+    "failures": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["task", "category", "summary"],
+        "properties": {
+          "task": { "$ref": "#/definitions/id" },
+          "category": { "$ref": "#/definitions/failureCategory" },
+          "summary": { "type": "string", "minLength": 1 },
+          "confirmed": { "type": "boolean", "description": "false while the cause is a hypothesis." }
+        }
+      }
+    },
+    "stop_conditions": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "known_limitations": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+  },
+  "definitions": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+    "limit": { "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 0 }] },
+    "permissionLevel": { "enum": ["P0", "P1", "P2", "P3", "P4", "P5"] },
+    "taskState": { "enum": ["PLANNED", "READY", "RUNNING", "BLOCKED", "FAILED", "RETRY_PENDING", "COMPLETED", "VERIFIED", "REJECTED", "CANCELLED"] },
+    "failureCategory": { "enum": ["INTENT_MISUNDERSTANDING", "CONTEXT_MISSING", "CONTEXT_POLLUTION", "WRONG_SKILL_SELECTION", "WRONG_AGENT_SELECTION", "INVALID_PLANNING", "DEPENDENCY_FAILURE", "TOOL_FAILURE", "IMPLEMENTATION_DEFECT", "VERIFICATION_FAILURE", "SECURITY_VIOLATION", "REQUIREMENT_OMISSION", "RESOURCE_EXHAUSTION", "MODEL_LIMITATION", "ENVIRONMENT_LIMITATION"] }
+  }
+}
