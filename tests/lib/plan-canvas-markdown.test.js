@@ -216,6 +216,25 @@ function runTests() {
     assert.ok(out.includes('<li>step one\n<ul>\n<li>detail</li>\n</ul>\n</li>'), `Nested <ul> expected, got ${out}`);
   })) passed++; else failed++;
 
+  if (test('keeps wrapped lines inside their list item', () => {
+    assert.strictEqual(
+      renderMarkdown('1. Add the columns\n   and an index\n2. Backfill\nold rows\n3. Switch reads'),
+      '<ol>\n<li>Add the columns\nand an index</li>\n<li>Backfill\nold rows</li>\n<li>Switch reads</li>\n</ol>'
+    );
+    assert.strictEqual(
+      renderMarkdown('- parent\n  goes on\n  - child  \n    **goes** on\n- [ ] open\n  task\n\nAfter'),
+      '<ul>\n<li>parent\ngoes on\n<ul>\n<li>child<br>\n<strong>goes</strong> on</li>\n</ul>\n</li>\n' +
+      '<li class="task"><input type="checkbox" disabled> open\ntask</li>\n</ul>\n<p>After</p>'
+    );
+  })) passed++; else failed++;
+
+  if (test('a quote, table or rule right after an item still ends the list', () => {
+    const list = '<ul>\n<li>item</li>\n</ul>\n';
+    assert.strictEqual(renderMarkdown('- item\n> quote'), list + '<blockquote>\n<p>quote</p>\n</blockquote>');
+    assert.ok(renderMarkdown('- item\nA | B\n---|---\n1 | 2').startsWith(list + '<table>'));
+    assert.strictEqual(renderMarkdown('- item\n---'), list + '<hr>');
+  })) passed++; else failed++;
+
   if (test('renders task list items (checked and unchecked)', () => {
     const out = renderMarkdown('- [ ] draft plan\n- [x] review plan');
     assert.ok(out.includes('<li class="task"><input type="checkbox" disabled> draft plan</li>'), `Unchecked task expected, got ${out}`);
