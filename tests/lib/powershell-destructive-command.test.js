@@ -1034,6 +1034,25 @@ test('keeps offsets aligned after characters outside the Basic Multilingual Plan
   }
 });
 
+test('keeps offsets aligned after unquoted backtick escapes', () => {
+  for (const count of [1, 4, 60]) {
+    const escapes = `Write-Host ${'`a'.repeat(count)}`;
+    expectRules(
+      `${escapes}; $b = { Remove-Item -Force C:/tmp/demo }; [void]$b.GetNewClosure().Invoke()`,
+      [RULES.REMOVE_FORCE]
+    );
+    expectRules(
+      `${escapes}; $ExecutionContext.InvokeCommand.InvokeScript('Remove-Item -Force C:/tmp/demo')`,
+      [RULES.REMOVE_FORCE]
+    );
+    expectRules(
+      `${escapes}; $b = { Get-Date }; $b = { Remove-Item -Force C:/tmp/demo }; [void]$b.GetNewClosure().Invoke()`,
+      [RULES.REMOVE_FORCE]
+    );
+    expectSafe(`${escapes}; $b = { Get-Date }; [void]$b.GetNewClosure().Invoke()`);
+  }
+});
+
 console.log('\nBenign controls:');
 
 test('allows plain non-recursive, non-forced, non-wildcard Remove-Item', () => {

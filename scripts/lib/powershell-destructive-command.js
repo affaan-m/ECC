@@ -1202,16 +1202,23 @@ function parseStatements(input) {
   return parser.statements;
 }
 
-function maskQuotedStrings(input) {
+// An unquoted escape leaves one character for two, so the result can be
+// shorter than its source. `offsets`, when given, receives the source index
+// of every character written.
+function maskQuotedStrings(input, offsets = null) {
   let output = '';
   let quote = null;
+  const write = (text, index) => {
+    output += text;
+    if (offsets) for (let count = 0; count < text.length; count += 1) offsets.push(index);
+  };
 
   for (let index = 0; index < input.length; index += 1) {
     const char = input[index];
     if (quote === "'") {
-      output += ' ';
+      write(' ', index);
       if (char === "'" && input[index + 1] === "'") {
-        output += ' ';
+        write(' ', index);
         index += 1;
       } else if (char === "'") {
         quote = null;
@@ -1220,27 +1227,38 @@ function maskQuotedStrings(input) {
     }
     if (char === '`') {
       if (index + 1 < input.length) {
-        output += quote ? '  ' : input[index + 1];
+        write(quote ? '  ' : input[index + 1], index);
         index += 1;
       } else {
-        output += quote ? ' ' : '`';
+        write(quote ? ' ' : '`', index);
       }
       continue;
     }
     if (quote === '"') {
-      output += ' ';
+      write(' ', index);
       if (char === '"') quote = null;
       continue;
     }
     if (char === "'" || char === '"') {
       quote = char;
-      output += ' ';
+      write(' ', index);
       continue;
     }
-    output += char;
+    write(char, index);
   }
 
   return output;
+}
+
+/**
+ * Dequoted text for pattern scans, with the source offset of each of its
+ * characters so a match can be related to container offsets in the source.
+ */
+function maskQuotedSource(input) {
+  const offsets = [];
+  const text = maskQuotedStrings(input, offsets);
+  offsets.push(input.length);
+  return { text, offsets };
 }
 
 function decodeUtf16LeBase64(value) {
@@ -1343,12 +1361,12 @@ function registerDeferredFunction(state, definition) {
   }
 }
 
-function registerDeferredBindings(state, definitions, outer) {
+function registerDeferredBindings(state, definitions, unquoted) {
   const events = definitions.map(definition => ({ type: 'definition', index: definition.index, definition }));
   const rootAssignment = /(?:^|[;\r\n])\s*(\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*)\s*=/g;
   let match;
-  while ((match = rootAssignment.exec(outer)) !== null) {
-    events.push({ type: 'assignment', index: match.index, name: match[1].toLowerCase() });
+  while ((match = rootAssignment.exec(unquoted.text)) !== null) {
+    events.push({ type: 'assignment', index: unquoted.offsets[match.index], name: match[1].toLowerCase() });
   }
   events.sort((left, right) => left.index - right.index);
   for (const event of events) {
@@ -2011,8 +2029,8 @@ function staticAliasDefinitions(tokens, quotedTokens, state) {
 
 function scanInvokeScriptCalls(source, unquoted, depth, findings, analysis, state) {
   const pattern = /(?:\$\{executioncontext\}|\$executioncontext)\.invokecommand\.invokescript\s*\(/gi;
-  while (pattern.exec(unquoted) !== null) {
-    const argumentSource = source.slice(pattern.lastIndex);
+  while (pattern.exec(unquoted.text) !== null) {
+    const argumentSource = source.slice(unquoted.offsets[pattern.lastIndex]);
     const payload = leadingStaticStringResult(argumentSource);
     if (payload === null) {
       findings.add(RULE_IDS.DYNAMIC_EXECUTION);
@@ -2053,12 +2071,12 @@ function scanStaticDotNetCalls(unquoted, findings, state) {
 function recordInvokedBlockVariables(unquoted, state) {
   const invokedBlockVariable = /(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.(?!getnewclosure\b)[A-Za-z_][\w-]*)*)(?:\.getnewclosure\s*\(\s*\))+\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/gi;
   let invokedBlockMatch;
-  while ((invokedBlockMatch = invokedBlockVariable.exec(unquoted)) !== null) {
-    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), invokedBlockMatch.index);
+  while ((invokedBlockMatch = invokedBlockVariable.exec(unquoted.text)) !== null) {
+    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), unquoted.offsets[invokedBlockMatch.index]);
   }
   const invokedMember = /(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.[A-Za-z_][\w-]*)+)\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/gi;
-  while ((invokedBlockMatch = invokedMember.exec(unquoted)) !== null) {
-    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), invokedBlockMatch.index);
+  while ((invokedBlockMatch = invokedMember.exec(unquoted.text)) !== null) {
+    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), unquoted.offsets[invokedBlockMatch.index]);
   }
 }
 
@@ -2257,9 +2275,9 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   if (collectStaticScalarAssignments(withoutComments, state) && pastSharedBudget) {
     findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
   }
-  const unquoted = maskQuotedStrings(withoutComments);
+  const unquoted = maskQuotedSource(withoutComments);
   scanInvokeScriptCalls(withoutComments, unquoted, depth, findings, analysis, state);
-  scanStaticDotNetCalls(unquoted, findings, state);
+  scanStaticDotNetCalls(unquoted.text, findings, state);
   for (const payload of hereStringExpressions) {
     addNestedScan(payload, depth, findings, analysis, { executeBareScriptBlocks: true }, state);
   }
