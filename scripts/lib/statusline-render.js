@@ -230,7 +230,7 @@ function pluginProjectRoot(workspace) {
 function pluginEnablement(files) {
   return files.reduce((enabled, file) => {
     try {
-      const value = JSON.parse(fs.readFileSync(file, 'utf8')).enabledPlugins;
+      const value = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')).enabledPlugins;
       return value && typeof value === 'object' && !Array.isArray(value) ? { ...enabled, ...value } : enabled;
     } catch { return enabled; /* Missing or malformed optional display settings. */ }
   }, {});
@@ -248,7 +248,7 @@ function readInstalledPlugins(claudeDir, workspace) {
   try {
     const dir = claudeDir || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
     const installed = JSON.parse(
-      fs.readFileSync(path.join(dir, 'plugins', 'installed_plugins.json'), 'utf8')
+      fs.readFileSync(path.join(dir, 'plugins', 'installed_plugins.json'), 'utf8').replace(/^\uFEFF/, '')
     );
     const project = pluginProjectRoot(workspace);
     const normalized = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);

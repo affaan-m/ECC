@@ -69,7 +69,7 @@ function loadAliases() {
   }
 
   try {
-    const data = JSON.parse(content);
+    const data = JSON.parse(content.replace(/^\uFEFF/, ''));
 
     // Validate structure
     if (!data.aliases || typeof data.aliases !== 'object' || Array.isArray(data.aliases)) {
