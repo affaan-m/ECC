@@ -148,6 +148,21 @@ if (test('parses inline YAML comments and literal block scalars', () => {
   assert.strictEqual(conditions.conditions[0].pattern, 'npm\\s+\npublish');
 })) passed++; else failed++;
 
+if (test('keeps quote marks inside unquoted values', () => {
+  const parsed = runtime.parseRuleFrontmatter([
+    'name: say "hi"',
+    'pattern: innerHTML\\s*=\\s*"',
+    "tool_matcher: don't  # not part of the value",
+    "event: 'it''s # kept'  # dropped",
+  ].join('\n'));
+  assert.deepStrictEqual({ ...parsed }, {
+    name: 'say "hi"',
+    pattern: 'innerHTML\\s*=\\s*"',
+    tool_matcher: "don't",
+    event: "it's # kept",
+  });
+})) passed++; else failed++;
+
 if (test('runtime has no install-time package dependency', () => {
   const source = fs.readFileSync(runtimePath, 'utf8');
   assert.doesNotMatch(source, /require\(['"](?:js-yaml|yaml)['"]\)/);
@@ -182,6 +197,26 @@ if (test('blocks a matching Bash command before tool execution', () => {
 
     assert.match(output.hookSpecificOutput.permissionDecisionReason, /block-publish/);
     assert.match(output.hookSpecificOutput.permissionDecisionReason, /release approval/);
+  } finally {
+    removeProject(root);
+  }
+})) passed++; else failed++;
+
+if (test('blocks with an unquoted pattern that ends in a quote mark', () => {
+  const root = createProject();
+  try {
+    writeRule(
+      root,
+      'inner-html',
+      'name: block-inner-html\nenabled: true\nevent: file\naction: block\npattern: innerHTML\\s*=\\s*"',
+      'Use textContent instead.'
+    );
+    const output = parseDecision(runHook(root, {
+      hook_event_name: 'PreToolUse',
+      tool_name: 'Write',
+      tool_input: { file_path: path.join(root, 'app.js'), content: 'el.innerHTML = "<b>hi</b>";' },
+    }));
+    assert.strictEqual(output.hookSpecificOutput.permissionDecision, 'deny');
   } finally {
     removeProject(root);
   }
