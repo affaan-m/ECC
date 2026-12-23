@@ -1549,7 +1549,7 @@ const TRUNCATE_SAFE_GIT_SUBCOMMANDS = new Set([
 ]);
 const TRUNCATE_BLOCKED_GIT_LONG_OPTIONS = [
   '--output', '--ext-diff', '--textconv', '--exec', '--receive-pack', '--upload-pack', '--strategy',
-  '--discard-changes', '--delete', '--prune', '--mirror'
+  '--discard-changes', '--delete', '--prune', '--mirror', '--pathspec-from-file'
 ];
 const TRUNCATE_BLOCKED_GIT_FORCE_OPTIONS = ['--force', '--force-with-lease', '--force-if-includes'];
 const TRUNCATE_BLOCKED_GIT_SHORT_FLAGS = {
@@ -1620,13 +1620,25 @@ function isSafeTruncateGitCommand(argv) {
   }
   if (!subcommand || !TRUNCATE_SAFE_GIT_SUBCOMMANDS.has(subcommand)) return false;
   const blockedShort = TRUNCATE_BLOCKED_GIT_SHORT_FLAGS[subcommand];
-  for (const arg of rest) {
-    if (arg === '--') break;
+  let sawCheckoutCreateBranch = false;
+  for (let i = 0; i < rest.length; i += 1) {
+    const arg = rest[i];
+    if (arg === '--') {
+      if (subcommand === 'checkout') return false;
+      break;
+    }
     if (blockedShort && arg.startsWith('-') && !arg.startsWith('--')
       && hasBlockedShortFlag(arg.slice(1), blockedShort[0], blockedShort[1])) return false;
+    if (subcommand === 'checkout' && arg.startsWith('-') && !arg.startsWith('--')) {
+      const bIdx = arg.indexOf('b', 1);
+      if (bIdx !== -1 && (bIdx < arg.length - 1 || (i + 1 < rest.length && rest[i + 1] && !rest[i + 1].startsWith('-')))) {
+        sawCheckoutCreateBranch = true;
+      }
+    }
     if (subcommand !== 'add' && matchesLongOptionOrPrefix(arg, TRUNCATE_BLOCKED_GIT_FORCE_OPTIONS)) return false;
     if (matchesLongOptionOrPrefix(arg, TRUNCATE_BLOCKED_GIT_LONG_OPTIONS)) return false;
   }
+  if (subcommand === 'checkout' && !sawCheckoutCreateBranch) return false;
   return true;
 }
 
