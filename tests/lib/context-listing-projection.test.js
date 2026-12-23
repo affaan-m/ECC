@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const { withFixture, write, update } = require('./helpers/context-fixture');
+const { trySymlink } = require('./helpers/symlink-support');
 const store = require('../../scripts/lib/context-profile-store');
 const { projectListing } = require('../../scripts/lib/context-listing-projection');
 
@@ -139,4 +140,230 @@ test('a case variant of the project path shares one receipt', { skip: process.pl
   const variant = project.replace(/^[a-z]:/i, drive => drive === drive.toUpperCase() ? drive.toLowerCase() : drive.toUpperCase());
   assert.notEqual(variant, project);
   assert.equal(run({ dryRun: true, projectDir: variant.toUpperCase() }).receiptPath, run({ dryRun: true }).receiptPath);
+}));
+
+const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+const saveSettings = (file, value) => write(path.dirname(file), path.basename(file),
+  typeof value === 'string' ? value : `${JSON.stringify(value, null, 4)}\n`);
+const bytesOf = file => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null);
+const owned = result => readJson(result.receiptPath).keys;
+
+// Two routed ECC copies installed in the project: the common starting point.
+function installed(callback, options) {
+  return fixture(context => {
+    for (const name of ['feature', 'shared']) context.install(context.projectSkills, name);
+    return callback(context);
+  }, options);
+}
+
+test('apply writes owned keys and a receipt, and a second apply writes nothing', () => installed(({ settings, run }) => {
+  const applied = run();
+  assert.equal(applied.status, 'applied');
+  assert.deepEqual(readJson(settings), { skillOverrides: { feature: 'name-only', shared: 'name-only' } });
+  assert.deepEqual(owned(applied), ['feature', 'shared']);
+  const receipt = readJson(applied.receiptPath);
+  assert.deepEqual([receipt.settingsPath, receipt.createdSettingsFile, receipt.profileId], [settings, true, 'lean@1']);
+
+  const before = [bytesOf(settings), bytesOf(applied.receiptPath), fs.statSync(applied.receiptPath).mtimeMs];
+  const again = run();
+  assert.equal(again.status, 'unchanged');
+  assert.deepEqual([again.add, again.remove, again.kept], [[], [], []]);
+  assert.deepEqual([bytesOf(settings), bytesOf(applied.receiptPath), fs.statSync(applied.receiptPath).mtimeMs], before);
+}));
+
+test('dry runs and no-change runs write nothing and create no directory', () => installed(({ stateRoot, project, settings, run }) => {
+  fs.rmSync(path.join(project, '.claude', 'skills'), { recursive: true });
+  const config = path.join(project, '..', 'config');
+  write(config, 'skills/feature/SKILL.md', '---\nname: feature\ndescription: Help with feature.\n---\n');
+  const env = { CLAUDE_CONFIG_DIR: config };
+  fs.rmdirSync(path.join(project, '.claude'));
+  assert.equal(run({ env, dryRun: true }).status, 'proposed');
+  assert.equal(run({ env, dryRun: true, remove: true }).status, 'proposed');
+  assert.equal(run({ env, remove: true }).status, 'unchanged');
+  assert.equal(fs.existsSync(path.join(project, '.claude')), false);
+  assert.equal(fs.existsSync(path.join(stateRoot, 'listing-projections')), false);
+  assert.equal(fs.existsSync(settings), false);
+}));
+
+test('a user value for a wanted key is left alone and never becomes ECC owned', () => installed(({ settings, run }) => {
+  saveSettings(settings, { skillOverrides: { feature: 'name-only' } });
+  const applied = run();
+  assert.deepEqual([applied.add, applied.kept], [['shared'], ['feature']]);
+  assert.deepEqual(owned(applied), ['shared']);
+  run({ remove: true });
+  assert.deepEqual(readJson(settings), { skillOverrides: { feature: 'name-only' } });
+}));
+
+test('an edited ECC key is kept, forgotten, and stays the user\'s', () => installed(({ settings, run }) => {
+  run();
+  saveSettings(settings, { skillOverrides: { feature: 'off', shared: 'name-only' } });
+  const bytes = bytesOf(settings);
+  const again = run();
+  assert.deepEqual([again.status, again.kept], ['unchanged', ['feature']]);
+  assert.equal(bytesOf(settings), bytes);
+  assert.deepEqual(owned(again), ['shared']);
+  saveSettings(settings, { skillOverrides: { feature: 'name-only', shared: 'name-only' } });
+  run({ remove: true });
+  assert.deepEqual(readJson(settings), { skillOverrides: { feature: 'name-only' } });
+}));
+
+test('keys no longer wanted are removed only while still name-only', () => installed(({ projectSkills, settings, run, install }) => {
+  install(projectSkills, 'alpha');
+  run();
+  saveSettings(settings, { skillOverrides: { alpha: 'off', feature: 'name-only', shared: 'name-only' } });
+  for (const name of ['alpha', 'feature']) fs.rmSync(path.join(projectSkills, name), { recursive: true });
+  const preview = run({ dryRun: true });
+  assert.deepEqual([preview.status, preview.add, preview.remove, preview.kept], ['proposed', [], ['feature'], ['alpha']]);
+  const applied = run();
+  assert.deepEqual([applied.status, applied.remove, applied.kept], ['applied', ['feature'], ['alpha']]);
+  assert.deepEqual(readJson(settings), { skillOverrides: { alpha: 'off', shared: 'name-only' } });
+  assert.deepEqual(owned(applied), ['shared']);
+}));
+
+test('a deleted ECC key is added again', () => installed(({ settings, run }) => {
+  run();
+  saveSettings(settings, { skillOverrides: { shared: 'name-only' } });
+  assert.deepEqual(run().add, ['feature']);
+  assert.deepEqual(readJson(settings).skillOverrides, { shared: 'name-only', feature: 'name-only' });
+}));
+
+test('unparseable settings and a non-object skillOverrides are refused byte for byte', () => installed(({ settings, run }) => {
+  const first = run();
+  const receipt = bytesOf(first.receiptPath);
+  for (const content of ['{ not json', '{"skillOverrides":["feature"]}', '{"skillOverrides":null}', '[]']) {
+    saveSettings(settings, content);
+    for (const extra of [{}, { dryRun: true }, { remove: true }]) {
+      assert.throws(() => run(extra), /settings|skillOverrides/i, content);
+      assert.equal(bytesOf(settings), content);
+      assert.equal(bytesOf(first.receiptPath), receipt);
+    }
+  }
+}));
+
+const crash = point => ({ onCheckpoint(name) { if (name === point) throw new Error(`crash at ${point}`); } });
+
+for (const point of ['intent-written', 'settings-written']) {
+  test(`an apply interrupted at ${point} completes on rerun and reverses on remove`, () => {
+    for (const recovery of ['apply', 'remove']) {
+      installed(({ projectSkills, settings, run, install }) => {
+        saveSettings(settings, { model: 'opus' });
+        run();
+        fs.rmSync(path.join(projectSkills, 'feature'), { recursive: true });
+        install(projectSkills, 'alpha');
+        assert.throws(() => run(crash(point)), /crash/);
+        if (recovery === 'apply') {
+          const result = run();
+          assert.deepEqual(readJson(settings), { model: 'opus', skillOverrides: { shared: 'name-only', alpha: 'name-only' } });
+          assert.deepEqual(owned(result), ['alpha', 'shared']);
+        } else {
+          assert.equal(run({ remove: true }).status, 'removed');
+          assert.deepEqual(readJson(settings), { model: 'opus' });
+        }
+      });
+    }
+  });
+
+  test(`a first apply interrupted at ${point} leaves no file behind after remove`, () => installed(({ settings, run }) => {
+    assert.throws(() => run(crash(point)), /crash/);
+    const removed = run({ remove: true });
+    assert.equal(removed.status, 'removed');
+    assert.equal(fs.existsSync(settings), false);
+    assert.equal(fs.existsSync(removed.receiptPath), false);
+  }));
+}
+
+test('a remove interrupted after the settings write finishes on rerun', () => installed(({ settings, run }) => {
+  const applied = run();
+  assert.throws(() => run({ remove: true, ...crash('settings-written') }), /crash/);
+  assert.equal(run({ remove: true }).status, 'removed');
+  assert.equal(fs.existsSync(settings), false);
+  assert.equal(fs.existsSync(applied.receiptPath), false);
+}));
+
+test('the file ECC created stays ECC\'s across applies, and survives once the user adds to it', () => {
+  for (const addition of [null, { model: 'opus' }]) {
+    installed(({ projectSkills, settings, run, install }) => {
+      run();
+      install(projectSkills, 'alpha');
+      assert.equal(readJson(run().receiptPath).createdSettingsFile, true);
+      if (addition) saveSettings(settings, { ...readJson(settings), ...addition });
+      assert.equal(run({ remove: true }).status, 'removed');
+      assert.deepEqual(addition ? readJson(settings) : fs.existsSync(settings), addition || false);
+    });
+  }
+});
+
+test('a settings file the user already had is never deleted', () => installed(({ settings, run }) => {
+  saveSettings(settings, {});
+  run();
+  run({ remove: true });
+  assert.deepEqual(readJson(settings), {});
+}));
+
+test('remove works when the profile is stale, needs recovery, or no ECC copy remains', () => installed((context) => {
+  const { repoRoot, stateRoot, projectSkills, settings, run } = context;
+  run();
+  write(repoRoot, 'skills/shared/SKILL.md', '---\nname: shared\ndescription: Changed upstream.\n---\n\n# shared\n');
+  fs.rmSync(projectSkills, { recursive: true });
+  fs.writeFileSync(path.join(stateRoot, '.lock'), '{}');
+  const preview = run({ dryRun: true, remove: true });
+  assert.deepEqual([preview.status, preview.remove], ['proposed', ['feature', 'shared']]);
+  assert.equal(fs.existsSync(settings), true);
+  assert.equal(run({ remove: true }).status, 'removed');
+  assert.equal(fs.existsSync(settings), false);
+}));
+
+test('once every copy is gone, apply refuses and points at --remove', () => installed(({ projectSkills, settings, run }) => {
+  run();
+  const bytes = bytesOf(settings);
+  fs.rmSync(projectSkills, { recursive: true });
+  assert.throws(() => run(), /--remove/);
+  assert.throws(() => run({ dryRun: true }), /--remove/);
+  assert.equal(bytesOf(settings), bytes);
+}));
+
+test('remove refuses a state root that is not an ECC store', () => installed(({ root, settings, run }) => {
+  const elsewhere = path.join(root, 'elsewhere');
+  fs.mkdirSync(elsewhere);
+  assert.throws(() => run({ remove: true, stateRoot: elsewhere }), /ECC/);
+  assert.throws(() => run({ remove: true, stateRoot: path.join(root, 'absent') }), /ECC/);
+  assert.equal(fs.existsSync(settings), false);
+}));
+
+test('projects sharing one state root stay independent', () => installed(({ repoRoot, root, stateRoot, home, settings, run, install }) => {
+  const other = path.join(root, 'other');
+  fs.mkdirSync(other);
+  install(path.join(other, '.claude', 'skills'), 'alpha');
+  const otherRun = extra => projectListing({ repoRoot, stateRoot, projectDir: other, env: {}, homeDir: home, ...extra });
+  const first = run();
+  const second = otherRun();
+  assert.notEqual(first.receiptPath, second.receiptPath);
+  run({ remove: true });
+  assert.equal(fs.existsSync(settings), false);
+  assert.deepEqual(readJson(second.settingsPath), { skillOverrides: { alpha: 'name-only' } });
+  assert.equal(otherRun().status, 'unchanged');
+}));
+
+test('a tampered receipt is refused and nothing is changed', () => installed(({ settings, run }) => {
+  const applied = run();
+  const receipt = readJson(applied.receiptPath);
+  const bytes = bytesOf(settings);
+  for (const tampered of ['{', { ...receipt, settingsPath: `${settings}.other` }, { ...receipt, keys: ['../x'] },
+    { ...receipt, keys: 'feature' }, { ...receipt, schemaVersion: 'x' }, { ...receipt, extra: true },
+    { ...receipt, createdSettingsFile: 'yes' }, { ...receipt, carrierDigest: 'x' }, { ...receipt, profileId: 1 }, null]) {
+    fs.writeFileSync(applied.receiptPath, typeof tampered === 'string' ? tampered : JSON.stringify(tampered));
+    for (const extra of [{}, { remove: true }]) {
+      assert.throws(() => run(extra), /receipt/i, JSON.stringify(tampered));
+      assert.equal(bytesOf(settings), bytes);
+    }
+  }
+}));
+
+test('symlinked settings are refused and their target is untouched', t => installed(({ root, project, settings, run }) => {
+  const target = path.join(root, 'real.json');
+  fs.writeFileSync(target, '{}\n');
+  fs.mkdirSync(path.join(project, '.claude'), { recursive: true });
+  if (!trySymlink(target, settings, 'file')) return t.skip('symlinks unavailable');
+  for (const extra of [{}, { dryRun: true }, { remove: true }]) assert.throws(() => run(extra), /symlink/);
+  assert.equal(fs.readFileSync(target, 'utf8'), '{}\n');
 }));
