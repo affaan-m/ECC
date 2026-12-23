@@ -4,8 +4,8 @@
   "description": "The commit-message issue types ECC should report for the message a git commit command gives Git: a sorted list of format, length, capitalization, punctuation, unverifiable and shell-dependent, or null when the command gives no -m/--message text. Static data for inspection; candidate execution is unavailable and held-out labels do not imply a completed run.",
   "reference": {
     "implementation": "scripts/hooks/pre-bash-commit-quality.js#validateCommitMessage",
-    "known_gaps": ["t25", "t26", "t29", "t30", "t41", "t42", "t43"],
-    "gap_reason": "When this task set was added, the shipped validator did not read -m combined with other short flags (-am, -sm, -vam) or with its value attached (-m\"...\", -m'...', -mWIP), so it reported nothing for those messages. Empty this list and update this reason when the validator reads them."
+    "known_gaps": [],
+    "gap_reason": "The integrated validator reads -m combined with other short flags and attached values, so no known gaps remain for these tasks. Candidate execution is still unavailable."
   },
   "tasks": [
     { "id": "t01", "input": "git commit -m \"feat: add login flow\"", "expected": [] },
