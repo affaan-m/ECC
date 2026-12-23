@@ -443,6 +443,22 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('detects Symfony as fullstack when paired with React', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'composer.json', '{"require":{"symfony/framework-bundle":"^7.0"}}');
+      assert.strictEqual(detectProjectType(dir).primary, 'symfony');
+
+      writeTestFile(dir, 'package.json', '{"dependencies":{"react":"18.0.0"}}');
+      const result = detectProjectType(dir);
+      assert.ok(result.frameworks.includes('react'));
+      assert.ok(result.frameworks.includes('symfony'));
+      assert.strictEqual(result.primary, 'fullstack');
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   // Dependency reader tests
   console.log('\nDependency Readers:');
 
