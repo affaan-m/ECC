@@ -917,6 +917,59 @@ test('does not treat a backslash as an escape for an executable subexpression', 
   ]);
 });
 
+test('reads the tail of a stop-parsing token as literal text', () => {
+  for (const tail of ['{', '(', '"', "'", '#', "@'", '$(', '@(', '`']) {
+    expectRules(`cmd --% /c echo ${tail}\nRemove-Item -Force C:/tmp/demo`, [RULES.REMOVE_FORCE]);
+  }
+  expectRules('cmd --% /c echo a & rd /s /q C:\\tmp\\demo', [RULES.CMD_RECURSIVE_DELETE]);
+  expectRules('cmd --% /c echo # & rd /s /q C:\\tmp\\demo', [RULES.CMD_RECURSIVE_DELETE]);
+  expectRules('cmd --% /c rd /s /q C:\\tmp\\demo', [RULES.CMD_RECURSIVE_DELETE]);
+  expectRules(
+    'cmd --% /c echo { | ForEach-Object { Remove-Item -Force C:/tmp/demo }',
+    [RULES.REMOVE_FORCE]
+  );
+  for (const command of [
+    'cmd --% /c echo "a & b" (c) {d}',
+    'cmd --% /c echo a; echo b',
+    'git --% log --format=%H',
+    "Write-Output '--% {'\nGet-Date",
+    'Get-Date # --% {\nGet-Date',
+  ]) expectSafe(command);
+});
+
+test('ends a stop-parsing tail where PowerShell does', () => {
+  const remove = 'Remove-Item -Force C:/tmp/demo';
+  for (const command of [
+    `cmd --% /c echo hi && ${remove}`,
+    `cmd --% /c "echo a|findstr a"\n${remove}`,
+    `cmd --% /c echo "abc\n${remove}`,
+    `cmd --% /c echo "a\`" | ForEach-Object { ${remove} }`,
+    `cmd /c echo a --%\n${remove}`,
+  ]) expectRules(command, [RULES.REMOVE_FORCE]);
+  expectSafe('cmd --% /c echo "a | b" && echo {');
+});
+
+test('scans repeated stop-parsing tokens in bounded time', () => {
+  const startedAt = Date.now();
+  expectSafe(`x${' --%'.repeat(20000)}`);
+  expectSafe(`x${' --%\n'.repeat(20000)}`);
+  assert.ok(Date.now() - startedAt < 4000, 'stop-parsing scan should remain below hook timeout');
+});
+
+test('still scans a stop-parsing tail as PowerShell', () => {
+  const remove = 'Remove-Item -Force C:/tmp/demo';
+  // The token is only live as a separate argument of a command, which the
+  // lexer cannot tell, and a child PowerShell parses a quoted tail itself.
+  for (const command of [
+    `$i = 5; $i --% $(${remove})`,
+    `Write-Output a, --% ; ${remove}`,
+    `Write-Output -InputObject: --% ; ${remove}`,
+    `Write-Output \u2013\u2013% ; ${remove}`,
+    `powershell --% -Command "${remove}"`,
+    `powershell --% -Command "& { ${remove} }"`,
+  ]) expectRules(command, [RULES.REMOVE_FORCE]);
+});
+
 test('handles backtick line continuations before destructive parameters', () => {
   expectRules('Remove-Item `\n-Force C:/tmp/demo', [RULES.REMOVE_FORCE]);
   expectRules('Remove-Item `\r\n-Force C:/tmp/demo', [RULES.REMOVE_FORCE]);

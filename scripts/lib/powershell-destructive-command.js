@@ -254,6 +254,43 @@ function applyReplacements(output, replacements) {
   return normalized + output.slice(cursor).join('');
 }
 
+// PowerShell decides from context this lexer does not track whether `--%` is
+// the stop-parsing token, so a command that has one is scanned under both
+// readings. `literal` selects the reading and `seen` records that it mattered.
+const stopParsing = { literal: true, seen: false };
+
+// The tail as the scanners should read it: double-quoted runs stay strings,
+// and every other character they treat as syntax is escaped.
+function literalTailText(tail) {
+  const parts = tail.split('"');
+  return parts.map((part, index) => {
+    const quoted = index % 2 === 1;
+    if (quoted && index < parts.length - 1) return `"${part.replace(/`/g, '``')}"`;
+    return (quoted ? '`"' : '') + part.replace(/[`'#;&|(){}]/g, '`$&');
+  }).join('');
+}
+
+/**
+ * The stop-parsing token `--%` passes the rest of its line to a native command
+ * as written. The tail ends at a line break, or outside double quotes at a
+ * pipe or `&&`. Returns it for the scanners, or null when `index` is not at a
+ * token.
+ */
+function stopParsingTail(input, index) {
+  if (!input.startsWith('--%', index)) return null;
+  if (index > 0 && input[index - 1] !== ' ' && input[index - 1] !== '\t') return null;
+  const start = index + 3;
+  if (start < input.length && !/\s/.test(input[start])) return null;
+  let end = start;
+  for (let quoted = false; end < input.length; end += 1) {
+    const char = input[end];
+    if (char === '\r' || char === '\n') break;
+    if (!quoted && (char === '|' || input.startsWith('&&', end))) break;
+    if (char === '"') quoted = !quoted;
+  }
+  return { start, end, value: literalTailText(input.slice(start, end)) };
+}
+
 function normalizeHereStrings(input, executablePayloads = []) {
   const output = [...input];
   const replacements = [];
@@ -263,6 +300,15 @@ function normalizeHereStrings(input, executablePayloads = []) {
     const inertEnd = consumeInertChar(state, input, index);
     if (inertEnd !== -1) {
       index = inertEnd;
+      continue;
+    }
+
+    // The second reading leaves the tail alone, as the scanners always did.
+    const literalTail = stopParsing.literal ? stopParsingTail(input, index) : null;
+    if (literalTail) {
+      stopParsing.seen = true;
+      replacements.push(literalTail);
+      index = literalTail.end - 1;
       continue;
     }
 
@@ -2320,14 +2366,33 @@ function flagUnresolvedVariableInvocations(findings, state) {
   }
 }
 
+function scanCommand(command, findings, analysis) {
+  const state = createScanState();
+  scanPowerShell(command, 0, findings, analysis, {}, state);
+  resolveDeferredFunctions(findings, analysis, state);
+  flagUnresolvedVariableInvocations(findings, state);
+}
+
+// Scans the command with every stop-parsing tail read as literal text and,
+// when it has one at any depth, again with the tail read as PowerShell.
+function scanBothStopParsingReadings(command, findings, analysis) {
+  stopParsing.literal = true;
+  stopParsing.seen = false;
+  scanCommand(command, findings, analysis);
+  if (!stopParsing.seen) return;
+  stopParsing.literal = false;
+  try {
+    scanCommand(command, findings, analysis);
+  } finally {
+    stopParsing.literal = true;
+  }
+}
+
 function classifyPowerShellDestructiveCommand(command) {
   if (typeof command !== 'string' || !command.trim()) return [];
 
   const findings = new Set();
-  const state = createScanState();
-  scanPowerShell(command, 0, findings, null, {}, state);
-  resolveDeferredFunctions(findings, null, state);
-  flagUnresolvedVariableInvocations(findings, state);
+  scanBothStopParsingReadings(command, findings, null);
   return [...findings];
 }
 
@@ -2335,11 +2400,7 @@ function isElevatedPowerShellCommand(command) {
   if (typeof command !== 'string' || !command.trim()) return false;
 
   const analysis = { elevated: false };
-  const state = createScanState();
-  const findings = new Set();
-  scanPowerShell(command, 0, findings, analysis, {}, state);
-  resolveDeferredFunctions(findings, analysis, state);
-  flagUnresolvedVariableInvocations(findings, state);
+  scanBothStopParsingReadings(command, new Set(), analysis);
   return analysis.elevated;
 }
 
