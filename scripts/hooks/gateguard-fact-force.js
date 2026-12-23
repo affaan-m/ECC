@@ -637,6 +637,9 @@ function isSudoEnvAssignment(arg) {
 const EXEC_VALUE_FLAGS = new Set(['-a']);
 const ENV_VALUE_FLAGS = new Set(['-u', '--unset', '-C', '--chdir', '-a', '--argv0', '-S', '--split-string']);
 const SHELL_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+// Shell reserved words that a command can follow in the same segment:
+// `if x; then rm -rf dist; fi` splits into `then rm -rf dist`.
+const SHELL_COMMAND_PREFIX_WORDS = new Set(['!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'coproc']);
 
 /**
  * Split one literal env -S argument into argv, never into shell programs.
@@ -865,6 +868,10 @@ function unwrapLeadWrappers(tokens, allowShellBuiltins = true, allowDdLaunchers 
     if (argv[index] === '--' && timeTokens.has(index)) index += 1;
     return false;
   }
+  function skipReservedWord() {
+    index += 1;
+    return false;
+  }
   function skipCommandBuiltin() {
     allowShellTime = false;
     index += 1;
@@ -969,6 +976,8 @@ function unwrapLeadWrappers(tokens, allowShellBuiltins = true, allowDdLaunchers 
   }
   function leadWrapperFor(base) {
     if (isReservedTime()) return skipReservedTime;
+    // Like `time`, these are reserved only until a wrapper or an assignment.
+    if (allowShellTime && SHELL_COMMAND_PREFIX_WORDS.has(argv[index])) return skipReservedWord;
     if (allowShellBuiltins && base === 'command') return skipCommandBuiltin;
     if (allowShellBuiltins && base === 'exec') return skipExecBuiltin;
     if (allowDdLaunchers && Object.prototype.hasOwnProperty.call(DD_LAUNCHER_OPTIONS, base)) return skipDdLauncher;
