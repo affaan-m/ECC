@@ -205,6 +205,11 @@
       "args": ["-y", "token-optimizer-mcp"],
       "description": "Token optimization for 95%+ context reduction via content deduplication and compression"
     },
+    "crawler": {
+      "command": "crawler",
+      "args": ["--mcp"],
+      "description": "Optional. Local, read-only code recon for macOS (Apple Silicon): one crawl call returns a folder map of classes and functions with line numbers, one method with every place it is called, or an exact line range, instead of a grep plus whole-file reads. No API key and no network calls; the excerpts it returns go to the connected model. Install first: https://gitlab.com/YKupriyanov/Crawler#install"
+    },
     "laraplugins": {
       "type": "http",
       "url": "https://laraplugins.io/mcp/plugins",
