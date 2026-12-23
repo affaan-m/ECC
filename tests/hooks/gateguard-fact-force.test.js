@@ -4110,9 +4110,11 @@ function runTests() {
     test('supports multiple comma-separated exempt globs (Write + non-match)', () => {
       const globs = '**/tests/**,**/scratchpad/**';
       clearState();
+      const exemptRoot = path.join(stateDir, 'exempt-project');
+      fs.mkdirSync(exemptRoot);
       const exempt = runHook(
-        { tool_name: 'Write', tool_input: { file_path: '/tmp/x/scratchpad/s.js', content: 'x' } },
-        { GATEGUARD_EXEMPT_GLOBS: globs, CLAUDE_PROJECT_DIR: '/tmp/x' }
+        { tool_name: 'Write', tool_input: { file_path: path.join(exemptRoot, 'scratchpad', 's.js'), content: 'x' } },
+        { GATEGUARD_EXEMPT_GLOBS: globs, CLAUDE_PROJECT_DIR: exemptRoot }
       );
       const exemptOut = parseOutput(exempt.stdout);
       assert.ok(exemptOut, 'should produce JSON output');
