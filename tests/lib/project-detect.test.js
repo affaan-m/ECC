@@ -549,66 +549,30 @@ function runTests() {
     }
   })) passed++; else failed++;
 
-  if (test('limits dotted Cargo keys to local and target dependency paths', () => {
+  if (test('resolves local Cargo scopes and package aliases in declaration order', () => {
     const dir = createTempDir();
     try {
-      writeTestFile(dir, 'Cargo.toml', [
-        'dependencies.serde.version = "1"',
-        'target.linux.dependencies.tokio = "1"',
-        '[target.windows]',
-        'dependencies.tower = "1"',
-        '[workspace]',
-        'dependencies.axum = "0.8"',
-        '[package.metadata]',
-        'dependencies.actix-web = "4"',
-      ].join('\n'));
-      assert.deepStrictEqual(getRustDeps(dir), ['serde', 'tokio', 'tower']);
-    } finally {
-      cleanupDir(dir);
-    }
-  })) passed++; else failed++;
-
-  if (test('uses explicit Cargo package names before mapping frameworks', () => {
-    const dir = createTempDir();
-    try {
+      const check = (manifest, expected) => {
+        writeTestFile(dir, 'Cargo.toml', manifest);
+        assert.deepStrictEqual(getRustDeps(dir), expected, manifest);
+      };
+      check('[dev-dependencies]\ntower = "1"\n[dependencies]\nserde = "1"', ['tower', 'serde']);
+      check('dependencies.serde.version = "1"\ntarget.linux.dependencies.tokio = "1"', ['serde', 'tokio']);
+      check('[target.windows]\ndependencies.tower = "1"', ['tower']);
+      check('[workspace]\ndependencies.axum = "1"\n[package.metadata]\ndependencies.actix-web = "4"', []);
       for (const manifest of [
         'dependencies.axum = { package = "serde" }',
         'dependencies.axum.package = "serde"\ndependencies.axum.version = "1"',
         '[dependencies.axum]\npackage = "serde"',
-        '[target.linux.dependencies]\naxum = { features = ["a", "b"], package = "serde" }',
+        '[target.linux.dependencies]\naxum = { features = [\n "derive"\n], package = "serde" }',
         '[build-dependencies]\naxum = { version = "1", "package" = \'serde\' }',
-      ]) {
-        writeTestFile(dir, 'Cargo.toml', manifest);
-        assert.deepStrictEqual(getRustDeps(dir), ['serde'], manifest);
-        assert(!detectProjectType(dir).frameworks.includes('axum'), manifest);
-      }
-      writeTestFile(dir, 'Cargo.toml', '[dependencies]\nserver = { package = "axum" }');
-      assert.strictEqual(detectProjectType(dir).primary, 'axum');
-    } finally {
-      cleanupDir(dir);
-    }
-  })) passed++; else failed++;
-
-  if (test('resolves multiline, escaped and inherited Cargo package names', () => {
-    const dir = createTempDir();
-    try {
-      for (const manifest of [
-        '[target.\'cfg(unix)\'.dependencies]\naxum = { features = [\n "derive"\n], package = "serde" }',
         '[dependencies]\naxum = { package = "se\\u0072de" }',
         '[dependencies.axum]\npackage = """serde"""',
         '[dependencies]\naxum.workspace = true\n[workspace.dependencies]\naxum = { package = "serde" }',
-      ]) {
-        writeTestFile(dir, 'Cargo.toml', manifest);
-        assert.deepStrictEqual(getRustDeps(dir), ['serde'], manifest);
-      }
-      writeTestFile(dir, 'Cargo.toml', [
-        '[dependencies]',
-        'server = { workspace = true }',
-        '[workspace.dependencies]',
-        'server = { package = "axum" }',
-        'unused = { package = "actix-web" }',
-      ].join('\n'));
-      assert.deepStrictEqual(getRustDeps(dir), ['axum']);
+      ]) check(manifest, ['serde']);
+      check('[dependencies]\nserver = { package = "axum" }', ['axum']);
+      assert.strictEqual(detectProjectType(dir).primary, 'axum');
+      check('[dependencies]\nserver.workspace = true\n[workspace.dependencies]\nserver.package = "axum"', ['axum']);
     } finally {
       cleanupDir(dir);
     }

@@ -474,27 +474,74 @@ function getGoDeps(projectDir) {
   }
 }
 
-/**
- * Read Cargo.toml for Rust crate dependencies
- * @param {string} projectDir - Project root directory
- * @returns {string[]} Array of crate names
- */
+function cargoToken(content, index) {
+  const quote = content[index];
+  if (quote === '"' || quote === "'") {
+    const token = readTomlQuotedValue(content, index);
+    if (!token || quote === "'") return token;
+    const value = token.value.replace(/\\(?:u00|U000000|x)([0-7][0-9a-fA-F])|\\./g,
+      (escape, hex) => hex ? String.fromCharCode(parseInt(hex, 16)) : escape);
+    return { value, end: token.end };
+  }
+  const value = /^[a-zA-Z0-9_-]+/.exec(content.slice(index))?.[0];
+  return value && { value, end: index + value.length };
+}
+
+function cargoPath(content, start, header) {
+  let index = skipTomlSpaces(content, start + (header ? 1 : 0));
+  let keys = [];
+  while (keys.length < 5) {
+    const token = cargoToken(content, index);
+    if (!token) break;
+    keys = [...keys, token.value];
+    index = skipTomlSpaces(content, token.end);
+    if (content[index] === (header ? ']' : '=')) {
+      return { keys, value: skipTomlSpaces(content, index + 1) };
+    }
+    if (content[index] !== '.') break;
+    index = skipTomlSpaces(content, index + 1);
+  }
+  return {};
+}
+
+/** Yield declarations in source order, including package overrides after the crate key. */
+function* cargoFields(content) {
+  let table = [];
+  let inline;
+  for (const { index, depth } of tomlKeyStarts(content)) {
+    if (depth > 1 || (depth === 1 && !inline)) continue;
+    const header = depth === 0 && content[index] === '[';
+    const { keys, value } = cargoPath(content, index, header);
+    if (!depth) inline = undefined;
+    if (header) table = keys;
+    if (!keys || !table) continue;
+    const path = header ? keys : [...(depth ? inline : table), ...keys];
+    if (!header && !depth && content[value] === '{') inline = path;
+    const catalog = path[0] === 'workspace' && path[1] === 'dependencies';
+    const offset = catalog ? 1 : path[0] === 'target' ? 2 : 0;
+    const [section, name, field] = path.slice(offset);
+    if (!['dependencies', 'dev-dependencies', 'build-dependencies'].includes(section)) continue;
+    if (!name || !/^[a-zA-Z0-9_-]+$/.test(name) || path.length > offset + 3) continue;
+    const id = JSON.stringify(path.slice(0, offset + 2));
+    const declared = field === 'package' && cargoToken(content, value)?.value;
+    const inherited = field === 'workspace' && content.startsWith('true', value);
+    yield { id, name, catalog, declared, inherited };
+  }
+}
+
+/** Resolve aliases after scanning so a workspace catalog can follow its members. */
 function getRustDeps(projectDir) {
   try {
-    const cargoPath = path.join(projectDir, 'Cargo.toml');
-    if (!fs.existsSync(cargoPath)) return [];
-    const { parse } = require('@iarna/toml');
-    const manifest = parse(fs.readFileSync(cargoPath, 'utf8'));
-    const workspace = manifest.workspace?.dependencies;
-    const scopes = [manifest, ...Object.values(manifest.target ?? {})];
-    const sections = ['dependencies', 'dev-dependencies', 'build-dependencies'];
-    const deps = scopes.flatMap(scope => sections.flatMap(section =>
-      Object.entries(scope[section] ?? {}).map(([name, spec]) => {
-        const inherited = spec.workspace === true && workspace?.[name];
-        return spec.package ?? inherited?.package ?? name;
-      })
-    ));
-    return [...new Set(deps.filter(name => typeof name === 'string' && /^[a-zA-Z0-9_-]+$/.test(name)))];
+    const cargoPathname = path.join(projectDir, 'Cargo.toml');
+    if (!fs.existsSync(cargoPathname)) return [];
+    const fields = [...cargoFields(fs.readFileSync(cargoPathname, 'utf8'))];
+    const aliases = new Map(fields.filter(f => f.declared).map(f => [f.id, f.declared]));
+    const inherited = new Set(fields.filter(f => f.inherited).map(f => f.id));
+    const deps = fields.filter(f => !f.catalog).map(({ id, name }) => {
+      const catalog = JSON.stringify(['workspace', 'dependencies', name]);
+      return aliases.get(id) || (inherited.has(id) && aliases.get(catalog)) || name;
+    });
+    return [...new Set(deps)];
   } catch {
     return [];
   }
