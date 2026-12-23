@@ -969,6 +969,20 @@ test('scans many sibling executable containers within the hook time budget', () 
   assert.ok(Date.now() - started < 4000, 'sibling containers should remain bounded');
 });
 
+test('keeps offsets aligned after characters outside the Basic Multilingual Plane', () => {
+  for (const count of [1, 2, 5, 8, 40]) {
+    const greeting = `Write-Host '${'\u{1F600}'.repeat(count)}'`;
+    for (const command of [
+      `${greeting}\n@(1)\nRemove-Item -Force C:/tmp/demo`,
+      `${greeting}; $(Get-Date); Remove-Item -Force C:/tmp/demo`,
+      `${greeting}; if ($true) { Remove-Item -Force C:/tmp/demo }`,
+      `${greeting} # note\nRemove-Item -Force C:/tmp/demo`,
+      `${greeting}\n$text = @'\nnote\n'@\nRemove-Item -Force C:/tmp/demo`,
+    ]) expectRules(command, [RULES.REMOVE_FORCE]);
+    expectSafe(`${greeting}\n@(1)\nGet-Date # Remove-Item -Force C:/tmp/demo`);
+  }
+});
+
 console.log('\nBenign controls:');
 
 test('allows plain non-recursive, non-forced, non-wildcard Remove-Item', () => {

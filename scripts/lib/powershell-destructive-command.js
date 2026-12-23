@@ -255,7 +255,8 @@ function applyReplacements(output, replacements) {
 }
 
 function normalizeHereStrings(input, executablePayloads = []) {
-  const output = [...input];
+  // One entry per UTF-16 code unit, so lexer offsets index it directly.
+  const output = input.split('');
   const replacements = [];
   const state = createLexState();
 
@@ -310,7 +311,7 @@ function blankRange(output, start, end) {
 }
 
 function stripPowerShellComments(input) {
-  const output = [...input];
+  const output = input.split('');
   const state = createLexState();
 
   for (let index = 0; index < input.length; index += 1) {
@@ -703,7 +704,7 @@ function createContainerScan(input, options) {
     options,
     bodies: [],
     deferredFunctions: [],
-    masked: [...input],
+    masked: input.split(''),
     quote: null,
     bracedVariable: false,
     context: '',
