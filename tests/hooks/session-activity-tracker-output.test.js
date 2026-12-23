@@ -129,6 +129,33 @@ function runTests() {
     }
   }) ? passed++ : failed++);
 
+  (test('preserves token counts while masking credentials and keeping command words', () => {
+    for (const name of ['MAX_PASSWORD', 'MAX_ACCESS_KEY', 'MAX_SECRET_TOKENS', 'MAX_ACCESS_TOKENS']) {
+      assert.strictEqual(summarizeOutput(name + '=123456'), name.replace(/password/i, 'password') + '=<REDACTED>');
+    }
+    assert.strictEqual(summarizeOutput('MAX_TOKENS=4096 MAX_THINKING_TOKENS=2048 100 tokens used'), 'MAX_TOKENS=4096 MAX_THINKING_TOKENS=2048 100 tokens used');
+    assert.strictEqual(summarizeOutput('prompt_tokens=10 completion_tokens=20 total_tokens=30 --tokens 4096'), 'prompt_tokens=10 completion_tokens=20 total_tokens=30 --tokens 4096');
+    assert.strictEqual(summarizeOutput('TOKEN=abc"def ghi"jkl next=1'), 'TOKEN=<REDACTED> next=1');
+    assert.strictEqual(summarizeOutput("PASSWORD=abc'def123 next=1"), 'password=<REDACTED> next=1');
+    assert.strictEqual(summarizeOutput('TOKEN="opaque-canary next=1'), 'TOKEN=<REDACTED> next=1');
+    assert.strictEqual(summarizeOutput('ACCESS_TOKENS=bearer npm test'), 'ACCESS_TOKENS=<REDACTED> npm test');
+    assert.strictEqual(summarizeOutput('token: Bearer opaque-canary-value'), 'token: Bearer <REDACTED>');
+    assert.strictEqual(summarizeOutput('authorization=Bearer opaque-canary-value'), 'Authorization:<REDACTED>');
+    assert.strictEqual(summarizeOutput('AUTH=Basic opaque-canary-value'), 'AUTH=Basic <REDACTED>');
+    assert.strictEqual(summarizeOutput('authorization=opaque-canary-value npm test'), 'Authorization:<REDACTED> npm test');
+    assert.strictEqual(summarizeOutput('secret_tokens abc123'), 'secret_tokens <REDACTED>');
+    assert.strictEqual(summarizeOutput('--tokens-secret abc123'), '--tokens-secret <REDACTED>');
+  }) ? passed++ : failed++);
+
+  (test('validates JWT headers without masking ordinary dotted names', () => {
+    assert.strictEqual(summarizeOutput('Read eyJfooBar12.config.json'), 'Read eyJfooBar12.config.json');
+    const payload = Buffer.from('{ "sub": "fixture" }').toString('base64url');
+    for (const header of ['{"alg":"HS256"}', '{ "alg": "HS256" }', '{\n"alg":"HS256"}']) {
+      const jwt = [Buffer.from(header).toString('base64url'), payload, 'synthetic-signature'].join('.');
+      assert.strictEqual(summarizeOutput('auth ' + jwt + ' done'), 'auth <REDACTED> done');
+    }
+  }) ? passed++ : failed++);
+
   (test('redacts a JSON value after a credential name over any kind of line break', () => {
     for (const eol of ['\n', '\r\n', '\r', '\u2028', '\u2029']) {
       const output = ['client_secret: {', '  "web": "alpha-beta"', '}'].join(eol);
@@ -208,7 +235,68 @@ function runTests() {
     assert.strictEqual(summarizeOutput('AUTH=dXNlcjpwYXNz ./client'), 'AUTH=<REDACTED> ./client');
     assert.strictEqual(summarizeOutput('curl -H "Authorization: Negotiate opaque-canary-value" https://x.test'),
       'curl -H "Authorization:<REDACTED> https://x.test');
+    assert.strictEqual(summarizeOutput('authorization=DPoP opaque-canary-value'), 'Authorization:<REDACTED>');
+    assert.strictEqual(summarizeOutput('authorization Bearer opaque-canary-value'), 'Authorization:<REDACTED>');
+    assert.strictEqual(summarizeOutput('authorization scheme documentation'), 'authorization scheme documentation');
+    const dpopRow = buildActivityRow(
+      {
+        hook_event_name: 'PostToolUse',
+        session_id: 'sess-dpop',
+        tool_name: 'CustomTool',
+        tool_input: {},
+        tool_output: 'authorization=DPoP opaque-canary-value',
+      },
+      {}
+    );
+    assert.ok(!dpopRow.output_summary.includes('opaque-canary-value'), dpopRow.output_summary);
+    assert.ok(dpopRow.output_summary.includes('Authorization:<REDACTED>'), dpopRow.output_summary);
     assert.strictEqual(summarizeOutput('echo AKIAIOSFODNN7EXAMPLE ASIAIOSFODNN7EXAMPLE'), 'echo <REDACTED> <REDACTED>');
+
+    // Short credentials, schemes containing `+`, and quoted values beginning with a short word
+    // must not leave any credential fragment in summarizeOutput, buildActivityRow, or disk rows.
+    const authCases = [
+      { input: 'authorization=DPoP zq9', leaked: ['zq9'] },
+      { input: 'authorization=DPoP qwx', leaked: ['qwx'] },
+      { input: 'authorization=Custom+Scheme shortval', leaked: ['shortval'] },
+      { input: 'authorization=Custom "zx canary-q1"', leaked: ['zx', 'canary-q1'] },
+      { input: "authorization=DPoP 'yv canary-q2'", leaked: ['yv', 'canary-q2'] },
+      { input: 'authorization=Custom+Scheme "wj canary-q3"', leaked: ['wj', 'canary-q3'] },
+      { input: 'authorization=CustomScheme /slash-canary-q4', leaked: ['slash-canary-q4'] },
+    ];
+    const tmpHome = makeTempDir();
+    const env = { ...withTempHome(tmpHome), CLAUDE_HOOK_EVENT_NAME: 'PostToolUse', ECC_SESSION_ID: 'sess-auth-shapes' };
+    try {
+      for (const { input, leaked } of authCases) {
+        const line = `${input} prompt_tokens=12 completion_tokens=8 total_tokens=20`;
+        const summary = summarizeOutput(line);
+        const row = buildActivityRow(
+          {
+            hook_event_name: 'PostToolUse',
+            session_id: 'sess-auth-shapes',
+            tool_name: 'CustomTool',
+            tool_input: {},
+            tool_output: line,
+          },
+          {}
+        );
+        assert.strictEqual(runScript({ tool_name: 'CustomTool', tool_input: {}, tool_output: line }, env).code, 0);
+        for (const fragment of leaked) {
+          assert.ok(!summary.includes(fragment), `summarizeOutput leaked ${fragment}: ${summary}`);
+          assert.ok(!row.output_summary.includes(fragment), `buildActivityRow leaked ${fragment}: ${row.output_summary}`);
+        }
+        assert.ok(summary.includes('prompt_tokens=12 completion_tokens=8 total_tokens=20'), summary);
+        assert.ok(row.output_summary.includes('prompt_tokens=12 completion_tokens=8 total_tokens=20'), row.output_summary);
+      }
+      const saved = fs.readFileSync(path.join(tmpHome, '.claude', 'metrics', 'tool-usage.jsonl'), 'utf8');
+      for (const { leaked } of authCases) {
+        for (const fragment of leaked) {
+          assert.ok(!saved.includes(fragment), `activity file leaked ${fragment}: ${saved}`);
+        }
+      }
+      assert.ok(saved.includes('prompt_tokens=12 completion_tokens=8 total_tokens=20'), saved);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
   }) ? passed++ : failed++);
 
   (test('saves no part of a structured tool result in activity history', () => {

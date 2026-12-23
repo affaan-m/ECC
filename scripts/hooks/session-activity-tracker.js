@@ -13,6 +13,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { readFileTail } = require('../lib/file-tail');
 const { sanitizeSessionId } = require('../lib/session-bridge');
+const { containsSecrets, PRIVATE_KEY_BEGIN, redactSecrets } = require('../lib/activity-redaction');
 const {
   appendFile,
   getClaudeDir,
@@ -29,84 +30,6 @@ const FILE_PATH_KEYS = new Set([
   'old_file_path',
   'new_file_path',
 ]);
-
-// A name that carries a credential word anywhere (`AWS_SECRET_ACCESS_KEY`,
-// `DOCKER_AUTH_CONFIG`, Docker's `"auth":`), but not `max_tokens`, `tokenizer`
-// or `author`.
-const CREDENTIAL_WORD = /secret|token(?!s|iz)|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|credential|authorization|auth\b|auth[_-]?config/i;
-// A whole name and its separator. A name starts only where a run of name
-// characters starts, so each run is scanned once and long output stays linear
-// however long the name is.
-const ASSIGNMENT = /(?<![\w.-])([\w.-]+)(["']?)\s*([:=]|\s)\s*/g;
-// A quoted value may hold escaped quotes, and one that opens with { or [ is JSON
-// that can hold spaces, so it is redacted to the end. A bare value after a quoted
-// JSON key ends at the next field; any other (`NAME=a,b`, `secret: a,b`) runs to
-// the next space.
-const JSON_FIELD_VALUE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|[^\s,;}\]"']+/y;
-const TEXT_VALUE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|\S+/y;
-
-function redactCredentialValues(text) {
-  let redacted = '';
-  let copied = 0;
-  ASSIGNMENT.lastIndex = 0;
-  for (let match = ASSIGNMENT.exec(text); match; match = ASSIGNMENT.exec(text)) {
-    if (!CREDENTIAL_WORD.test(match[1])) continue;
-    if (match[1].toLowerCase() === 'auth' && !match[0].includes('=') && !match[0].includes(':')) continue;
-    if (!match[0].includes('=') && !match[0].includes(':') && !/password|token|authorization/i.test(match[1])) continue;
-    const authScheme = match[1].toLowerCase() === 'authorization'
-      ? /^\S+\s+/.exec(text.slice(match.index + match[0].length))
-      : /^(?:bearer|basic|token|bot)\s+/i.exec(text.slice(match.index + match[0].length));
-    const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
-    const valuePattern = match[2] && match[3] === ':' ? JSON_FIELD_VALUE : TEXT_VALUE;
-    valuePattern.lastIndex = valueStart;
-    const value = valuePattern.exec(text);
-    if (!value) continue;
-    const prefix = match[1].toLowerCase() === 'authorization'
-      ? `${text.slice(copied, match.index)}Authorization:`
-      : match[1].toLowerCase() === '--token'
-        ? `${text.slice(copied, match.index)}--token=`
-      : /password/i.test(match[1])
-        ? `${text.slice(copied, match.index)}${match[1].replace(/password/i, 'password')}${match[0].slice(match[1].length)}`
-        : text.slice(copied, valueStart);
-    redacted += `${prefix}<REDACTED>`;
-    copied = valueStart + value[0].length;
-    ASSIGNMENT.lastIndex = copied;
-  }
-  return redacted + text.slice(copied);
-}
-
-// The JSON values above run to the end of the text with `.*`, and `.` stops
-// at \r, U+2028 and U+2029 as well as \n, so all four become spaces first.
-const LINE_BREAK = /\r\n?|[\n\u2028\u2029]/g;
-// The first line of a PEM or PGP private key. A label may hold digits, as in
-// post-bash-command-log.js.
-const PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
-// The whole key, up to the END line with the same label, or to the end of the
-// text when that line is not in it.
-const PRIVATE_KEY_BLOCK =
-  /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g;
-
-function redactSecrets(value) {
-  // The credential values cover what governance-capture detects, since tool
-  // output such as `cat .env` lands in these summaries too. Keys go first:
-  // in `private_key: -----BEGIN ...` the name would take only `-----BEGIN`
-  // as its value, and the key pattern would then no longer match.
-  return redactCredentialValues(String(value || '')
-    .replace(LINE_BREAK, ' ')
-    .replace(PRIVATE_KEY_BLOCK, '<REDACTED>')
-    .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
-    .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>'))
-    .replace(/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, '<REDACTED>')
-    .replace(/\bgh[pousr]_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>');
-}
-
-// True when redactSecrets would hide any part of the text. Line breaks are
-// compared as spaces, since redactSecrets turns them into spaces first.
-function containsSecrets(value) {
-  const text = String(value || '').replace(LINE_BREAK, ' ');
-  return redactSecrets(text) !== text;
-}
 
 function truncateSummary(value, maxLength = 220) {
   const normalized = stripAnsi(redactSecrets(value)).trim().replace(/\s+/g, ' ');
