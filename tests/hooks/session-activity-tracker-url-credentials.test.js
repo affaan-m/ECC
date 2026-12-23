@@ -56,12 +56,16 @@ function runScript(input, envOverrides = {}, options = {}) {
     timeout: 10000,
     env: {
       ...process.env, ...ISOLATED_HOME_ENV,
+      // Empty values fall through to HOME, so a direct run cannot write to a
+      // data home or config dir configured in the developer's shell.
+      ECC_AGENT_DATA_HOME: '', CLAUDE_CONFIG_DIR: '',
       ECC_SESSION_ID: '', CLAUDE_SESSION_ID: '',
       ...envOverrides,
     },
     cwd: options.cwd,
   });
-  return { code: result.status || 0, stdout: result.stdout || '', stderr: result.stderr || '' };
+  // A null status means the child was killed (signal or timeout): not a pass.
+  return { code: result.status ?? 1, stdout: result.stdout || '', stderr: result.stderr || '' };
 }
 
 function readMetricRows(homeDir) {
