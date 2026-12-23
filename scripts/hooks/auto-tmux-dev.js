@@ -40,6 +40,24 @@ function mayRunChildProcess(command, platform = process.platform) {
   return platform !== 'win32' && isDevServerCommand(command);
 }
 
+// Text in which `&` does not end a background job: escapes, quoted strings,
+// `&&`, `|&` and redirections (`2>&1`, `&>`, `<&`).
+const NOT_A_JOB_RE = /\\[\s\S]|\$'(?:\\[\s\S]|[^\\'])*'|'[^']*'|"(?:\\[\s\S]|[^\\"])*"|&&|&>|[|<>]&/g;
+
+/**
+ * The command to run in the pane, or null when it must be left as written.
+ * A pane ends when its shell exits, so a trailing `&` is dropped: tmux already
+ * detaches the job. Any other use of `&` is left as written: when a
+ * foreground part follows the job, the pane would hide its output.
+ */
+function paneCommand(cmd) {
+  const masked = cmd.replace(NOT_A_JOB_RE, text => '_'.repeat(text.length)).trimEnd();
+  if (!masked.includes('&')) return cmd;
+  const job = masked.slice(0, -1).trimEnd();
+  if (!masked.endsWith('&') || /[&;\n]/.test(job)) return null;
+  return cmd.slice(0, job.length);
+}
+
 function run(rawInput) {
   try {
     const input = typeof rawInput === 'string' ? JSON.parse(rawInput) : rawInput;
@@ -81,9 +99,10 @@ function run(rawInput) {
       } else {
         // Unix (macOS/Linux): Check tmux is available before transforming
         const tmuxCheck = spawnSync('which', ['tmux'], { encoding: 'utf8' });
-        if (tmuxCheck.status === 0) {
+        const paneCmd = paneCommand(cmd);
+        if (tmuxCheck.status === 0 && paneCmd !== null) {
           // Escape single quotes for shell safety: 'text' -> 'text'\''text'
-          const escapedCmd = cmd.replace(/'/g, "'\\''");
+          const escapedCmd = paneCmd.replace(/'/g, "'\\''");
 
           // Build the transformed command:
           // 1. Kill existing session (silent if doesn't exist); "=" makes tmux
@@ -99,7 +118,7 @@ function run(rawInput) {
             },
           });
         }
-        // else: tmux not found, pass through original command unchanged
+        // else: tmux not found or not a single job, pass through original command unchanged
       }
     }
 
