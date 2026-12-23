@@ -161,6 +161,31 @@ function runTests() {
   else failed++;
 
   if (
+    test('parseFrontmatter ignores delimiters quoted inside an argument', () => {
+      const tools = list => parseFrontmatter(`---\ntools: ${list}\n---\nB.`).frontmatter.tools;
+
+      assert.deepStrictEqual(tools('Bash(printf "("), Edit'), ['Bash(printf "(")', 'Edit']);
+      assert.deepStrictEqual(tools('Bash(printf ")"), Edit'), ['Bash(printf ")")', 'Edit']);
+      assert.deepStrictEqual(tools("Bash(printf '['), Edit"), ["Bash(printf '[')", 'Edit']);
+      assert.deepStrictEqual(tools('Bash(grep "\\"("), Edit'), ['Bash(grep "\\"(")', 'Edit']);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter treats an unpaired apostrophe in an argument as text', () => {
+      const tools = list => parseFrontmatter(`---\ntools: ${list}\n---\nB.`).frontmatter.tools;
+
+      assert.deepStrictEqual(tools("Read, x(don't), Edit"), ['Read', "x(don't)", 'Edit']);
+      assert.deepStrictEqual(tools("x(echo 'tis), y(echo 'twas), Edit"), ["x(echo 'tis)", "y(echo 'twas)", 'Edit']);
+      assert.deepStrictEqual(tools("x('don't ('), Edit"), ["x('don't (')", 'Edit']);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('parseFrontmatter decodes a doubled single quote', () => {
       const { frontmatter } = parseFrontmatter("---\ndescription: 'Don''t edit files'\n---\nB.");
       assert.strictEqual(frontmatter.description, "Don't edit files");
