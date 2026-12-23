@@ -18,6 +18,8 @@
 const { spawnSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
+const { findCommitMessage } = require('../lib/git-commit-message');
+const { readWord } = require('../lib/shell-split');
 
 const MAX_STDIN = 1024 * 1024; // 1MB limit
 
@@ -297,31 +299,24 @@ function readHeredocMessage(value, heredoc) {
  * @returns {object|null} Validation result or null if no message to validate
  */
 function validateCommitMessage(command) {
-  // Extract commit message from command (quote-aware: when quoted, capture to the
-  // matching closing quote, consuming escaped chars (\", and a backslash before a
-  // newline) so an embedded escaped quote does not truncate the subject, and allowing
-  // the OTHER quote char inside the body; when unquoted, capture the full remaining
-  // tail, not just the first token)
-  //
-  // Git reads -m inside a cluster of short flags that take no value (-am, -sm, -anm) and
-  // takes the rest of the word as the message when it is attached (-m"msg", -mmsg). A flag
-  // that takes a value (-C, -c, -F, -t, -S, -u) consumes the rest of its cluster, so -Cm is
-  // not a message.
-  const messageMatch = command.match(
-    /(?:^|\s)(?:--message(?:=|\s+)|-[aeinopqsvz]*m\s*)(?:"((?:\\[\s\S]|[^"\\])*)"|'([^']*)'|([^"'\s][^"']*?)\s*$)/
-  );
-  if (!messageMatch) return null;
-  
+  // Find the first -m/--message value of the git commit command itself, as Git's option
+  // parser reads it (scripts/lib/git-commit-message.js): in a short-flag cluster (-am),
+  // attached (-m"msg", -m=msg), and not a value another option consumes (-F -m.txt).
+  const found = findCommitMessage(command);
+  if (!found) return null;
+  const { segment, start } = found;
+
   // A message written as -m "$(cat <<'EOF' ... EOF)", as Claude Code writes them, is the
   // body of that here-document. It is read from the command itself, since it may hold quotes.
-  const value = command.slice(messageMatch.index + messageMatch[0].indexOf('"') + 1);
-  const heredoc = messageMatch[1]?.startsWith('$(') ? heredocBody(value) : null;
+  const value = segment.slice(start + 1);
+  const heredoc = segment.startsWith('"$(', start) ? heredocBody(value) : null;
   const fromHeredoc = heredoc && readHeredocMessage(value, heredoc);
   if (fromHeredoc?.issue) return { message: null, issues: [fromHeredoc.issue] };
-  // In double quotes, Bash drops the backslash before $ ` " \ and drops a backslash-newline,
-  // a line continuation, altogether. Before any other character the backslash stays.
-  const doubleQuoted = messageMatch[1]?.replace(/\\([\n$`"\\])/g, (escape, next) => (next === '\n' ? '' : next));
-  const message = fromHeredoc?.message ?? doubleQuoted ?? messageMatch[2] ?? messageMatch[3];
+  // Otherwise the message is that one shell word with its quoting removed, as Bash passes
+  // it to Git: in double quotes a backslash escapes only $ ` " \ and a newline.
+  const word = fromHeredoc ? null : readWord(segment, start);
+  const message = fromHeredoc?.message ?? word?.word;
+  if (typeof message !== 'string') return null;
   // The format rules apply to the subject.
   const subject = subjectOf(message);
   const issues = [];
@@ -576,6 +571,24 @@ function mayRunChildProcess(command) {
   return command.includes('git commit');
 }
 
+/**
+ * Print the commit message's issues as warnings. Returns how many were printed.
+ * @param {string} command
+ * @returns {number}
+ */
+function reportMessageIssues(command) {
+  const messageValidation = validateCommitMessage(command);
+  if (!messageValidation || messageValidation.issues.length === 0) return 0;
+  console.error('\nCommit Message Issues:');
+  for (const issue of messageValidation.issues) {
+    console.error(`  WARNING ${issue.message}`);
+    if (issue.suggestion) {
+      console.error(`     TIP ${issue.suggestion}`);
+    }
+  }
+  return messageValidation.issues.length;
+}
+
 function evaluate(rawInput) {
   try {
     const input = JSON.parse(rawInput);
@@ -595,6 +608,8 @@ function evaluate(rawInput) {
     const stagedFiles = getStagedFiles();
     
     if (stagedFiles.length === 0) {
+      // -a/--all stages tracked changes only when Git runs, so the message is still checked.
+      reportMessageIssues(command);
       console.error('[Hook] No staged files found. Use "git add" to stage files first.');
       return { output: rawInput, exitCode: 0 };
     }
@@ -624,18 +639,9 @@ function evaluate(rawInput) {
     }
     
     // Validate commit message if provided
-    const messageValidation = validateCommitMessage(command);
-    if (messageValidation && messageValidation.issues.length > 0) {
-      console.error('\nCommit Message Issues:');
-      for (const issue of messageValidation.issues) {
-        console.error(`  WARNING ${issue.message}`);
-        if (issue.suggestion) {
-          console.error(`     TIP ${issue.suggestion}`);
-        }
-        totalIssues++;
-        warningCount++;
-      }
-    }
+    const messageIssues = reportMessageIssues(command);
+    totalIssues += messageIssues;
+    warningCount += messageIssues;
     
     // Run linter
     const lintResults = runLinter(toLintPaths(filesToCheck));
