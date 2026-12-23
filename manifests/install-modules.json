@@ -313,6 +313,7 @@
         "skills/jpa-patterns",
         "skills/mybatis-patterns",
         "skills/mysql-patterns",
+        "skills/postgis-patterns",
         "skills/postgres-patterns",
         "skills/prisma-patterns",
         "skills/redis-patterns"

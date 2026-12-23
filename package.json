@@ -345,6 +345,7 @@
     "skills/plankton-code-quality/",
     "skills/platform-factory/",
     "skills/parallel-execution-optimizer/",
+    "skills/postgis-patterns/",
     "skills/postgres-patterns/",
     "skills/prisma-patterns/",
     "skills/product-capability/",
