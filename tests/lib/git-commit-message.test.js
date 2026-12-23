@@ -102,8 +102,33 @@ test('a literal quote in a here-document body does not move the message start', 
   assert.strictEqual(found.start, command.indexOf('"$('));
 });
 
-test('a quoted word is not a flag cluster', () => {
-  assert.strictEqual(findCommitMessage('git commit "-am" x'), null);
+test('options are read after quote removal, as Git receives them', () => {
+  assert.strictEqual(messageText('git commit "-am" x'), 'x');
+  assert.strictEqual(messageText("git commit '--message' x"), 'x');
+  assert.deepStrictEqual(findCommitMessage('git commit "-mFix stuff"'), { message: 'Fix stuff' });
+  assert.deepStrictEqual(findCommitMessage('git commit "--message=Fix"'), { message: 'Fix' });
+});
+
+test('an empty attached value leaves -m bare, so the next word is the message', () => {
+  assert.strictEqual(messageText('git commit -m"" "fix: a"'), '"fix: a"');
+  assert.strictEqual(messageText("git commit -am'' x"), 'x');
+});
+
+test('redirections and their targets are not arguments', () => {
+  assert.strictEqual(messageText('git commit -m >log "fix: a"'), '"fix: a"');
+  assert.strictEqual(messageText('git commit -m 2>/dev/null "fix: a"'), '"fix: a"');
+  assert.strictEqual(messageText('git commit -m 2>&1 "fix: a"'), '"fix: a"');
+  assert.strictEqual(messageText('git commit -m "fix: a" > out.log'), '"fix: a" > out.log');
+});
+
+test('each command of a pipeline is read on its own', () => {
+  assert.strictEqual(messageText("printf '' | git commit -m \"fix: a\""), '"fix: a"');
+  assert.strictEqual(findCommitMessage('git commit -F - | tee -m x'), null);
+  assert.strictEqual(messageText('echo "a | git commit -m x" && git commit -m "fix: a"'), '"fix: a"');
+});
+
+test('a commit without a message does not hide a later one', () => {
+  assert.strictEqual(messageText('git commit -F msg.txt && git commit --allow-empty -m "fix: a"'), '"fix: a"');
 });
 
 test('no -m, or -m with nothing after it, is no message', () => {

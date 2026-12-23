@@ -15,6 +15,10 @@ const { spawnSync } = require('child_process');
 
 const hook = require('../../scripts/hooks/pre-bash-commit-quality');
 
+// An inherited Git location would point the fixture's git commands, and the hook's,
+// at another repository.
+for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX']) delete process.env[key];
+
 let passed = 0;
 let failed = 0;
 
@@ -107,6 +111,27 @@ test('reads a here-document message given to -am', () => {
 test('checks a commit run through command, env or another wrapper', () => {
   for (const prefix of ['command', 'env GIT_EDITOR=true', 'nohup']) {
     assert.deepStrictEqual(issueTypes(`${prefix} git commit -m "Fix stuff."`), ['format', 'punctuation'], prefix);
+  }
+});
+
+test('a literal double quote in a here-document subject keeps the whole message', () => {
+  const command = 'git commit -m "$(cat <<\'EOF\'\nfix: handle "quote\nEOF\n)"';
+  const res = hook.validateCommitMessage(command);
+  assert.strictEqual(res.message, 'fix: handle "quote');
+  assert.deepStrictEqual(res.issues, []);
+});
+
+test('quoted options, an empty attached value, redirections and pipes reach the real message', () => {
+  for (const command of [
+    'git commit "-am" "Fix stuff."',
+    'git commit "-mFix stuff."',
+    'git commit -m"" "Fix stuff."',
+    'git commit -m 2>/dev/null "Fix stuff."',
+    "printf '' | git commit -m \"Fix stuff.\"",
+    'git commit -F msg.txt && git commit --allow-empty -m "Fix stuff."',
+  ]) {
+    assert.strictEqual(hook.validateCommitMessage(command).message, 'Fix stuff.', command);
+    assert.deepStrictEqual(issueTypes(command), ['format', 'punctuation'], command);
   }
 });
 
