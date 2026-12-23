@@ -228,6 +228,14 @@ function runTests() {
     );
   })) passed++; else failed++;
 
+  if (test('a task without text keeps its checkbox', () => {
+    const task = (attributes, text) => '<li class="task"><input type="checkbox" ' + attributes + '> ' + text + '</li>\n';
+    assert.strictEqual(
+      renderMarkdown('- [ ] \n- [x] \n- [ ] \n  wrapped'),
+      '<ul>\n' + task('disabled', '') + task('disabled checked', '') + task('disabled', '\nwrapped') + '</ul>'
+    );
+  })) passed++; else failed++;
+
   if (test('a quote, table or rule right after an item still ends the list', () => {
     const list = '<ul>\n<li>item</li>\n</ul>\n';
     assert.strictEqual(renderMarkdown('- item\n> quote'), list + '<blockquote>\n<p>quote</p>\n</blockquote>');
