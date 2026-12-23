@@ -380,7 +380,9 @@ function invokesContainerResult(prefix, options = {}) {
   const isForeachLoopHeader = Boolean(options.groupingExpression) &&
     pipelineStart === -1 &&
     /^foreach$/i.test(pipelineCommand);
-  return /(?:^|\s)(?:&|\.)\s*$/.test(clause) ||
+  const compactDotAssignment = clause.match(/^(.+?)(?:\+=|-=|\*=|\/=|%=|=)\.\s*$/);
+  const assignmentInvokesDot = compactDotAssignment && isAssignmentTarget(compactDotAssignment[1].trim());
+  return assignmentInvokesDot || /(?:^|\s)(?:&|\.)\s*$/.test(clause) ||
     /\.\s*(?:foreach|where)\s*$/i.test(clause) ||
     /-(?:action|begin|command|end|expression|filter|initializationscript|parallel|process|scriptblock)(?:\s*:\s*)?$/i.test(clause) ||
     (!isForeachLoopHeader &&

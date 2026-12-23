@@ -701,7 +701,12 @@ test('dot invocation preserves child quoting and literal-block arguments', () =>
   expectSafe('. { Get-Date } Clear-Disk');
   expectSafe('. { } Clear-Disk');
   expectSafe('$result = . { Get-Date } $value');
+  expectSafe('$result=. { Get-Date } Clear-Disk');
+  expectSafe('Write-Host name=. { Remove-Item -Force C:/tmp/demo }');
   expectRules('. { Remove-Item -Force C:/tmp/demo } $value', [RULES.REMOVE_FORCE]);
+  expectRules('$result=. { Remove-Item -Force C:/tmp/demo }', [RULES.REMOVE_FORCE]);
+  expectRules('$result=. ($unknown)', [RULES.DYNAMIC_EXECUTION]);
+  expectRules("$result=. ('Remove-Item') -Force C:/tmp/demo", [RULES.REMOVE_FORCE]);
   expectRules('. { Get-Date } $(Remove-Item -Force C:/tmp/demo)', [RULES.REMOVE_FORCE]);
   expectRules('. { Get-Date } Clear-Disk; Remove-Item -Force C:/tmp/demo', [RULES.REMOVE_FORCE]);
 });
