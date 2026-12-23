@@ -332,9 +332,12 @@ async function runWindowsLock(shell) {
   const counterFile = path.join(testDir, '.observer-signal-counter');
   const posix = p => `/${p[0].toLowerCase()}${p.slice(2).replace(/\\/g, '/')}`;
   const input = JSON.stringify({ tool_name: 'Read', tool_input: {}, session_id: 'test-session', cwd: testDir });
+  // An installed flock would bypass the Python lock, which is what is under test.
+  const bashEnv = path.join(testDir, 'no-flock.sh');
+  fs.writeFileSync(bashEnv, 'command() { if [ "$1" = "-v" ] && [ "$2" = "flock" ]; then return 1; fi; builtin command "$@"; }\n');
   const observe = () => new Promise((resolve, reject) => {
     const child = spawn(shell, [posix(observeShPath), 'post'], {
-      env: { ...process.env, CLV2_HOMUNCULUS_DIR: posix(testDir), CLAUDE_PROJECT_DIR: '', CLAUDE_CODE_ENTRYPOINT: 'cli',
+      env: { ...process.env, CLV2_HOMUNCULUS_DIR: posix(testDir), CLV2_CONFIG: '', BASH_ENV: posix(bashEnv), CLAUDE_PROJECT_DIR: '', CLAUDE_CODE_ENTRYPOINT: 'cli',
         ECC_HOOK_PROFILE: 'standard', ECC_SKIP_OBSERVE: '0', ECC_OBSERVER_SIGNAL_EVERY_N: '100000' },
       stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true, timeout: 20000
     });
@@ -357,9 +360,11 @@ async function runWindowsLock(shell) {
       owner.once('close', () => reject(new Error('lock owner exited early')));
       owner.stdout.once('data', resolve);
     });
-    const started = Date.now();
     await observe();
-    assert.ok(Date.now() - started >= 2000, 'a busy lock must be waited for, not treated as an interpreter failure');
+    // observe.sh touches this file right before it asks for the lock, so slow
+    // hook startup cannot pass for a wait.
+    const waited = Date.now() - fs.statSync(path.join(testDir, '.observer-last-activity')).mtimeMs;
+    assert.ok(waited >= 2000, 'a busy lock must be waited for, not treated as an interpreter failure');
     assert.strictEqual(counter(), '7', 'busy lock must not allow an unlocked update');
     const closed = new Promise(resolve => owner.once('close', resolve));
     owner.kill(); // TerminateProcess on Windows
