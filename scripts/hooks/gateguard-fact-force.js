@@ -1549,15 +1549,16 @@ const TRUNCATE_SAFE_GIT_SUBCOMMANDS = new Set([
 ]);
 const TRUNCATE_BLOCKED_GIT_LONG_OPTIONS = [
   '--output', '--ext-diff', '--textconv', '--exec', '--receive-pack', '--upload-pack', '--strategy',
-  '--force', '--force-with-lease', '--force-if-includes', '--discard-changes', '--delete', '--prune', '--mirror'
+  '--discard-changes', '--delete', '--prune', '--mirror'
 ];
+const TRUNCATE_BLOCKED_GIT_FORCE_OPTIONS = ['--force', '--force-with-lease', '--force-if-includes'];
 const TRUNCATE_BLOCKED_GIT_SHORT_FLAGS = {
-  branch: /[fDdM]/,
-  checkout: /[fB]/,
-  switch: /[fC]/,
-  push: /[fd]/,
-  mv: /[f]/,
-  merge: /[s]/,
+  branch: ['fDdM', ''],
+  checkout: ['fB', 'b'],
+  switch: ['fC', 'c'],
+  push: ['fd', ''],
+  mv: ['f', ''],
+  merge: ['s', ''],
 };
 const TRUNCATE_JS_TEST_RUNNERS = new Set(['vitest', 'jest', 'mocha', 'playwright', 'ava', 'tap']);
 const TRUNCATE_BLOCKED_TEST_LONG_OPTIONS = [
@@ -1565,7 +1566,8 @@ const TRUNCATE_BLOCKED_TEST_LONG_OPTIONS = [
   '--basetemp', '--override-ini', '--preload', '--script-shell', '--userconfig', '--globalconfig',
   '--eval', '--print', '--require', '--import', '--loader', '--experimental-loader', '--exec', '--call',
   '--shell', '--config', '--file', '--setupfiles', '--setupfilesafterenv', '--globalsetup',
-  '--globalteardown', '--resolver', '--runner', '--testenvironment', '--transform', '--reporters', '--plugins'
+  '--globalteardown', '--resolver', '--runner', '--testenvironment', '--transform', '--reporters',
+  '--plugins', '--node-option'
 ];
 const TRUNCATE_NODE_BUILTIN_REPORTERS = new Set(['spec', 'tap', 'dot', 'junit', 'lcov']);
 const TRUNCATE_VITEST_BUILTIN_REPORTERS = new Set(['default', 'verbose', 'dot', 'basic', 'json', 'tap', 'junit', 'blob', 'hanging-process']);
@@ -1620,7 +1622,9 @@ function isSafeTruncateGitCommand(argv) {
   const blockedShort = TRUNCATE_BLOCKED_GIT_SHORT_FLAGS[subcommand];
   for (const arg of rest) {
     if (arg === '--') break;
-    if (blockedShort && arg.startsWith('-') && !arg.startsWith('--') && blockedShort.test(arg.slice(1))) return false;
+    if (blockedShort && arg.startsWith('-') && !arg.startsWith('--')
+      && hasBlockedShortFlag(arg.slice(1), blockedShort[0], blockedShort[1])) return false;
+    if (subcommand !== 'add' && matchesLongOptionOrPrefix(arg, TRUNCATE_BLOCKED_GIT_FORCE_OPTIONS)) return false;
     if (matchesLongOptionOrPrefix(arg, TRUNCATE_BLOCKED_GIT_LONG_OPTIONS)) return false;
   }
   return true;
@@ -1663,13 +1667,13 @@ function checkReporterOption(runner, args, idx) {
   if (runner === 'node-test') {
     if (opt.startsWith('--test-reporter-')) return 'block';
     if (opt === '--test-reporter') {
-      return TRUNCATE_NODE_BUILTIN_REPORTERS.has(readLongOptionValue(args, idx).toLowerCase()) ? 'allow' : 'block';
+      return TRUNCATE_NODE_BUILTIN_REPORTERS.has(readLongOptionValue(args, idx)) ? 'allow' : 'block';
     }
     return null;
   }
   if (runner === 'mocha' && matchesLongOptionOrPrefix(args[idx], ['--reporter'])) return 'block';
   if (runner === 'vitest' && opt === '--reporter') {
-    return TRUNCATE_VITEST_BUILTIN_REPORTERS.has(readLongOptionValue(args, idx).toLowerCase()) ? 'allow' : 'block';
+    return TRUNCATE_VITEST_BUILTIN_REPORTERS.has(readLongOptionValue(args, idx)) ? 'allow' : 'block';
   }
   return null;
 }
@@ -1693,10 +1697,11 @@ function isBlockedTruncateTestArg(runner, args, idx) {
   const shortFlags = arg.startsWith('-') && !arg.startsWith('--') ? arg.slice(1) : '';
   if (!shortFlags) return false;
   if (runner === 'node-test') return hasBlockedShortFlag(shortFlags, 'eprc');
-  if (runner === 'mocha') return hasBlockedShortFlag(shortFlags, 'roRc', 'gftj');
+  if (runner === 'mocha') return hasBlockedShortFlag(shortFlags, 'roRcn', 'gftj');
   if (runner === 'jest' || runner === 'vitest') return hasBlockedShortFlag(shortFlags, 'c', 't');
   if (runner === 'playwright') return hasBlockedShortFlag(shortFlags, 'c', 'gj');
   if (runner === 'bun-test') return hasBlockedShortFlag(shortFlags, 'r', 't');
+  if (runner === 'npm-test' || runner === 'test') return hasBlockedShortFlag(shortFlags, 'rcepoR');
   if (runner === 'pytest') return hasBlockedShortFlag(shortFlags, 'poc', 'kmrWn');
   return false;
 }
