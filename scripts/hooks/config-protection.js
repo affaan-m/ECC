@@ -86,6 +86,8 @@ const PROTECTED_FILES = new Set([
   '.markdownlint-cli2.yaml',
   '.markdownlint-cli2.cjs',
   '.markdownlint-cli2.mjs',
+  // Commitlint (extensionless rc form; suffixed rc variants are matched below)
+  '.commitlintrc',
   // Ignore files are the cheapest way to make a check pass without touching
   // the code OR the config: adding one path to .eslintignore silences the
   // failing file outright. Blocking the config while leaving its ignore list
@@ -120,7 +122,7 @@ const PROTECTED_PATTERNS = [
   /^(eslint|prettier|stylelint|commitlint|oxlint)\.config(\.[A-Za-z0-9_-]+)*\.(js|mjs|cjs|ts|mts|cts)$/i,
   // .eslintrc.base.json, .prettierrc.shared.yml ... Prettier also reads
   // `.prettierrc.ts`, `.mts`, `.cts` and `.json5`.
-  /^\.(eslintrc|prettierrc|stylelintrc|markdownlintrc)(\.[A-Za-z0-9_-]+)*\.(js|cjs|mjs|ts|mts|cts|json|jsonc|json5|yml|yaml|toml)$/i,
+  /^\.(eslintrc|prettierrc|stylelintrc|markdownlintrc|commitlintrc|oxlintrc)(\.[A-Za-z0-9_-]+)*\.(js|cjs|mjs|ts|mts|cts|json|jsonc|json5|yml|yaml|toml)$/i,
 ];
 
 function isProtectedName(basename) {
