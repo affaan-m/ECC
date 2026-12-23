@@ -1,7 +1,7 @@
 {
   "coverage": {
-    "skills": 330,
-    "withTriggers": 44
+    "skills": 331,
+    "withTriggers": 45
   },
   "generatedAt": "2026-12-21T12:11:19.440Z",
   "id": "skill-triggers@1",
@@ -10,7 +10,7 @@
     "id": "hand-seeded",
     "source": "manual-curation-pending-regeneration"
   },
-  "registryDigest": "744996bccb313d0e79d3ea81f59d353ba6fc34e3683ac406813c5f7c3eb02f1b",
+  "registryDigest": "b8fe66438321590a2c109ee74c05d0e3225862fb99c72af91522ad269aecbe05",
   "schemaVersion": 1,
   "triggers": {
     "skill:agent-runtime-gateway-smoke-test": [
@@ -380,6 +380,15 @@
       "approve the ui before you implement it",
       "lovable style visual editing"
     ],
+    "skill:untrusted-content-scan": [
+      "check this page for prompt injection",
+      "is this readme safe for an agent to read",
+      "scan a github issue for hidden instructions",
+      "find hidden text in a web page",
+      "invisible unicode characters in a document",
+      "clean untrusted text before adding it to a prompt",
+      "ignore previous instructions attack"
+    ],
     "skill:verification-loop": [
       "pre pr checks",
       "verification report",
@@ -400,5 +409,5 @@
       "yoruba accents not rendering"
     ]
   },
-  "triggersDigest": "b42e653fa75cf237e72aa9ae9ca8d19ce883bd397fe0051497d6a45a96002fe0"
+  "triggersDigest": "67876d1237e43389024fee7bf5c10f859f23593ac6b9d82141a198c413621e98"
 }
