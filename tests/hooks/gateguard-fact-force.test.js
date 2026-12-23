@@ -752,7 +752,9 @@ function runDdRegressionTests() {
       'if true; then psql -c "drop table users"; fi',
       'if true; then find . -exec sudo rm {} \\;; fi',
       "if true; then bash -c 'rm -rf dist'; fi",
-      "sh -c 'if true; then rm -rf dist; fi'"
+      "sh -c 'if true; then rm -rf dist; fi'",
+      // An apostrophe in a comment sends the line to the plain tokenizer.
+      "# don't change this\nif true; then rm -rf dist; fi"
     ];
     const reservedWordPassive = [
       'if grep -q then file; then echo ok; fi',

@@ -444,7 +444,7 @@ function quoteAwareSegments(input) {
   const flushSegment = () => {
     flushWord();
     if (words.length) {
-      if (timeTokens.size) SHELL_TIME_TOKENS.set(words, timeTokens);
+      SHELL_TIME_TOKENS.set(words, timeTokens);
       segments.push(words);
     }
     words = [];
@@ -978,8 +978,9 @@ function unwrapLeadWrappers(tokens, allowShellBuiltins = true, allowDdLaunchers 
   function leadWrapperFor(base) {
     if (isReservedTime()) return skipReservedTime;
     // Like `time`, these are reserved only as raw words (a quoted or escaped
-    // one names a program) and only until a wrapper or an assignment.
-    if (allowShellTime && timeTokens && timeTokens.has(index) && SHELL_COMMAND_PREFIX_WORDS.has(argv[index])) return skipReservedWord;
+    // one names a program) and only until a wrapper or an assignment. Tokens
+    // that carry no lexical information are read as raw, so they stay covered.
+    if (allowShellTime && SHELL_COMMAND_PREFIX_WORDS.has(argv[index]) && (!timeTokens || timeTokens.has(index))) return skipReservedWord;
     if (allowShellBuiltins && base === 'command') return skipCommandBuiltin;
     if (allowShellBuiltins && base === 'exec') return skipExecBuiltin;
     if (allowDdLaunchers && Object.prototype.hasOwnProperty.call(DD_LAUNCHER_OPTIONS, base)) return skipDdLauncher;
