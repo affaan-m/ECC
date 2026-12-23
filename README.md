@@ -741,6 +741,7 @@ Skills are the primary workflow surface. Commands remain convenient entry points
 ```bash
 /plugin list ecc@ecc
 ```
+
 </details>
 
 <details>
