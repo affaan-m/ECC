@@ -503,6 +503,13 @@ function runTests() {
     );
   })) passed++; else failed++;
 
+  if (test('a long gap in a link target does not stall the page', () => {
+    const started = Date.now();
+    for (const md of ['[a](' + ' '.repeat(80000) + 'x)', '![a](' + '\t'.repeat(80000) + 'x']) renderMarkdown(md);
+    assert.ok(Date.now() - started < 1000, `Took ${Date.now() - started} ms`);
+    assert.strictEqual(renderMarkdown('[a](   b.md   "T"   )'), '<p><a href="b.md">a</a></p>');
+  })) passed++; else failed++;
+
   if (test('inline formatting works inside link labels', () => {
     const out = renderMarkdown('[`code` and **bold** docs](https://example.com)');
     assert.ok(out.includes('<code>code</code> and <strong>bold</strong> docs</a>'), `Formatted label expected, got ${out}`);
