@@ -1,7 +1,7 @@
 {
   "coverage": {
-    "skills": 330,
-    "withTriggers": 44
+    "skills": 331,
+    "withTriggers": 45
   },
   "generatedAt": "2026-12-21T12:11:19.440Z",
   "id": "skill-triggers@1",
@@ -10,7 +10,7 @@
     "id": "hand-seeded",
     "source": "manual-curation-pending-regeneration"
   },
-  "registryDigest": "pending-combined-regeneration",
+  "registryDigest": "dde13bb0f8c70c1d133c07e66e5026438ea0cfe684685b629625cbb47206e4e7",
   "schemaVersion": 1,
   "triggers": {
     "skill:agent-runtime-gateway-smoke-test": [
@@ -409,5 +409,5 @@
       "yoruba accents not rendering"
     ]
   },
-  "triggersDigest": "pending-combined-regeneration"
+  "triggersDigest": "67876d1237e43389024fee7bf5c10f859f23593ac6b9d82141a198c413621e98"
 }

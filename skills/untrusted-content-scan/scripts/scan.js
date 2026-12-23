@@ -291,7 +291,7 @@ const LOOKALIKE_MAP = new Map(Array.from(LOOKALIKES, (ch, index) => [ch, LATIN[i
  */
 function foldForMatching(text, tagsAs) {
   // A line break written as an entity would shift the line numbers after it.
-  const decoded = decodeEntities(text.replace(/&(?:#0*1[03]|#x0*[ad]|newline)(?![\da-z]);?/gi, ' '));
+  const decoded = text.split('\n').map(line => decodeEntities(line).replace(/[\r\n]/g, ' ')).join('\n');
   return decoded.replace(/<\/?(?!system)[a-z][^<>\n]{0,300}>/gi, tagsAs)
     .normalize('NFKD')
     .replace(/[\p{Mn}\p{Cf}*_`~]/gu, '')
@@ -399,6 +399,24 @@ function formatReport(result, includeText) {
   return `${out.join('\n')}\n`;
 }
 
+/** Read a file or stdin, but never more than the limit, so endless input cannot stall the scan. */
+function readInput(file) {
+  const fd = file === undefined ? 0 : fs.openSync(file, 'r');
+  try {
+    const buffer = Buffer.alloc(MAX_BYTES + 1);
+    let length = 0;
+    let count;
+    do {
+      count = fs.readSync(fd, buffer, length, buffer.length - length, null);
+      length += count;
+    } while (count > 0 && length < buffer.length);
+    if (length > MAX_BYTES) throw new Error(`input is larger than ${MAX_BYTES} bytes`);
+    return buffer.subarray(0, length);
+  } finally {
+    if (fd !== 0) fs.closeSync(fd);
+  }
+}
+
 function main(argv) {
   const known = new Set(['--html', '--text', '--json', '--include-flagged']);
   const flags = new Set(argv.filter(arg => arg.startsWith('--')));
@@ -408,8 +426,7 @@ function main(argv) {
   if (files.length > 1) throw new Error('give one file, or pipe the content in');
   if (flags.has('--html') && flags.has('--text')) throw new Error('use --html or --text, not both');
 
-  const bytes = fs.readFileSync(files.length ? files[0] : 0);
-  if (bytes.length > MAX_BYTES) throw new Error(`input is larger than ${MAX_BYTES} bytes`);
+  const bytes = readInput(files[0]);
   if (bytes.includes(0)) throw new Error('input is not UTF-8 text');
   const source = bytes.toString('utf8');
   if (!source.trim()) throw new Error('input is empty');
