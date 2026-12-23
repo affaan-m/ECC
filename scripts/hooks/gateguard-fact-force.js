@@ -1548,14 +1548,27 @@ const TRUNCATE_SAFE_GIT_SUBCOMMANDS = new Set([
   'ls-files', 'merge', 'mv', 'push', 'show', 'status', 'switch'
 ]);
 const TRUNCATE_BLOCKED_GIT_LONG_OPTIONS = [
-  '--output', '--ext-diff', '--textconv', '--exec', '--receive-pack', '--upload-pack', '--strategy'
+  '--output', '--ext-diff', '--textconv', '--exec', '--receive-pack', '--upload-pack', '--strategy',
+  '--force', '--force-with-lease', '--force-if-includes', '--discard-changes', '--delete', '--prune', '--mirror'
 ];
+const TRUNCATE_BLOCKED_GIT_SHORT_FLAGS = {
+  branch: /[fDdM]/,
+  checkout: /[fB]/,
+  switch: /[fC]/,
+  push: /[fd]/,
+  mv: /[f]/,
+  merge: /[s]/,
+};
 const TRUNCATE_JS_TEST_RUNNERS = new Set(['vitest', 'jest', 'mocha', 'playwright', 'ava', 'tap']);
 const TRUNCATE_BLOCKED_TEST_LONG_OPTIONS = [
-  '--output', '--outputfile', '--output-file', '--junitxml', '--resultlog', '--basetemp',
-  '--override-ini', '--preload', '--script-shell', '--userconfig', '--globalconfig', '--eval', '--print',
-  '--require', '--import', '--loader', '--experimental-loader', '--exec', '--call', '--shell'
+  '--output', '--outputfile', '--output-file', '--junitxml', '--junit-xml', '--resultlog', '--log-file',
+  '--basetemp', '--override-ini', '--preload', '--script-shell', '--userconfig', '--globalconfig',
+  '--eval', '--print', '--require', '--import', '--loader', '--experimental-loader', '--exec', '--call',
+  '--shell', '--config', '--file', '--setupfiles', '--setupfilesafterenv', '--globalsetup',
+  '--globalteardown', '--resolver', '--runner', '--testenvironment', '--transform', '--reporters', '--plugins'
 ];
+const TRUNCATE_NODE_BUILTIN_REPORTERS = new Set(['spec', 'tap', 'dot', 'junit', 'lcov']);
+const TRUNCATE_VITEST_BUILTIN_REPORTERS = new Set(['default', 'verbose', 'dot', 'basic', 'json', 'tap', 'junit', 'blob', 'hanging-process']);
 const TRUNCATE_SQL_FILE_EXT = /\.(?:sql|cql|hql|ddl)$/i;
 
 function matchesLongOptionOrPrefix(token, blockedOptions) {
@@ -1604,9 +1617,10 @@ function isSafeTruncateGitCommand(argv) {
     break;
   }
   if (!subcommand || !TRUNCATE_SAFE_GIT_SUBCOMMANDS.has(subcommand)) return false;
+  const blockedShort = TRUNCATE_BLOCKED_GIT_SHORT_FLAGS[subcommand];
   for (const arg of rest) {
-    if (subcommand === 'merge' && hasShortFlag(arg, 's')) return false;
-    if (subcommand === 'mv' && (hasShortFlag(arg, 'f') || matchesLongOptionOrPrefix(arg, ['--force']))) return false;
+    if (arg === '--') break;
+    if (blockedShort && arg.startsWith('-') && !arg.startsWith('--') && blockedShort.test(arg.slice(1))) return false;
     if (matchesLongOptionOrPrefix(arg, TRUNCATE_BLOCKED_GIT_LONG_OPTIONS)) return false;
   }
   return true;
@@ -1638,25 +1652,48 @@ function resolveTruncateTestRunner(argv) {
   return null;
 }
 
-function isBlockedTruncateTestArg(runner, arg) {
+function readLongOptionValue(args, idx) {
+  const eq = args[idx].indexOf('=');
+  if (eq !== -1) return args[idx].slice(eq + 1);
+  return idx + 1 < args.length ? args[idx + 1] : '';
+}
+
+function isBlockedReporterOption(runner, args, idx) {
+  const opt = args[idx].split('=')[0].toLowerCase();
+  if (runner === 'node-test') {
+    if (opt.startsWith('--test-reporter-')) return true;
+    if (opt === '--test-reporter') {
+      return !TRUNCATE_NODE_BUILTIN_REPORTERS.has(readLongOptionValue(args, idx).toLowerCase());
+    }
+    return false;
+  }
+  if (runner === 'mocha' && matchesLongOptionOrPrefix(args[idx], ['--reporter'])) return true;
+  if (runner === 'vitest' && opt === '--reporter') {
+    return !TRUNCATE_VITEST_BUILTIN_REPORTERS.has(readLongOptionValue(args, idx).toLowerCase());
+  }
+  return false;
+}
+
+function isBlockedTruncateTestArg(runner, args, idx) {
+  const arg = args[idx];
   if (TRUNCATE_SQL_FILE_EXT.test(arg)) return true;
   if (matchesLongOptionOrPrefix(arg, TRUNCATE_BLOCKED_TEST_LONG_OPTIONS)) return true;
-  if (runner === 'node-test') {
-    return arg.split('=')[0].toLowerCase().startsWith('--test-reporter-')
-      || (arg.startsWith('-') && !arg.startsWith('--') && /[eprc]/.test(arg.slice(1)));
-  }
-  if (runner === 'go-test') return /^--?(?:exec|o|trace|[a-z]*profile)(?:=|$)/i.test(arg);
-  if (runner === 'cargo-test') return matchesLongOptionOrPrefix(arg, ['--config']);
-  if (runner === 'mocha') return hasShortFlag(arg, 'r') || hasShortFlag(arg, 'o');
-  if (runner === 'bun-test') return hasShortFlag(arg, 'r');
-  if (runner === 'pytest') return hasShortFlag(arg, 'o');
+  if (isBlockedReporterOption(runner, args, idx)) return true;
+  if (runner === 'go-test') return /^--?(?:test\.)?(?:exec|o|trace|outputdir|[a-z]*profile)(?:=|$)/i.test(arg);
+  const shortFlags = arg.startsWith('-') && !arg.startsWith('--') ? arg.slice(1) : '';
+  if (!shortFlags) return false;
+  if (runner === 'node-test') return /[eprc]/.test(shortFlags);
+  if (runner === 'mocha') return /[roRc]/.test(shortFlags);
+  if (runner === 'jest' || runner === 'vitest' || runner === 'playwright') return /c/.test(shortFlags);
+  if (runner === 'bun-test') return /r/.test(shortFlags);
+  if (runner === 'pytest') return /[poc]/.test(shortFlags);
   return false;
 }
 
 function isSafeTruncateTestRunner(argv) {
   const resolved = resolveTruncateTestRunner(argv);
   if (!resolved || resolved.args.length === 0) return false;
-  return !resolved.args.some(arg => isBlockedTruncateTestArg(resolved.runner, arg));
+  return !resolved.args.some((_, idx) => isBlockedTruncateTestArg(resolved.runner, resolved.args, idx));
 }
 
 function isSafeTruncateCommand(argv) {
