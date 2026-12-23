@@ -56,6 +56,8 @@ const SECRET_PATTERNS = Object.freeze([
   { label: 'Google API key', pattern: /\bAIza[A-Za-z0-9_-]{16,}\b/ },
   { label: 'Slack token', pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ },
   { label: 'AWS access key', pattern: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/ },
+  { label: 'JSON Web Token', pattern: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/ },
+  { label: 'URL embedded credentials', pattern: /\b[a-z][a-z0-9+.-]{0,31}:\/\/[^/\s@]{1,2048}@/i },
   { label: 'private key', pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
 ]);
 
