@@ -310,8 +310,11 @@ function projectListing({ stateRoot, projectDir, remove = false, dryRun = false,
   const { keys, counts } = ownedKeys(selection.entries, found);
   const elsewhere = overriddenElsewhere(claudeRoot, project);
   const desired = keys.filter(key => !elsewhere.has(key));
-  const finish = (outcome, status) => report({ ...outcome, status,
-    kept: [...new Set([...outcome.kept, ...keys.filter(key => elsewhere.has(key))])].sort() }, counts, selection.stale);
+  // A key on its way out of the local file is reported as removed, not as kept too.
+  const finish = (outcome, status) => {
+    const left = keys.filter(key => elsewhere.has(key) && !outcome.remove.includes(key));
+    return report({ ...outcome, status, kept: [...new Set([...outcome.kept, ...left])].sort() }, counts, selection.stale);
+  };
   if (dryRun) {
     return finish(reconcile(receipt?.keys || [], desired, currentOverrides(readSettings(settingsPath), settingsPath)), 'proposed');
   }
