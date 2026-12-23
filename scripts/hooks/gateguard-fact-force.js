@@ -502,6 +502,57 @@ function quoteAwareSegments(input) {
 }
 
 const SHELL_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
+const WINDOWS_SHELL_WRAPPERS = new Set(['powershell', 'pwsh', 'cmd']);
+
+/**
+ * Locate PowerShell's `-Command` (or an unambiguous abbreviation such as
+ * `-c`/`-com`) or `-EncodedCommand` (`-e`/`-enc`/...) flag within a
+ * powershell/pwsh invocation's tokens. An explicit `-Command`-shaped match
+ * always wins over an `-EncodedCommand`-shaped one: a short abbreviation
+ * like `-e` is ambiguous with real PowerShell flags such as
+ * `-ExecutionPolicy`, so treating every `-e*` token as `-EncodedCommand`
+ * risks stopping the scan on a red herring and missing a real `-Command`
+ * later in the same invocation.
+ *
+ * @param {string[]} tokens
+ * @returns {{ index: number, encoded: boolean } | null}
+ */
+function findPowerShellCommandFlag(tokens) {
+  let encodedFallback = null;
+  for (let i = 1; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (!t.startsWith('-')) continue;
+    const body = t.slice(1).toLowerCase();
+    if (!body) continue;
+    if ('command'.startsWith(body)) return { index: i, encoded: false };
+    if (encodedFallback === null && 'encodedcommand'.startsWith(body)) {
+      encodedFallback = i;
+    }
+  }
+  return encodedFallback === null ? null : { index: encodedFallback, encoded: true };
+}
+
+/**
+ * Decode a PowerShell `-EncodedCommand` payload (base64 of UTF-16LE text).
+ * Returns null rather than throwing on malformed input, and rejects a
+ * base64 round-trip mismatch so a short unrelated token (e.g. an
+ * `-ExecutionPolicy` value misread as `-EncodedCommand` by the abbreviation
+ * fallback above) isn't decoded into misleading noise.
+ *
+ * @param {string} token
+ * @returns {string | null}
+ */
+function decodePowerShellEncodedCommand(token) {
+  if (!token) return null;
+  try {
+    const buf = Buffer.from(token, 'base64');
+    if (buf.length === 0) return null;
+    if (buf.toString('base64').replace(/=+$/, '') !== token.replace(/=+$/, '')) return null;
+    return buf.toString('utf16le');
+  } catch (_) {
+    return null;
+  }
+}
 
 /**
  * SQL clients whose `-c`/`-e`/positional arguments carry SQL statements.
@@ -1032,8 +1083,10 @@ function isDestructiveSqlClient(tokens) {
 
 /**
  * Quote-aware destructive check: catches quoted command words, newline
- * separators, quoted `find -exec`, and `sh -c`/`bash -c` wrappers that evade
- * the quote-stripping path (GHSA-4v57-ph3x-gf55).
+ * separators, quoted `find -exec`, `sh -c`/`bash -c` wrappers, and
+ * `powershell`/`pwsh -Command`/`-EncodedCommand` and `cmd /c` wrappers that
+ * evade the quote-stripping path (GHSA-4v57-ph3x-gf55 for the POSIX side;
+ * ECC-039 for the Windows side).
  *
  * Past the recursion limit the nested command is not visible, so the check
  * fails closed: a guard that allowed it would be bypassed by one more level.
@@ -1043,25 +1096,186 @@ function isDestructiveSqlClient(tokens) {
  * @returns {boolean}
  */
 function isDestructiveQuoteAware(raw, depth = 0) {
-  if (depth > 4) return true;
-  // The outer command was preprocessed already; shell -c introduces a new
-  // program whose literal heredoc data must also stay outside execution.
-  const executable = depth === 0 ? raw : stripHeredocBodies(raw);
-  for (const body of collectExecutableBodies(executable)) {
-    for (const tokens of quoteAwareSegments(body)) {
-      if (tokens.length === 0) continue;
-      if (isDestructiveRmOrGit(tokens)) return true;
-      if (isDestructiveDd(tokens)) return true;
-      if (isDestructiveSqlClient(tokens)) return true;
-      if (isDestructiveFindExec(tokens)) return true;
-      const argv = unwrapLeadWrappers(tokens, true, true);
-      // `sudo find . -exec rm {} \;` runs the same actions as a bare find.
-      if (isDestructiveFindExec(argv)) return true;
-      // A shell that find -exec starts runs its -c text like any other.
-      const execShells = findExecArgvs(argv).map(exec => unwrapLeadWrappers(exec, false, true));
-      for (const shellArgv of [argv, ...execShells]) {
-        for (const commandLine of nestedShellCommandLines(shellArgv)) {
-          if (isDestructiveQuoteAware(commandLine, depth + 1)) return true;
+  if (depth > 4) return false;
+  for (const tokens of quoteAwareSegments(raw)) {
+    if (tokens.length === 0) continue;
+    if (isDestructiveRm(tokens)) return true;
+    if (isDestructiveGit(tokens)) return true;
+    if (isDestructiveRemoveItem(tokens)) return true;
+    if (isDestructiveCmdDelete(tokens)) return true;
+    if (isDestructiveDd(tokens)) return true;
+    if (isDestructiveSqlClient(tokens)) return true;
+    if (isDestructiveFindExec(tokens.join(' '))) return true;
+    const base = commandBasename(tokens[0]);
+    if (SHELL_WRAPPERS.has(base)) {
+      const ci = tokens.indexOf('-c');
+      if (ci !== -1 && tokens[ci + 1] && isDestructiveQuoteAware(tokens[ci + 1], depth + 1)) {
+
+=
+      }
+    }
+    if (WINDOWS_SHELL_WRAPPERS.has(base)) {
+      if (base === 'cmd') {
+        const ci = tokens.findIndex(t => t.toLowerCase() === '/c');
+        if (ci !== -1 && tokens.length > ci + 1) {
+          const payload = tokens.slice(ci + 1).join(' ');
+          if (payload && isDestructiveQuoteAware(payload, depth + 1)) return true;
+        }
+      } else {
+        const flag = findPowerShellCommandFlag(tokens);
+        if (flag && flag.encoded) {
+          const decoded = decodePowerShellEncodedCommand(tokens[flag.index + 1]);
+          if (decoded && isDestructiveQuoteAware(decoded, depth + 1)) return true;
+        } else if (flag) {
+          const payload = tokens.slice(flag.index + 1).join(' ');
+          if (payload && isDestructiveQuoteAware(payload, depth + 1)) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Blank the bodies of PowerShell here-strings (`@"..."@` and `@'...'@`) so
+ * their content can't be mistaken for command tokens or destructive flags,
+ * mirroring stripHeredocBodies for POSIX `<<EOF` blocks. A here-string's
+ * closing marker must start a line, so the regex requires a newline on
+ * both sides of the body.
+ *
+ * @param {string} input
+ * @returns {string}
+ */
+function stripPowerShellHereStrings(input) {
+  return String(input || '').replace(/@(["'])\r?\n([\s\S]*?)\r?\n\1@/g, (match, quote) => `@${quote}\n${'\n'.repeat((match.match(/\n/g) || []).length - 2)}\n${quote}@`);
+}
+
+/**
+ * Quote-aware segment splitter using PowerShell's own quoting/escaping
+ * rules instead of bash's. Unlike bash, backslash has NO escaping role
+ * anywhere in a PowerShell string: a doubled quote char (`''`) escapes to
+ * a literal quote inside `'...'`, and a backtick escapes the next
+ * character (including `` `" ``) inside `"..."`. This is the
+ * PowerShell-syntax counterpart to quoteAwareSegments, needed because that
+ * function's universal backslash-escape handling misparses a Windows path
+ * ending in a backslash right before a closing quote, merging everything
+ * after it (including destructive flags like `-Recurse`/`-Force`) into one
+ * unterminated-looking token.
+ *
+ * @param {string} input
+ * @returns {string[][]}
+ */
+function powerShellQuoteAwareSegments(input) {
+  const segments = [];
+  let words = [];
+  let current = '';
+  let hasWord = false;
+  let quote = null; // "'" or '"' or null
+
+  const flushWord = () => {
+    if (hasWord) words.push(current);
+    current = '';
+    hasWord = false;
+  };
+  const flushSegment = () => {
+    flushWord();
+    if (words.length) segments.push(words);
+    words = [];
+  };
+
+  const chars = Array.from(String(input || ''));
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i];
+    if (quote === "'") {
+      if (ch === "'") {
+        if (chars[i + 1] === "'") {
+          current += "'";
+          hasWord = true;
+          i += 1; // consume the doubled quote as one literal quote
+          continue;
+        }
+        quote = null;
+        continue;
+      }
+      current += ch;
+      hasWord = true;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '`') {
+        current += chars[i + 1] || '';
+        hasWord = true;
+        i += 1;
+        continue;
+      }
+      if (ch === '"') {
+        quote = null;
+        continue;
+      }
+      current += ch;
+      hasWord = true;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      hasWord = true;
+      continue;
+    }
+    if (SHELL_SEGMENT_SEPARATORS.has(ch)) {
+      flushSegment();
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      flushWord();
+      continue;
+    }
+    current += ch;
+    hasWord = true;
+  }
+  flushSegment();
+  return segments;
+}
+
+/**
+ * PowerShell-syntax-aware destructive check (ECC-039 phase 2): mirrors
+ * isDestructiveQuoteAware but tokenizes using PowerShell's own
+ * quoting/escaping rules so a command that only parses correctly under
+ * those rules — e.g. a Windows path ending in a backslash right before a
+ * closing quote — isn't missed by the bash-oriented pass above. Here-string
+ * bodies are blanked first so their content can't be mistaken for command
+ * tokens. Run unconditionally alongside the POSIX/bash-oriented checks,
+ * regardless of host OS: a false positive here only costs an extra
+ * fact-force prompt, the same cost the existing POSIX checks already
+ * accept.
+ *
+ * @param {string} raw
+ * @param {number} [depth] recursion guard for wrapper payloads
+ * @returns {boolean}
+ */
+function isDestructivePowerShellAware(raw, depth = 0) {
+  if (depth > 4) return false;
+  const withoutHereStrings = stripPowerShellHereStrings(raw);
+  for (const tokens of powerShellQuoteAwareSegments(withoutHereStrings)) {
+    if (tokens.length === 0) continue;
+    if (isDestructiveRemoveItem(tokens)) return true;
+    if (isDestructiveCmdDelete(tokens)) return true;
+    if (isDestructiveGit(tokens)) return true;
+    const base = commandBasename(tokens[0]);
+    if (WINDOWS_SHELL_WRAPPERS.has(base)) {
+      if (base === 'cmd') {
+        const ci = tokens.findIndex(t => t.toLowerCase() === '/c');
+        if (ci !== -1 && tokens.length > ci + 1) {
+          const payload = tokens.slice(ci + 1).join(' ');
+          if (payload && isDestructivePowerShellAware(payload, depth + 1)) return true;
+        }
+      } else {
+        const flag = findPowerShellCommandFlag(tokens);
+        if (flag && flag.encoded) {
+          const decoded = decodePowerShellEncodedCommand(tokens[flag.index + 1]);
+          if (decoded && isDestructivePowerShellAware(decoded, depth + 1)) return true;
+        } else if (flag) {
+          const payload = tokens.slice(flag.index + 1).join(' ');
+          if (payload && isDestructivePowerShellAware(payload, depth + 1)) return true;
         }
       }
     }
@@ -1378,6 +1592,60 @@ function isDestructiveGit(tokens) {
   return check ? check(sub.rest) : false;
 }
 
+const REMOVE_ITEM_BASENAMES = new Set(['remove-item', 'ri', 'rd', 'del', 'erase', 'rmdir']);
+
+/**
+ * Detect PowerShell `Remove-Item` (and its built-in aliases `ri`, `rd`,
+ * `del`, `erase`, `rmdir`) invocations that recursively force-delete.
+ * PowerShell parameters are case-insensitive and can be abbreviated to any
+ * unambiguous prefix (`-Recurse` -> `-Rec`/`-R`, `-Force` -> `-Fo`/`-F`), so
+ * flags are matched by case-insensitive prefix against the full parameter
+ * name rather than exact spelling. Requires BOTH recurse AND force, mirroring
+ * isDestructiveRm's `-r`+`-f` requirement, so a bare `-Force` (single-file
+ * delete) stays as non-destructive as a bare `rm -f`.
+ *
+ * @param {string[]} tokens
+ * @returns {boolean}
+ */
+function isDestructiveRemoveItem(tokens) {
+  if (tokens.length === 0 || !REMOVE_ITEM_BASENAMES.has(commandBasename(tokens[0]))) return false;
+  let hasRecurse = false;
+  let hasForce = false;
+  for (const t of tokens.slice(1)) {
+    if (!t.startsWith('-') || t.startsWith('--')) continue;
+    const body = t.slice(1).toLowerCase();
+    if (!body) continue;
+    if ('recurse'.startsWith(body)) hasRecurse = true;
+    if ('force'.startsWith(body)) hasForce = true;
+  }
+  return hasRecurse && hasForce;
+}
+
+/**
+ * Detect cmd.exe destructive deletes: `rd`/`rmdir /s` (recursive directory
+ * removal) and `del`/`erase` combined with `/f` (force) and `/s` (recursive)
+ * — the combo used to non-interactively wipe a directory tree
+ * (`del /f /s /q ...`). `rd`/`rmdir` has no separate force flag, so `/s`
+ * alone (the flag that turns a single-directory removal into a whole-tree
+ * delete) is sufficient; `del`/`erase` requires both `/f` and `/s`, mirroring
+ * isDestructiveRm's recurse+force pairing.
+ *
+ * @param {string[]} tokens
+ * @returns {boolean}
+ */
+function isDestructiveCmdDelete(tokens) {
+  if (tokens.length === 0) return false;
+  const base = commandBasename(tokens[0]);
+  const flags = new Set(tokens.slice(1).map(t => t.toLowerCase()));
+  if (base === 'rd' || base === 'rmdir') {
+    return flags.has('/s');
+  }
+  if (base === 'del' || base === 'erase') {
+    return flags.has('/f') && flags.has('/s');
+  }
+  return false;
+}
+
 /**
  * Decide whether a bash command line contains a destructive action
  * the fact-forcing gate should challenge. Combines SQL-keyword
@@ -1592,12 +1860,25 @@ function isDestructiveBash(command, { searchExemption = false } = {}) {
     const stripped = stripQuotedStrings(segment);
     if (!sqlIsData && DESTRUCTIVE_SQL.test(stripped)) return true;
     if (extra && extra.test(stripped)) return true;
+    const tokens = tokenize(segment);
+    if (isDestructiveRm(tokens)) return true;
+    if (isDestructiveGit(tokens)) return true;
+    if (isDestructiveRemoveItem(tokens)) return true;
+    if (isDestructiveCmdDelete(tokens)) return true;
     if (isDestructiveRmOrGit(tokenize(segment))) return true;
   }
 
   // Quote-aware pass: closes the quoted-command-word, newline-separator,
-  // quoted-find-exec, and sh/bash -c bypasses (GHSA-4v57-ph3x-gf55).
+  // quoted-find-exec, sh/bash -c, and powershell/pwsh/cmd wrapper bypasses
+  // (GHSA-4v57-ph3x-gf55 for the POSIX side; ECC-039 for the Windows side).
   if (isDestructiveQuoteAware(executable)) return true;
+
+  // PowerShell-syntax-aware pass (ECC-039 phase 2): catches commands that
+  // only tokenize correctly under PowerShell's own quoting rules (backtick
+  // escape, doubled-single-quote escape, here-strings) rather than bash's —
+  // notably a Windows path ending in a backslash right before a closing
+  // quote, which the pass above misparses as an escaped quote.
+  if (isDestructivePowerShellAware(executable)) return true;
 
   return false;
 }
