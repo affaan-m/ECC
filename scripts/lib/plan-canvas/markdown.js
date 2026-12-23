@@ -167,7 +167,7 @@ function renderInline(rawText) {
   s = s.replace(/\[([^\]]+)\]\(([^)]*)\)/g, (_m, label, url) => {
     const kind = classifyUrl(url);
     const text = applyEmphasis(label).replace(/ {2}\n/g, '<br>\n');
-    if (kind === 'blocked') return text;
+    if (kind === 'blocked') return stash(text);
     const extra = kind === 'http' ? ' target="_blank" rel="noopener"' : '';
     return stash('<a href="' + url.trim() + '"' + extra + '>' + text + '</a>');
   });

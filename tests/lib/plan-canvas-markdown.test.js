@@ -394,6 +394,14 @@ function runTests() {
     assert.strictEqual(out, '<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>');
   })) passed++; else failed++;
 
+  if (test('asterisks in the label of a blocked link stay apart from those around it', () => {
+    assert.strictEqual(renderMarkdown('[*a](javascript:x)*'), '<p>*a*</p>');
+    assert.strictEqual(
+      renderMarkdown('*[~~a*~~](javascript:x)'),
+      '<p>*<del>a*</del></p>'
+    );
+  })) passed++; else failed++;
+
   if (test('javascript: link renders as plain label text', () => {
     const out = renderMarkdown('[x](javascript:alert(1))');
     assert.ok(!out.includes('<a'), 'No anchor expected');
