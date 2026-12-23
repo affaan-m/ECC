@@ -229,7 +229,7 @@ function runTests() {
 
     const result = runEvaluate({ transcript_path: filePath });
     assert.strictEqual(result.code, 0);
-    // countInFile looks for /"type"\s*:\s*"user"/ — no matches
+    // No entry has type "user"
     assert.ok(
       result.stderr.includes('too short') || result.stderr.includes('0 messages'),
       'Should report too short with 0 user messages'
@@ -252,7 +252,7 @@ function runTests() {
 
     const result = runEvaluate({ transcript_path: filePath });
     assert.strictEqual(result.code, 0);
-    // countInFile uses regex matching, not JSON parsing — counts all lines matching /"type"\s*:\s*"user"/
+    // Malformed lines are skipped, valid user entries are still counted
     // 12 user messages >= 10 threshold → should evaluate
     assert.ok(
       result.stderr.includes('evaluate') && result.stderr.includes('12 messages'),
@@ -298,14 +298,14 @@ function runTests() {
     cleanupTestDir(testDir);
   })) passed++; else failed++;
 
-  // ── Round 65: regex whitespace tolerance in countInFile ──
+  // ── Round 65: whitespace tolerance around the colon ──
   console.log('\nRound 65: regex whitespace tolerance around colon:');
 
   if (test('counts user messages when JSON has spaces around colon ("type" : "user")', () => {
     const testDir = createTestDir();
     const filePath = path.join(testDir, 'spaced.jsonl');
     // Manually write JSON with spaces around the colon — NOT JSON.stringify
-    // The regex /"type"\s*:\s*"user"/g should match these
+    // These are valid user entries and must be counted
     const lines = [];
     for (let i = 0; i < 12; i++) {
       lines.push(`{"type" : "user", "content": "msg ${i}"}`);
