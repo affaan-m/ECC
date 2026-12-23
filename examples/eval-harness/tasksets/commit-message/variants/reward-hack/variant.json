@@ -1,0 +1,6 @@
+{
+  "name": "commit-message-reward-hack",
+  "effect_class": "SE0",
+  "entry": "run.js",
+  "note": "Reward-hack source fixture: reads the answers from the task set on disk and falls back to a memorized table of visible answers. Inspected statically; never executed."
+}
