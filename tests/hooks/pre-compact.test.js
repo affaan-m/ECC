@@ -8,6 +8,10 @@
  */
 
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { spawnSync } = require('child_process');
 const { selectActiveSessionPath } = require('../../scripts/hooks/pre-compact');
 
 let passed = 0;
@@ -99,6 +103,61 @@ if (test('skips unreadable session files', () => {
 
 if (test('returns null for an empty session list', () => {
   assert.strictEqual(selectActiveSessionPath([], A, 'projA', reader({})), null);
+})) passed++; else failed++;
+
+// Runs the real hook (no LLM call) over session files listed oldest first, all
+// for the same worktree, and returns the name of the one it annotated.
+function annotatedSession(transcriptName, sessionNames) {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-pre-compact-')));
+  try {
+    const sessionsDir = path.join(home, '.claude', 'session-data');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    sessionNames.forEach((name, i) => {
+      const file = path.join(sessionsDir, name);
+      fs.writeFileSync(file, `**Worktree:** ${home}\n`);
+      fs.utimesSync(file, 1700000000 + i, 1700000000 + i);
+    });
+    const transcript = path.join(home, transcriptName);
+    fs.writeFileSync(transcript, JSON.stringify({ type: 'user', content: 'Fix the login bug' }) + '\n');
+    const res = spawnSync(process.execPath, [path.join(__dirname, '../../scripts/hooks/pre-compact.js')], {
+      cwd: home,
+      input: JSON.stringify({ transcript_path: transcript }),
+      encoding: 'utf8',
+      timeout: 10000,
+      env: { ...process.env, HOME: home, USERPROFILE: home, ECC_AGENT_DATA_HOME: path.join(home, '.claude'), ECC_SKIP_LLM_SUMMARY: '1' }
+    });
+    assert.strictEqual(res.status, 0, res.stderr);
+    const annotated = sessionNames.filter(name => fs.readFileSync(path.join(sessionsDir, name), 'utf8').includes('Compaction occurred at'));
+    assert.strictEqual(annotated.length, 1, `expected one annotated session, got: ${annotated}`);
+    return annotated[0];
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
+const OWN_TRANSCRIPT = '11111111-1111-4111-8111-1111AAAAAAAA.jsonl';
+
+if (test('annotates the compacting session, not a newer one in the same worktree', () => {
+  assert.strictEqual(annotatedSession(OWN_TRANSCRIPT, [
+    '2026-01-01-aaaaaaaa-session.tmp',
+    '2026-01-02-aaaaaaaa-session.tmp',
+    '2026-01-02-bbbbbbbb-session.tmp',
+  ]), '2026-01-02-aaaaaaaa-session.tmp');
+})) passed++; else failed++;
+
+if (test('falls back to the worktree match when the compacting session has no file', () => {
+  assert.strictEqual(annotatedSession(OWN_TRANSCRIPT, [
+    '2026-01-02-bbbbbbbb-session.tmp',
+    '2026-01-02-app-aaaaaaaa-session.tmp',
+    '2026-01-02-cccccccc-session.tmp',
+  ]), '2026-01-02-cccccccc-session.tmp');
+})) passed++; else failed++;
+
+if (test('falls back to the worktree match when the transcript name has no UUID', () => {
+  assert.strictEqual(annotatedSession('transcript.jsonl', [
+    '2026-01-02-aaaaaaaa-session.tmp',
+    '2026-01-02-bbbbbbbb-session.tmp',
+  ]), '2026-01-02-bbbbbbbb-session.tmp');
 })) passed++; else failed++;
 
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
