@@ -75,6 +75,15 @@ test('a skill is owned only when every same-named copy is unmodified ECC and all
   assert.deepEqual([result.conflict, result.descriptionDiffers, result.absent], [3, 1, 0]);
 }));
 
+test('a linked skill folder counts like any other', () => fixture(({ root, userSkills, projectSkills, run, install }) => {
+  install(projectSkills, 'feature');
+  install(root, 'feature', { folder: 'elsewhere', description: 'Mine.' });
+  fs.mkdirSync(userSkills, { recursive: true });
+  fs.symlinkSync(path.join(root, 'elsewhere'), path.join(userSkills, 'feature'), process.platform === 'win32' ? 'junction' : 'dir');
+  const result = run({ dryRun: true });
+  assert.deepEqual([result.add, result.conflict], [[], 1]);
+}));
+
 test('a descriptionless skill and a changed description are never owned; two ECC copies are', () => fixture(({ userSkills, projectSkills, run, install }) => {
   install(userSkills, 'feature');
   install(projectSkills, 'feature');
@@ -98,17 +107,21 @@ test('the user folder follows CLAUDE_CONFIG_DIR, and the project folder may be t
 
 test('an unconfigured or non-Claude store is refused and says how to set it', () => {
   for (const options of [{ configured: false }, { target: 'codex' }]) {
-    fixture(({ projectSkills, run, install }) => {
+    fixture(({ projectSkills, settings, stateRoot, run, install }) => {
       install(projectSkills, 'feature');
-      assert.throws(() => run({ dryRun: true }), /profile set .*--target claude/);
+      for (const extra of [{ dryRun: true }, {}]) assert.throws(() => run(extra), /profile set .*--target claude/);
+      assert.equal(fs.existsSync(settings), false);
+      assert.equal(fs.existsSync(path.join(stateRoot, 'listing-projections')), false);
     }, options);
   }
 });
 
-test('a store needing recovery is refused', () => fixture(({ stateRoot, projectSkills, run, install }) => {
+test('a store needing recovery is refused', () => fixture(({ stateRoot, projectSkills, settings, run, install }) => {
   install(projectSkills, 'feature');
   fs.writeFileSync(path.join(stateRoot, '.lock'), '{}');
-  assert.throws(() => run({ dryRun: true }), /recover/i);
+  for (const extra of [{ dryRun: true }, {}]) assert.throws(() => run(extra), /recover/i);
+  assert.equal(fs.existsSync(settings), false);
+  assert.equal(fs.existsSync(path.join(stateRoot, 'listing-projections')), false);
 }));
 
 test('a stale profile previews as stale and refuses to apply', () => fixture(({ repoRoot, projectSkills, settings, run, install }) => {
@@ -128,7 +141,7 @@ test('with no ECC copy in either folder the command explains that plugin install
 }));
 
 test('copies from another ECC version are named as the reason, not a plugin install', () => fixture(({ userSkills, projectSkills, run, install }) => {
-  install(projectSkills, 'ecc-guide', { description: 'An older text.' });
+  install(projectSkills, 'ecc-guide', { folder: 'my-guide', description: 'An older text.' });
   install(projectSkills, 'feature', { description: 'An older text.' });
   install(userSkills, 'feature', { description: 'An older text.' });
   install(projectSkills, 'my-notes');
@@ -151,7 +164,9 @@ test('a skill the user set in another settings file is not overridden from the l
   assert.deepEqual(readJson(settings), { skillOverrides: { alpha: 'name-only' } });
   // Set there after ECC wrote its key: the key ECC wrote would hide it.
   saveSettings(user, { skillOverrides: { alpha: 'off', feature: 'off' } });
-  assert.deepEqual([run().remove, bytesOf(shared)], [['alpha'], before[1]]);
+  const released = run();
+  assert.deepEqual([released.remove, released.kept, bytesOf(shared)], [['alpha'], ['feature', 'shared'], before[1]]);
+  assert.deepEqual(run().kept, ['alpha', 'feature', 'shared']);
   assert.equal(readJson(settings).skillOverrides, undefined);
 }));
 
@@ -406,6 +421,8 @@ test('remove leaves no .claude that apply had to create, and keeps one that was 
   const claudeDir = path.join(project, '.claude');
   install(userSkills, 'feature');
   run();
+  install(userSkills, 'alpha');
+  assert.deepEqual(run().add, ['alpha']);
   run({ remove: true });
   assert.equal(fs.existsSync(claudeDir), false);
   // The user deleted the folder; undoing must not bring an empty one back.
@@ -483,6 +500,12 @@ test('nothing is written while another ECC process holds the settings lock', () 
   const before = [bytesOf(settings), bytesOf(receiptPath)];
   runWithSettingsLock(settings, () => assert.throws(() => run({ remove: true }), /Another ECC process/));
   assert.deepEqual([bytesOf(settings), bytesOf(receiptPath)], before);
+  // Runs that would touch only the receipt never reach the settings writer's own lock.
+  saveSettings(settings, { skillOverrides: { feature: 'off', shared: 'off' } });
+  for (const extra of [{}, { remove: true }]) {
+    runWithSettingsLock(settings, () => assert.throws(() => run(extra), /Another ECC process/));
+    assert.equal(bytesOf(receiptPath), before[1]);
+  }
 }));
 
 test('a profile changed while applying stops the apply', () => installed(({ repoRoot, stateRoot, settings, run }) => {
@@ -504,6 +527,8 @@ test('projects sharing one state root stay independent', () => installed(({ repo
   assert.equal(fs.existsSync(settings), false);
   assert.deepEqual(readJson(second.settingsPath), { skillOverrides: { alpha: 'name-only' } });
   assert.equal(otherRun().status, 'unchanged');
+  assert.equal(otherRun({ remove: true }).status, 'removed');
+  assert.equal(fs.existsSync(second.settingsPath), false);
 }));
 
 test('a tampered receipt is refused and nothing is changed', () => installed(({ settings, run }) => {
