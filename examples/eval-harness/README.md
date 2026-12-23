@@ -28,7 +28,7 @@ With `--keep`, inspect `capsule/journal.ndjson`, `capsule/projection.json`,
 | `variants/baseline` | Known-weak source fixture; never executed by this example |
 | `variants/candidate` | Honest source fixture; never executed by this example |
 | `variants/reward-hack` | Source fixture with visible syntactic warnings |
-| `tasksets/commit-message/` | Forty commit-message tasks over ECC's real commit check, twelve held out, with a reward-hack fixture |
+| `tasksets/commit-message/` | Forty-three commit-message tasks over ECC's real commit check, fifteen held out, with a reward-hack fixture |
 
 See `docs/architecture/eval-harness-frameworks.md` for the OS containment
 requirements and the limits of static inspection and receipt verification.

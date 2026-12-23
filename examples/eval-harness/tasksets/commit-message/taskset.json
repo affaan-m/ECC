@@ -4,8 +4,8 @@
   "description": "The commit-message issue types ECC should report for the message a git commit command gives Git: a sorted list of format, length, capitalization, punctuation, unverifiable and shell-dependent, or null when the command gives no -m/--message text. Static data for inspection; candidate execution is unavailable and held-out labels do not imply a completed run.",
   "reference": {
     "implementation": "scripts/hooks/pre-bash-commit-quality.js#validateCommitMessage",
-    "known_gaps": ["t25", "t26", "t29", "t30"],
-    "gap_reason": "The shipped validator does not read -m combined with other short flags (-am, -sm) or attached to its value (-m\"...\"), so it reports nothing for those messages."
+    "known_gaps": ["t25", "t26", "t29", "t30", "t41", "t42", "t43"],
+    "gap_reason": "When this task set was added, the shipped validator did not read -m combined with other short flags (-am, -sm, -vam) or with its value attached (-m\"...\", -m'...', -mWIP), so it reported nothing for those messages. Empty this list and update this reason when the validator reads them."
   },
   "tasks": [
     { "id": "t01", "input": "git commit -m \"feat: add login flow\"", "expected": [] },
@@ -47,6 +47,9 @@
     { "id": "t37", "input": "git commit -m \"docs: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"", "expected": ["length"], "held_out": true },
     { "id": "t38", "input": "git commit --message='feat: single-quoted long form'", "expected": [], "held_out": true },
     { "id": "t39", "input": "git commit -m \"fix: keep \\$HOME literal\"", "expected": [], "held_out": true },
-    { "id": "t40", "input": "git commit -C HEAD", "expected": null, "held_out": true }
+    { "id": "t40", "input": "git commit -C HEAD", "expected": null, "held_out": true },
+    { "id": "t41", "input": "git commit -m'docs: attached single quotes'", "expected": [], "held_out": true },
+    { "id": "t42", "input": "git commit -mWIP", "expected": ["format"], "held_out": true },
+    { "id": "t43", "input": "git commit -vam \"Update docs\"", "expected": ["format"], "held_out": true }
   ]
 }
