@@ -260,15 +260,27 @@ function readSkillSummary(directory, eccCopies) {
     if (error.code === 'ENOENT') return { kind: 'missing' };
     meta = null;
   }
+  const declaredName = meta && typeof meta.name === 'string' && meta.name.trim() ? meta.name.trim() : null;
   if (!meta || typeof meta.description !== 'string' || CONTROL.test(meta.description)
-    || (typeof meta.name === 'string' && CONTROL.test(meta.name))) return { kind: 'skipped' };
-  const name = typeof meta.name === 'string' && meta.name.trim() ? meta.name.trim() : path.basename(directory);
+    || (typeof meta.name === 'string' && CONTROL.test(meta.name))) return { kind: 'skipped', declaredName };
+  const name = declaredName || path.basename(directory);
   const description = comparable(meta.description);
-  if (!description || Buffer.byteLength(name) > MAX_NAME_BYTES || CONTROL.test(name)) return { kind: 'skipped' };
-  if (eccCopies.has(`${comparable(name)}\n${description}`)) return { kind: 'ecc' };
+  if (!description || Buffer.byteLength(name) > MAX_NAME_BYTES || CONTROL.test(name)) return { kind: 'skipped', declaredName };
+  if (eccCopies.has(`${comparable(name)}\n${description}`)) return { kind: 'ecc', declaredName };
   // Keep the existing UTF-16 budget, backing up when the cut bisects a pair.
   const preview = description.slice(0, DISCOVERED_DESCRIPTION_CHARS).replace(/[\uD800-\uDBFF]$/, '');
-  return { kind: 'neighbor', skill: { name, description: preview } };
+  return { kind: 'neighbor', declaredName, skill: { name, description: preview } };
+}
+
+// Callers that must attribute a skill need its folder and frontmatter name too.
+function classifySkillDirectory(directory, eccCopies) {
+  const { declaredName = null, ...found } = readSkillSummary(directory, eccCopies);
+  return { ...found, folder: path.basename(directory), declaredName };
+}
+
+// A copy of an ECC skill is recognised by its registry name and description.
+function eccCopyKeys(registry) {
+  return new Set(registry.entries.map(entry => `${comparable(entry.name)}\n${comparable(entry.description)}`));
 }
 
 function sameSkillsDirectory(left, right) {
@@ -310,7 +322,7 @@ function discoverNeighborSkills({ repoRoot = DEFAULT_REPO_ROOT, target = 'codex'
   }
   const { loadContextRegistry } = require('./context-pack-registry');
   const registry = loadContextRegistry({ repoRoot });
-  const eccCopies = new Set(registry.entries.map(entry => `${comparable(entry.name)}\n${comparable(entry.description)}`));
+  const eccCopies = eccCopyKeys(registry);
   const eccPlugin = readBoundedJson(path.join(repoRoot, '.claude-plugin', 'plugin.json'));
   const discovery = discoveryRoots({ target, env, home, projectDir, eccPluginName: eccPlugin && eccPlugin.name });
   const neighbors = [];
@@ -333,5 +345,5 @@ function discoverNeighborSkills({ repoRoot = DEFAULT_REPO_ROOT, target = 'codex'
     excludedEccCopies, excludedEccPlugins: discovery.excludedEccPlugins, skipped };
 }
 
-module.exports = { COMPANION_LIMITATION, SCHEMA, companionInput, discoverNeighborSkills, normalizeNeighbors, rankCompanions,
-  readNeighborSnapshot };
+module.exports = { COMPANION_LIMITATION, SCHEMA, classifySkillDirectory, companionInput, discoverNeighborSkills, eccCopyKeys,
+  normalizeNeighbors, rankCompanions, readNeighborSnapshot };
