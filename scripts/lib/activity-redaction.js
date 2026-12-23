@@ -28,6 +28,27 @@ const ASSIGNMENT_SOURCE = /(?<![\w.-])([\w.-]+)(["']?)\s*([:=]|\s)\s*/.source;
 const JSON_FIELD_VALUE_SOURCE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|[^\s,;}\]"']+/.source;
 const TEXT_VALUE_SOURCE = /[{[].*|(?:\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'\\])+(?:["']\S*)?|["']\S*/.source;
 const DIGEST_PARAMS_SOURCE = /(?:[A-Za-z_][\w-]*=(?:"(?:\\.|[^"\\])*"|[^\s,]+)(?:\s*,\s*|(?=\s*$)))+/.source;
+const KNOWN_AUTH_SCHEME = /^(?:bearer|basic|token|bot|negotiate|digest|ntlm)\s+/i;
+const AUTH_SCHEME_TOKEN = /^[A-Za-z][A-Za-z0-9!#$%&'*+\-.^_`|~]*\s+/;
+const AUTH_COMMAND_FOLLOW = /^(?:\.\/|\/|(?:npm|yarn|pnpm|bun|node|python3?|pytest|curl|wget|git|docker|sh|bash|env|echo|cat|ls|go|cargo|make|npx|uv|pip3?|jest|vitest)\s+\S)/i;
+const NEXT_ASSIGNMENT = /^([\w.-]+)\s*([:=])\s*([^\s]+)/;
+
+function matchAuthScheme(afterMatch, isAuthHeader, isAuth, separator) {
+  if (isAuthHeader && separator === ':') return /^\S+\s+/.exec(afterMatch);
+  if (isAuthHeader && separator === '=') {
+    const known = KNOWN_AUTH_SCHEME.exec(afterMatch);
+    if (known) return known;
+    const tok = AUTH_SCHEME_TOKEN.exec(afterMatch);
+    if (!tok) return null;
+    const afterScheme = afterMatch.slice(tok[0].length);
+    if (!afterScheme || AUTH_COMMAND_FOLLOW.test(afterScheme)) return null;
+    const nextAssign = NEXT_ASSIGNMENT.exec(afterScheme);
+    if (nextAssign && isTokenCount(nextAssign[1], nextAssign[3], nextAssign[2])) return null;
+    return tok;
+  }
+  if (isAuthHeader || isAuth) return KNOWN_AUTH_SCHEME.exec(afterMatch);
+  return /^(?:bearer|basic|token|bot)\s+/i.exec(afterMatch);
+}
 
 function redactCredentialValues(text) {
   const assignment = new RegExp(ASSIGNMENT_SOURCE, 'g');
@@ -48,15 +69,8 @@ function redactCredentialValues(text) {
     const afterMatch = text.slice(match.index + match[0].length);
     const isKnownScheme = /^(?:bearer|basic|token|bot|negotiate|digest|ntlm)\s+/i.test(afterMatch);
     if (isAuthHeader && match[3] !== ':' && match[3] !== '=' && !isKnownScheme) continue;
-    const schemePattern = (isAuthHeader && match[3] === ':')
-      ? /^\S+\s+/
-      : (isAuthHeader && match[3] === '=')
-        ? /^(?:(?:bearer|basic|token|bot|negotiate|digest|ntlm)\s+|[A-Za-z][A-Za-z0-9._-]*\s+(?=(?:\S{8,}|\S*[\d_./+=-]\S*)(?:\s|$)))/i
-        : (isAuthHeader || isAuth)
-          ? /^(?:bearer|basic|token|bot|negotiate|digest|ntlm)\s+/i
-          : /^(?:bearer|basic|token|bot)\s+/i;
     const authScheme = (match[3] !== '=' || isAuthHeader || isAuth)
-      ? schemePattern.exec(afterMatch)
+      ? matchAuthScheme(afterMatch, isAuthHeader, isAuth, match[3])
       : null;
     const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
     const isDigestHeader = isAuthHeader && authScheme && /^digest\s+$/i.test(authScheme[0]);

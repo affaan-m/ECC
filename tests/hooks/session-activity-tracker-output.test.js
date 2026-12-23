@@ -251,6 +251,51 @@ function runTests() {
     assert.ok(!dpopRow.output_summary.includes('opaque-canary-value'), dpopRow.output_summary);
     assert.ok(dpopRow.output_summary.includes('Authorization:<REDACTED>'), dpopRow.output_summary);
     assert.strictEqual(summarizeOutput('echo AKIAIOSFODNN7EXAMPLE ASIAIOSFODNN7EXAMPLE'), 'echo <REDACTED> <REDACTED>');
+
+    // Short credentials, schemes containing `+`, and quoted values beginning with a short word
+    // must not leave any credential fragment in summarizeOutput, buildActivityRow, or disk rows.
+    const authCases = [
+      { input: 'authorization=DPoP zq9', leaked: ['zq9'] },
+      { input: 'authorization=DPoP qwx', leaked: ['qwx'] },
+      { input: 'authorization=Custom+Scheme shortval', leaked: ['shortval'] },
+      { input: 'authorization=Custom "zx canary-q1"', leaked: ['zx', 'canary-q1'] },
+      { input: "authorization=DPoP 'yv canary-q2'", leaked: ['yv', 'canary-q2'] },
+      { input: 'authorization=Custom+Scheme "wj canary-q3"', leaked: ['wj', 'canary-q3'] },
+    ];
+    const tmpHome = makeTempDir();
+    const env = { ...withTempHome(tmpHome), CLAUDE_HOOK_EVENT_NAME: 'PostToolUse', ECC_SESSION_ID: 'sess-auth-shapes' };
+    try {
+      for (const { input, leaked } of authCases) {
+        const line = `${input} prompt_tokens=12 completion_tokens=8 total_tokens=20`;
+        const summary = summarizeOutput(line);
+        const row = buildActivityRow(
+          {
+            hook_event_name: 'PostToolUse',
+            session_id: 'sess-auth-shapes',
+            tool_name: 'CustomTool',
+            tool_input: {},
+            tool_output: line,
+          },
+          {}
+        );
+        assert.strictEqual(runScript({ tool_name: 'CustomTool', tool_input: {}, tool_output: line }, env).code, 0);
+        for (const fragment of leaked) {
+          assert.ok(!summary.includes(fragment), `summarizeOutput leaked ${fragment}: ${summary}`);
+          assert.ok(!row.output_summary.includes(fragment), `buildActivityRow leaked ${fragment}: ${row.output_summary}`);
+        }
+        assert.ok(summary.includes('prompt_tokens=12 completion_tokens=8 total_tokens=20'), summary);
+        assert.ok(row.output_summary.includes('prompt_tokens=12 completion_tokens=8 total_tokens=20'), row.output_summary);
+      }
+      const saved = fs.readFileSync(path.join(tmpHome, '.claude', 'metrics', 'tool-usage.jsonl'), 'utf8');
+      for (const { leaked } of authCases) {
+        for (const fragment of leaked) {
+          assert.ok(!saved.includes(fragment), `activity file leaked ${fragment}: ${saved}`);
+        }
+      }
+      assert.ok(saved.includes('prompt_tokens=12 completion_tokens=8 total_tokens=20'), saved);
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
   }) ? passed++ : failed++);
 
   (test('saves no part of a structured tool result in activity history', () => {

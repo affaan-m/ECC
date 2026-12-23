@@ -85,6 +85,34 @@ test('redacts credential after Negotiate in authorization assignments', () => {
     'Authorization:<REDACTED> npm test'
   );
   assert.strictEqual(
+    redactSecrets('authorization=DPoP abc'),
+    'Authorization:<REDACTED>'
+  );
+  assert.strictEqual(
+    redactSecrets('authorization=Custom+Scheme opaque-canary-value'),
+    'Authorization:<REDACTED>'
+  );
+  assert.strictEqual(
+    redactSecrets('authorization=Custom+Scheme s1'),
+    'Authorization:<REDACTED>'
+  );
+  assert.strictEqual(
+    redactSecrets('authorization=Custom "ab cd"'),
+    'Authorization:<REDACTED>'
+  );
+  assert.strictEqual(
+    redactSecrets("authorization=DPoP 'ab cd'"),
+    'Authorization:<REDACTED>'
+  );
+  assert.strictEqual(
+    redactSecrets('authorization=Custom+Scheme "ab opaque-canary"'),
+    'Authorization:<REDACTED>'
+  );
+  assert.strictEqual(
+    redactSecrets('authorization="Custom ab cd"'),
+    'Authorization:<REDACTED>'
+  );
+  assert.strictEqual(
     redactSecrets('ACCESS_TOKENS=bearer npm test'),
     'ACCESS_TOKENS=<REDACTED> npm test'
   );
