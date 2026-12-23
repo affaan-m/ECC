@@ -47,6 +47,8 @@ function slugify(text) {
 // Strip whitespace/control characters so "Ja vaScript:" style tricks cannot
 // hide a scheme, then classify against the allowlist.
 function classifyUrl(rawUrl) {
+  // A placeholder would put the markup of an image or code span into the address.
+  if (rawUrl.includes(TOKEN_OPEN)) return 'blocked';
   const compact = String(rawUrl)
     .split('')
     .filter((ch) => ch.charCodeAt(0) > 32)
@@ -94,6 +96,28 @@ function stashCodeSpans(text, stash) {
   return parts.join('');
 }
 
+// Labels and addresses may hold pairs of brackets, as Next.js paths do:
+// [app/blog/[slug]](app/(site)/blog/[slug]/page.tsx)
+// A title may hold any bracket, so TARGET looks for `address "title"` first.
+// `(?=\S)` ends the leading spaces, so a long gap is not split in every way.
+const LABEL = '\\[([^[\\]]*(?:\\[[^[\\]]*\\](?!\\()[^[\\]]*)*)\\]';
+const ADDRESS = '(?:&lt;(?:(?!&[lg]t;).)*&gt;|[^\\s()]*(?:\\([^\\s()]*\\)[^\\s()]*)*)';
+const TITLE = '(?:&quot;(?:(?!&quot;)[^])*&quot;|&#39;(?:(?!&#39;)[^])*&#39;|\\([^()]*\\))';
+const TARGET = '\\((\\s*(?=\\S)' + ADDRESS + '\\s+' + TITLE + '\\s*|[^()]*(?:\\([^()]*\\)[^()]*)*)\\)';
+const IMAGE_RE = new RegExp('!' + LABEL + TARGET, 'g');
+const LINK_RE = new RegExp('(?!\\[\\])' + LABEL + TARGET, 'g');
+const TITLE_RE = new RegExp('^' + TITLE + '$');
+
+// The address in an escaped link target: `address`, `address "title"` or
+// `<address with spaces>`. The title is not shown.
+function linkAddress(target) {
+  const text = target.trim();
+  const bracketed = text.match(/^&lt;((?:(?!&[lg]t;).)*)&gt;(?=\s|$)/);
+  if (bracketed) return bracketed[1];
+  const end = text.search(/\s/);
+  return end > 0 && TITLE_RE.test(text.slice(end).trimStart()) ? text.slice(0, end) : text;
+}
+
 function renderInline(rawText) {
   const tokens = [];
   const stash = (html) => {
@@ -106,18 +130,20 @@ function renderInline(rawText) {
   // Code spans first: contents stay escaped and opt out of all other rules.
   s = stashCodeSpans(s, stash);
 
-  s = s.replace(/!\[([^\]]*)\]\(([^)]*)\)/g, (_m, alt, src) => {
+  s = s.replace(IMAGE_RE, (_m, alt, target) => {
+    const src = linkAddress(target);
     const kind = classifyUrl(src);
-    if (kind !== 'http' && kind !== 'relative') return alt;
-    return stash('<img src="' + src.trim() + '" alt="' + alt + '">');
+    if (kind !== 'http' && kind !== 'relative') return stash(applyEmphasis(alt));
+    return stash('<img src="' + src + '" alt="' + alt + '">');
   });
 
-  s = s.replace(/\[([^\]]+)\]\(([^)]*)\)/g, (_m, label, url) => {
+  s = s.replace(LINK_RE, (_m, label, target) => {
+    const url = linkAddress(target);
     const kind = classifyUrl(url);
     const text = applyEmphasis(label).replace(/ {2}\n/g, '<br>\n');
     if (kind === 'blocked') return text;
     const extra = kind === 'http' ? ' target="_blank" rel="noopener"' : '';
-    return stash('<a href="' + url.trim() + '"' + extra + '>' + text + '</a>');
+    return stash('<a href="' + url + '"' + extra + '>' + text + '</a>');
   });
 
   // Code, images and links are stashed so a break cannot alter their markup.

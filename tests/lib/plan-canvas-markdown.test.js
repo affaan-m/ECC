@@ -387,6 +387,28 @@ function runTests() {
     assert.ok(!out.includes('script:'), 'Payload URL must be dropped');
   })) passed++; else failed++;
 
+  if (test('a title or angle brackets cannot hide a blocked scheme', () => {
+    for (const target of [
+      'javascript:alert(1) "t"', '<javascript:alert(1)>', "<java script:alert(1)> 't'", '<data:text/html,x>', '<//evil.example>'
+    ]) {
+      assert.strictEqual(renderMarkdown(`[x](${target})`), '<p>x</p>', target);
+      assert.strictEqual(renderMarkdown(`![x](${target})`), '<p>x</p>', target);
+    }
+    assert.strictEqual(renderMarkdown('![a [b]](data:x)(c)'), '<p>a [b](c)</p>');
+    assert.strictEqual(renderMarkdown('![**x**](data:x)'), '<p><strong>x</strong></p>');
+  })) passed++; else failed++;
+
+  if (test('an image or code span cannot be part of an address', () => {
+    for (const target of ['![javascript:alert(1)](data:x)', '![a](b.png)', '`a`', 'docs/`a`.md "t"', '<`a b`>']) {
+      assert.strictEqual(renderMarkdown(`[x](${target})`), '<p>x</p>', target);
+    }
+    assert.strictEqual(renderMarkdown('![x](`a`.png)'), '<p>x</p>');
+    assert.strictEqual(
+      renderMarkdown('[![a](b.png) `c`](d.md)'),
+      '<p><a href="d.md"><img src="b.png" alt="a"> <code>c</code></a></p>'
+    );
+  })) passed++; else failed++;
+
   if (test('data: and vbscript: links are blocked', () => {
     assert.strictEqual(renderMarkdown('[x](data:text/html;base64,AAAA)'), '<p>x</p>');
     const vb = renderMarkdown('[x](vbscript:msgbox(1))');
@@ -454,6 +476,38 @@ function runTests() {
       renderMarkdown('![diagram](assets/plan.png)'),
       '<p><img src="assets/plan.png" alt="diagram"></p>'
     );
+  })) passed++; else failed++;
+
+  if (test('links to paths with brackets keep the whole path', () => {
+    assert.strictEqual(
+      renderMarkdown('Edit [app/blog/[slug]/page.tsx](app/(site)/blog/[slug]/page.tsx).'),
+      '<p>Edit <a href="app/(site)/blog/[slug]/page.tsx">app/blog/[slug]/page.tsx</a>.</p>'
+    );
+    assert.strictEqual(
+      renderMarkdown('(see [Rust](https://example.com/Rust_(language)))'),
+      '<p>(see <a href="https://example.com/Rust_(language)" target="_blank" rel="noopener">Rust</a>)</p>'
+    );
+    assert.strictEqual(renderMarkdown('![a [b]](img(1).png)'), '<p><img src="img(1).png" alt="a [b]"></p>');
+    assert.strictEqual(renderMarkdown('[a](b(c'), '<p>[a](b(c</p>');
+  })) passed++; else failed++;
+
+  if (test('a link title is not part of the address', () => {
+    for (const title of ['"The docs"', "'The docs'", '(The docs)']) {
+      assert.strictEqual(renderMarkdown(`[docs](a.md ${title})`), '<p><a href="a.md">docs</a></p>');
+      assert.strictEqual(renderMarkdown(`![docs](a.png ${title})`), '<p><img src="a.png" alt="docs"></p>');
+    }
+    assert.strictEqual(renderMarkdown('[spec](<docs/my spec.md> "Spec")'), '<p><a href="docs/my spec.md">spec</a></p>');
+    assert.strictEqual(
+      renderMarkdown('[docs](a(1).md "Step 1)") and ![docs](a.png \'2) or (3\')'),
+      '<p><a href="a(1).md">docs</a> and <img src="a.png" alt="docs"></p>'
+    );
+  })) passed++; else failed++;
+
+  if (test('a long gap in a link target does not stall the page', () => {
+    const started = Date.now();
+    for (const md of ['[a](' + ' '.repeat(80000) + 'x)', '![a](' + '\t'.repeat(80000) + 'x']) renderMarkdown(md);
+    assert.ok(Date.now() - started < 1000, `Took ${Date.now() - started} ms`);
+    assert.strictEqual(renderMarkdown('[a](   b.md   "T"   )'), '<p><a href="b.md">a</a></p>');
   })) passed++; else failed++;
 
   if (test('inline formatting works inside link labels', () => {
