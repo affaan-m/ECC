@@ -380,7 +380,11 @@ function invokesContainerResult(prefix, options = {}) {
   const isForeachLoopHeader = Boolean(options.groupingExpression) &&
     pipelineStart === -1 &&
     /^foreach$/i.test(pipelineCommand);
-  return /(?:^|\s)(?:&|\.)\s*$/.test(clause) ||
+  // These commands execute literal block arguments, while ordinary grouping
+  // arguments still produce data rather than an executable command result.
+  const consumesLiteralBlock = !options.groupingExpression &&
+    /^(?:(?:[\w.-]+\\)?(?:icm|sajb|start-threadjob|new-module|sort-object|trace-command|register-engineevent|register-objectevent|register-wmievent))(?:\s|$)/i.test(pipelineCommand);
+  return consumesLiteralBlock || /(?:^|\s)(?:&|\.)\s*$/.test(clause) ||
     /\.\s*(?:foreach|where)\s*$/i.test(clause) ||
     /-(?:action|begin|command|end|expression|filter|initializationscript|parallel|process|scriptblock)(?:\s*:\s*)?$/i.test(clause) ||
     (!isForeachLoopHeader &&
@@ -928,19 +932,30 @@ function recordContainer(scan, container, group, index) {
   const isLoopBody = container.isScriptBlock && scan.loopHeaderEnd !== -1 &&
     !/[^\s`]/.test(scan.input.slice(scan.loopHeaderEnd, index));
   const isLoopHeader = container.isGroupingExpression && !withinDoubleQuote &&
-    /^foreach$/i.test(currentClause(prefix)) && /^\s*\$[\w:{}]+\s+in\b/i.test(group.body);
+    /^foreach$/i.test(currentClause(prefix)) && /^\s*\$(?:\{[^}]+\}|[\w:]+)\s+in\b/i.test(group.body);
   scan.loopHeaderEnd = isLoopHeader ? group.end : -1;
   queueContainerBody(scan, container, group, { prefix, invokesContainer, invokedAfter });
   maskRange(scan.masked, index, group.end);
   // PowerShell needs no separator after the body, so give the next command one.
   if (isLoopBody) scan.masked[group.end - 1] = ';';
+  // This block was already queued for execution. Keep its arguments inert in
+  // the outer pass instead of letting the dot operator invoke the first one.
+  const dotInvokedBlock = container.isScriptBlock && /(?:^|[\s=])\.\s*$/.test(currentClause(prefix));
+  if (dotInvokedBlock) {
+    let operator = index - 1;
+    while (operator >= 0 && /[\s`]/.test(scan.input[operator])) operator -= 1;
+    if (scan.input[operator] === '.') {
+      scan.masked[operator] = ' ';
+      scan.masked[index] = "''";
+    }
+  }
 
   const resolvedCommand = resolveContainerCommand(scan, container, group, { prefix, invokesContainer });
   if (resolvedCommand) {
     scan.masked[index] = resolvedCommand;
     if (!withinDoubleQuote) appendContainerContext(scan, resolvedCommand);
   } else if (container.isScriptBlock) {
-    if (invokesContainer && !isLoopBody) {
+    if (invokesContainer && !isLoopBody && !dotInvokedBlock) {
       scan.context = prefix;
     } else {
       resetContainerContext(scan);
@@ -1361,11 +1376,13 @@ function registerDeferredFunction(state, definition) {
   }
 }
 
-function registerDeferredBindings(state, definitions, unquoted) {
+function registerDeferredBindings(state, definitions, unquoted, source) {
   const events = definitions.map(definition => ({ type: 'definition', index: definition.index, definition }));
   const rootAssignment = /(?:^|[;\r\n])\s*(\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*)\s*=/g;
   let match;
   while ((match = rootAssignment.exec(unquoted.text)) !== null) {
+    // A decoded escaped separator belongs to an argument, not a new binding.
+    if (/^[;\r\n]/.test(match[0]) && !/[;\r\n]/.test(source[unquoted.offsets[match.index]])) continue;
     events.push({ type: 'assignment', index: unquoted.offsets[match.index], name: match[1].toLowerCase() });
   }
   events.sort((left, right) => left.index - right.index);
@@ -1845,24 +1862,26 @@ function executableSegment(tokens) {
   const first = String(tokens[0] || '');
   const inlineAssignment = first.match(/^(.+?)(\+=|-=|\*=|\/=|%=|=)(.+)$/);
   if (inlineAssignment && isAssignmentTarget(inlineAssignment[1])) {
+    const commandTokens = sliceCommandTokens(tokens, 0);
+    commandTokens[0] = inlineAssignment[3];
     return {
       firstTokenQuoted: false,
       quotedTokens: [false, ...(tokens.quotedTokens || []).slice(1)],
-      tokens: [inlineAssignment[3], ...tokens.slice(1)],
+      tokens: commandTokens,
     };
   }
   if (tokens.length >= 2 && isAssignmentTarget(first) && /^(?:=|\+=|-=|\*=|\/=|%=)$/.test(tokens[1])) {
     return {
       firstTokenQuoted: tokens.quotedTokens?.[2] === true,
       quotedTokens: (tokens.quotedTokens || []).slice(2),
-      tokens: tokens.slice(2),
+      tokens: sliceCommandTokens(tokens, 2),
     };
   }
   if (/^(?:return)$/i.test(first) && tokens.length > 1) {
     return {
       firstTokenQuoted: tokens.quotedTokens?.[1] === true,
       quotedTokens: (tokens.quotedTokens || []).slice(1),
-      tokens: tokens.slice(1),
+      tokens: sliceCommandTokens(tokens, 1),
     };
   }
   return {
@@ -1881,8 +1900,16 @@ function dotSourcedSegment(executable) {
     dotSourced: true,
     firstTokenQuoted: quotedTokens[1] === true,
     quotedTokens: quotedTokens.slice(1),
-    tokens: tokens.slice(1),
+    tokens: sliceCommandTokens(tokens, 1),
   };
+}
+
+function sliceCommandTokens(tokens, start) {
+  const sliced = tokens.slice(start);
+  for (const key of ['quotedTokens', 'quoteKinds', 'tokenSources', 'inlineValueQuoteKinds']) {
+    if (tokens[key]) Object.defineProperty(sliced, key, { value: tokens[key].slice(start) });
+  }
+  return sliced;
 }
 
 function newObjectClassName(tokens, quotedTokens = []) {
@@ -1927,6 +1954,9 @@ function scanScriptBlockConsumer(tokens, quotedTokens, findings, state) {
     'register-objectevent',
     'register-wmievent',
     'start-job',
+    'start-threadjob',
+    'new-module',
+    'sort-object',
     'sajb',
     'trace-command',
     'where',
@@ -2299,7 +2329,7 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   });
   registerDeferredBindings(state, deferredFunctions.map(definition => ({
     ...definition, depth, blockDepth: blockDepth + 1
-  })), unquoted);
+  })), unquoted, withoutComments);
   recordInvokedBlockVariables(unquoted, state);
   for (const entry of bodies) {
     if (entry.isScriptBlock) {

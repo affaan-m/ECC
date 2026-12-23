@@ -657,12 +657,59 @@ test('the foreach pipeline alias keeps every block it is given', () => {
   ]) expectRules(command, [RULES.REMOVE_FORCE]);
 });
 
+test('loop boundaries preserve literal script-block consumer coverage', () => {
+  const tails = [
+    'icm { Remove-Item -Force C:/tmp/demo }',
+    'sajb { Remove-Item -Force C:/tmp/demo }',
+    'Start-ThreadJob { Remove-Item -Force C:/tmp/demo }',
+    'New-Module { Remove-Item -Force C:/tmp/demo }',
+    '1 | Sort-Object { Remove-Item -Force C:/tmp/demo }',
+    'Trace-Command ParameterBinding { Remove-Item -Force C:/tmp/demo }',
+  ];
+  for (const tail of tails) {
+    expectRules(tail, [RULES.REMOVE_FORCE]);
+    expectRules(`foreach ($x in 1..3) { $x }\n${tail}`, [RULES.REMOVE_FORCE]);
+  }
+  for (const command of [
+    'Sort-Object (Get-Date)',
+    '1 | Sort-Object { $_ }',
+    'foreach ($x in 1..3) { $x }\n1 | Sort-Object { $_ }',
+  ]) expectSafe(command);
+});
+
 test('short dynamic groups preserve following command boundaries', () => {
   for (const command of [
     'iex ($a)\nRemove-Item -Force C:/tmp/demo',
     'iex ($a) | Remove-Item -Force C:/tmp/demo',
     '& ($a); iex ($b); Remove-Item -Force C:/tmp/demo',
   ]) expectRules(command, [RULES.DYNAMIC_EXECUTION, RULES.REMOVE_FORCE]);
+});
+
+test('braced loop variables preserve the following statement boundary', () => {
+  for (const variable of ['${file-name}', '${file name}', '$script:file']) {
+    expectSafe(`foreach (${variable} in 1) { $null }\n$d = (Get-Date)`);
+    expectRules(`foreach (${variable} in 1) { $null } Remove-Item -Force C:/tmp/demo`, [RULES.REMOVE_FORCE]);
+  }
+});
+
+test('escaped statement separators do not invalidate live script-block bindings', () => {
+  for (const escape of ['`; ', '`\n']) {
+    const prefix = `Write-Host ${'`a'.repeat(60)}; $b = { Remove-Item -Force C:/tmp/demo }; `;
+    expectRules(`${prefix}Write-Host ${escape}$b = 0; [void]$b.GetNewClosure().Invoke()`, [RULES.REMOVE_FORCE]);
+  }
+  expectSafe('$b = { Remove-Item -Force C:/tmp/demo }; $b = { Get-Date }; [void]$b.GetNewClosure().Invoke()');
+});
+
+test('dot invocation preserves child quoting and literal-block arguments', () => {
+  expectSafe(". pwsh -Command 'Write-Output $PSVersionTable.PSVersion'");
+  expectSafe(". pwsh -Command:'Write-Output $env:PATH'");
+  expectSafe("$result = . pwsh -Command 'Write-Output $env:PATH'");
+  expectSafe("$result=. pwsh -Command 'Write-Output $env:PATH'");
+  expectSafe('. { Get-Date } $value');
+  expectSafe('. { Get-Date } $(Get-Date)');
+  expectSafe('$result = . { Get-Date } $value');
+  expectRules('. { Remove-Item -Force C:/tmp/demo } $value', [RULES.REMOVE_FORCE]);
+  expectRules('. { Get-Date } $(Remove-Item -Force C:/tmp/demo)', [RULES.REMOVE_FORCE]);
 });
 
 test('resolved scalar output longer than its group preserves following commands', () => {
