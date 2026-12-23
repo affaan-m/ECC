@@ -105,7 +105,10 @@ function isTokenCount(name, value) {
 }
 // A whole name and its separator. A name starts only where a run of name
 // characters starts, so each run is scanned once and long commands stay linear.
-const ASSIGNMENT_KEY = /(?<![\w.-])([\w.-]+)(?:\s*[:=]\s*|\s+)/g;
+// Shell word-splitting whitespace (POSIX blank + newline). Nonbreaking spaces
+// (`\u00a0`) are NOT shell separators in bash, so using `[ \t\r\n]` prevents
+// password tails after `\u00a0` from escaping redaction.
+const ASSIGNMENT_KEY = /(?<![\w.-])([\w.-]+)(?:[ \t\r\n]*[:=][ \t\r\n]*|[ \t\r\n]+)/g;
 
 function isQuoteStart(text, i) {
   return text[i] === '"' || text[i] === "'" || (text[i] === '$' && text[i + 1] === "'");
@@ -137,7 +140,7 @@ function wordEnd(text, start) {
     else if (text[i] === '(') { delimiters.push(')'); i++; }
     else if (text[i] === '{' && text[i - 1] === '$') { delimiters.push('}'); i++; }
     else if (delimiters.length > 0 && text[i] === delimiters[delimiters.length - 1]) { delimiters.pop(); i++; }
-    else if (delimiters.length === 0 && (/\s/.test(text[i]) || /[;|&]/.test(text[i]))) break;
+    else if (delimiters.length === 0 && (/[ \t\r\n]/.test(text[i]) || /[;|&]/.test(text[i]))) break;
     else i++;
   }
   return Math.min(i, text.length);
@@ -203,17 +206,24 @@ function unquoteHeredocDelim(raw) {
   return out;
 }
 
+function isShellWordBreak(ch) {
+  return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n'
+    || ch === ';' || ch === '|' || ch === '&' || ch === '<'
+    || ch === '>' || ch === '(' || ch === ')';
+}
+
 // Compute exact [bodyStart, bodyEnd) character ranges of confirmed heredoc bodies
 // so assignments after a closing delimiter revert to normal shell parsing.
-// Handles multiple heredocs declared on one line and escaped/quoted delimiters
+// Skips quoted, escaped, and commented `<<` operators as well as `<<<` here-strings,
+// and handles multiple heredocs declared on one line and escaped/quoted delimiters
 // such as `<<\EOF` or `<<'END-TAG'`.
 function findHeredocRanges(text) {
   const ranges = [];
   const pending = [];
-  const headerRe = /<<(-?)[ \t]*((?:\\.|'(?:[^']*)'|"(?:\\.|[^"\\])*"|[^\s;|&<>()\\'"])+)/g;
   let pos = 0;
   let active = null;
   let bodyStart = -1;
+  let quote = null;
   while (pos <= text.length) {
     const nl = text.indexOf('\n', pos);
     const lineEnd = nl < 0 ? text.length : nl;
@@ -227,12 +237,46 @@ function findHeredocRanges(text) {
         bodyStart = active ? (nl < 0 ? text.length : nl + 1) : -1;
       }
     } else {
-      headerRe.lastIndex = 0;
-      let m;
-      while ((m = headerRe.exec(line))) {
-        pending.push({ stripTabs: m[1] === '-', delim: unquoteHeredocDelim(m[2]) });
+      let i = 0;
+      let lineContinued = false;
+      while (i < line.length) {
+        const ch = line[i];
+        if (quote !== null) {
+          if (quote !== "'" && ch === '\\') {
+            if (i + 1 < line.length) { i += 2; continue; }
+            lineContinued = true;
+            break;
+          }
+          if (ch === (quote === '"' ? '"' : "'")) quote = null;
+          i++;
+        } else if (ch === '\\') {
+          if (i + 1 < line.length) { i += 2; continue; }
+          lineContinued = true;
+          break;
+        } else if (ch === '#' && (i === 0 || isShellWordBreak(line[i - 1]))) {
+          break;
+        } else if (isQuoteStart(line, i)) {
+          quote = line[i] === '$' ? "$'" : line[i];
+          i += quote.length;
+        } else if (ch === '<' && line[i + 1] === '<') {
+          if (line[i + 2] === '<') { i += 3; continue; }
+          i += 2;
+          const stripTabs = line[i] === '-';
+          if (stripTabs) i++;
+          while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i++;
+          const delimStart = i;
+          while (i < line.length && !isShellWordBreak(line[i])) {
+            if (isQuoteStart(line, i)) i = skipQuoted(line, i);
+            else i += line[i] === '\\' && i + 1 < line.length ? 2 : 1;
+          }
+          if (i > delimStart) {
+            pending.push({ stripTabs, delim: unquoteHeredocDelim(line.slice(delimStart, i)) });
+          }
+        } else {
+          i++;
+        }
       }
-      if (pending.length > 0 && nl >= 0) {
+      if (pending.length > 0 && nl >= 0 && quote === null && !lineContinued) {
         active = pending.shift();
         bodyStart = nl + 1;
       }
@@ -246,10 +290,6 @@ function findHeredocRanges(text) {
   return ranges;
 }
 
-function findContainingRange(ranges, index) {
-  return ranges.find(([start, end]) => index >= start && index < end) || null;
-}
-
 // End of a value that sits inside an enclosing quoted string, e.g.
 // `-H "x-api-key: VALUE"`: the value runs to the enclosing closing quote.
 function enclosedEnd(text, start, open) {
@@ -260,7 +300,7 @@ function enclosedEnd(text, start, open) {
     // follows the quote instead, the quote state was misread; fall back to
     // redacting the whole word so nothing leaks.
     const next = text[start + 1];
-    return next === undefined || /\s/.test(next) ? start : wordEnd(text, start);
+    return next === undefined || /[ \t\r\n]/.test(next) ? start : wordEnd(text, start);
   }
   let i = start;
   while (i < text.length && text[i] !== close) i += escapes && text[i] === '\\' ? 2 : 1;
@@ -277,10 +317,11 @@ function enclosedEnd(text, start, open) {
 // NAME=value assignments, or after command wrappers like `env` (never `export`).
 const SHELL_WRAPPERS = new Set(['env', 'sudo', 'command', 'exec', 'nohup']);
 const ASSIGN_PREFIX_RE = /[A-Za-z_]\w*=/y;
-const CMD_WORD_RE = /[^\s;|&()`\\]+/y;
+const CMD_WORD_RE = /[^ \t\r\n;|&()`\\]+/y;
 
-function createCommandStartTracker(text) {
+function createCommandStartTracker(text, heredocRanges = []) {
   let pos = 0;
+  let heredocIdx = 0;
   let prefixOk = true;
   let inAssignValue = false;
   let quote = null;
@@ -288,6 +329,20 @@ function createCommandStartTracker(text) {
 
   return function startsShellCommandAt(index) {
     while (pos < index) {
+      while (heredocIdx < heredocRanges.length && heredocRanges[heredocIdx][1] <= pos) {
+        heredocIdx++;
+      }
+      if (heredocIdx < heredocRanges.length
+        && pos >= heredocRanges[heredocIdx][0]
+        && pos < heredocRanges[heredocIdx][1]) {
+        pos = heredocRanges[heredocIdx][1];
+        heredocIdx++;
+        if (quote === null) {
+          prefixOk = true;
+          inAssignValue = false;
+        }
+        continue;
+      }
       if (quote !== null) {
         if (quote !== "'" && text[pos] === '\\') {
           pos += 2;
@@ -298,6 +353,15 @@ function createCommandStartTracker(text) {
         continue;
       }
       const ch = text[pos];
+      if (ch === '#' && (pos === 0 || isShellWordBreak(text[pos - 1]))) {
+        const nl = text.indexOf('\n', pos);
+        pos = nl < 0 || nl >= index ? index : nl + 1;
+        if (nl >= 0 && nl < index) {
+          prefixOk = true;
+          inAssignValue = false;
+        }
+        continue;
+      }
       if (ch === '\\') {
         if (text[pos + 1] === '\n') {
           // Escaped newline is a line continuation: preserve command context.
@@ -397,7 +461,7 @@ function createCommandStartTracker(text) {
         pos++;
       }
     }
-    return prefixOk;
+    return prefixOk && !inAssignValue;
   };
 }
 
@@ -406,9 +470,11 @@ function redactAssignments(text) {
   let out = '';
   let copied = 0;
   let scan = 0;
+  let scanHeredocIdx = 0;
+  let matchHeredocIdx = 0;
   let open = null; // '"', "'", "$'" or null
   const heredocRanges = text.includes('<<') ? findHeredocRanges(text) : [];
-  const startsShellCommandAt = createCommandStartTracker(text);
+  const startsShellCommandAt = createCommandStartTracker(text, heredocRanges);
   ASSIGNMENT_KEY.lastIndex = 0;
   let match;
   while ((match = ASSIGNMENT_KEY.exec(text))) {
@@ -420,8 +486,34 @@ function redactAssignments(text) {
       ? /^\S+\s+/.exec(text.slice(match.index + match[0].length))
       : /^(?:bearer|basic|token|bot)(?:\s+|[-_](?=<REDACTED>))/i.exec(text.slice(match.index + match[0].length));
     const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
-    while (scan < valueStart) {
+    while (matchHeredocIdx < heredocRanges.length && heredocRanges[matchHeredocIdx][1] <= match.index) {
+      matchHeredocIdx++;
+    }
+    const heredocRange = matchHeredocIdx < heredocRanges.length
+      && match.index >= heredocRanges[matchHeredocIdx][0]
+      && match.index < heredocRanges[matchHeredocIdx][1]
+      ? heredocRanges[matchHeredocIdx]
+      : null;
+    // Keep shell quote tracking strictly outside heredoc bodies so body
+    // apostrophes/quotes never leak into shell state or swallow commands.
+    const scanTarget = heredocRange ? heredocRange[0] : valueStart;
+    while (scan < scanTarget) {
+      while (scanHeredocIdx < heredocRanges.length && heredocRanges[scanHeredocIdx][1] <= scan) {
+        scanHeredocIdx++;
+      }
+      if (scanHeredocIdx < heredocRanges.length
+        && scan >= heredocRanges[scanHeredocIdx][0]
+        && scan < heredocRanges[scanHeredocIdx][1]) {
+        scan = heredocRanges[scanHeredocIdx][1];
+        scanHeredocIdx++;
+        continue;
+      }
       if (open === null) {
+        if (text[scan] === '#' && (scan === 0 || isShellWordBreak(text[scan - 1]))) {
+          const nl = text.indexOf('\n', scan);
+          scan = nl < 0 || nl >= scanTarget ? scanTarget : nl + 1;
+          continue;
+        }
         if (isQuoteStart(text, scan)) {
           open = text[scan] === '$' ? "$'" : text[scan];
           scan += open.length;
@@ -432,16 +524,16 @@ function redactAssignments(text) {
         scan++;
       }
     }
-    const heredocRange = findContainingRange(heredocRanges, match.index);
+    const effectiveOpen = heredocRange ? null : open;
     // A shell assignment ending at the equals sign has no value. Spaces
     // between it and the next command must not make that command a password.
-    if (open === null && !heredocRange
+    if (effectiveOpen === null && !heredocRange
       && /^[A-Za-z_]\w*$/.test(match[1])
       && match[0].slice(match[1].length).startsWith('=')
-      && /=\s+$/.test(match[0]) && startsShellCommandAt(match.index)) continue;
-    const end = open === null
+      && /=[ \t\r\n]+$/.test(match[0]) && startsShellCommandAt(match.index)) continue;
+    const end = effectiveOpen === null
       ? (heredocRange ? dataValueEnd(text, valueStart, heredocRange[1]) : wordEnd(text, valueStart))
-      : enclosedEnd(text, valueStart, open);
+      : enclosedEnd(text, valueStart, effectiveOpen);
     if (end > valueStart && !isTokenCount(match[1], text.slice(valueStart, end))) {
       const prefix = match[1].toLowerCase() === 'authorization'
         ? `${text.slice(copied, match.index)}Authorization:`

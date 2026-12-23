@@ -661,6 +661,104 @@ if (
   passed++;
 else failed++;
 
+if (
+  test('keeps heredoc bodies and quote state aligned and handles nonbreaking spaces', () => {
+    const nbsp = '\u00a0';
+    // Body apostrophes must neither expose the password nor swallow the next command.
+    assert.strictEqual(
+      sanitizeCommand("cat <<EOF\nIt's fine\npassword=supersecret\nEOF\ngit status"),
+      "cat <<EOF It's fine password=<REDACTED> EOF git status"
+    );
+    assert.strictEqual(
+      sanitizeCommand("cat <<EOF\ndon't\nEOF\npassword=supersecret\ngit status"),
+      "cat <<EOF don't EOF password=<REDACTED> git status"
+    );
+    assert.strictEqual(
+      sanitizeCommand("cat <<EOF\nit's fine\nEOF\nPASSWORD= git status"),
+      "cat <<EOF it's fine EOF PASSWORD= git status"
+    );
+    assert.strictEqual(
+      sanitizeCommand("cat <<EOF\ndon't worry\npassword=\"first\nsecond\"\nEOF\ngit status"),
+      "cat <<EOF don't worry password=<REDACTED> EOF git status"
+    );
+    assert.strictEqual(
+      sanitizeCommand("cat <<EOF\n\"unclosed\npassword=val1\nEOF\napp --password=val2; git status"),
+      'cat <<EOF "unclosed password=<REDACTED> EOF app --password=<REDACTED>; git status'
+    );
+
+    // Quoted, escaped, commented `<<`, and here-strings must not start heredoc bodies.
+    for (const prefix of ['echo "<<EOF"', "echo '<<EOF'", 'echo \\<<EOF', '# cat <<EOF', 'echo ok # <<EOF', 'cat <<<EOF']) {
+      const sanitized = sanitizeCommand(`${prefix}\npassword=secret; git status`);
+      assert.strictEqual(sanitized, `${prefix} password=<REDACTED>; git status`, prefix);
+    }
+    assert.strictEqual(
+      sanitizeCommand('echo "line1\n<<EOF"\npassword=secret; git status'),
+      'echo "line1 <<EOF" password=<REDACTED>; git status'
+    );
+    assert.strictEqual(
+      sanitizeCommand("cat <<EOF\nhello\nEOF\n# don't\nPASSWORD= git status"),
+      "cat <<EOF hello EOF # don't PASSWORD= git status"
+    );
+
+    // Nonbreaking spaces are not shell separators and must never leave password tails visible.
+    const nbspCases = [
+      [`PASSWORD=${nbsp}secret`, 'password=<REDACTED>'],
+      [`PASSWORD=first${nbsp}tail`, 'password=<REDACTED>'],
+      [`PASSWORD=a${nbsp}b${nbsp}c --next`, 'password=<REDACTED> --next'],
+      [`FOO=1${nbsp}PASSWORD= secret`, `FOO=1${nbsp}password=<REDACTED>`],
+      [`FOO=1 PASSWORD=${nbsp}secret`, 'FOO=1 password=<REDACTED>'],
+      [`A=x${nbsp}PASSWORD= secret`, `A=x${nbsp}password=<REDACTED>`],
+      [`app --password=first${nbsp}tail --next`, 'app --password=<REDACTED> --next'],
+      [`login --password: a${nbsp}b --next`, 'login --password=<REDACTED> --next'],
+      [`env${nbsp}PASSWORD=${nbsp}secret`, `env${nbsp}password=<REDACTED>`],
+      ['PASSWORD=first tail', 'password=<REDACTED> tail'],
+      ['PASSWORD= git status', 'PASSWORD= git status'],
+    ];
+    for (const [cmd, expected] of nbspCases) {
+      assert.strictEqual(sanitizeCommand(cmd), expected, JSON.stringify(cmd));
+    }
+
+    // Many heredocs remain linear via the monotonic range cursor.
+    const manyHeredocs = "cat <<EOF\nit's ok\npassword=secretval\nEOF\n".repeat(400) + 'git status';
+    const start = Date.now();
+    const out = sanitizeCommand(manyHeredocs);
+    assert.ok(Date.now() - start < 2000, `took ${Date.now() - start} ms`);
+    assert.ok(!out.includes('secretval'));
+    assert.ok(out.endsWith('git status'));
+
+    // Real audit and cost hook regressions: redact complete values, keep later command, pass through stdout.
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-log-heredoc-'));
+    try {
+      const commands = [
+        "cat <<EOF\nIt's fine\npassword=supersecret\nEOF\ngit status",
+        `PASSWORD=first${nbsp}secret_tail; git status`,
+        '# cat <<EOF\npassword=secretval; git status',
+      ];
+      for (const [mode, fileName] of [
+        ['audit', 'bash-commands.log'],
+        ['cost', 'cost-tracker.log'],
+      ]) {
+        for (const command of commands) {
+          const payload = { tool_input: { command } };
+          const result = runHook(mode, payload, homeDir);
+          assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+          assert.strictEqual(result.stdout, JSON.stringify(payload), `${mode} stdout pass-through`);
+        }
+        const logContent = fs.readFileSync(path.join(homeDir, '.claude', fileName), 'utf8');
+        assert.ok(!logContent.includes('supersecret'), `${mode} leaked supersecret: ${logContent}`);
+        assert.ok(!logContent.includes('secret_tail'), `${mode} leaked secret_tail: ${logContent}`);
+        assert.ok(!logContent.includes('secretval'), `${mode} leaked secretval: ${logContent}`);
+        assert.ok(logContent.includes('<REDACTED>'), `${mode} missing redaction marker`);
+        assert.strictEqual((logContent.match(/git status/g) || []).length, commands.length, `${mode} lost later command`);
+      }
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  })
+)
+  passed++;
+else failed++;
+
 console.log(`\nPassed: ${passed}`);
 console.log(`Failed: ${failed}`);
 process.exit(failed > 0 ? 1 : 0);
