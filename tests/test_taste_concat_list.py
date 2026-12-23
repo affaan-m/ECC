@@ -22,9 +22,15 @@ SCRIPT_DIRS = [
 
 # Runs in a child interpreter so the locale settings below apply from startup.
 CHILD = r"""
+import codecs
 import json
+import locale
 import pathlib
 import sys
+
+# Preserve the startup filesystem encoding while changing the text default.
+locale.setlocale(locale.LC_CTYPE, "C")
+assert codecs.lookup(locale.getpreferredencoding(False)).name != "utf-8"
 
 sys.path.insert(0, sys.argv[1])
 from taste import assemble
@@ -45,7 +51,13 @@ print(json.dumps(captured["listing"]))
 
 # Calls _run on a stand-in for ffmpeg that reports a UTF-8 path and fails.
 FAILING_CHILD = r"""
+import codecs
+import locale
 import sys
+
+# Preserve the startup filesystem encoding while changing the text default.
+locale.setlocale(locale.LC_CTYPE, "C")
+assert codecs.lookup(locale.getpreferredencoding(False)).name != "utf-8"
 
 sys.path.insert(0, sys.argv[1])
 from taste import assemble

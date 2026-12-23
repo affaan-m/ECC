@@ -232,8 +232,12 @@ class MediaUtilitiesTests(unittest.TestCase):
             concat.write_bytes(
                 "".join(f"file '{name}'\n" for name in names).encode("utf-8")
             )
+            # Change the text default after UTF-8 filesystem initialization.
             script = (
-                "import json, sys; sys.path.insert(0, sys.argv[1]);"
+                "import codecs, json, locale, sys;"
+                "locale.setlocale(locale.LC_CTYPE, 'C');"
+                "assert codecs.lookup(locale.getpreferredencoding(False)).name != 'utf-8';"
+                "sys.path.insert(0, sys.argv[1]);"
                 "from tasteforge.media import capcut;"
                 "print(json.dumps([p.name for p in capcut.read_concat(sys.argv[2])]))"
             )
