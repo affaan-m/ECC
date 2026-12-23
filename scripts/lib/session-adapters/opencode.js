@@ -86,9 +86,13 @@ function listSessionInfoFiles(storageDir) {
   return files;
 }
 
+function readJsonFile(filePath) {
+  return JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, ''));
+}
+
 function readSessionUpdatedMs(filePath) {
   try {
-    const info = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const info = readJsonFile(filePath);
     if (info && info.time && Number.isFinite(info.time.updated)) {
       return info.time.updated;
     }
@@ -172,7 +176,7 @@ function deriveModelFromMessages(messageFiles) {
   for (const filePath of messageFiles.slice(0, MAX_MESSAGE_SCAN)) {
     let message;
     try {
-      message = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      message = readJsonFile(filePath);
     } catch {
       continue;
     }
@@ -235,7 +239,7 @@ function parseOpencodeSession(sessionInfoPath, options = {}) {
   const storageDir = options.storageDir
     ? path.resolve(options.storageDir)
     : path.resolve(path.dirname(sessionInfoPath), '..', '..');
-  const info = JSON.parse(fs.readFileSync(sessionInfoPath, 'utf8'));
+  const info = readJsonFile(sessionInfoPath);
 
   const sessionId = typeof info.id === 'string' && info.id.length > 0
     ? info.id

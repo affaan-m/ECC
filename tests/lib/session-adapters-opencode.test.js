@@ -112,6 +112,44 @@ test('adapter reads latest session, extracts model from messages, derives object
   assert.strictEqual(snapshot.workers[0].intent.objective, 'rebuild the basket trader rebalancer');
 });
 
+test('reads UTF-8 BOM session info and message files', () => {
+  const storageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-opencode-bom-'));
+  const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-opencode-bom-repo-'));
+  try {
+    const projectHash = 'bomproject';
+    const sessionId = 'ses_bom';
+    const newer = Date.now();
+    const older = newer - 60_000;
+    const newerPath = writeSession(storageDir, projectHash, sessionId, {
+      id: sessionId, directory: repoRoot, title: 'BOM session', time: { created: older, updated: newer },
+    }, []);
+    fs.writeFileSync(newerPath, '\uFEFF' + fs.readFileSync(newerPath, 'utf8'), 'utf8');
+    fs.writeFileSync(
+      path.join(storageDir, 'message', sessionId, 'msg_0.json'),
+      '\uFEFF' + JSON.stringify({ role: 'assistant', modelID: 'claude-sonnet-5-5', providerID: 'anthropic' }),
+      'utf8'
+    );
+    // Written last with a future mtime: without BOM handling both records fall
+    // back to mtime and this older session would be selected as "latest".
+    const olderPath = writeSession(storageDir, projectHash, 'ses_older', {
+      id: 'ses_older', directory: repoRoot, title: 'Older session', time: { created: older - 1000, updated: older },
+    }, []);
+    fs.writeFileSync(olderPath, '\uFEFF' + fs.readFileSync(olderPath, 'utf8'), 'utf8');
+    const future = new Date(newer + 60_000);
+    fs.utimesSync(olderPath, future, future);
+
+    assert.strictEqual(findLatestSessionInfo(storageDir), newerPath);
+    const session = parseOpencodeSession(newerPath, { storageDir, resolveBranchImpl: () => null });
+    assert.strictEqual(session.title, 'BOM session');
+    assert.strictEqual(session.updatedAt, new Date(newer).toISOString());
+    assert.strictEqual(session.model, 'claude-sonnet-5-5');
+    assert.strictEqual(session.provider, 'anthropic');
+  } finally {
+    fs.rmSync(storageDir, { recursive: true, force: true });
+    fs.rmSync(repoRoot, { recursive: true, force: true });
+  }
+});
+
 test('auto-title "New session - ..." yields empty objective; stale session is recorded', () => {
   const { storageDir, repoRoot } = writeOpencodeFixture({
     title: 'New session - 2025-09-28T23:32:22.978Z',
