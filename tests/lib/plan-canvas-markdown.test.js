@@ -167,6 +167,24 @@ function runTests() {
     assert.ok(!out.includes('<em>'), `No <em> expected, got ${out}`);
   })) passed++; else failed++;
 
+  if (test('keeps marks that have spaces around them', () => {
+    for (const text of [
+      'cost = rows * columns * 8 bytes', 'SELECT * FROM a, then SELECT * FROM b',
+      'x ** 2 + y ** 2', 'a ~~ b ~~ c', 'a _ b _ c', '**not closed * here'
+    ]) {
+      assert.strictEqual(renderMarkdown(text), '<p>' + text + '</p>');
+    }
+    assert.strictEqual(renderMarkdown('**2 * 3** and *4 * 5*'), '<p><strong>2 * 3</strong> and <em>4 * 5</em></p>');
+  })) passed++; else failed++;
+
+  if (test('bold text may contain italics and the other way round', () => {
+    assert.strictEqual(
+      renderMarkdown('**Phase 1 (*optional*)**, *a **b** c*, **a *b***'),
+      '<p><strong>Phase 1 (<em>optional</em>)</strong>, <em>a <strong>b</strong> c</em>, <strong>a <em>b</em></strong></p>'
+    );
+    assert.strictEqual(renderMarkdown('***both***'), '<p><strong><em>both</em></strong></p>');
+  })) passed++; else failed++;
+
   if (test('inline code contents are not parsed further', () => {
     assert.strictEqual(renderMarkdown('`**x**`'), '<p><code>**x**</code></p>');
   })) passed++; else failed++;

@@ -26,6 +26,13 @@ function fenceOpening(line) {
 }
 const HR_RE = /^ {0,3}(-{3,}|\*{3,})\s*$/;
 
+// A mark opens only before a non-space and closes only after one. Asterisks
+// between spaces, as in `rows * columns * 8`, are text.
+const TEXT = '[^*]|(?<=\\s)\\*+(?=\\s)';
+const ITALIC = '\\*(?!\\s)((?:' + TEXT + ')+)(?<!\\s)\\*';
+const ITALIC_RE = new RegExp(ITALIC, 'g');
+const BOLD_RE = new RegExp('\\*\\*(?!\\s)((?:' + TEXT + '|' + ITALIC + ')+)(?<!\\s)\\*\\*', 'g');
+
 function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -63,10 +70,10 @@ function classifyUrl(rawUrl) {
 
 function applyEmphasis(s) {
   return s
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/~~([^~]+)~~/g, '<del>$1</del>')
-    .replace(/\*([^*]+)\*/g, '<em>$1</em>')
-    .replace(/(^|[^\w])_([^_]+)_(?!\w)/g, '$1<em>$2</em>');
+    .replace(BOLD_RE, (_m, text) => '<strong>' + text.replace(ITALIC_RE, '<em>$1</em>') + '</strong>')
+    .replace(/~~(?!\s)([^~]+)(?<!\s)~~/g, '<del>$1</del>')
+    .replace(ITALIC_RE, '<em>$1</em>')
+    .replace(/(^|[^\w])_(?!\s)([^_]+)(?<!\s)_(?!\w)/g, '$1<em>$2</em>');
 }
 
 // Record the next delimiter of each width once. An unmatched opener
