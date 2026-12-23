@@ -652,6 +652,10 @@ question still comes before the first command that can change something.
   `rg --pre*`/`--hostname-bin`/`--search-zip`/`-z` (`-z` runs decompressors
   found on `PATH`, which older ripgrep on Windows also looked up in the
   working directory), `tree -o`/`-R` (also inside a short cluster).
+- While `RIPGREP_CONFIG_PATH` is set, `rg` needs a leading `--no-config`: the
+  configuration can add any of those `rg` options, such as a preprocessor that
+  runs for every searched file. The file is not read, so a harmless
+  configuration rejects too, as in the SQL search exemption.
 - `git` takes no global options. The subcommand must be `status`, `log`,
   `diff`, `show`, `ls-files`, `rev-parse` or `branch`, and every option must
   be in that subcommand's allowlist, so `--output` (and its abbreviations),
