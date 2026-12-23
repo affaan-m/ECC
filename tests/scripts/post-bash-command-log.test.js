@@ -457,12 +457,16 @@ else failed++;
 if (
   test('audit and cost modes do not write URL passwords to the logs', () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-log-'));
+    const longPassword = 'p'.repeat(20000);
+    const longUser = 'u'.repeat(1000);
 
     try {
       for (const [mode, fileName] of [['audit', 'bash-commands.log'], ['cost', 'cost-tracker.log']]) {
         for (const command of [
           `psql postgres://app:${FAKE_VALUE}@db.example.com/prod`,
           `curl "http://localhost:8080?user=a&password=fake@${FAKE_VALUE}"`,
+          `psql postgres://app:${longPassword}@long.example.com/prod`,
+          `psql postgres://${longUser}:${FAKE_VALUE}@long-user.example.com/prod`,
         ]) {
           const result = runHook(mode, { tool_input: { command } }, homeDir);
           assert.strictEqual(result.status, 0, result.stdout + result.stderr);
@@ -470,8 +474,11 @@ if (
 
         const logContent = fs.readFileSync(path.join(homeDir, '.claude', fileName), 'utf8');
         assert.ok(!logContent.includes(FAKE_VALUE), logContent);
+        assert.ok(!logContent.includes(longPassword.slice(0, 32)), logContent);
         assert.ok(logContent.includes('postgres://app:<REDACTED>@db.example.com/prod'), logContent);
         assert.ok(logContent.includes('password=<REDACTED>'), logContent);
+        assert.ok(logContent.includes('postgres://app:<REDACTED>@long.example.com/prod'), logContent);
+        assert.ok(logContent.includes(`postgres://${longUser}:<REDACTED>@long-user.example.com/prod`), logContent);
       }
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });

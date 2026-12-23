@@ -142,10 +142,12 @@ function runTests() {
   (test('does not write URL passwords to the metrics file', () => {
     const tmpHome = makeTempDir();
     const password = ['not', 'a', 'real', 'value'].join('-');
+    const longPassword = 'p'.repeat(20000);
     try {
       for (const command of [
         `psql postgres://app:${password}@db.example.com/prod`,
         `curl "http://localhost:8080?user=a&password=fake@${password}"`,
+        `psql postgres://app:${longPassword}@long.example.com/prod`,
       ]) {
         const result = runScript({ tool_name: 'Bash', tool_input: { command }, tool_output: { output: command } }, {
           ...withTempHome(tmpHome),
@@ -157,10 +159,13 @@ function runTests() {
 
       const saved = fs.readFileSync(path.join(tmpHome, '.claude', 'metrics', 'tool-usage.jsonl'), 'utf8');
       assert.ok(!saved.includes(password), saved);
+      assert.ok(!saved.includes(longPassword.slice(0, 32)), saved);
       const rows = readMetricRows(tmpHome);
-      assert.strictEqual(rows.length, 2);
+      assert.strictEqual(rows.length, 3);
       assert.strictEqual(rows[0].input_summary, 'psql postgres://app:<REDACTED>@db.example.com/prod');
       assert.ok(rows[1].input_summary.includes('password=<REDACTED>'), rows[1].input_summary);
+      assert.strictEqual(rows[2].input_summary, 'psql postgres://app:<REDACTED>@long.example.com/prod');
+      assert.strictEqual(JSON.parse(rows[2].input_params_json).command, 'psql postgres://app:<REDACTED>@long.example.com/prod');
     } finally {
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }
