@@ -24,9 +24,10 @@ async function sandbox(run) {
   finally { fs.rmSync(root, { recursive: true, force: true }); }
 }
 
-const transcript = (content, skillCount = 3) => [
+const transcript = (content, skillCount = 3, loaded = null) => [
   JSON.stringify({ type: 'user', message: { content: 'hi' } }),
   JSON.stringify({ type: 'attachment', attachment: { type: 'skill_listing', content, skillCount } }),
+  ...(loaded ? [JSON.stringify({ type: 'user', toolUseResult: loaded })] : []),
   '',
 ].join('\n');
 
@@ -34,7 +35,8 @@ const DESCRIBED = '- ecc-guide: Guide: answers.\n- python-patterns: Idioms.';
 const NAMED = '- ecc-guide: Guide: answers.\n- python-patterns';
 
 // Stands in for both the ecc CLI and claude.
-function fakeSpawn({ homeDir, listings = [DESCRIBED, NAMED, DESCRIBED], onSession }) {
+function fakeSpawn({ homeDir, listings = [DESCRIBED, NAMED, DESCRIBED], onSession,
+  loaded = { success: true, commandName: 'python-patterns' } }) {
   const calls = [];
   const queue = [...listings];
   const spawn = (command, args, options) => {
@@ -54,7 +56,8 @@ function fakeSpawn({ homeDir, listings = [DESCRIBED, NAMED, DESCRIBED], onSessio
     const id = args[args.indexOf('--session-id') + 1];
     const folder = path.join(homeDir, '.claude', 'projects', 'fixture');
     fs.mkdirSync(folder, { recursive: true });
-    fs.writeFileSync(path.join(folder, `${id}.jsonl`), transcript(queue.shift()));
+    fs.writeFileSync(path.join(folder, `${id}.jsonl`), transcript(queue.shift(), 3,
+      args.includes('--allowedTools') ? loaded : null));
     return { status: 0, stdout: '', stderr: '' };
   };
   return { spawn, calls };
@@ -192,6 +195,20 @@ test('claude ignoring the override fails the run', () => sandbox(async box => {
   const report = await execute(box, ['--run'], fakeSpawn({ ...box, listings: [DESCRIBED, DESCRIBED, DESCRIBED] }));
   assert.equal(report.status, 'fail');
   assert.match(report.failures.join('\n'), /applied: python-patterns still has a description/);
+}));
+
+test('a name-only skill must still load when it is invoked', () => sandbox(async box => {
+  const fake = fakeSpawn(box);
+  const report = await execute(box, ['--run'], fake);
+  assert.equal(report.status, 'pass', report.failures.join('\n'));
+  const sessions = fake.calls.filter(call => call.args.includes('--session-id'));
+  assert.deepEqual(sessions.map(call => call.args.includes('--allowedTools')), [false, true, false]);
+  assert.match(sessions[1].args[1], /python-patterns/);
+  for (const loaded of [null, { success: false, commandName: 'python-patterns' }, { success: true, commandName: 'ecc-guide' }]) {
+    const failed = await execute(box, ['--run'], fakeSpawn({ ...box, loaded }));
+    assert.equal(failed.status, 'fail');
+    assert.match(failed.failures.join('\n'), /applied: python-patterns did not load when invoked/);
+  }
 }));
 
 test('a failing baseline stops before any more paid sessions', () => sandbox(async box => {
