@@ -10,6 +10,8 @@ const { spawnSync } = require('child_process');
 // These assertions cover the opt-in human-operator hint text (#3844): the
 // default denial no longer names the env vars that disable the guard.
 process.env.ECC_SHOW_RECOVERY_HINTS = '1';
+// The developer's own ripgrep configuration must not decide which searches pass.
+delete process.env.RIPGREP_CONFIG_PATH;
 
 const runner = path.join(__dirname, '..', '..', 'scripts', 'hooks', 'run-with-flags.js');
 const hookScript = path.join(__dirname, '..', '..', 'scripts', 'hooks', 'gateguard-fact-force.js');
@@ -5028,6 +5030,26 @@ process.on('exit', () => write(process.env.GATEGUARD_TEST_COUNTER, String(count)
       }
       for (const command of ['rg -l table src | xargs npx eslint', 'cat src/table.js > copy.js', 'cd src && npm test']) {
         assertShellBatchDenial(batchRun('Bash', { command }, t, 'toolu_ro_c'), command);
+      }
+    });
+
+    batchCase('ripgrep that inherits a configuration waits with the denied edit unless --no-config leads (#4176)', () => {
+      const t = writeBatchTranscript([userText('go')]);
+      const configured = (name, text) => {
+        const file = path.join(batchDir, name);
+        fs.writeFileSync(file, text, 'utf8');
+        return { RIPGREP_CONFIG_PATH: file };
+      };
+      passRoutineGate();
+      assert.strictEqual(batchRun('Edit', editInput(target, 'x'), t, 'toolu_rg_a').decision, 'deny');
+      for (const [label, env] of [
+        ['a preprocessor', configured('ripgrep-active', '--pre=./scripts/convert.sh\n')],
+        ['no preprocessor', configured('ripgrep-inert', '--smart-case\n')]
+      ]) {
+        for (const shell of ['Bash', 'PowerShell']) {
+          assertShellBatchDenial(batchRun(shell, { command: 'rg -n table src' }, t, 'toolu_rg_b', env), `${shell}, configuration with ${label}`);
+          assertBatchPass(batchRun(shell, { command: 'rg --no-config -n table src' }, t, 'toolu_rg_c', env), `${shell}, --no-config, configuration with ${label}`);
+        }
       }
     });
 

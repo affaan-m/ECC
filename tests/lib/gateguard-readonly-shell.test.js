@@ -10,6 +10,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 
+// The developer's own ripgrep configuration must not decide these cases.
+delete process.env.RIPGREP_CONFIG_PATH;
+
 const hookPath = path.join(__dirname, '..', '..', 'scripts', 'hooks', 'gateguard-fact-force.js');
 
 console.log('=== Testing gateguard-readonly-shell.js ===\n');
@@ -150,6 +153,25 @@ test('fd, rg and tree options that execute or write are not read-only', () => {
     'tree -ao out.txt',
     'tree -R'
   ]);
+});
+
+test('rg that inherits a configuration is read-only only with a leading --no-config', () => {
+  const inherited = ['rg foo src', 'rg -n --no-config foo', 'rg -e --no-config foo', 'rg -- --no-config foo', 'cat a.txt | rg foo', 'ls && rg foo'];
+  const isolated = ['rg --no-config foo src', "rg '--no-config' -n foo", 'cat a.txt | rg --no-config foo'];
+  try {
+    // The hook does not read the file, so what it holds makes no difference.
+    process.env.RIPGREP_CONFIG_PATH = path.join(os.tmpdir(), 'gateguard-ripgrep-config');
+    for (const tool of ['Bash', 'PowerShell']) {
+      expectNotReadOnly(tool, [...inherited, 'rg --no-config --pre ./script foo']);
+      expectReadOnly(tool, [...isolated, 'cat a.txt']);
+    }
+    // ripgrep reads no configuration when the variable is empty.
+    process.env.RIPGREP_CONFIG_PATH = '';
+    expectReadOnly('Bash', inherited);
+    expectReadOnly('PowerShell', inherited);
+  } finally {
+    delete process.env.RIPGREP_CONFIG_PATH;
+  }
 });
 
 test('xargs, sed, awk and other unknown commands are not read-only', () => {

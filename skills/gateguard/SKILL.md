@@ -216,7 +216,8 @@ redirection, `tee`, substitution, backtick, variable, environment
 assignment, wrapper (`env`, `sudo`, `xargs`, `sh -c`), unknown command,
 `find -exec`/`-delete`, `fd -x`, `rg --pre`/`-z`, `tree -o`, `git` global option or
 write/execute option, or PowerShell `$`, `@`, `(`, `{` or `--%` makes the
-command ordinary. Destructive detection runs first, unchanged.
+command ordinary. So does `rg` without a leading `--no-config` while
+`RIPGREP_CONFIG_PATH` is set. Destructive detection runs first, unchanged.
 
 Session state expires after 8 idle hours when it is keyed by a session id or
 transcript path, and after 30 idle minutes when it falls back to the project
