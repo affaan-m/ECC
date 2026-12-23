@@ -50,7 +50,7 @@ function writeExpiredState() {
     fs.mkdirSync(stateDir, { recursive: true });
     const expired = {
       checked: ['some_file.js', '__bash_session__'],
-      last_active: Date.now() - (8 * 60 + 1) * 60 * 1000
+      last_active: Date.now() - (30 * 24 * 60 + 1) * 60 * 1000
     };
     fs.writeFileSync(stateFile, JSON.stringify(expired), 'utf8');
   } catch (_) {
@@ -1823,7 +1823,7 @@ function runTests() {
       fs.writeFileSync(staleFile, JSON.stringify({ checked: [], last_active: Date.now() }), 'utf8');
       fs.writeFileSync(freshFile, JSON.stringify({ checked: [], last_active: Date.now() }), 'utf8');
 
-      const staleTime = new Date(Date.now() - 17 * 60 * 60 * 1000);
+      const staleTime = new Date(Date.now() - 61 * 24 * 60 * 60 * 1000);
       fs.utimesSync(staleFile, staleTime, staleTime);
 
       const result = runHook({
@@ -8183,25 +8183,183 @@ process.on('exit', () => write(process.env.GATEGUARD_TEST_COUNTER, String(count)
     return file;
   };
   const HOUR = 60 * 60 * 1000;
+  const DAY = 24 * HOUR;
 
-  gateCase('state keyed by a session id survives two idle hours', () => {
-    writeState({ checked: ['__bash_session__'], last_active: Date.now() - 2 * HOUR });
+  gateCase('state keyed by a session id survives a multi-day idle gap', () => {
+    writeState({ checked: ['__bash_session__'], last_active: Date.now() - 7 * DAY });
     assert.strictEqual(roDecision(roBash('npm test')), undefined);
   });
 
-  gateCase('state keyed by a session id expires after eight idle hours', () => {
-    writeState({ checked: ['__bash_session__'], last_active: Date.now() - 8 * HOUR - 60 * 1000 });
+  gateCase('state keyed by a session id expires after 30 idle days', () => {
+    writeState({ checked: ['__bash_session__'], last_active: Date.now() - 30 * DAY - 60 * 1000 });
     assert.strictEqual(roDecision(roBash('npm test')), 'deny');
   });
 
-  gateCase('state keyed by a transcript path survives two idle hours', () => {
+  gateCase('state keyed by a transcript path survives a multi-day idle gap', () => {
     const transcript = path.join(stateDir, 'idle-session.jsonl');
     roBash('npm test', { transcript_path: transcript }, idleEnvNoIds);
     const [file] = idleStateFiles();
     assert.ok(/^state-tx-/.test(file), file);
     const state = JSON.parse(fs.readFileSync(path.join(stateDir, file), 'utf8'));
-    fs.writeFileSync(path.join(stateDir, file), JSON.stringify({ ...state, last_active: Date.now() - 2 * HOUR }), 'utf8');
+    fs.writeFileSync(path.join(stateDir, file), JSON.stringify({ ...state, last_active: Date.now() - 5 * DAY }), 'utf8');
     assert.strictEqual(roDecision(roBash('npm test', { transcript_path: transcript }, idleEnvNoIds)), undefined);
+  });
+
+  gateCase('same destructive PowerShell command in same session survives a multi-day gap and pruning (#4091)', () => {
+    const cmd = 'Invoke-Expression $lintCmd';
+    const first = runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: cmd } });
+    assert.strictEqual(roDecision(first), 'deny');
+    assert.strictEqual(roDecision(runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: cmd } })), undefined);
+
+    const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    const fiveDaysAgo = Date.now() - 5 * DAY;
+    fs.writeFileSync(stateFile, JSON.stringify({ ...state, last_active: fiveDaysAgo }), 'utf8');
+    fs.utimesSync(stateFile, new Date(fiveDaysAgo), new Date(fiveDaysAgo));
+
+    loadDirectHook();
+    assert.ok(fs.existsSync(stateFile), 'session state file should survive 5-day gap on module load');
+    assert.strictEqual(
+      roDecision(runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: cmd } })),
+      undefined,
+      'same PowerShell command should not be rejected again after multi-day gap'
+    );
+  });
+
+  const assertDestructiveDenial = (result, description) => {
+    assert.strictEqual(result.code, 0, result.stderr);
+    assert.strictEqual(roDecision(result), 'deny', description);
+    assert.ok(roReason(result).includes('Destructive command detected'), description || result.stdout);
+  };
+
+  gateCase('an exact destructive PowerShell retry passes, and a retry with other line endings or padding is asked again', () => {
+    const original = { tool_name: 'PowerShell', tool_input: { command: '  Remove-Item -Recurse C:/tmp/demo\r\n' } };
+    assertDestructiveDenial(runPowerShellHook(original));
+    const retry = runPowerShellHook(original);
+    assert.strictEqual(retry.code, 0, retry.stderr);
+    assert.deepStrictEqual(parseOutput(retry.stdout), original, 'the exact retry must return its input');
+    assertDestructiveDenial(runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: 'Remove-Item -Recurse C:/tmp/demo' } }),
+      'PowerShell can observe its own source text, so different bytes get their own check');
+  });
+
+  gateCase('unversioned destructive keys from earlier releases are asked again, since they record no shell', () => {
+    const crypto = require('crypto');
+    const legacyKey = cmd => `__destructive__${crypto.createHash('sha256').update(cmd).digest('hex').slice(0, 16)}`;
+    const psCmd = 'Remove-Item -Recurse C:/tmp/legacy-demo\r\n';
+    const bashCmd = "rm -rf 'demo\nname'";
+    writeState({ checked: [legacyKey(psCmd), legacyKey(bashCmd)], last_active: Date.now() });
+    assertDestructiveDenial(runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: psCmd } }));
+    assertDestructiveDenial(roBash(bashCmd), 'a lossy pre-release key must not answer a different path');
+  });
+
+  gateCase('Windows-style transcript_path casing and separator variations share one tx-* session state', () => {
+    const txWinUpper = 'C:\\Users\\Dev\\Session-4091.jsonl';
+    const txWinLower = 'c:/users/dev/session-4091.jsonl';
+    const first = runPowerShellHook(
+      { tool_name: 'PowerShell', tool_input: { command: 'Invoke-Expression $lintCmd' }, transcript_path: txWinUpper },
+      idleEnvNoIds
+    );
+    assert.strictEqual(roDecision(first), 'deny');
+    const second = runPowerShellHook(
+      { tool_name: 'PowerShell', tool_input: { command: 'Invoke-Expression $lintCmd' }, transcript_path: txWinLower },
+      idleEnvNoIds
+    );
+    assert.strictEqual(roDecision(second), undefined, 'normalized Windows transcript_path should match the same tx-* state');
+    assert.strictEqual(idleStateFiles().length, 1, 'only one tx-* state file should be created');
+  });
+
+  gateCase('Bash commands that differ only by a quoted carriage return keep separate checks', () => {
+    assertDestructiveDenial(roBash("rm -rf 'demo\r\nname'"));
+    assertDestructiveDenial(roBash("rm -rf 'demo\nname'"), 'a different POSIX path needs its own check');
+  });
+
+  gateCase('PowerShell commands that differ only by a quoted carriage return keep separate checks', () => {
+    const ps = command => runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command } });
+    assertDestructiveDenial(ps("Remove-Item -Recurse 'demo\r\nname'"));
+    assertDestructiveDenial(ps("Remove-Item -Recurse 'demo\nname'"), 'a different quoted path needs its own check');
+  });
+
+  gateCase('PowerShell CRLF and LF between statements keep separate checks in either order', () => {
+    const ps = command => runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command } });
+    assertDestructiveDenial(ps('Remove-Item -Recurse C:/tmp/a1\r\nRemove-Item -Recurse C:/tmp/a2'));
+    assertDestructiveDenial(ps('Remove-Item -Recurse C:/tmp/a1\nRemove-Item -Recurse C:/tmp/a2'));
+    assertDestructiveDenial(ps('Remove-Item -Recurse C:/tmp/b1\nRemove-Item -Recurse C:/tmp/b2'));
+    assertDestructiveDenial(ps('Remove-Item -Recurse C:/tmp/b1\r\nRemove-Item -Recurse C:/tmp/b2'));
+  });
+
+  gateCase('PowerShell commands that differ in any character keep separate checks', () => {
+    const ps = command => runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command } });
+    const pairs = [
+      ['Remove-Item -Recurse \u2018demo\r\nname\u2019', 'Remove-Item -Recurse \u2018demo\nname\u2019'],
+      ["Remove-Item -Recurse @'\r\nit's\r\nname\r\n'@", "Remove-Item -Recurse @'\r\nit's\nname\r\n'@"],
+      ['Remove-Item -Recurse "$("demo\r\nname")"', 'Remove-Item -Recurse "$("demo\nname")"'],
+      ["# don't\r\nRemove-Item -Recurse 'demo\r\nname'", "# don't\r\nRemove-Item -Recurse 'demo\nname'"],
+      ["Remove-Item -Recurse a`'b 'demo\r\nname'", "Remove-Item -Recurse a`'b 'demo\nname'"],
+      ['Remove-Item -Recurse demo` ', 'Remove-Item -Recurse demo`'],
+      ['Remove-Item -Recurse demo`\r\nname', 'Remove-Item -Recurse demo`\nname'],
+      ['Remove-Item -Recurse demo\uFEFF', 'Remove-Item -Recurse demo'],
+      ["cmd.exe --% /c echo '\n$n = 'a\r\nb'.Length\ncmd.exe --% /c echo '\nRemove-Item -Recurse \"demo$n\"",
+        "cmd.exe --% /c echo '\n$n = 'a\nb'.Length\ncmd.exe --% /c echo '\nRemove-Item -Recurse \"demo$n\""],
+      ['Remove-Item -Recurse demo1; Write-Output ok `\r\nRemove-Item demo2', 'Remove-Item -Recurse demo1; Write-Output ok `\r\r\nRemove-Item demo2'],
+      ["Remove-Item -Recurse ('demo' + ({a\r\nb}).Ast.Extent.Text.Length)", "Remove-Item -Recurse ('demo' + ({a\nb}).Ast.Extent.Text.Length)"],
+      ["Remove-Item -Recurse ('demo' + (Get-PSCallStack)[0].ScriptLineNumber)", "\nRemove-Item -Recurse ('demo' + (Get-PSCallStack)[0].ScriptLineNumber)"],
+      ['Get-PSCallStack | Select-Object -ExpandProperty ScriptLineNumber | Remove-Item -Recurse',
+        '\nGet-PSCallStack | Select-Object -ExpandProperty ScriptLineNumber | Remove-Item -Recurse'],
+      ['. ./pick.ps1\nRemove-Item -Recurse demo', '\n. ./pick.ps1\nRemove-Item -Recurse demo']
+    ];
+    for (const [first, second] of pairs) {
+      assertDestructiveDenial(ps(first), JSON.stringify(first));
+      assertDestructiveDenial(ps(second), `${JSON.stringify(second)} needs its own check`);
+    }
+  });
+
+  gateCase('a folded PowerShell check does not answer a Bash command with the same bytes', () => {
+    const ps = runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: 'rm -rf C:/tmp/x1\r\nrm -rf C:/tmp/x2' } });
+    assert.strictEqual(roDecision(ps), 'deny');
+    assert.strictEqual(roDecision(roBash('rm -rf C:/tmp/x1\nrm -rf C:/tmp/x2')), 'deny', 'Bash needs its own check');
+  });
+
+  gateCase('commands that differ only in isolated surrogates keep separate checks', () => {
+    assert.strictEqual(roDecision(roBash("rm -rf 'demo\uDC80'")), 'deny');
+    assert.strictEqual(roDecision(roBash("rm -rf 'demo\uDC81'")), 'deny', 'a host may pass these on as different bytes');
+  });
+
+  gateCase('a command that spells out another key\'s shell prefix gets its own check', () => {
+    assert.strictEqual(roDecision(roBash('rm -rf "demo-$?"')), 'deny');
+    assert.strictEqual(roDecision(roBash('Bash\nrm -rf "demo-$?"')), 'deny', 'the shell name is not part of the hashed text');
+    assert.strictEqual(roDecision(roBash('bash\nrm -rf "demo-$?"')), 'deny');
+  });
+
+  gateCase('a Bash check does not answer a PowerShell command with the same bytes', () => {
+    assert.strictEqual(roDecision(roBash('rm -rf C:/tmp/y1')), 'deny');
+    const ps = runPowerShellHook({ tool_name: 'PowerShell', tool_input: { command: 'rm -rf C:/tmp/y1' } });
+    assert.strictEqual(roDecision(ps), 'deny', 'PowerShell needs its own check');
+  });
+
+  gateCase('transcript state saved under the pre-upgrade key is still found', () => {
+    const crypto = require('crypto');
+    const tx = 'C:\\Users\\Dev\\Session-Upgrade.jsonl';
+    const txHash = value => crypto.createHash('sha256').update(value).digest('hex').slice(0, 24);
+    const legacy = `state-tx-${txHash(path.resolve(tx))}.json`;
+    const canonical = `state-tx-${txHash('c:/users/dev/session-upgrade.jsonl')}.json`;
+    idleSeed(legacy, 2 * DAY);
+    assert.strictEqual(roDecision(roBash('npm test', { transcript_path: tx }, idleEnvNoIds)), undefined,
+      'an unchanged transcript path keeps the checks answered before the upgrade');
+    assert.deepStrictEqual(idleStateFiles(), [canonical], 'the legacy file is migrated to the canonical name, not duplicated');
+  });
+
+  gateCase('legacy transcript state never replaces canonical state that already exists', () => {
+    const crypto = require('crypto');
+    const tx = 'C:\\Users\\Dev\\Session-Both.jsonl';
+    const txHash = value => crypto.createHash('sha256').update(value).digest('hex').slice(0, 24);
+    const legacyFile = path.join(stateDir, `state-tx-${txHash(path.resolve(tx))}.json`);
+    const canonicalFile = path.join(stateDir, `state-tx-${txHash('c:/users/dev/session-both.jsonl')}.json`);
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.writeFileSync(legacyFile, JSON.stringify({ checked: ['__bash_session__'], last_active: Date.now() - DAY }), 'utf8');
+    fs.writeFileSync(canonicalFile, JSON.stringify({ checked: ['canonical-only'], last_active: Date.now() }), 'utf8');
+    roBash('npm test', { transcript_path: tx }, idleEnvNoIds);
+    const state = JSON.parse(fs.readFileSync(canonicalFile, 'utf8'));
+    assert.ok(state.checked.includes('canonical-only'), 'the newer canonical state is kept');
+    assert.ok(fs.existsSync(legacyFile), 'the legacy file is left alone, not moved over the canonical one');
   });
 
   gateCase('state keyed by the project fallback still expires after 30 idle minutes', () => {
@@ -8221,9 +8379,9 @@ process.on('exit', () => write(process.env.GATEGUARD_TEST_COUNTER, String(count)
     const oldProj = idleSeed(`state-proj-${'b'.repeat(24)}.json`, 0);
     const oldTmp = path.join(stateDir, 'state-recent-session.json.tmp.1.abcd');
     fs.writeFileSync(oldTmp, '{}', 'utf8');
-    age(recentSession, 2 * HOUR);
-    age(recentTx, 2 * HOUR);
-    age(oldSession, 17 * HOUR);
+    age(recentSession, 7 * DAY);
+    age(recentTx, 7 * DAY);
+    age(oldSession, 61 * DAY);
     age(oldProj, 61 * 60 * 1000);
     age(oldTmp, 61 * 60 * 1000);
     loadDirectHook();
