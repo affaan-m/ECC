@@ -23,6 +23,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const { spawn, spawnSync } = require('child_process');
+const { findShellBinary } = require('../../scripts/hooks/observe-runner');
 
 let passed = 0;
 let failed = 0;
@@ -323,8 +324,59 @@ async function runKilledOwner() {
   }
 }
 
+// Native Windows: no sandbox, because the point is the real path from Git Bash
+// through whatever python3 resolves to, down to the msvcrt lock.
+async function runWindowsLock(shell) {
+  const testDir = createTempDir();
+  const guard = path.join(testDir, '.observer-signal-counter.lock.v2');
+  const counterFile = path.join(testDir, '.observer-signal-counter');
+  const posix = p => `/${p[0].toLowerCase()}${p.slice(2).replace(/\\/g, '/')}`;
+  const input = JSON.stringify({ tool_name: 'Read', tool_input: {}, session_id: 'test-session', cwd: testDir });
+  const observe = () => new Promise((resolve, reject) => {
+    const child = spawn(shell, [posix(observeShPath), 'post'], {
+      env: { ...process.env, CLV2_HOMUNCULUS_DIR: posix(testDir), CLAUDE_PROJECT_DIR: '', CLAUDE_CODE_ENTRYPOINT: 'cli',
+        ECC_HOOK_PROFILE: 'standard', ECC_SKIP_OBSERVE: '0', ECC_OBSERVER_SIGNAL_EVERY_N: '100000' },
+      stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true, timeout: 20000
+    });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    child.on('error', reject);
+    child.on('close', code => (code === 0 ? resolve() : reject(new Error(`observe.sh failed code=${code}: ${stderr.trim()}`))));
+    child.stdin.end(input);
+  });
+  const counter = () => fs.readFileSync(counterFile, 'utf8').trim();
+  let owner;
+  try {
+    fs.mkdirSync(path.join(testDir, '.observer-signal-counter.lock'));
+    fs.writeFileSync(counterFile, '7\n');
+    owner = spawn('python', ['-u', '-c',
+      'import msvcrt,sys,time\nf=open(sys.argv[1],"a+b")\nf.write(b"0")\nf.flush()\nf.seek(0)\nmsvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)\nprint("locked",flush=True)\ntime.sleep(60)', guard],
+    { windowsHide: true });
+    await new Promise((resolve, reject) => {
+      owner.once('error', reject);
+      owner.once('close', () => reject(new Error('lock owner exited early')));
+      owner.stdout.once('data', resolve);
+    });
+    const started = Date.now();
+    await observe();
+    assert.ok(Date.now() - started >= 2000, 'a busy lock must be waited for, not treated as an interpreter failure');
+    assert.strictEqual(counter(), '7', 'busy lock must not allow an unlocked update');
+    const closed = new Promise(resolve => owner.once('close', resolve));
+    owner.kill(); // TerminateProcess on Windows
+    await closed;
+    await observe();
+    assert.strictEqual(counter(), '8', 'Windows must release the lock of a terminated owner');
+  } finally {
+    if (owner) owner.kill();
+    cleanupDir(testDir);
+  }
+}
+
 (async () => {
-  if (!isWindows && hasPython) {
+  const windowsShell = isWindows && spawnSync('python', ['--version']).status === 0 ? findShellBinary() : null;
+  if (windowsShell) {
+    await asyncTest('native Windows waits for a busy lock and recovers from a terminated owner', () => runWindowsLock(windowsShell));
+  } else if (!isWindows && hasPython) {
     await asyncTest('sequential invocations increment the counter exactly once each', runSequential);
     await asyncTest('concurrent invocations never lose a counter increment', runConcurrent);
     await asyncTest('stranded mkdir lock cannot delay or freeze later observations', runStrandedLock);
@@ -341,7 +393,7 @@ async function runKilledOwner() {
         () => runCounterBoundary('08\n', 20, 9, forcePython));
     }
   } else {
-    console.log('  - skipping shell-execution tests (requires non-Windows + python3)');
+    console.log('  - skipping shell-execution tests (requires python, and Git Bash on Windows)');
   }
 
   console.log('\n=== Test Results ===');
