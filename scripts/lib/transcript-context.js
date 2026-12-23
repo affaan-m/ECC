@@ -87,7 +87,8 @@ function extractUsageTokens(record) {
  * @param {boolean} [options.ignoreSidechain] - Ignore sidechain usage for a main-session signal.
  * @param {boolean} [options.includePreviousUsage] - Include the previous distinct usage total, if visible.
  * @returns {{ tokens: number, model: string, previousTokens?: number | null } | null} Latest context size, or
- *   null when the transcript is missing, unreadable, or has no usage records.
+ *   null when the transcript is missing, unreadable, or has no usage records
+ *   since the last compaction.
  */
 function readLatestContextTokens(transcriptPath, options = {}) {
   if (typeof transcriptPath !== 'string' || !transcriptPath) {
@@ -120,6 +121,9 @@ function readLatestContextTokens(transcriptPath, options = {}) {
     }
 
     if (options.ignoreSidechain && record && record.isSidechain === true) continue;
+    // Usage recorded before a compaction no longer describes the context, so
+    // there is no current reading until the next assistant turn reports one.
+    if (!latest && record && record.type === 'system' && record.subtype === 'compact_boundary' && record.isSidechain !== true) return null;
     const tokens = extractUsageTokens(record);
     if (tokens > 0) {
       const model = record.message && typeof record.message.model === 'string' ? record.message.model : '';
