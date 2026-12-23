@@ -212,31 +212,84 @@ _clv2_pick_install_manager_launcher() {
   _CLV2_LAUNCHER_PATH="$_local/Python/bin/${_candidate}.exe"
 }
 
+# Sets _CLV2_LAUNCHER_PATH to the interpreter behind a pyenv-win shim.
+# Returns 0 when it is set, 1 when $1 is not a pyenv-win shim, and 2 when it is
+# a shim whose interpreter could not be found.
+_clv2_pick_pyenv_win_interpreter() {
+  # pyenv-win puts shims named python3/python in <root>/shims. Under Git Bash
+  # the shim is a shell script that runs `pyenv exec`, which is a batch file,
+  # and cmd.exe cuts an argument at its first newline. Every `python -c` in
+  # this hook passes a multi-line program, so through the shim Python is handed
+  # a fragment of the batch file and fails ("IndentationError: unexpected
+  # indent" on `||  goto :error`), on every tool call. The interpreter the shim
+  # would start is <root>/versions/<version>/python.exe, with the global
+  # version named on the first line of <root>/version, so it is found here with
+  # builtins only. A local .python-version is not consulted: this hook only
+  # needs the standard library, so any installed interpreter will do.
+  _CLV2_LAUNCHER_PATH=""
+  local _candidate="$1" _resolved="" _root _version=""
+  if [ "${BASH_VERSINFO[0]:-0}" -ge 4 ] && hash "$_candidate" 2>/dev/null; then
+    _resolved="${BASH_CMDS[$_candidate]:-}"
+  fi
+  if [ -z "$_resolved" ]; then
+    _resolved="$(command -v "$_candidate" 2>/dev/null || true)"
+  fi
+  case "$_resolved" in
+    */pyenv-win/shims/*) ;;
+    *) return 1 ;;
+  esac
+  _root="${_resolved%/shims/*}"
+  [ -r "$_root/version" ] || return 2
+  IFS= read -r _version < "$_root/version" || true
+  _version="${_version%$'\r'}"
+  case "$_version" in
+    ""|*/*|*\\*|.*) return 2 ;;
+  esac
+  [ -f "$_root/versions/$_version/python.exe" ] && [ -x "$_root/versions/$_version/python.exe" ] || return 2
+  _CLV2_LAUNCHER_PATH="$_root/versions/$_version/python.exe"
+}
+
+# Sets _CLV2_RESOLVED_PYTHON for candidate $1. Returns 1 when the candidate is
+# missing or unusable, and 2 when it is a pyenv-win shim with no interpreter
+# found behind it, so the caller can try the next candidate first.
+_clv2_try_python_candidate() {
+  local _candidate="$1" _shim_status=0
+  command -v "$_candidate" >/dev/null 2>&1 || return 1
+  _is_windows_app_installer_stub "$_candidate" && return 1
+  if _clv2_pick_install_manager_launcher "$_candidate"; then
+    _CLV2_RESOLVED_PYTHON="$_CLV2_LAUNCHER_PATH"
+    return 0
+  fi
+  _clv2_pick_pyenv_win_interpreter "$_candidate" || _shim_status=$?
+  case "$_shim_status" in
+    0) _CLV2_RESOLVED_PYTHON="$_CLV2_LAUNCHER_PATH" ;;
+    1) _CLV2_RESOLVED_PYTHON="$_candidate" ;;
+    *) return 2 ;;
+  esac
+}
+
 # Sets _CLV2_RESOLVED_PYTHON instead of printing, so the hot path can resolve
 # the interpreter without a command-substitution subshell.
 _clv2_pick_python_cmd() {
   _CLV2_RESOLVED_PYTHON=""
+  local _candidate _status _shim_fallback=""
 
   if [ -n "${CLV2_PYTHON_CMD:-}" ] && command -v "$CLV2_PYTHON_CMD" >/dev/null 2>&1; then
     _CLV2_RESOLVED_PYTHON="$CLV2_PYTHON_CMD"
     return 0
   fi
 
-  if command -v python3 >/dev/null 2>&1 && ! _is_windows_app_installer_stub python3; then
-    if _clv2_pick_install_manager_launcher python3; then
-      _CLV2_RESOLVED_PYTHON="$_CLV2_LAUNCHER_PATH"
-    else
-      _CLV2_RESOLVED_PYTHON="python3"
-    fi
-    return 0
-  fi
+  for _candidate in python3 python; do
+    _status=0
+    _clv2_try_python_candidate "$_candidate" || _status=$?
+    [ "$_status" -eq 0 ] && return 0
+    [ "$_status" -eq 2 ] && [ -z "$_shim_fallback" ] && _shim_fallback="$_candidate"
+  done
 
-  if command -v python >/dev/null 2>&1 && ! _is_windows_app_installer_stub python; then
-    if _clv2_pick_install_manager_launcher python; then
-      _CLV2_RESOLVED_PYTHON="$_CLV2_LAUNCHER_PATH"
-    else
-      _CLV2_RESOLVED_PYTHON="python"
-    fi
+  # Only pyenv-win shims with no interpreter behind them: keep the shim, as
+  # before, instead of reporting that there is no Python.
+  if [ -n "$_shim_fallback" ]; then
+    _CLV2_RESOLVED_PYTHON="$_shim_fallback"
     return 0
   fi
 
