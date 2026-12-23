@@ -104,6 +104,19 @@ test('reads a here-document message given to -am', () => {
   assert.deepStrictEqual(issueTypes(command), ['format']);
 });
 
+test('checks a commit run through command, env or another wrapper', () => {
+  for (const prefix of ['command', 'env GIT_EDITOR=true', 'nohup']) {
+    assert.deepStrictEqual(issueTypes(`${prefix} git commit -m "Fix stuff."`), ['format', 'punctuation'], prefix);
+  }
+});
+
+test('a literal double quote in a here-document body keeps the whole message', () => {
+  const command = 'git commit -m "$(cat <<\'EOF\'\nfix: handle input\n\nRemove the extra " character.\nEOF\n)"';
+  const res = hook.validateCommitMessage(command);
+  assert.strictEqual(res.message, 'fix: handle input\n\nRemove the extra " character.');
+  assert.deepStrictEqual(res.issues, []);
+});
+
 test('the hook checks an -am message when the change is modified but not staged', () => {
   inRepoWithCommittedFile((repoDir, stderr) => {
     fs.writeFileSync(path.join(repoDir, 'index.js'), 'const clean = false;\n');

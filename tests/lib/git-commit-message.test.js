@@ -25,10 +25,10 @@ function test(name, fn) {
   }
 }
 
-/** The raw text from the message start to the end of its command, or null. */
+/** The raw text from the message start to the end of the command, or null. */
 function messageText(command) {
   const found = findCommitMessage(command);
-  return found === null ? null : found.segment.slice(found.start);
+  return found === null ? null : found.text.slice(found.start);
 }
 
 console.log('\n=== Testing git-commit-message.js ===\n');
@@ -69,7 +69,7 @@ test('only the git commit command itself is read', () => {
   assert.strictEqual(findCommitMessage('echo -am x && git commit'), null);
   assert.strictEqual(findCommitMessage('echo -m "fix: a"; git status'), null);
   assert.strictEqual(messageText('echo -am x && git commit -m "fix: a"'), '"fix: a"');
-  assert.strictEqual(messageText('git add . && git commit -am "fix: a" && git push'), '"fix: a"');
+  assert.strictEqual(messageText('git add . && git commit -am "fix: a" && git push'), '"fix: a" && git push');
   assert.strictEqual(findCommitMessage('git status -m x'), null);
 });
 
@@ -78,6 +78,28 @@ test('git options before commit and environment assignments are skipped', () => 
   assert.strictEqual(messageText('git -c core.editor=true commit -m "fix: a"'), '"fix: a"');
   assert.strictEqual(messageText('GIT_EDITOR=true git commit -m "fix: a"'), '"fix: a"');
   assert.strictEqual(messageText('/usr/bin/git commit -m "fix: a"'), '"fix: a"');
+});
+
+test('wrappers that run the next command are skipped', () => {
+  for (const prefix of ['command', 'env', 'env GIT_EDITOR=true', 'env -u HOME', 'exec', 'nohup', 'time', 'command env X=1']) {
+    assert.strictEqual(messageText(`${prefix} git commit -m "fix: a"`), '"fix: a"', prefix);
+  }
+  assert.strictEqual(findCommitMessage('env ls -m x'), null);
+  assert.strictEqual(findCommitMessage('command -v git'), null);
+});
+
+test('the message offset is in the original command, after a quoted copy of the same text', () => {
+  const command = 'echo "git commit -m x" && git commit -m "fix: a"';
+  const found = findCommitMessage(command);
+  assert.strictEqual(found.text, command);
+  assert.strictEqual(found.start, command.lastIndexOf('"fix: a"'));
+});
+
+test('a literal quote in a here-document body does not move the message start', () => {
+  const command = 'git commit -m "$(cat <<\'EOF\'\nfix: handle input\n\nRemove the extra " character.\nEOF\n)"';
+  const found = findCommitMessage(command);
+  assert.strictEqual(found.text, command);
+  assert.strictEqual(found.start, command.indexOf('"$('));
 });
 
 test('a quoted word is not a flag cluster', () => {

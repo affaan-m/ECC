@@ -304,17 +304,17 @@ function validateCommitMessage(command) {
   // attached (-m"msg", -m=msg), and not a value another option consumes (-F -m.txt).
   const found = findCommitMessage(command);
   if (!found) return null;
-  const { segment, start } = found;
+  const { text, start } = found;
 
   // A message written as -m "$(cat <<'EOF' ... EOF)", as Claude Code writes them, is the
   // body of that here-document. It is read from the command itself, since it may hold quotes.
-  const value = segment.slice(start + 1);
-  const heredoc = segment.startsWith('"$(', start) ? heredocBody(value) : null;
+  const value = text.slice(start + 1);
+  const heredoc = text.startsWith('"$(', start) ? heredocBody(value) : null;
   const fromHeredoc = heredoc && readHeredocMessage(value, heredoc);
   if (fromHeredoc?.issue) return { message: null, issues: [fromHeredoc.issue] };
   // Otherwise the message is that one shell word with its quoting removed, as Bash passes
   // it to Git: in double quotes a backslash escapes only $ ` " \ and a newline.
-  const word = fromHeredoc ? null : readWord(segment, start);
+  const word = fromHeredoc ? null : readWord(text, start);
   const message = fromHeredoc?.message ?? word?.word;
   if (typeof message !== 'string') return null;
   // The format rules apply to the subject.
