@@ -163,14 +163,14 @@ function joinLines(lines) {
   }).join('\n');
 }
 
-function openListItem(text) {
-  const task = text.match(/^\[([ xX])\]\s+(.*)$/s);
+function openListItem(content) {
+  const task = content[0].match(/^\[([ xX])\]\s+(.*)$/);
   if (task) {
     const checked = task[1].trim() ? ' checked' : '';
     return '<li class="task"><input type="checkbox" disabled' + checked + '> ' +
-      renderInline(task[2]);
+      renderInline(joinLines([task[2], ...content.slice(1)]));
   }
-  return '<li>' + renderInline(text);
+  return '<li>' + renderInline(joinLines(content));
 }
 
 function listTag(marker) {
@@ -198,7 +198,7 @@ function buildListBlock(items) {
       parts.push('<' + tag + start + '>\n');
       stack.push({ indent, tag });
     }
-    parts.push(openListItem(joinLines(content)));
+    parts.push(openListItem(content));
   }
   while (stack.length) closeList();
   return parts.join('').trimEnd();
@@ -216,18 +216,17 @@ function startsBlock(line, nextLine) {
 // Read the run of list items that begins at `start`. A wrapped line has no
 // marker of its own and goes on with the item above it.
 function readListItems(lines, start) {
-  const items = [];
-  let end = start;
-  for (; end < lines.length; end++) {
-    const m = lines[end].match(LIST_ITEM_RE);
-    if (m) {
-      items.push({ indent: m[1].length, marker: m[2], content: [m[3]] });
-    } else if (lines[end].trim() && !startsBlock(lines[end], lines[end + 1])) {
-      items.at(-1).content.push(lines[end]);
-    } else {
-      break;
-    }
-  }
+  const isItem = (line) => LIST_ITEM_RE.test(line);
+  const isWrapped = (line, next) => line.trim() !== '' && !startsBlock(line, next);
+  let end = start + 1;
+  while (end < lines.length && (isItem(lines[end]) || isWrapped(lines[end], lines[end + 1]))) end += 1;
+
+  const run = lines.slice(start, end);
+  const markers = run.flatMap((line, index) => (isItem(line) ? [index] : []));
+  const items = markers.map((at, n) => {
+    const [, space, marker, text] = run[at].match(LIST_ITEM_RE);
+    return { indent: space.length, marker, content: [text, ...run.slice(at + 1, markers[n + 1])] };
+  });
   return { items, end };
 }
 
