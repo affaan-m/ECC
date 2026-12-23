@@ -916,6 +916,17 @@ test('a higher-precedence true does not blame an overridden false', () => {
   });
 });
 
+test('an explicit disable saved with a UTF-8 BOM is still recognized', () => {
+  withFixture({ plugins: [plugin('project', { enabled: false })] }, fixture => {
+    const projectSettings = path.join(fixture.projectRoot, '.claude', 'settings.json');
+    writeExplicitDisable(projectSettings);
+    fs.writeFileSync(projectSettings, '\uFEFF' + fs.readFileSync(projectSettings, 'utf8'));
+    const error = captureError(() => migrateClaudePluginScope(migrationOptions(fixture, 'project')));
+    assert.strictEqual(error.code, 'DESTINATION_EXPLICITLY_DISABLED');
+    assert.deepStrictEqual(mutationCalls(fixture), []);
+  });
+});
+
 test('an unrelated local plugin entry leaves the project choice effective', () => {
   withFixture({ plugins: [plugin('project', { enabled: false })] }, fixture => {
     const projectSettings = path.join(fixture.projectRoot, '.claude', 'settings.json');
