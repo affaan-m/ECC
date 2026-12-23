@@ -97,24 +97,26 @@ function findOpener(open, run, searched) {
 // text, so elements never overlap.
 function applyEmphasis(text) {
   const marks = readMarks(text);
-  const open = [];
+  const paired = new Map();
   const searched = new Map();
-  for (const run of marks) {
+  const open = [];
+  for (const mark of marks) {
+    let run = mark;
     while (run.closes && run.left) {
       const at = findOpener(open, run, searched);
       if (at < 0) break;
-      const opener = open[at];
-      const width = Math.min(opener.left, run.left, 2);
+      const width = Math.min(open[at].left, run.left, 2);
       const tag = run.mark === '~' ? 'del' : width === 2 ? 'strong' : 'em';
-      opener.after = '<' + tag + '>' + opener.after;
-      run.before += '</' + tag + '>';
-      opener.left -= width;
-      run.left -= width;
-      open.length = opener.left ? at + 1 : at;
+      const opener = { ...open[at], left: open[at].left - width, after: '<' + tag + '>' + open[at].after };
+      run = { ...run, left: run.left - width, before: run.before + '</' + tag + '>' };
+      paired.set(opener.start, opener);
+      open.length = at;
+      if (opener.left) open.push(opener);
     }
+    paired.set(run.start, run);
     if (run.opens && run.left) open.push(run);
   }
-  const parts = marks.map((run, i) =>
+  const parts = Array.from(paired.values()).map((run, i) =>
     run.before + run.mark.repeat(run.left) + run.after + text.slice(run.end, marks[i + 1]?.start));
   return text.slice(0, marks[0]?.start) + parts.join('');
 }
