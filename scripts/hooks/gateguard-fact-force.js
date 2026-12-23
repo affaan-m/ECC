@@ -1658,18 +1658,26 @@ function readLongOptionValue(args, idx) {
   return idx + 1 < args.length ? args[idx + 1] : '';
 }
 
-function isBlockedReporterOption(runner, args, idx) {
+function checkReporterOption(runner, args, idx) {
   const opt = args[idx].split('=')[0].toLowerCase();
   if (runner === 'node-test') {
-    if (opt.startsWith('--test-reporter-')) return true;
+    if (opt.startsWith('--test-reporter-')) return 'block';
     if (opt === '--test-reporter') {
-      return !TRUNCATE_NODE_BUILTIN_REPORTERS.has(readLongOptionValue(args, idx).toLowerCase());
+      return TRUNCATE_NODE_BUILTIN_REPORTERS.has(readLongOptionValue(args, idx).toLowerCase()) ? 'allow' : 'block';
     }
-    return false;
+    return null;
   }
-  if (runner === 'mocha' && matchesLongOptionOrPrefix(args[idx], ['--reporter'])) return true;
+  if (runner === 'mocha' && matchesLongOptionOrPrefix(args[idx], ['--reporter'])) return 'block';
   if (runner === 'vitest' && opt === '--reporter') {
-    return !TRUNCATE_VITEST_BUILTIN_REPORTERS.has(readLongOptionValue(args, idx).toLowerCase());
+    return TRUNCATE_VITEST_BUILTIN_REPORTERS.has(readLongOptionValue(args, idx).toLowerCase()) ? 'allow' : 'block';
+  }
+  return null;
+}
+
+function hasBlockedShortFlag(shortFlags, blockedChars, valueTakingChars = '') {
+  for (const ch of shortFlags) {
+    if (blockedChars.includes(ch)) return true;
+    if (valueTakingChars.includes(ch)) return false;
   }
   return false;
 }
@@ -1677,16 +1685,19 @@ function isBlockedReporterOption(runner, args, idx) {
 function isBlockedTruncateTestArg(runner, args, idx) {
   const arg = args[idx];
   if (TRUNCATE_SQL_FILE_EXT.test(arg)) return true;
+  const reporterDecision = checkReporterOption(runner, args, idx);
+  if (reporterDecision === 'block') return true;
+  if (reporterDecision === 'allow') return false;
   if (matchesLongOptionOrPrefix(arg, TRUNCATE_BLOCKED_TEST_LONG_OPTIONS)) return true;
-  if (isBlockedReporterOption(runner, args, idx)) return true;
   if (runner === 'go-test') return /^--?(?:test\.)?(?:exec|o|trace|outputdir|[a-z]*profile)(?:=|$)/i.test(arg);
   const shortFlags = arg.startsWith('-') && !arg.startsWith('--') ? arg.slice(1) : '';
   if (!shortFlags) return false;
-  if (runner === 'node-test') return /[eprc]/.test(shortFlags);
-  if (runner === 'mocha') return /[roRc]/.test(shortFlags);
-  if (runner === 'jest' || runner === 'vitest' || runner === 'playwright') return /c/.test(shortFlags);
-  if (runner === 'bun-test') return /r/.test(shortFlags);
-  if (runner === 'pytest') return /[poc]/.test(shortFlags);
+  if (runner === 'node-test') return hasBlockedShortFlag(shortFlags, 'eprc');
+  if (runner === 'mocha') return hasBlockedShortFlag(shortFlags, 'roRc', 'gftj');
+  if (runner === 'jest' || runner === 'vitest') return hasBlockedShortFlag(shortFlags, 'c', 't');
+  if (runner === 'playwright') return hasBlockedShortFlag(shortFlags, 'c', 'gj');
+  if (runner === 'bun-test') return hasBlockedShortFlag(shortFlags, 'r', 't');
+  if (runner === 'pytest') return hasBlockedShortFlag(shortFlags, 'poc', 'kmrWn');
   return false;
 }
 
