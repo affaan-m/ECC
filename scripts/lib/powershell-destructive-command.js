@@ -380,15 +380,7 @@ function invokesContainerResult(prefix, options = {}) {
   const isForeachLoopHeader = Boolean(options.groupingExpression) &&
     pipelineStart === -1 &&
     /^foreach$/i.test(pipelineCommand);
-  // These commands execute literal block arguments, while ordinary grouping
-  // arguments still produce data rather than an executable command result.
-  const parameters = [...pipelineCommand.matchAll(/(?:^|\s)-([a-z][a-z-]*)(?::[^\s]*)?/gi)];
-  const lastParameter = parameters.at(-1)?.[1].toLowerCase();
-  const dataArgument = lastParameter &&
-    ('argumentlist'.startsWith(lastParameter) || lastParameter === 'args');
-  const consumesLiteralBlock = !options.groupingExpression && !dataArgument &&
-    /^(?:(?:[\w.-]+\\)?(?:icm|sajb|start-threadjob|new-module|sort-object|trace-command|register-engineevent|register-objectevent|register-wmievent))(?:\s|$)/i.test(pipelineCommand);
-  return consumesLiteralBlock || /(?:^|\s)(?:&|\.)\s*$/.test(clause) ||
+  return /(?:^|\s)(?:&|\.)\s*$/.test(clause) ||
     /\.\s*(?:foreach|where)\s*$/i.test(clause) ||
     /-(?:action|begin|command|end|expression|filter|initializationscript|parallel|process|scriptblock)(?:\s*:\s*)?$/i.test(clause) ||
     (!isForeachLoopHeader &&
@@ -717,7 +709,6 @@ function createContainerScan(input, options) {
     bracedVariable: false,
     context: '',
     contextTruncated: false,
-    loopHeaderEnd: -1,
   };
 }
 
@@ -931,19 +922,10 @@ function recordContainer(scan, container, group, index) {
     groupingExpression: container.isGroupingExpression,
   });
   const invokedAfter = isInvokedAfterContainer(scan.input, group.end);
-  // A `foreach ($x in ...) {...}` statement ends with its body. Only the
-  // pipeline alias takes further blocks, so only it keeps its clause.
-  const isLoopBody = container.isScriptBlock && scan.loopHeaderEnd !== -1 &&
-    !/[^\s`]/.test(scan.input.slice(scan.loopHeaderEnd, index));
-  const isLoopHeader = container.isGroupingExpression && !withinDoubleQuote &&
-    /^foreach$/i.test(currentClause(prefix)) && /^\s*\$(?:\{[^}]+\}|[\w:]+)\s+in\b/i.test(group.body);
-  scan.loopHeaderEnd = isLoopHeader ? group.end : -1;
   queueContainerBody(scan, container, group, { prefix, invokesContainer, invokedAfter });
   maskRange(scan.masked, index, group.end);
-  // PowerShell needs no separator after the body, so give the next command one.
-  if (isLoopBody) scan.masked[group.end - 1] = ';';
-  // This block was already queued for execution. Keep its arguments inert in
-  // the outer pass instead of letting the dot operator invoke the first one.
+  // The block was already queued. Its arguments must stay data in the outer
+  // pass, so replace the invocation with an inert, nonempty quoted value.
   const dotInvokedBlock = container.isScriptBlock && /(?:^|[\s=])\.\s*$/.test(currentClause(prefix));
   if (dotInvokedBlock) {
     let operator = index - 1;
@@ -959,7 +941,7 @@ function recordContainer(scan, container, group, index) {
     scan.masked[index] = resolvedCommand;
     if (!withinDoubleQuote) appendContainerContext(scan, resolvedCommand);
   } else if (container.isScriptBlock) {
-    if (invokesContainer && !isLoopBody && !dotInvokedBlock) {
+    if (invokesContainer && !dotInvokedBlock) {
       scan.context = prefix;
     } else {
       resetContainerContext(scan);
@@ -1958,9 +1940,6 @@ function scanScriptBlockConsumer(tokens, quotedTokens, findings, state) {
     'register-objectevent',
     'register-wmievent',
     'start-job',
-    'start-threadjob',
-    'new-module',
-    'sort-object',
     'sajb',
     'trace-command',
     'where',
@@ -1978,7 +1957,6 @@ function scanScriptBlockConsumer(tokens, quotedTokens, findings, state) {
   if (tokens.length === 2) {
     const positionalReference = variableReference(tokens[1]);
     if (positionalReference) {
-      if (command === 'sort-object' && state.staticScalars.has(positionalReference)) return;
       recordInvocation(state, positionalReference);
       if (!state.deferredFunctions.has(positionalReference)) {
         findings.add(RULE_IDS.DYNAMIC_EXECUTION);

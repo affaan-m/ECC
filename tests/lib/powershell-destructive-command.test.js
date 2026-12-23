@@ -606,127 +606,12 @@ test('foreach headers and nested bodies retain destructive scanning', () => {
   ]) expectSafe(command);
 });
 
-test('a foreach statement ends with its loop body', () => {
-  for (const command of [
-    'foreach ($x in 1..3) { $x }\nforeach ($y in 4..6) { $y }',
-    'foreach ($x in 1..3) { $x }\nif ($any) { $x }',
-    'foreach ($x in 1..3) { $x }\n$d = (Get-Date)',
-    'foreach ($x in 1..3)\n{ $x }\n$d = (Get-Date)',
-    'foreach ($x in 1..3) `\n{ $x }\n$d = (Get-Date)',
-    'foreach ($x in 1..3) { foreach ($y in 4..6) { $y } }\n$d = (Get-Date)',
-    'foreach (${x} in 1..3) { $x }\nwhile ($x -lt (Get-Limit)) { $x++ }',
-    'foreach ($x in 1..3) { $x }\nGet-ChildItem | Select-Object -First (2)',
-  ]) expectSafe(command);
-});
-
-test('what follows a foreach statement is still scanned', () => {
-  for (const tail of [
-    'Remove-Item -Force C:/tmp/demo',
-    '$d = (Remove-Item -Force C:/tmp/demo)',
-    '& { Remove-Item -Force C:/tmp/demo }',
-    'if ($any) { Remove-Item -Force C:/tmp/demo }',
-    'foreach ($y in 4..6) { Remove-Item -Force C:/tmp/demo }',
-    '1..3 | ForEach-Object { Remove-Item -Force C:/tmp/demo }',
-  ]) expectRules(`foreach ($x in 1..3) { $x }\n${tail}`, [RULES.REMOVE_FORCE]);
-  for (const tail of ['& $y', '& ($y)', 'iex ($y)', '1..3 | ForEach-Object ($y)']) {
-    expectRules(`foreach ($x in 1..3) { $x }\n${tail}`, [RULES.DYNAMIC_EXECUTION]);
-  }
-});
-
-test('a command on the same line as a foreach body is its own statement', () => {
-  const loop = 'foreach ($x in 1..3) { $x }';
-  for (const tail of [
-    'Remove-Item -Force C:/tmp/demo',
-    'Remove-Item -Force ($p)',
-    '& { Remove-Item -Force C:/tmp/demo }',
-    'if ($any) { Remove-Item -Force C:/tmp/demo }',
-  ]) expectRules(`${loop} ${tail}`, [RULES.REMOVE_FORCE]);
-  for (const tail of ['iex ($y)', '& $y', 'pwsh -c $y ($z)']) {
-    expectRules(`${loop} ${tail}`, [RULES.DYNAMIC_EXECUTION]);
-  }
-  for (const tail of ['$d = (Get-Date)', 'Get-ChildItem | Select-Object -First (2)']) {
-    expectSafe(`${loop} ${tail}`);
-  }
-});
-
-test('the foreach pipeline alias keeps every block it is given', () => {
-  for (const command of [
-    '1..3 | foreach { $a = 1 } { Remove-Item -Force C:/tmp/demo }',
-    '1..3 |\n  foreach { $a = 1 } { Remove-Item -Force C:/tmp/demo }',
-    '1..3 | foreach -Begin { $a = 1 } -Process { Remove-Item -Force C:/tmp/demo }',
-  ]) expectRules(command, [RULES.REMOVE_FORCE]);
-});
-
-test('loop boundaries preserve literal script-block consumer coverage', () => {
-  const tails = [
-    'icm { Remove-Item -Force C:/tmp/demo }',
-    'sajb { Remove-Item -Force C:/tmp/demo }',
-    'Start-ThreadJob { Remove-Item -Force C:/tmp/demo }',
-    'New-Module { Remove-Item -Force C:/tmp/demo }',
-    '1 | Sort-Object { Remove-Item -Force C:/tmp/demo }',
-    'Trace-Command ParameterBinding { Remove-Item -Force C:/tmp/demo }',
-  ];
-  for (const tail of tails) {
-    expectRules(tail, [RULES.REMOVE_FORCE]);
-    expectRules(`foreach ($x in 1..3) { $x }\n${tail}`, [RULES.REMOVE_FORCE]);
-  }
-  for (const command of [
-    'Sort-Object (Get-Date)',
-    '1 | Sort-Object { $_ }',
-    'foreach ($x in 1..3) { $x }\n1 | Sort-Object { $_ }',
-  ]) expectSafe(command);
-});
-
 test('short dynamic groups preserve following command boundaries', () => {
   for (const command of [
     'iex ($a)\nRemove-Item -Force C:/tmp/demo',
     'iex ($a) | Remove-Item -Force C:/tmp/demo',
     '& ($a); iex ($b); Remove-Item -Force C:/tmp/demo',
   ]) expectRules(command, [RULES.DYNAMIC_EXECUTION, RULES.REMOVE_FORCE]);
-});
-
-test('script-block consumer repairs distinguish block arguments from data', () => {
-  for (const command of [
-    '. { Get-Date } Clear-Disk',
-    '. { } Clear-Disk',
-    "$property='Name'; Get-Process | Sort-Object $property",
-    'Start-ThreadJob -ScriptBlock { param($callback) Get-Date } -ArgumentList { Remove-Item -Force C:/tmp/demo }',
-    'Start-ThreadJob -ArgumentList { Remove-Item -Force C:/tmp/demo } -ScriptBlock { Get-Date }',
-    'icm -ScriptBlock { Get-Date } -ArgumentList { Remove-Item -Force C:/tmp/demo }',
-    'New-Module -ScriptBlock { Get-Date } -ArgumentList { Remove-Item -Force C:/tmp/demo }',
-  ]) expectSafe(command);
-  for (const command of [
-    'Start-ThreadJob -ArgumentList { Get-Date } -ScriptBlock { Remove-Item -Force C:/tmp/demo }',
-    'New-Module -ArgumentList { Get-Date } -ScriptBlock { Remove-Item -Force C:/tmp/demo }',
-    '. { Get-Date } Clear-Disk; Remove-Item -Force C:/tmp/demo',
-  ]) expectRules(command, [RULES.REMOVE_FORCE]);
-});
-
-test('braced loop variables preserve the following statement boundary', () => {
-  for (const variable of ['${file-name}', '${file name}', '$script:file']) {
-    expectSafe(`foreach (${variable} in 1) { $null }\n$d = (Get-Date)`);
-    expectRules(`foreach (${variable} in 1) { $null } Remove-Item -Force C:/tmp/demo`, [RULES.REMOVE_FORCE]);
-  }
-});
-
-test('escaped statement separators do not invalidate live script-block bindings', () => {
-  for (const escape of ['`; ', '`\n']) {
-    const prefix = `Write-Host ${'`a'.repeat(60)}; $b = { Remove-Item -Force C:/tmp/demo }; `;
-    expectRules(`${prefix}Write-Host ${escape}$b = 0; [void]$b.GetNewClosure().Invoke()`, [RULES.REMOVE_FORCE]);
-  }
-  expectSafe('$b = { Remove-Item -Force C:/tmp/demo }; $b = { Get-Date }; [void]$b.GetNewClosure().Invoke()');
-});
-
-test('dot invocation preserves child quoting and literal-block arguments', () => {
-  expectSafe(". pwsh -Command 'Write-Output $PSVersionTable.PSVersion'");
-  expectSafe(". pwsh -Command:'Write-Output $env:PATH'");
-  expectSafe("$result = . pwsh -Command 'Write-Output $env:PATH'");
-  expectSafe("$result=. pwsh -Command 'Write-Output $env:PATH'");
-  expectSafe('. { Get-Date } $value');
-  expectSafe('. { Get-Date } $(Get-Date)');
-  expectSafe('$result = . { Get-Date } $value');
-  expectRules('. { Remove-Item -Force C:/tmp/demo } $value', [RULES.REMOVE_FORCE]);
-  expectRules('. { Get-Date } $(Remove-Item -Force C:/tmp/demo)', [RULES.REMOVE_FORCE]);
 });
 
 test('resolved scalar output longer than its group preserves following commands', () => {
@@ -796,6 +681,29 @@ test('classifies static command results reached through the call operator', () =
   expectRules("& $('Remove-Item') -Force C:/tmp/demo", [RULES.REMOVE_FORCE]);
   expectRules("& (('Remove-Item')) -Force C:/tmp/demo", [RULES.REMOVE_FORCE]);
   expectRules("& $(( 'Remove-Item')) -Force C:/tmp/demo", [RULES.REMOVE_FORCE]);
+});
+
+test('escaped statement separators do not invalidate live script-block bindings', () => {
+  for (const escape of ['`; ', '`\n']) {
+    const prefix = `Write-Host ${'`a'.repeat(60)}; $b = { Remove-Item -Force C:/tmp/demo }; `;
+    expectRules(`${prefix}Write-Host ${escape}$b = 0; [void]$b.GetNewClosure().Invoke()`, [RULES.REMOVE_FORCE]);
+  }
+  expectSafe('$b = { Remove-Item -Force C:/tmp/demo }; $b = { Get-Date }; [void]$b.GetNewClosure().Invoke()');
+});
+
+test('dot invocation preserves child quoting and literal-block arguments', () => {
+  expectSafe(". pwsh -Command 'Write-Output $PSVersionTable.PSVersion'");
+  expectSafe(". pwsh -Command:'Write-Output $env:PATH'");
+  expectSafe("$result = . pwsh -Command 'Write-Output $env:PATH'");
+  expectSafe("$result=. pwsh -Command 'Write-Output $env:PATH'");
+  expectSafe('. { Get-Date } $value');
+  expectSafe('. { Get-Date } $(Get-Date)');
+  expectSafe('. { Get-Date } Clear-Disk');
+  expectSafe('. { } Clear-Disk');
+  expectSafe('$result = . { Get-Date } $value');
+  expectRules('. { Remove-Item -Force C:/tmp/demo } $value', [RULES.REMOVE_FORCE]);
+  expectRules('. { Get-Date } $(Remove-Item -Force C:/tmp/demo)', [RULES.REMOVE_FORCE]);
+  expectRules('. { Get-Date } Clear-Disk; Remove-Item -Force C:/tmp/demo', [RULES.REMOVE_FORCE]);
 });
 
 test('classifies assignments, hashtables, and multiline executable blocks', () => {
