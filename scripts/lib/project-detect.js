@@ -235,28 +235,6 @@ function readTomlQuotedValue(content, start) {
   return null;
 }
 
-function stripTomlMultilineStrings(content) {
-  const tokens = /#[^\r\n]*|["']/g;
-  const parts = [];
-  let start = 0;
-  for (let token = tokens.exec(content); token; token = tokens.exec(content)) {
-    if (token[0].startsWith('#')) continue;
-    const quoted = readTomlQuotedValue(content, token.index);
-    if (!quoted) {
-      if (content.startsWith(token[0].repeat(3), token.index)) {
-        return parts.concat(content.slice(start, token.index)).join('');
-      }
-      continue;
-    }
-    tokens.lastIndex = quoted.end;
-    if (content.slice(token.index, quoted.end).includes('\n')) {
-      parts.push(content.slice(start, token.index), '""');
-      start = quoted.end;
-    }
-  }
-  return parts.concat(content.slice(start)).join('');
-}
-
 /** Visit TOML keys and table headers without entering strings or comments. */
 function* tomlKeyStarts(content) {
   const tokens = /#[^\n]*|[^ \t\r]/g;
@@ -496,31 +474,74 @@ function getGoDeps(projectDir) {
   }
 }
 
-/**
- * Read Cargo.toml for Rust crate dependencies
- * @param {string} projectDir - Project root directory
- * @returns {string[]} Array of crate names
- */
+function cargoToken(content, index) {
+  const quote = content[index];
+  if (quote === '"' || quote === "'") {
+    const token = readTomlQuotedValue(content, index);
+    if (!token || quote === "'") return token;
+    const value = token.value.replace(/\\(?:u00|U000000|x)([0-7][0-9a-fA-F])|\\./g,
+      (escape, hex) => hex ? String.fromCharCode(parseInt(hex, 16)) : escape);
+    return { value, end: token.end };
+  }
+  const value = /^[a-zA-Z0-9_-]+/.exec(content.slice(index))?.[0];
+  return value && { value, end: index + value.length };
+}
+
+function cargoPath(content, start, header) {
+  let index = skipTomlSpaces(content, start + (header ? 1 : 0));
+  let keys = [];
+  while (keys.length < 5) {
+    const token = cargoToken(content, index);
+    if (!token) break;
+    keys = [...keys, token.value];
+    index = skipTomlSpaces(content, token.end);
+    if (content[index] === (header ? ']' : '=')) {
+      return { keys, value: skipTomlSpaces(content, index + 1) };
+    }
+    if (content[index] !== '.') break;
+    index = skipTomlSpaces(content, index + 1);
+  }
+  return {};
+}
+
+/** Yield declarations in source order, including package overrides after the crate key. */
+function* cargoFields(content) {
+  let table = [];
+  let inline;
+  for (const { index, depth } of tomlKeyStarts(content)) {
+    if (depth > 1 || (depth === 1 && !inline)) continue;
+    const header = depth === 0 && content[index] === '[';
+    const { keys, value } = cargoPath(content, index, header);
+    if (!depth) inline = undefined;
+    if (header) table = keys;
+    if (!keys || !table) continue;
+    const path = header ? keys : [...(depth ? inline : table), ...keys];
+    if (!header && !depth && content[value] === '{') inline = path;
+    const catalog = path[0] === 'workspace' && path[1] === 'dependencies';
+    const offset = catalog ? 1 : path[0] === 'target' ? 2 : 0;
+    const [section, name, field] = path.slice(offset);
+    if (!['dependencies', 'dev-dependencies', 'build-dependencies'].includes(section)) continue;
+    if (!name || !/^[a-zA-Z0-9_-]+$/.test(name) || path.length > offset + 3) continue;
+    const id = JSON.stringify(path.slice(0, offset + 2));
+    const declared = field === 'package' && cargoToken(content, value)?.value;
+    const inherited = field === 'workspace' && content.startsWith('true', value);
+    yield { id, name, catalog, declared, inherited };
+  }
+}
+
+/** Resolve aliases after scanning so a workspace catalog can follow its members. */
 function getRustDeps(projectDir) {
   try {
-    const cargoPath = path.join(projectDir, 'Cargo.toml');
-    if (!fs.existsSync(cargoPath)) return [];
-    const content = fs.readFileSync(cargoPath, 'utf8');
-    const deps = [];
-    let inDependencySection = false;
-    for (const rawLine of stripTomlMultilineStrings(content).split(/\r?\n/)) {
-      const line = rawLine.trimStart();
-      if (line.startsWith('[')) {
-        const table = line.match(/^\[[ \t]*(?<sectionQuote>["']?)(?:dev-)?dependencies\k<sectionQuote>(?:[ \t]*\.[ \t]*(?<crateQuote>["']?)(?<crate>[a-zA-Z0-9_-]+)\k<crateQuote>)?[ \t]*\][ \t]*(?:#.*)?$/);
-        const crate = table?.groups.crate;
-        inDependencySection = Boolean(table && !crate);
-        if (crate) deps.push(crate);
-      } else if (inDependencySection) {
-        const assignment = line.match(/^([a-zA-Z0-9_-]+)\s*=/);
-        if (assignment) deps.push(assignment[1]);
-      }
-    }
-    return deps;
+    const cargoPathname = path.join(projectDir, 'Cargo.toml');
+    if (!fs.existsSync(cargoPathname)) return [];
+    const fields = [...cargoFields(fs.readFileSync(cargoPathname, 'utf8'))];
+    const aliases = new Map(fields.filter(f => f.declared).map(f => [f.id, f.declared]));
+    const inherited = new Set(fields.filter(f => f.inherited).map(f => f.id));
+    const deps = fields.filter(f => !f.catalog).map(({ id, name }) => {
+      const catalog = JSON.stringify(['workspace', 'dependencies', name]);
+      return aliases.get(id) || (inherited.has(id) && aliases.get(catalog)) || name;
+    });
+    return [...new Set(deps)];
   } catch {
     return [];
   }
