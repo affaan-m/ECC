@@ -1,8 +1,8 @@
 'use strict';
 
-const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { readConfigText } = require('../config-text');
 
 // Claude Code stores MCP servers under "mcpServers" in ~/.claude.json (user
 // scope) and in project-local .mcp.json files (project scope). Each entry:
@@ -25,13 +25,11 @@ function mapClaudeServer(name, raw, source) {
 }
 
 function readMcpServersBlock(filePath, scope) {
-  if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-    return [];
-  }
-
   let parsed;
   try {
-    parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const text = readConfigText(filePath);
+    if (text === null) return [];
+    parsed = JSON.parse(text);
   } catch {
     return [];
   }

@@ -443,6 +443,42 @@ test('readers return [] for missing files, malformed JSON, and missing blocks', 
   assert.deepStrictEqual(readCodexMcp({ homeDir: home }), []);
 });
 
+test('readers return the config they checked when the path is replaced in between', () => {
+  const home = tmpHome();
+  for (const [relativePath, read, configWith] of [
+    ['.claude.json', readClaudeCodeMcp, name => JSON.stringify({ mcpServers: { [name]: GITHUB_STDIO } })],
+    ['.codex/config.toml', readCodexMcp, name => `[mcp_servers.${name}]\ncommand = "npx"\n`],
+    ['.config/opencode/opencode.json', readOpencodeMcp, name => JSON.stringify({ mcp: { [name]: { type: 'local', command: ['npx'] } } })]
+  ]) {
+    const file = path.join(home, relativePath);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, configWith('checked'), 'utf8');
+    fs.writeFileSync(`${file}.new`, configWith('unchecked'), 'utf8');
+    const { statSync, fstatSync } = fs;
+    let replaced = false;
+    // Another file takes the path as soon as the reader has checked what is there.
+    const thenReplace = stats => {
+      if (!replaced) {
+        replaced = true;
+        fs.renameSync(file, `${file}.old`);
+        fs.renameSync(`${file}.new`, file);
+      }
+      return stats;
+    };
+    fs.statSync = (target, ...rest) => (target === file ? thenReplace(statSync(target, ...rest)) : statSync(target, ...rest));
+    fs.fstatSync = (...args) => thenReplace(fstatSync(...args));
+    let names;
+    try {
+      names = read({ homeDir: home }).map(record => record.name);
+    } finally {
+      Object.assign(fs, { statSync, fstatSync });
+    }
+    assert.ok(replaced, `${relativePath}: replaced after the check`);
+    assert.deepStrictEqual(names, ['checked'], relativePath);
+    assert.deepStrictEqual(read({ homeDir: home }).map(record => record.name), ['unchecked'], `${relativePath}: next read`);
+  }
+});
+
 test('codex reader returns [] when no TOML parser is available', () => {
   const home = tmpHome();
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
