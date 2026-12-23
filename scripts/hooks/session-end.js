@@ -41,6 +41,22 @@ function slashCommandText(text) {
 }
 
 /**
+ * Text to keep for an `isMeta` entry: nothing for an injected skill body, the
+ * typed command for a slash command's expanded body, the text itself otherwise.
+ */
+function metaEntryText(entry, cleaned, tally) {
+  // Injected in response to a tool call (e.g. a skill body), never a human prompt.
+  if (entry.sourceToolUseID) return '';
+  // The expanded body of a slash command is its child in the same prompt.
+  // Without both ids it cannot be told apart from a genuine prompt.
+  const command = tally.slashCommands.get(entry.parentUuid);
+  if (!command || command.promptId !== entry.promptId) return cleaned;
+  // Record the command once, even if its body spans entries.
+  tally.slashCommands.set(entry.parentUuid, { ...command, typed: '' });
+  return command.typed;
+}
+
+/**
  * Text of a user turn, or '' when the entry is not a user ask worth keeping.
  */
 function userMessageText(entry, tally) {
@@ -60,16 +76,7 @@ function userMessageText(entry, tally) {
   // human prompts. Exclude known structured noise instead of
   // discarding every metadata-marked user turn.
   if (HARNESS_NOISE.test(cleaned) || isClassifierNotice(cleaned)) return '';
-  if (entry.isMeta !== true) return cleaned;
-  // Injected in response to a tool call (e.g. a skill body), never a human prompt.
-  if (entry.sourceToolUseID) return '';
-  // The expanded body of a slash command is its child in the same prompt.
-  // Without both ids it cannot be told apart from a genuine prompt.
-  const command = tally.slashCommands.get(entry.parentUuid);
-  if (!command || command.promptId !== entry.promptId) return cleaned;
-  // Record the command once, even if its body spans entries.
-  tally.slashCommands.set(entry.parentUuid, { ...command, typed: '' });
-  return command.typed;
+  return entry.isMeta === true ? metaEntryText(entry, cleaned, tally) : cleaned;
 }
 
 /**
