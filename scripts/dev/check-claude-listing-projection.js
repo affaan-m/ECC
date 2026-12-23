@@ -2,8 +2,8 @@
 'use strict';
 
 // Opt-in live check that real Claude Code obeys the `skillOverrides` written by
-// `ecc profile listing`: a routed skill must list as a bare name after apply and
-// with its description again after --remove.
+// `ecc profile listing`: a routed skill must list as a bare name after apply,
+// still load when invoked, and list with its description again after --remove.
 //
 // The listing is read from the `skill_listing` attachment in the session
 // transcript. That is an undocumented Claude Code internal, so anything
@@ -89,6 +89,14 @@ function parseListing(text, names) {
   const blocks = attachment.content.replace(/\r\n/g, '\n').split(/\n(?=- )/);
   return { skillCount: attachment.skillCount,
     entries: Object.fromEntries(names.map(name => [name, findEntry(blocks, name)])) };
+}
+
+// The Skill tool's own result, so a skill the model only mentions does not count.
+function skillLoaded(text, name) {
+  return text.split('\n').some((line, index) => {
+    const result = line.trim() ? parseTranscriptLine(line, index)?.toolUseResult : null;
+    return result?.success === true && result.commandName === name;
+  });
 }
 
 // Claude Code truncates descriptions to fit a budget that name-only entries
@@ -233,15 +241,22 @@ function readTranscript(configDir, sessionId) {
 
 async function observe(context, phase) {
   const { runner, options, report, project, env, configDir } = context;
+  const invoking = phase === 'applied';
   const sessionId = randomUUID();
   report.sessionIds.push(sessionId);
   await runner.exec(`claude (${phase})`, options.claude, [
-    '-p', 'Reply with OK only.', '--model', 'haiku',
+    '-p', invoking ? `Load the ${ROUTED} skill with the Skill tool, then reply with OK only.` : 'Reply with OK only.',
+    '--model', 'haiku', ...(invoking ? ['--allowedTools', 'Skill'] : []),
     '--setting-sources', options.userSkill ? 'user,project,local' : 'project,local',
     '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
     '--output-format', 'stream-json', '--verbose', '--session-id', sessionId,
   ], { cwd: project, env, timeout: CLAUDE_TIMEOUT_MS });
-  const observation = parseListing(readTranscript(configDir, sessionId), [SELECTED, ROUTED]);
+  const text = readTranscript(configDir, sessionId);
+  const observation = parseListing(text, [SELECTED, ROUTED]);
+  if (invoking) {
+    observation.routedLoaded = skillLoaded(text, ROUTED);
+    if (!observation.routedLoaded) report.failures.push(`${phase}: ${ROUTED} did not load when invoked`);
+  }
   report.phases.push({ phase, sessionId, ...observation });
   return observation;
 }
@@ -345,8 +360,9 @@ function formatReport(report) {
   return [
     `Status: ${report.status} (${report.mode} mode)`,
     `Claude: ${report.claudeVersion || 'unknown'}`,
-    ...report.phases.map(({ phase, skillCount, entries }) => `${phase}: ${skillCount} skills; `
-      + [SELECTED, ROUTED].map(name => `${name} ${describe(entries[name])}`).join('; ')),
+    ...report.phases.map(({ phase, skillCount, entries, routedLoaded }) => `${phase}: ${skillCount} skills; `
+      + [SELECTED, ROUTED].map(name => `${name} ${describe(entries[name])}`).join('; ')
+      + (routedLoaded === undefined ? '' : `; ${ROUTED} ${routedLoaded ? 'loaded' : 'did not load'} when invoked`)),
     `Session ids (transcripts kept): ${report.sessionIds.join(', ') || 'none'}`,
     ...report.failures.map(failure => `FAIL: ${failure}`),
     `Limitations: ${report.limitations.join('; ')}`,
