@@ -685,6 +685,23 @@ test('short dynamic groups preserve following command boundaries', () => {
   ]) expectRules(command, [RULES.DYNAMIC_EXECUTION, RULES.REMOVE_FORCE]);
 });
 
+test('script-block consumer repairs distinguish block arguments from data', () => {
+  for (const command of [
+    '. { Get-Date } Clear-Disk',
+    '. { } Clear-Disk',
+    "$property='Name'; Get-Process | Sort-Object $property",
+    'Start-ThreadJob -ScriptBlock { param($callback) Get-Date } -ArgumentList { Remove-Item -Force C:/tmp/demo }',
+    'Start-ThreadJob -ArgumentList { Remove-Item -Force C:/tmp/demo } -ScriptBlock { Get-Date }',
+    'icm -ScriptBlock { Get-Date } -ArgumentList { Remove-Item -Force C:/tmp/demo }',
+    'New-Module -ScriptBlock { Get-Date } -ArgumentList { Remove-Item -Force C:/tmp/demo }',
+  ]) expectSafe(command);
+  for (const command of [
+    'Start-ThreadJob -ArgumentList { Get-Date } -ScriptBlock { Remove-Item -Force C:/tmp/demo }',
+    'New-Module -ArgumentList { Get-Date } -ScriptBlock { Remove-Item -Force C:/tmp/demo }',
+    '. { Get-Date } Clear-Disk; Remove-Item -Force C:/tmp/demo',
+  ]) expectRules(command, [RULES.REMOVE_FORCE]);
+});
+
 test('braced loop variables preserve the following statement boundary', () => {
   for (const variable of ['${file-name}', '${file name}', '$script:file']) {
     expectSafe(`foreach (${variable} in 1) { $null }\n$d = (Get-Date)`);

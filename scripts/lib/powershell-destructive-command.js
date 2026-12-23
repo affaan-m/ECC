@@ -382,7 +382,11 @@ function invokesContainerResult(prefix, options = {}) {
     /^foreach$/i.test(pipelineCommand);
   // These commands execute literal block arguments, while ordinary grouping
   // arguments still produce data rather than an executable command result.
-  const consumesLiteralBlock = !options.groupingExpression &&
+  const parameters = [...pipelineCommand.matchAll(/(?:^|\s)-([a-z][a-z-]*)(?::[^\s]*)?/gi)];
+  const lastParameter = parameters.at(-1)?.[1].toLowerCase();
+  const dataArgument = lastParameter &&
+    ('argumentlist'.startsWith(lastParameter) || lastParameter === 'args');
+  const consumesLiteralBlock = !options.groupingExpression && !dataArgument &&
     /^(?:(?:[\w.-]+\\)?(?:icm|sajb|start-threadjob|new-module|sort-object|trace-command|register-engineevent|register-objectevent|register-wmievent))(?:\s|$)/i.test(pipelineCommand);
   return consumesLiteralBlock || /(?:^|\s)(?:&|\.)\s*$/.test(clause) ||
     /\.\s*(?:foreach|where)\s*$/i.test(clause) ||
@@ -946,7 +950,7 @@ function recordContainer(scan, container, group, index) {
     while (operator >= 0 && /[\s`]/.test(scan.input[operator])) operator -= 1;
     if (scan.input[operator] === '.') {
       scan.masked[operator] = ' ';
-      scan.masked[index] = "''";
+      scan.masked[index] = "'script-block'";
     }
   }
 
@@ -1974,6 +1978,7 @@ function scanScriptBlockConsumer(tokens, quotedTokens, findings, state) {
   if (tokens.length === 2) {
     const positionalReference = variableReference(tokens[1]);
     if (positionalReference) {
+      if (command === 'sort-object' && state.staticScalars.has(positionalReference)) return;
       recordInvocation(state, positionalReference);
       if (!state.deferredFunctions.has(positionalReference)) {
         findings.add(RULE_IDS.DYNAMIC_EXECUTION);
