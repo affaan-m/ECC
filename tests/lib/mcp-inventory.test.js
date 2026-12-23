@@ -479,6 +479,35 @@ test('readers return the config they checked when the path is replaced in betwee
   }
 });
 
+test('opencode reader skips a path that cannot be opened unless it is a file', () => {
+  const home = tmpHome();
+  const root = path.join(home, '.config', 'opencode');
+  const first = path.join(root, 'opencode.json');
+  fs.mkdirSync(root, { recursive: true });
+  fs.writeFileSync(path.join(root, 'config.json'), JSON.stringify({ mcp: { fallback: { type: 'local', command: ['npx'] } } }), 'utf8');
+  const namesWhenOpenFails = code => {
+    const { openSync } = fs;
+    fs.openSync = (target, ...rest) => {
+      if (target === first) throw Object.assign(new Error(code), { code });
+      return openSync(target, ...rest);
+    };
+    try {
+      return readOpencodeMcp({ homeDir: home }).map(record => record.name);
+    } finally {
+      fs.openSync = openSync;
+    }
+  };
+
+  // POSIX refuses a directory without read permission, a socket and a link loop this way.
+  fs.mkdirSync(first);
+  for (const code of ['EACCES', 'ENXIO', 'ELOOP']) {
+    assert.deepStrictEqual(namesWhenOpenFails(code), ['fallback'], code);
+  }
+  fs.rmdirSync(first);
+  fs.writeFileSync(first, '{}', 'utf8');
+  assert.deepStrictEqual(namesWhenOpenFails('EACCES'), [], 'an unreadable config is not replaced by the next one');
+});
+
 test('codex reader returns [] when no TOML parser is available', () => {
   const home = tmpHome();
   fs.mkdirSync(path.join(home, '.codex'), { recursive: true });

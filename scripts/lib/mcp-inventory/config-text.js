@@ -2,6 +2,14 @@
 
 const fs = require('fs');
 
+function isRegularFile(filePath) {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Text of a configuration file, or null when the path is missing or is not a
  * regular file. Throws when the file is there but cannot be read.
@@ -16,8 +24,10 @@ function readConfigText(filePath) {
     // file; the mode only keeps the descriptor explicit.
     descriptor = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0), 0o600);
   } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
-    throw error;
+    // A socket, a link loop or a directory without read permission cannot be opened
+    // either. Only a regular file counts as a config that cannot be read.
+    if (isRegularFile(filePath)) throw error;
+    return null;
   }
   try {
     return fs.fstatSync(descriptor).isFile() ? fs.readFileSync(descriptor, 'utf8') : null;
