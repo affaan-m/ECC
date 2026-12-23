@@ -67,9 +67,9 @@ function userMessageText(entry, tally) {
   // Without both ids it cannot be told apart from a genuine prompt.
   const command = tally.slashCommands.get(entry.parentUuid);
   if (!command || command.promptId !== entry.promptId) return cleaned;
-  const ask = command.typed;
-  command.typed = ''; // Record the command once, even if its body spans entries.
-  return ask;
+  // Record the command once, even if its body spans entries.
+  tally.slashCommands.set(entry.parentUuid, { ...command, typed: '' });
+  return command.typed;
 }
 
 /**
