@@ -952,14 +952,97 @@ test('ends a stop-parsing tail where PowerShell does', () => {
 test('scans repeated stop-parsing tokens in bounded time', () => {
   const startedAt = Date.now();
   expectSafe(`x${' --%'.repeat(20000)}`);
-  expectSafe(`x${' --%\n'.repeat(20000)}`);
+  expectSafe('git --% log\n'.repeat(5000));
   assert.ok(Date.now() - startedAt < 4000, 'stop-parsing scan should remain below hook timeout');
+});
+
+test('normalizes a stop-parsing tail once across nested blocks', () => {
+  const nest = (body, levels) => `${'if ($true) { '.repeat(levels)}${body}\n${'}'.repeat(levels)}`;
+  const startedAt = Date.now();
+  expectSafe(nest('cmd --% /c echo `', 22));
+  expectSafe(nest('cmd --% /c echo "a`b" {', 30));
+  expectRules(nest('cmd --% /c echo `\nRemove-Item -Force C:/tmp/demo', 22), [RULES.REMOVE_FORCE]);
+  assert.ok(Date.now() - startedAt < 4000, 'nested tails should remain below hook timeout');
+});
+
+test('reads each stop-parsing occurrence on its own', () => {
+  const remove = 'Remove-Item -Force C:/tmp/demo';
+  for (const command of [
+    `cmd --% /c echo {\n$i = 5; $i --% $(${remove})`,
+    `cmd --% /c echo {\nWrite-Output a, --% ; ${remove}`,
+    `cmd --% /c echo {\nWrite-Output -InputObject: --% ; ${remove}`,
+    `cmd --% /c echo {\nWrite-Output \u2013\u2013% ; ${remove}`,
+    `$i = 5; $i --% $(${remove})\ncmd --% /c echo {`,
+    `& $tool (1) --% {\n$i = 5; $i --% $(${remove})`,
+    `if ($true) { cmd --% /c echo {\n$i --% $(${remove}) }`,
+    `iex 'cmd --% /c echo {\n$i --% $(${remove})'`,
+  ]) {
+    assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+  }
+  expectSafe('cmd --% /c echo {\n$i = 5; $i --% 3');
+});
+
+test('fails closed past the bound on ambiguous stop-parsing tokens', () => {
+  const ambiguous = count => Array.from({ length: count }, () => '$i --% 3').join('\n');
+  expectSafe(ambiguous(1));
+  expectSafe(ambiguous(3));
+  const startedAt = Date.now();
+  expectRules(ambiguous(4), [RULES.SCAN_DEPTH_EXCEEDED]);
+  expectRules(ambiguous(5000), [RULES.SCAN_DEPTH_EXCEEDED]);
+  assert.ok(Date.now() - startedAt < 4000, 'ambiguous tokens should remain below hook timeout');
+  // A native command decides the reading, so any number of these is fine.
+  expectSafe(Array.from({ length: 40 }, () => 'icacls "C:\\tmp\\a b" --% /grant Users:(F)').join('\n'));
+  expectSafe(Array.from({ length: 40 }, () => 'icacls $path --% /grant Users:(F)').join('\n'));
+});
+
+test('keeps text printed through a stop-parsing tail inert', () => {
+  for (const command of [
+    'cmd --% /c echo \'"$(Remove-Item -Force C:/tmp/demo)"\'',
+    'cmd --% /c echo \'[IO.File]::Delete("C:/tmp/demo.txt")\'',
+    'cmd --% /c echo \'[IO.Directory]::Delete("C:/tmp/demo")\'',
+    "cmd --% /c echo 'a' '$(Clear-Disk)' `",
+  ]) expectSafe(command);
+  // A child PowerShell does run what it is handed.
+  assert.ok(classify('powershell --% -Command "$(Remove-Item -Force C:/tmp/demo)"').includes(RULES.REMOVE_FORCE));
+  expectRules(
+    'powershell --% -Command "[IO.File]::Delete(\'C:/tmp/demo.txt\')"',
+    [RULES.DOTNET_FILE_DELETE]
+  );
+});
+
+test('keeps stop-parsing offsets aligned after characters outside the Basic Multilingual Plane', () => {
+  for (const count of [1, 2, 5, 40]) {
+    const emoji = '\u{1F600}'.repeat(count);
+    for (const command of [
+      `Write-Output '${emoji}'; cmd --% /c echo {\nRemove-Item -Force C:/tmp/demo`,
+      `Write-Output '${emoji}' # ${emoji}\ncmd --% /c echo ${emoji} {\nRemove-Item -Force C:/tmp/demo`,
+      `if ($true) { '${emoji}'; cmd --% /c echo {\nRemove-Item -Force C:/tmp/demo }`,
+    ]) expectRules(command, [RULES.REMOVE_FORCE]);
+    expectSafe(`Write-Output '${emoji}'\ncmd --% /c rd C:/tmp/empty \n'/s'`);
+  }
+});
+
+test('finds the stop-parsing token where PowerShell does', () => {
+  const remove = 'Remove-Item -Force C:/tmp/demo';
+  for (const command of [
+    `cmd /c "echo a"--% {\n${remove}`,
+    `cmd /c echo --%; {\n${remove}`,
+    `cmd /c echo\u00a0--%\u00a0{\n${remove}`,
+    `cmd /c $tool.name--% {\n${remove}`,
+    `cmd /c <# note #>--% {\n${remove}`,
+    `$out = cmd --% /c echo {\n${remove}`,
+  ]) expectRules(command, [RULES.REMOVE_FORCE]);
+  for (const command of [
+    `cmd /c echo --%"a"; ${remove}`,
+    `cmd /c echo a--% ; ${remove}`,
+    `cmd /c echo '--%' ; ${remove}`,
+  ]) expectRules(command, [RULES.REMOVE_FORCE]);
 });
 
 test('still scans a stop-parsing tail as PowerShell', () => {
   const remove = 'Remove-Item -Force C:/tmp/demo';
-  // The token is only live as a separate argument of a command, which the
-  // lexer cannot tell, and a child PowerShell parses a quoted tail itself.
+  // The token is only live as a separate argument of a command, and a child
+  // PowerShell parses a quoted tail itself.
   for (const command of [
     `$i = 5; $i --% $(${remove})`,
     `Write-Output a, --% ; ${remove}`,

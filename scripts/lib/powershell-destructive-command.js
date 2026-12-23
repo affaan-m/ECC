@@ -80,9 +80,15 @@ const MAX_SCAN_DEPTH = 4;
 const MAX_BLOCK_DEPTH = 32;
 const MAX_CONTEXT_LENGTH = 4096;
 const DYNAMIC_EXECUTION_MARKER = '__ecc_dynamic_execution__';
+const STOP_PARSING_TAIL = /^__ecc_stop_parsing_tail_(\d+)__$/;
+const STOP_PARSING_OPERATOR = '--%__ecc_operator__';
+const MAX_STOP_PARSING_READINGS = 8;
+const MAX_STOP_PARSING_WORK = 256 * 1024;
 
 function normalizeSmartQuotes(value) {
   return String(value || '')
+    // PowerShell takes only ASCII dashes for its stop-parsing token.
+    .replace(/[-\u2013\u2014\u2015]{2}%/g, token => (token === '--%' ? token : STOP_PARSING_OPERATOR))
     .replace(/[\u2018\u2019\u201a\u201b]/g, "'")
     .replace(/[\u201c\u201d\u201e]/g, '"')
     .replace(/[\u2013\u2014\u2015]/g, '-');
@@ -254,33 +260,45 @@ function applyReplacements(output, replacements) {
   return normalized + output.slice(cursor).join('');
 }
 
-// PowerShell decides from context this lexer does not track whether `--%` is
-// the stop-parsing token, so a command that has one is scanned under both
-// readings. `literal` selects the reading and `seen` records that it mattered.
-const stopParsing = { literal: true, seen: false };
+// `command arguments` as written, up to a stop-parsing token. In command mode
+// `--%` is that token unless it continues an argument (`a, --%`, `-Name: --%`,
+// `> --%`), so only plain arguments are listed. Anything else is ambiguous.
+const NATIVE_COMMAND_HEAD = (() => {
+  const command = String.raw`(?:\.{0,2}[\\/])?[A-Za-z][\w.\\/:~-]*(?<!:)`;
+  const quoted = String.raw`"[^"\x60(]*"|'[^']*'`;
+  const variable = String.raw`\$[\w:]*\w`;
+  const argument = String.raw`[\w.\\/=+~%-][\w.\\/:=+~%-]*(?<!:)|${quoted}|${variable}`;
+  const keyword = 'begin|break|catch|class|clean|configuration|continue|data|default|do|dynamicparam|else|elseif|' +
+    'end|enum|exit|filter|finally|for|foreach|from|function|hidden|if|in|param|process|return|static|switch|' +
+    'throw|trap|try|until|using|var|while|workflow';
+  return new RegExp(
+    String.raw`^[ \t]*(?:${variable}[ \t]*=[ \t]*)?` +
+    String.raw`(?:[&.][ \t]*(?:${command}|${quoted}|${variable})|(?!(?:${keyword})(?![\w.\\/:~-]))${command})` +
+    String.raw`(?:[ \t]+(?:${argument}))*[ \t]+$`,
+    'i'
+  );
+})();
+const NATIVE_COMMAND_HEAD_MAX_LENGTH = 1024;
 
-// The tail as the scanners should read it: double-quoted runs stay strings,
-// and every other character they treat as syntax is escaped.
-function literalTailText(tail) {
-  const parts = tail.split('"');
-  return parts.map((part, index) => {
-    const quoted = index % 2 === 1;
-    if (quoted && index < parts.length - 1) return `"${part.replace(/`/g, '``')}"`;
-    return (quoted ? '`"' : '') + part.replace(/[`'#;&|(){}]/g, '`$&');
-  }).join('');
+// What precedes the token does not rule it out: `$x.y--%` and `-Name:--%` end
+// the argument before it.
+function isStopParsingToken(input, index) {
+  if (!input.startsWith('--%', index)) return false;
+  const after = input[index + 3];
+  return after === undefined || (/[\s\u0085;,(){}|&]/.test(after) && after !== '\uFEFF');
 }
 
-/**
- * The stop-parsing token `--%` passes the rest of its line to a native command
- * as written. The tail ends at a line break, or outside double quotes at a
- * pipe or `&&`. Returns it for the scanners, or null when `index` is not at a
- * token.
- */
-function stopParsingTail(input, index) {
-  if (!input.startsWith('--%', index)) return null;
-  if (index > 0 && input[index - 1] !== ' ' && input[index - 1] !== '\t') return null;
-  const start = index + 3;
-  if (start < input.length && !/\s/.test(input[start])) return null;
+function followsNativeCommand(input, index) {
+  const from = Math.max(0, index - NATIVE_COMMAND_HEAD_MAX_LENGTH);
+  const head = input.slice(from, index);
+  const boundary = Math.max(...[';', '|', '{', '(', '\n', '\r'].map(char => head.lastIndexOf(char)));
+  if (boundary === -1 && from > 0) return false;
+  const after = input[index + 3];
+  return (after === undefined || /[ \t\r\n]/.test(after)) && NATIVE_COMMAND_HEAD.test(head.slice(boundary + 1));
+}
+
+// The tail ends at a line break, or outside double quotes at a pipe or `&&`.
+function stopParsingTailEnd(input, start) {
   let end = start;
   for (let quoted = false; end < input.length; end += 1) {
     const char = input[end];
@@ -288,11 +306,80 @@ function stopParsingTail(input, index) {
     if (!quoted && (char === '|' || input.startsWith('&&', end))) break;
     if (char === '"') quoted = !quoted;
   }
-  return { start, end, value: literalTailText(input.slice(start, end)) };
+  return end;
 }
 
-function normalizeHereStrings(input, executablePayloads = []) {
-  const output = [...input];
+// What one scan knows about stop-parsing tokens: the `readings` chosen for its
+// ambiguous ones in the order they are met (`false` for the operators `--` and
+// `%`), how many it met, and the tails it took out of the text.
+function createStopParsing(readings) {
+  return { readings, ambiguous: 0, tails: [] };
+}
+
+/**
+ * The stop-parsing token `--%` passes the rest of its line to a native command
+ * as written. Take that text out and leave a word naming it, so no scanner
+ * reads it as PowerShell and a nested scan cannot normalize it again. The
+ * commands that run it look it up with `withStopParsingTail`.
+ */
+function readStopParsingToken(input, index, stopParsing) {
+  if (!stopParsing || !isStopParsingToken(input, index)) return null;
+  if (!followsNativeCommand(input, index)) {
+    const reading = stopParsing.readings[stopParsing.ambiguous];
+    stopParsing.ambiguous += 1;
+    if (reading === false) return { start: index, end: index + 3, value: STOP_PARSING_OPERATOR };
+  }
+  const end = stopParsingTailEnd(input, index + 3);
+  stopParsing.tails.push(input.slice(index + 3, end));
+  return { start: index, end, value: ` __ecc_stop_parsing_tail_${stopParsing.tails.length - 1}__ ` };
+}
+
+// Words of a native command line: double quotes group and `\"` is a quote.
+function splitNativeArguments(text) {
+  const words = [];
+  let word = null;
+  let quoted = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === '\\' && text[index + 1] === '"') {
+      word = `${word ?? ''}"`;
+      index += 1;
+    } else if (char === '"') {
+      word = word ?? '';
+      quoted = !quoted;
+    } else if (!quoted && /\s/.test(char)) {
+      if (word !== null) words.push(word);
+      word = null;
+    } else {
+      word = `${word ?? ''}${char}`;
+    }
+  }
+  return word === null ? words : [...words, word];
+}
+
+// Replaces the word that names a stop-parsing tail with the words of the tail,
+// marked as single-quoted: this PowerShell expands nothing in them.
+function withStopParsingTail(tokens, state, split) {
+  const index = tokens.findIndex(token => STOP_PARSING_TAIL.test(token));
+  const tail = index === -1 ? undefined : state?.stopParsing?.tails[Number(tokens[index].match(STOP_PARSING_TAIL)[1])];
+  if (tail === undefined) return tokens;
+  const words = split(tail);
+  const splice = (values, replacement) => [
+    ...Array.from({ length: index }, (_, position) => values?.[position]),
+    ...replacement,
+    ...tokens.slice(index + 1).map((_, position) => values?.[index + 1 + position]),
+  ];
+  const literal = words.map(() => "'");
+  return Object.defineProperties(splice(tokens, words), {
+    quoteKinds: { value: splice(tokens.quoteKinds, literal) },
+    tokenSources: { value: splice(tokens.tokenSources, words) },
+    inlineValueQuoteKinds: { value: splice(tokens.inlineValueQuoteKinds, literal) },
+  });
+}
+
+function normalizeHereStrings(input, executablePayloads = [], stopParsing = null) {
+  // One entry per UTF-16 code unit, so lexer offsets index it directly.
+  const output = input.split('');
   const replacements = [];
   const state = createLexState();
 
@@ -303,12 +390,10 @@ function normalizeHereStrings(input, executablePayloads = []) {
       continue;
     }
 
-    // The second reading leaves the tail alone, as the scanners always did.
-    const literalTail = stopParsing.literal ? stopParsingTail(input, index) : null;
-    if (literalTail) {
-      stopParsing.seen = true;
-      replacements.push(literalTail);
-      index = literalTail.end - 1;
+    const stopParsingToken = readStopParsingToken(input, index, stopParsing);
+    if (stopParsingToken) {
+      replacements.push(stopParsingToken);
+      index = stopParsingToken.end - 1;
       continue;
     }
 
@@ -356,7 +441,7 @@ function blankRange(output, start, end) {
 }
 
 function stripPowerShellComments(input) {
-  const output = [...input];
+  const output = input.split('');
   const state = createLexState();
 
   for (let index = 0; index < input.length; index += 1) {
@@ -749,7 +834,7 @@ function createContainerScan(input, options) {
     options,
     bodies: [],
     deferredFunctions: [],
-    masked: [...input],
+    masked: input.split(''),
     quote: null,
     bracedVariable: false,
     context: '',
@@ -1293,8 +1378,9 @@ function decodeUtf16LeBase64(value) {
   return decoded;
 }
 
-function createScanState() {
+function createScanState(stopParsing = null) {
   return {
+    stopParsing,
     deferredFunctions: new Map(),
     definitionHistory: new Map(),
     invocationSites: new Map(),
@@ -1523,8 +1609,9 @@ function scanCommandFlag(tokens, index, scan, upstreamTokens) {
   }
 }
 
-function scanNestedPowerShell(tokens, depth, findings, analysis, scanState, upstreamTokens = null) {
+function scanNestedPowerShell(commandTokens, depth, findings, analysis, scanState, upstreamTokens = null) {
   const scan = { depth, findings, analysis, scanState };
+  const tokens = withStopParsingTail(commandTokens, scanState, splitNativeArguments);
   for (let index = 1; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (isEncodedCommandFlag(token)) {
@@ -1667,13 +1754,15 @@ function scanCmdWords(inputWords, scan, wrapperDepth = 0) {
   }
 }
 
-function scanCmd(tokens, depth, findings, analysis, scanState) {
+function scanCmd(commandTokens, depth, findings, analysis, scanState) {
+  // cmd parses the quotes in its command line itself, so they stay in the words.
+  const tokens = withStopParsingTail(commandTokens, scanState, tail => tail.split(/\s+/).filter(Boolean));
   const flagIndex = tokens.findIndex((token, index) => index > 0 && /^\/[ck]$/i.test(token));
   if (flagIndex === -1) return;
 
   const payload = tokens
     .slice(flagIndex + 1)
-    .filter(token => token !== '--%')
+    .filter(token => token !== '--%' && token !== STOP_PARSING_OPERATOR)
     .join(' ');
   const scan = { depth, findings, analysis, scanState };
   for (const segment of splitCmdSegments(payload)) {
@@ -2287,7 +2376,7 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   const scan = { depth, findings, analysis, state, pastSharedBudget };
 
   const hereStringExpressions = [];
-  const normalizedHereStrings = normalizeHereStrings(raw, hereStringExpressions);
+  const normalizedHereStrings = normalizeHereStrings(raw, hereStringExpressions, state.stopParsing);
   const withoutComments = stripPowerShellComments(normalizedHereStrings);
   if (collectStaticScalarAssignments(withoutComments, state) && pastSharedBudget) {
     findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
@@ -2366,25 +2455,42 @@ function flagUnresolvedVariableInvocations(findings, state) {
   }
 }
 
-function scanCommand(command, findings, analysis) {
-  const state = createScanState();
+function scanCommand(command, findings, analysis, stopParsing = null) {
+  const state = createScanState(stopParsing);
   scanPowerShell(command, 0, findings, analysis, {}, state);
   resolveDeferredFunctions(findings, analysis, state);
   flagUnresolvedVariableInvocations(findings, state);
 }
 
-// Scans the command with every stop-parsing tail read as literal text and,
-// when it has one at any depth, again with the tail read as PowerShell.
-function scanBothStopParsingReadings(command, findings, analysis) {
-  stopParsing.literal = true;
-  stopParsing.seen = false;
-  scanCommand(command, findings, analysis);
-  if (!stopParsing.seen) return;
-  stopParsing.literal = false;
-  try {
-    scanCommand(command, findings, analysis);
-  } finally {
-    stopParsing.literal = true;
+/**
+ * Scan the command once for each combination of readings of its ambiguous
+ * stop-parsing tokens and report the union. A command with any such token is
+ * also scanned without this handling, so it never reports less for having one.
+ * Past the bound the command is reported instead of scanned further.
+ */
+function scanStopParsingReadings(command, findings, analysis) {
+  const pending = [[]];
+  for (let scans = 1; pending.length > 0; scans += 1) {
+    const readings = pending.pop();
+    const stopParsing = createStopParsing(readings);
+    scanCommand(command, findings, analysis, stopParsing);
+    if (scans === 1) {
+      if (stopParsing.ambiguous === 0 && stopParsing.tails.length === 0) return;
+      scanCommand(command, findings, analysis);
+    }
+
+    // Tokens past the chosen readings were taken for stop-parsing ones. Each
+    // is still to be read as operators, with the tokens before it as they were.
+    const undecided = stopParsing.ambiguous - readings.length;
+    if (undecided === 0) continue;
+    const planned = scans + pending.length + undecided;
+    if (planned > MAX_STOP_PARSING_READINGS || planned * command.length > MAX_STOP_PARSING_WORK) {
+      findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+      return;
+    }
+    for (let taken = 0; taken < undecided; taken += 1) {
+      pending.push([...readings, ...Array.from({ length: taken }, () => true), false]);
+    }
   }
 }
 
@@ -2392,7 +2498,7 @@ function classifyPowerShellDestructiveCommand(command) {
   if (typeof command !== 'string' || !command.trim()) return [];
 
   const findings = new Set();
-  scanBothStopParsingReadings(command, findings, null);
+  scanStopParsingReadings(command, findings, null);
   return [...findings];
 }
 
@@ -2400,7 +2506,7 @@ function isElevatedPowerShellCommand(command) {
   if (typeof command !== 'string' || !command.trim()) return false;
 
   const analysis = { elevated: false };
-  scanBothStopParsingReadings(command, new Set(), analysis);
+  scanStopParsingReadings(command, new Set(), analysis);
   return analysis.elevated;
 }
 
