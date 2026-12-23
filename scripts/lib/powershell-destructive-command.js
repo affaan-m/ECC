@@ -9,6 +9,8 @@
  * decision without retaining raw command text.
  */
 
+const { createHash } = require('crypto');
+
 const RULE_IDS = Object.freeze({
   REMOVE_RECURSE: 'powershell.remove-item.recurse',
   REMOVE_FORCE: 'powershell.remove-item.force',
@@ -80,7 +82,6 @@ const MAX_SCAN_DEPTH = 4;
 const MAX_BLOCK_DEPTH = 32;
 const MAX_CONTEXT_LENGTH = 4096;
 const DYNAMIC_EXECUTION_MARKER = '__ecc_dynamic_execution__';
-const STOP_PARSING_TAIL = /^__ecc_stop_parsing_tail_(\d+)__$/;
 const STOP_PARSING_OPERATOR = '--%__ecc_operator__';
 const MAX_STOP_PARSING_READINGS = 8;
 const MAX_STOP_PARSING_WORK = 256 * 1024;
@@ -288,14 +289,32 @@ function isStopParsingToken(input, index) {
   return after === undefined || (/[\s\u0085;,(){}|&]/.test(after) && after !== '\uFEFF');
 }
 
-function followsNativeCommand(input, index) {
+// Blanks and comments, which may stand between `.` or `::` and a member name.
+function isMemberTrivia(state, input, index) {
+  const char = input[index];
+  return state.comment || /[\s\u0085]/.test(char) || (char === '`' && /[\r\n]/.test(input[index + 1] || ''));
+}
+
+// Notes what the lexer meets at `index` other than blanks and comments: `live`
+// code, or quoted and escaped text. After `.` or `::` it is a member name.
+function noteMemberAccess(member, input, index, live) {
+  if (member.pending) member.nameStart = index;
+  const char = input[index];
+  member.pending = live && (char === '.' || (char === ':' && member.lastLive === index - 1 && input[index - 1] === ':'));
+  member.lastLive = live ? index : -1;
+}
+
+function followsNativeCommand(input, index, memberNameStart) {
   const from = Math.max(0, index - NATIVE_COMMAND_HEAD_MAX_LENGTH);
-  // A simple group is one more argument.
-  const head = input.slice(from, index).replace(/\([^()'"`{};|\r\n]*\)/g, ' 0 ');
+  // A simple group is one more argument. Its length stays, so offsets hold.
+  const head = input.slice(from, index)
+    .replace(/\([^()'"`{};|\r\n]*\)/g, group => ` 0${' '.repeat(group.length - 2)}`);
   const boundary = Math.max(...[';', '|', '{', '(', '\n', '\r'].map(char => head.lastIndexOf(char)));
   if (boundary === -1 && from > 0) return false;
-  // `$x.` goes on with a member name on the next line.
-  if (/(?:\.|::)[\s`]*$/.test(head.slice(0, boundary + 1))) return false;
+  // `$x.` goes on with a member name on the next line, past blanks and
+  // comments. The lexer says where that name starts; the text is asked too.
+  const start = from + boundary + 1 + head.slice(boundary + 1).search(/\S|$/);
+  if (start === memberNameStart || /(?:\.|::)[\s`]*$/.test(head.slice(0, boundary + 1))) return false;
   const after = input[index + 3];
   return (after === undefined || /[ \t\r\n]/.test(after)) && NATIVE_COMMAND_HEAD.test(head.slice(boundary + 1));
 }
@@ -315,8 +334,15 @@ function stopParsingTailEnd(input, start) {
 // What one scan knows about stop-parsing tokens: the `readings` chosen for its
 // ambiguous ones in the order they are met (`false` for the operators `--` and
 // `%`), how many it met, and the tails it took out of the text.
-function createStopParsing(readings) {
-  return { readings, ambiguous: 0, tails: [] };
+function createStopParsing(readings, tailName) {
+  return { readings, tailName, ambiguous: 0, tails: [] };
+}
+
+// The start of the words that stand for the tails of one command. It carries a
+// digest of the command, so nothing the command spells, plainly or encoded, can
+// be taken for one of them.
+function createStopParsingTailName(command) {
+  return `__ecc_stop_parsing_tail_${createHash('sha256').update(command).digest('hex').slice(0, 16)}_`;
 }
 
 /**
@@ -325,28 +351,34 @@ function createStopParsing(readings) {
  * reads it as PowerShell and a nested scan cannot normalize it again. The
  * commands that run it look it up with `withStopParsingTail`.
  */
-function readStopParsingToken(input, index, stopParsing) {
+function readStopParsingToken(input, index, stopParsing, memberNameStart) {
   if (!stopParsing || !isStopParsingToken(input, index)) return null;
-  if (!followsNativeCommand(input, index)) {
+  if (!followsNativeCommand(input, index, memberNameStart)) {
     const reading = stopParsing.readings[stopParsing.ambiguous];
     stopParsing.ambiguous += 1;
     if (reading === false) return { start: index, end: index + 3, value: STOP_PARSING_OPERATOR };
   }
   const end = stopParsingTailEnd(input, index + 3);
   stopParsing.tails.push(input.slice(index + 3, end));
-  return { start: index, end, value: ` __ecc_stop_parsing_tail_${stopParsing.tails.length - 1}__ ` };
+  return { start: index, end, value: ` ${stopParsing.tailName}${stopParsing.tails.length - 1}__ ` };
 }
 
-// Words of a native command line: double quotes group and `\"` is a quote.
+// Words of a native command line: double quotes group. Backslashes before a
+// quote count in pairs, each pair one backslash, and an odd one left over makes
+// the quote a character of the word; anywhere else a backslash is itself.
 function splitNativeArguments(text) {
   const words = [];
   let word = null;
   let quoted = false;
   for (let index = 0; index < text.length; index += 1) {
     const char = text[index];
-    if (char === '\\' && text[index + 1] === '"') {
-      word = `${word ?? ''}"`;
-      index += 1;
+    if (char === '\\') {
+      let run = 1;
+      while (text[index + run] === '\\') run += 1;
+      const beforeQuote = text[index + run] === '"';
+      const escapesQuote = beforeQuote && run % 2 === 1;
+      word = `${word ?? ''}${'\\'.repeat(beforeQuote ? Math.floor(run / 2) : run)}${escapesQuote ? '"' : ''}`;
+      index += escapesQuote ? run : run - 1;
     } else if (char === '"') {
       word = word ?? '';
       quoted = !quoted;
@@ -361,13 +393,14 @@ function splitNativeArguments(text) {
 }
 
 // Replaces each word that names a stop-parsing tail with the words of the tail,
-// marked as single-quoted: this PowerShell expands nothing in them. The command
-// itself may contain such a word, so one that names no tail is left alone.
+// marked as single-quoted: this PowerShell expands nothing in them.
 function withStopParsingTail(tokens, state, split) {
-  const tails = state?.stopParsing?.tails || [];
+  const { tails = [], tailName } = state?.stopParsing || {};
   const words = tokens.map(token => {
-    const name = String(token).match(STOP_PARSING_TAIL);
-    return name && tails[Number(name[1])] !== undefined ? split(tails[Number(name[1])]) : null;
+    const word = String(token);
+    if (!tailName || !word.startsWith(tailName)) return null;
+    const number = word.slice(tailName.length).match(/^(\d+)__$/);
+    return number && tails[Number(number[1])] !== undefined ? split(tails[Number(number[1])]) : null;
   });
   if (words.every(entry => entry === null)) return tokens;
   const expand = (values, replace) => tokens.flatMap((_, index) => (
@@ -385,16 +418,19 @@ function normalizeHereStrings(input, executablePayloads = [], stopParsing = null
   const output = input.split('');
   const replacements = [];
   const state = createLexState();
+  const member = { pending: false, nameStart: -1, lastLive: -1 };
 
   for (let index = 0; index < input.length - 1; index += 1) {
     const inertEnd = consumeInertChar(state, input, index);
     if (inertEnd !== -1) {
+      if (!isMemberTrivia(state, input, index)) noteMemberAccess(member, input, index, false);
       index = inertEnd;
       continue;
     }
 
-    const stopParsingToken = readStopParsingToken(input, index, stopParsing);
+    const stopParsingToken = readStopParsingToken(input, index, stopParsing, member.nameStart);
     if (stopParsingToken) {
+      noteMemberAccess(member, input, index, false);
       replacements.push(stopParsingToken);
       index = stopParsingToken.end - 1;
       continue;
@@ -403,9 +439,15 @@ function normalizeHereStrings(input, executablePayloads = [], stopParsing = null
     const quote = input[index + 1];
     if (input[index] !== '@' || (quote !== "'" && quote !== '"')) {
       const regionEnd = openInertRegion(state, input, index);
-      if (regionEnd !== -1) index = regionEnd;
+      if (regionEnd !== -1) {
+        if (!state.comment) noteMemberAccess(member, input, index, false);
+        index = regionEnd;
+      } else if (!isMemberTrivia(state, input, index)) {
+        noteMemberAccess(member, input, index, true);
+      }
       continue;
     }
+    noteMemberAccess(member, input, index, false);
 
     const openerLineEnd = hereStringOpenerLineEnd(input, index);
     if (input[openerLineEnd] !== '\n') {
@@ -2473,9 +2515,10 @@ function scanCommand(command, findings, analysis, stopParsing = null) {
  */
 function scanStopParsingReadings(command, findings, analysis) {
   const pending = [[]];
+  const tailName = createStopParsingTailName(command);
   for (let scans = 1; pending.length > 0; scans += 1) {
     const readings = pending.pop();
-    const stopParsing = createStopParsing(readings);
+    const stopParsing = createStopParsing(readings, tailName);
     scanCommand(command, findings, analysis, stopParsing);
     if (scans === 1) {
       if (stopParsing.ambiguous === 0 && stopParsing.tails.length === 0) return;

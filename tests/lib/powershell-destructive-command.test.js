@@ -1053,6 +1053,45 @@ test('finds the command in a stop-parsing tail whatever surrounds it', () => {
   ]) expectRules(command, [RULES.CMD_RECURSIVE_DELETE]);
 });
 
+test('reads a member name after a comment as no command for a stop-parsing token', () => {
+  const remove = 'Remove-Item -Force C:/tmp/demo';
+  for (const before of ['$x. # c', '$x. <# c #>', '$x.\n# c', "$h = '#'; $x.", '[int]:: # c']) {
+    const command = `$i --% {\n${before}\nfoo --% $(${remove})`;
+    assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+  }
+  // An earlier tail is no code: a quote or comment opener in it changes nothing.
+  for (const tail of ['<#', '"', "'", '#', '@"', '${']) {
+    for (const before of ['$x.', '$x. # c', '$x. <# c #>', '[int]::\n# c']) {
+      const command = `cmd --% /c echo ${tail}\n${before}\nfoo --% $(${remove})`;
+      assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+    }
+  }
+  // A member name is not a command, and the next statement is one again.
+  expectSafe(Array.from({ length: 40 }, () => '$x.\nfoo; icacls $path --% /grant Users:(F)').join('\n'));
+});
+
+test('splits a stop-parsing tail for a child PowerShell as Windows does', () => {
+  const remove = 'Remove-Item -Force C:/tmp/demo';
+  for (const tail of [
+    `-WorkingDirectory "C:\\tmp\\\\" -Command "${remove}"`,
+    `-Command "Write-Output \\\\"; ${remove} #"`,
+    `-WorkingDirectory "C:\\a b\\\\\\\\" -Command "${remove}"`,
+    `-Command "Write-Output \\"a\\"; ${remove}"`,
+  ]) {
+    const command = `cmd --% /c echo {\npwsh --% ${tail}`;
+    assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+  }
+  expectSafe('pwsh --% -WorkingDirectory "C:\\tmp\\logs" -Command "Get-Date"');
+});
+
+test('leaves a word that only looks like a stop-parsing tail name alone', () => {
+  const quoted = '"; Remove-Item -Force C:/tmp/demo"';
+  for (const name of ['__ecc_stop_parsing_tail_0__', '__ecc_stop_parsing_tail_0_0__', '__ecc_stop_parsing_tail_']) {
+    expectSafe(`cmd --% /c echo ${quoted}\npwsh -Command Write-Output ${name}`);
+    expectSafe(`cmd --% /c echo ${quoted}\ncmd /c echo ${name}`);
+  }
+});
+
 test('still scans a stop-parsing tail as PowerShell', () => {
   const remove = 'Remove-Item -Force C:/tmp/demo';
   // The token is only live as a separate argument of a command, and a child
