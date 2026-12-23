@@ -60,6 +60,14 @@ const FD_EXEC = /^(--exec|-[^-]*[xX])/;
 const RG_EXEC = /^(--(pre|hostname-bin|search-zip)|-[^-]*z)/;
 const TREE_WRITE = /^(-[^-]*[oR]|--o)/;
 
+// An inherited configuration can add any RG_EXEC option. Only a leading
+// --no-config is unambiguously an option, rather than another option's value
+// or a filename after --.
+function isReadOnlyRipgrep(args) {
+  if (process.env.RIPGREP_CONFIG_PATH && args[0] !== '--no-config') return false;
+  return !args.some(arg => RG_EXEC.test(arg));
+}
+
 const BASH_COMMANDS = new Map([
   ['ls', anyArgs],
   ['pwd', anyArgs],
@@ -68,7 +76,7 @@ const BASH_COMMANDS = new Map([
   ['tail', anyArgs],
   ['wc', anyArgs],
   ['grep', anyArgs],
-  ['rg', noArg(RG_EXEC)],
+  ['rg', isReadOnlyRipgrep],
   ['find', noArg(FIND_ACTIONS)],
   ['fd', noArg(FD_EXEC)],
   ['tree', noArg(TREE_WRITE)],
@@ -89,7 +97,7 @@ const POWERSHELL_COMMANDS = new Map([
   ['get-location', anyArgs],
   ['gl', anyArgs],
   ['pwd', anyArgs],
-  ['rg', noArg(RG_EXEC)],
+  ['rg', isReadOnlyRipgrep],
   ['git', isReadOnlyGit]
 ]);
 

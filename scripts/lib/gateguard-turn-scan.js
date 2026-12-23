@@ -168,7 +168,7 @@ function scanCurrentTurn(transcriptPath, pendingId = '') {
   }
   // see docs/gateguard/design-notes.md#turn-identity
   if ((tail.truncated || firstLine > 0) && windowPromptIds.size <= 1) {
-    return finish(windowPromptIds.size === 1 ? [...windowPromptIds][0] : null);
+    return { ...finish(windowPromptIds.size === 1 ? [...windowPromptIds][0] : null), clipped: true };
   }
   return { turnId: null, searches: [], batchIds: new Map(), resultIds: new Set(), newestMessageId: null, shellCommands: [], reads: [] };
 }

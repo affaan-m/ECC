@@ -38,6 +38,7 @@ and trivial edits) is in [change-profile.md](change-profile.md).
   [PowerShell parameter binding](#powershell-parameter-binding).
 - Right time, other allowances: [New-file detection](#new-file-detection),
   [Sibling collapse](#sibling-collapse), [Same-batch siblings](#same-batch-siblings),
+  [Same-batch shell commands](#same-batch-shell-commands),
   [Denial cap](#denial-cap),
   [Read-only first shell command](#read-only-first-shell-command),
   [Idle window](#idle-window), [Subagents](#subagents).
@@ -99,9 +100,11 @@ Most hook calls are shell commands and edits of files already checked in the
 session; neither needs the target classification beyond the path key, the
 transcript scan, the search matcher or the change profile. The hook requires
 those modules on first use, so a shell command loads only the shell parser and
-the state helpers, as on `main`. Every Node process runs one hook call, so a
-module that is loaded is also compiled on that call: the cost of a
-first-touch edit follows how much code it runs, not how much the files hold.
+the state helpers, as on `main`, unless the batch of a denied edit
+[may still be running](#same-batch-shell-commands). Every Node process runs
+one hook call, so a module that is loaded is also compiled on that call: the
+cost of a first-touch edit follows how much code it runs, not how much the
+files hold.
 `module.exports` lists `run` first because `run-with-flags.js` recognises a
 `run()` hook by a lexical match on the export object.
 
@@ -496,6 +499,10 @@ lock is keyed on the denied call and treats "not written" as the same batch.
   inference. Exact message-id matches still deny late siblings. Settlement
   persistence is retried once; if both writes fail the hook emits the existing
   state warning, while retaining any exact same-message denial.
+- When the denied message's id is known, a newer message shows that no call of
+  that batch can follow; another turn always does. The first call to see either
+  marks the lock and gate `batch_over`, and membership is not looked up for them
+  again.
 - Earlier permitted siblings, such as comment-only edits, are never rolled back.
   Every batch denial keeps a re-read warning; a lock cannot prove the file is unchanged.
 - The newest assistant message is never taken to be the pending call's batch:
@@ -509,8 +516,35 @@ lock is keyed on the denied call and treats "not written" as the same batch.
   characters): it is not recorded, so no denial promises a lock it cannot keep.
   The denial then keeps the #3136 warning that siblings may already have been
   applied, and that warning is the ceiling.
-- The transcript is read for a checked file only when a lock exists for its
-  key.
+- The transcript is read for a checked file only while its key has a lock that
+  is not `batch_over`.
+
+## Same-batch shell commands
+
+A Bash or PowerShell command from the batch of a denied edit is denied as well
+(`batch-deny`, reason `same-batch-shell`). One message can edit `package.json`
+and build from it, or edit a source file, commit and deploy. The command would
+otherwise run on the old state before the model has read the denial (#4176).
+
+- The batch decides, not the command text: `npm run dist` reads `package.json`
+  without naming it. Membership follows [Same-batch siblings](#same-batch-siblings),
+  judged against the newest lock only. Calls run in order, so a command that
+  shares its batch with any denial shares it with the newest one.
+- [Read-only introspection](#read-only-first-shell-command) passes.
+- The check runs where the shell gates would let the command through, so the
+  destructive and routine denials come first and ask their own questions. It
+  marks nothing checked and does not add to `fact_force_denials`: the denied
+  edit has to be resent anyway, and the command passes together with it.
+- The rule belongs to the Edit/Write gate, so `GATEGUARD_BASH_ROUTINE_DISABLED`
+  does not turn it off.
+- When results alone fill the scanned tail, the command may come from a later
+  message, so it passes. A denial there would claim a batch that is over.
+- A subagent's command is never denied by this rule. Its calls are not in the
+  parent's transcript, where "not written yet" would match the parent's batch.
+- A command that ran before the denied edit is not covered: hooks see calls in
+  order.
+- The transcript is read for a command only while the newest lock is not
+  `batch_over`.
 
 ## Denial cap
 
@@ -530,7 +564,8 @@ reject `__proto__`, `constructor` and `prototype` keys, and malformed or
 old-shape entries are dropped. `dir_gates` maps `<class>\u0000<canonicalDir>` to
 `{ turn, at, first, ordinal }`, with `call` and `seen` when the denied call was
 recorded, and keeps the 50 newest entries. `batch_locks`
-maps a file key to `{ call, turn, seen, batch?, at }` and keeps the 50 newest entries. Concurrent
+maps a file key to `{ call, turn, seen, batch?, at }` and keeps the 50 newest entries. Both can carry
+`inference_ended` and `batch_over`, kept only when `true`. Concurrent
 writers are merged on save (checked keys by union, counts by maximum, gates by
 newest `at`, batch locks by newest `at`). Marking a target checked and recording its event happen in one
 state write, so an event is never half-recorded. A failed replacement leaves
@@ -617,6 +652,10 @@ question still comes before the first command that can change something.
   `rg --pre*`/`--hostname-bin`/`--search-zip`/`-z` (`-z` runs decompressors
   found on `PATH`, which older ripgrep on Windows also looked up in the
   working directory), `tree -o`/`-R` (also inside a short cluster).
+- While `RIPGREP_CONFIG_PATH` is set, `rg` needs a leading `--no-config`: the
+  configuration can add any of those `rg` options, such as a preprocessor that
+  runs for every searched file. The file is not read, so a harmless
+  configuration rejects too, as in the SQL search exemption.
 - `git` takes no global options. The subcommand must be `status`, `log`,
   `diff`, `show`, `ls-files`, `rev-parse` or `branch`, and every option must
   be in that subcommand's allowlist, so `--output` (and its abbreviations),
