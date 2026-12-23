@@ -100,7 +100,19 @@ An override applies to a name, so a key is written only when every same-named sk
 
 A receipt in the profile store, one per project settings file, records the keys ECC wrote. Applying again adds and removes only the difference. A key whose value the user changed belongs to the user from then on and is reported under `kept`. `--remove` needs only the receipt, so it also works when the profile is stale; it takes back the keys that still hold ECC's value and deletes the settings file only if ECC created it and nothing else is in it. Remove restores content, not the original formatting. The receipt is written before the settings and narrowed after them, so an interrupted run is completed by running the command again.
 
-Claude Code reads the change when a new session starts. `node scripts/dev/check-claude-listing-projection.js --run` checks the effect against an installed, signed-in Claude Code; it starts three short sessions and is not part of the test suite or the package.
+Measured with Claude Code 2.1.354 on Windows 11, Haiku, one run each, with all 329 ECC skills in a project skills folder and `lean@1`:
+
+| | No overrides | 326 skills name-only |
+| --- | --- | --- |
+| Skill listing | 29,987 characters | 15,742 characters |
+| Cache-creation tokens at session start | 20,888 | 16,187 |
+| ECC skills listed with a description | 49, chosen by Claude Code | 3, the profile's selection |
+
+These are descriptive single runs, not a benchmark. The trade-off is in the last row: without the projection Claude Code fills its listing budget with descriptions it ranks itself, and none of Lean's three selected skills was among those 49. With it, the profile decides, and every other ECC skill is a bare name that the model must recognize or the user must name. Task quality under that trade-off has not been measured.
+
+Uninstalling ECC does not take the keys back. Run `--remove` in each project first, while the profile store still exists.
+
+Claude Code reads the change when a new session starts. `node scripts/dev/check-claude-listing-projection.js --run` checks the effect against an installed, signed-in Claude Code, including that a name-only skill still loads when invoked; it starts three short sessions and is not part of the test suite or the package.
 
 ## Isolated native Codex generations
 
@@ -138,7 +150,7 @@ The store recovers actual process exits at five durable boundaries: prepared jou
 
 Small authenticated Claude pilots now provide task and token observations, but they are descriptive and the evaluation gate remains `review-required`. Adequately powered task-quality canaries and whole-context measurements need additional evidence. The opt-in interactive bootstrap has local source, discovery and terminal-start evidence, but authenticated task behavior and native skill invocation remain unobserved. Isolated Codex registration, switching, refresh and rollback have local native evidence; changing a live user installation still requires its own ownership and recovery contract. Fresh-install default changes, existing-user migration, other-provider activation, hook plans, ECC Tools compatibility, hosted rollout and package publication remain outside this local preview.
 
-The Claude listing projection changes one project's local settings and no user-level file. It relies on Claude Code honoring `skillOverrides` for skills-folder skills, which is host behavior ECC cannot enforce, so the live check must be repeated when that behavior changes. Plugin installs, user-level settings and skills outside ECC are outside its contract.
+The Claude listing projection changes one project's local settings and no user-level file. Its receipt, reconcile and remove rules are proposed as the ownership and recovery contract for that one file; they do not cover a wider live installation. It relies on Claude Code honoring `skillOverrides` for skills-folder skills, which is host behavior ECC cannot enforce, so the live check must be repeated when that behavior changes. Plugin installs, user-level settings and skills outside ECC are outside its contract.
 
 The optional routing index binds its advisory metadata, including its trigger snapshot, to the current managed receipt. Trigger content is not part of the carrier generation itself, so rebuilding can use newly curated triggers without changing that generation. No skill body or permission is admitted by the index; the resolver re-verifies canonical sources. Suggestions also require an exact name or the fallback's absolute evidence floor, plus the routing policy's name/trigger anchor, so weak ranking matches remain silent.
 
