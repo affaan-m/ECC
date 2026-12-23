@@ -162,6 +162,20 @@ test('reads the first line of a CRLF version file', () => withTree(dirs => {
   assert.deepStrictEqual(run(dirs, [dirs.shims]).map(c => c[0]), ['interpreter-3.11.9']);
 }));
 
+// Windows and macOS filesystems ignore case, so a PATH entry spelled in another
+// case names the same shims directory there. On a case-sensitive filesystem it
+// would be another directory, so the case only runs where case is ignored.
+test('matches a pyenv-win shims directory spelled in another case', () => withTree(dirs => {
+  const other = path.join(dirs.root, 'User Home', '.pyenv', 'Pyenv-Win', 'Shims');
+  if (!fs.existsSync(other)) {
+    console.log('    (skipped: temp filesystem is case-sensitive)');
+    return;
+  }
+  writePython(dirs.shims, 'python3', 'shim');
+  installVersion(dirs, '3.11.9');
+  assert.deepStrictEqual(run(dirs, [other]).map(c => c[0]), ['interpreter-3.11.9']);
+}));
+
 test('prefers a regular python over a python3 shim with no interpreter behind it', () => withTree(dirs => {
   writePython(dirs.shims, 'python3', 'shim');
   writePython(dirs.regular, 'python', 'regular');
