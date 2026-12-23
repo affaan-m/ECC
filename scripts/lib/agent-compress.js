@@ -5,13 +5,61 @@ const path = require('path');
 const { normalizeAgentTools } = require('./agent-tools');
 
 /**
+ * Strip the quotes around a single YAML scalar.
+ *
+ * Quoting the whole value and quoting each part look identical to a plain
+ * startsWith/endsWith check, so `'Read', 'Grep'` and `"a" and "b"` keep their
+ * quotes: their items need them. YAML single quotes escape only by doubling,
+ * which is why a trailing backslash does not escape the closing quote, and the
+ * whitespace inside a quoted scalar is part of the value.
+ */
+function stripYamlQuotes(value) {
+  if (value.length < 2) return value;
+  const quote = value[0];
+  if ((quote !== '"' && quote !== "'") || value[value.length - 1] !== quote) return value;
+  const inner = value.slice(1, -1);
+
+  if (quote === "'") {
+    // YAML escapes a single quote by doubling it, so `'Don''t'` is one scalar
+    // and decodes to `Don't`; any other lone quote means several quoted parts.
+    if (inner.replace(/''/g, '').includes("'")) return value;
+    return inner.replace(/''/g, "'");
+  }
+
+  // A double-quoted scalar escapes its own quote with a backslash; any other
+  // occurrence means the value holds several quoted parts.
+  let index = inner.indexOf('"');
+  while (index !== -1) {
+    let backslashes = 0;
+    for (let i = index - 1; i >= 0 && inner[i] === '\\'; i--) backslashes++;
+    if (backslashes % 2 === 0) return value;
+    index = inner.indexOf('"', index + 1);
+  }
+  return inner;
+}
+
+/** Decode the apostrophe a YAML single-quoted scalar doubles. */
+function decodeDoubledApostrophes(value) {
+  return value.replace(/''/g, "'");
+}
+
+/** True when the value is one single-quoted YAML scalar, the style that doubles apostrophes. */
+function isSingleQuotedScalar(value) {
+  if (value.length < 2 || value[0] !== "'" || value[value.length - 1] !== "'") return false;
+  return !value.slice(1, -1).replace(/''/g, '').includes("'");
+}
+
+/**
  * Parse YAML frontmatter from a markdown string.
  * Returns { frontmatter: {}, body: string }.
  */
 function parseFrontmatter(content) {
-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/);
+  // A file saved with a UTF-8 BOM still opens with `---`; without this the whole
+  // frontmatter block is read as body and every field falls back to a default.
+  const text = content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
+  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n([\s\S]*))?$/);
   if (!match) {
-    return { frontmatter: {}, body: content };
+    return { frontmatter: {}, body: text };
   }
 
   const frontmatter = {};
@@ -31,13 +79,28 @@ function parseFrontmatter(content) {
       }
     }
 
-    // Strip surrounding quotes
-    if (typeof value === 'string' && value.startsWith('"') && value.endsWith('"')) {
-      value = value.slice(1, -1);
+    // The tool splitter needs the doubled apostrophe intact: it tracks quotes to
+    // find top-level commas, so a decoded one would open a quote that never
+    // closes and swallow every tool after it. Items are decoded after the split.
+    if (key === 'tools') {
+      // YAML escaping belongs to the scalar's style, not to the character: only a
+      // single-quoted tools scalar doubles its apostrophes, so only that style is
+      // decoded. A plain or double-quoted argument keeps the bytes it was written
+      // with.
+      // YAML escaping belongs to the scalar's style: only a single-quoted tools
+      // scalar doubles its apostrophes, so only that style is unwrapped and
+      // decoded. Items keep their own quotes through the split.
+      const singleQuoted = typeof value === 'string' && isSingleQuotedScalar(value);
+      value = normalizeAgentTools(
+        singleQuoted ? decodeDoubledApostrophes(value.slice(1, -1)) : value
+      );
+      frontmatter[key] = value;
+      continue;
     }
 
-    if (key === 'tools') {
-      value = normalizeAgentTools(value);
+    // Strip surrounding quotes, single or double: YAML treats both as quoting.
+    if (typeof value === 'string') {
+      value = stripYamlQuotes(value);
     }
 
     frontmatter[key] = value;

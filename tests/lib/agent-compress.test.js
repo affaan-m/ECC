@@ -100,6 +100,157 @@ function runTests() {
   else failed++;
 
   if (
+    test('parseFrontmatter strips single-quoted values', () => {
+      const content = "---\nname: 'quoted-name'\ndescription: 'A quoted description'\n---\n\nBody.";
+      const { frontmatter } = parseFrontmatter(content);
+      assert.strictEqual(frontmatter.name, 'quoted-name');
+      assert.strictEqual(frontmatter.description, 'A quoted description');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter keeps a JSON tools array of apostrophe strings', () => {
+      const plainArray = parseFrontmatter('---\ntools: ["Read", "don\'t"]\n---\nB.').frontmatter;
+      assert.deepStrictEqual(plainArray.tools, ['Read', "don't"]);
+
+      const quoteOnly = parseFrontmatter('---\ntools: ["\'", "\'"]\n---\nB.').frontmatter;
+      assert.deepStrictEqual(quoteOnly.tools, ["'", "'"]);
+
+      const quoteAround = parseFrontmatter('---\ntools: ["\'", "Read", "\'"]\n---\nB.').frontmatter;
+      assert.deepStrictEqual(quoteAround.tools, ["'", 'Read', "'"]);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter keeps a quoted item with a comma inside a single-quoted tools scalar', () => {
+      const { frontmatter } = parseFrontmatter("---\ntools: '\"custom,tool\", Read'\n---\nB.");
+      assert.deepStrictEqual(frontmatter.tools, ['custom,tool', 'Read']);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter decodes apostrophes only in a single-quoted tools scalar', () => {
+      const plain = parseFrontmatter("---\ntools: Read, mcp__x__y(text: don''t), Edit\n---\nB.").frontmatter;
+      assert.deepStrictEqual(plain.tools, ['Read', "mcp__x__y(text: don''t)", 'Edit']);
+
+      const doubleQuoted = parseFrontmatter('---\ntools: Read, mcp__x__y(text: "don\'\'t"), Edit\n---\nB.').frontmatter;
+      assert.deepStrictEqual(doubleQuoted.tools, ['Read', 'mcp__x__y(text: "don\'\'t")', 'Edit']);
+
+      const singleQuoted = parseFrontmatter("---\ntools: 'Read, mcp__x__y(text: don''t), Edit'\n---\nB.").frontmatter;
+      assert.deepStrictEqual(singleQuoted.tools, ['Read', "mcp__x__y(text: don't)", 'Edit']);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter keeps every tool after an apostrophe in an argument', () => {
+      const { frontmatter } = parseFrontmatter("---\ntools: Read, mcp__x__y(text: 'don''t'), Edit\n---\nB.");
+      // A plain scalar keeps the bytes it was written with; only a single-quoted
+      // scalar doubles its apostrophes as YAML escaping.
+      assert.deepStrictEqual(frontmatter.tools, ['Read', "mcp__x__y(text: 'don''t')", 'Edit']);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter ignores delimiters quoted inside an argument', () => {
+      const tools = list => parseFrontmatter(`---\ntools: ${list}\n---\nB.`).frontmatter.tools;
+
+      assert.deepStrictEqual(tools('Bash(printf "("), Edit'), ['Bash(printf "(")', 'Edit']);
+      assert.deepStrictEqual(tools('Bash(printf ")"), Edit'), ['Bash(printf ")")', 'Edit']);
+      assert.deepStrictEqual(tools("Bash(printf '['), Edit"), ["Bash(printf '[')", 'Edit']);
+      assert.deepStrictEqual(tools('Bash(grep "\\"("), Edit'), ['Bash(grep "\\"(")', 'Edit']);
+      assert.deepStrictEqual(tools('Bash(echo "), y("), Edit'), ['Bash(echo "), y(")', 'Edit']);
+      assert.deepStrictEqual(tools("Bash(grep 'f(a), b('), Edit"), ["Bash(grep 'f(a), b(')", 'Edit']);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter treats an unpaired apostrophe in an argument as text', () => {
+      const tools = list => parseFrontmatter(`---\ntools: ${list}\n---\nB.`).frontmatter.tools;
+
+      assert.deepStrictEqual(tools("Read, x(don't), Edit"), ['Read', "x(don't)", 'Edit']);
+      assert.deepStrictEqual(tools("x(echo 'tis), y(echo 'twas), Edit"), ["x(echo 'tis)", "y(echo 'twas)", 'Edit']);
+      assert.deepStrictEqual(tools("x('don't ('), Edit"), ["x('don't (')", 'Edit']);
+      assert.deepStrictEqual(tools("x(echo 'tis), y(echo 'hello'), Edit"), ["x(echo 'tis)", "y(echo 'hello')", 'Edit']);
+      assert.deepStrictEqual(tools("x(don't), Edit, y(can't)"), ["x(don't)", 'Edit', "y(can't)"]);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter decodes a doubled single quote', () => {
+      const { frontmatter } = parseFrontmatter("---\ndescription: 'Don''t edit files'\n---\nB.");
+      assert.strictEqual(frontmatter.description, "Don't edit files");
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter strips a quoted value that ends in a backslash', () => {
+      const { frontmatter } = parseFrontmatter("---\ndescription: 'C:\\dir\\'\n---\nB.");
+      assert.strictEqual(frontmatter.description, 'C:\\dir\\');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter keeps the whitespace inside a quoted value', () => {
+      const { frontmatter } = parseFrontmatter('---\ndescription: "  Keep this spacing  "\n---\nB.');
+      assert.strictEqual(frontmatter.description, '  Keep this spacing  ');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter keeps the quotes of separately quoted tool items', () => {
+      const single = parseFrontmatter("---\ntools: 'Read', 'Grep'\n---\nB.").frontmatter;
+      assert.deepStrictEqual(single.tools, ['Read', 'Grep']);
+      const double = parseFrontmatter('---\ntools: "Read", "Grep"\n---\nB.').frontmatter;
+      assert.deepStrictEqual(double.tools, ['Read', 'Grep']);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter leaves a value that is not one quoted scalar alone', () => {
+      const { frontmatter } = parseFrontmatter('---\ndescription: "a" and "b"\n---\nB.');
+      assert.strictEqual(frontmatter.description, '"a" and "b"');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter reads a file that starts with a UTF-8 BOM', () => {
+      const content = '\uFEFF---\nname: bom-agent\ndescription: Saved with a BOM\nmodel: haiku\ntools: Read, Grep\n---\n\nBody.';
+      const { frontmatter, body } = parseFrontmatter(content);
+      assert.strictEqual(frontmatter.name, 'bom-agent');
+      assert.strictEqual(frontmatter.description, 'Saved with a BOM');
+      assert.strictEqual(frontmatter.model, 'haiku');
+      assert.deepStrictEqual(frontmatter.tools, ['Read', 'Grep']);
+      assert.strictEqual(body, '\nBody.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('parseFrontmatter handles content ending right after closing ---', () => {
       const content = '---\nname: test\ndescription: No body\n---';
       const { frontmatter, body } = parseFrontmatter(content);
@@ -528,6 +679,102 @@ function runTests() {
   // --- Real agents directory ---
 
   const realAgentsDir = path.resolve(__dirname, '../../agents');
+  if (
+    test('catalog keeps a quoted item with a comma inside a single-quoted tools scalar', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-catalog-quoted-'));
+      try {
+        fs.writeFileSync(
+          path.join(dir, 'quoted-agent.md'),
+          "---\nname: quoted-agent\ndescription: Quoted item\nmodel: haiku\ntools: '\"custom,tool\", Read'\n---\n\nBody."
+        );
+        const agent = loadAgent(path.join(dir, 'quoted-agent.md'));
+        assert.deepStrictEqual(agent.tools, ['custom,tool', 'Read']);
+        assert.deepStrictEqual(compressToCatalog(agent).tools, ['custom,tool', 'Read']);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('catalog keeps literal doubled apostrophes in plain and double-quoted tool arguments', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-catalog-literal-'));
+      try {
+        fs.writeFileSync(
+          path.join(dir, 'plain-agent.md'),
+          '---\nname: plain-agent\ndescription: Plain tools\nmodel: haiku\ntools: Read, mcp__x__y(text: don\'\'t), Edit\n---\n\nBody.'
+        );
+        fs.writeFileSync(
+          path.join(dir, 'double-agent.md'),
+          '---\nname: double-agent\ndescription: Double tools\nmodel: haiku\ntools: Read, mcp__x__y(text: "don\'\'t"), Edit\n---\n\nBody.'
+        );
+        const plainAgent = loadAgent(path.join(dir, 'plain-agent.md'));
+        assert.deepStrictEqual(plainAgent.tools, ['Read', "mcp__x__y(text: don''t)", 'Edit']);
+        assert.deepStrictEqual(compressToCatalog(plainAgent).tools, ['Read', "mcp__x__y(text: don''t)", 'Edit']);
+
+        const doubleAgent = loadAgent(path.join(dir, 'double-agent.md'));
+        assert.deepStrictEqual(doubleAgent.tools, ['Read', 'mcp__x__y(text: "don\'\'t")', 'Edit']);
+        assert.deepStrictEqual(compressToCatalog(doubleAgent).tools, ['Read', 'mcp__x__y(text: "don\'\'t")', 'Edit']);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('catalog keeps later tools separate when an argument carries an apostrophe', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-catalog-'));
+      try {
+        fs.writeFileSync(
+          path.join(dir, 'apostrophe-agent.md'),
+          "---\nname: apostrophe-agent\ndescription: 'Handles don''t'\nmodel: haiku\ntools: Read, mcp__x__y(text: 'don''t'), Edit\n---\n\nBody paragraph."
+        );
+        const catalog = buildAgentCatalog(dir, { mode: 'catalog' });
+        assert.strictEqual(catalog.agents.length, 1);
+        assert.deepStrictEqual(
+          catalog.agents[0].tools,
+          ['Read', "mcp__x__y(text: 'don''t')", 'Edit']
+        );
+        assert.strictEqual(catalog.agents[0].description, "Handles don't");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('catalog keeps tools separate when a quoted delimiter adjoins a word', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-catalog-'));
+      try {
+        const cases = [
+          ["Bash(echo foo'('bar), Read", ["Bash(echo foo'('bar)", 'Read']],
+          ["Bash(echo foo')'bar), Read", ["Bash(echo foo')'bar)", 'Read']],
+          ["Bash(echo foo'a('bar), Read", ["Bash(echo foo'a('bar)", 'Read']],
+          ['Bash(echo foo"("bar), Read', ['Bash(echo foo"("bar)', 'Read']],
+          ["Bash(echo don't foo'('bar), Read", ["Bash(echo don't foo'('bar)", 'Read']],
+          ['"Bash(echo a, b)", Read', ['Bash(echo a, b)', 'Read']]
+        ];
+        for (const [index, [tools, expected]] of cases.entries()) {
+          const file = path.join(dir, `quoted-${index}.md`);
+          fs.writeFileSync(file, `\uFEFF---\nname: quoted-${index}\ndescription: Quoted tools\nmodel: haiku\ntools: ${tools}\n---\n\nBody.`);
+          const agent = loadAgent(file);
+          assert.deepStrictEqual(agent.tools, expected, tools);
+          assert.deepStrictEqual(compressToCatalog(agent).tools, expected, tools);
+        }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
   if (
     test('buildAgentCatalog works with real agents directory', () => {
       if (!fs.existsSync(realAgentsDir)) return; // skip if not present
