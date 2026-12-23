@@ -29,81 +29,89 @@ function stripSurroundingQuotes(value) {
   return trimmed;
 }
 
-/**
- * Find the quote that closes the one at openIndex inside a tool argument, or -1
- * when that character is not a quote. A single quote next to a word character on
- * its outer side is an apostrophe, on either end of the string.
- */
-function findArgumentQuoteEnd(value, openIndex) {
-  const quote = value[openIndex];
-  const isApostrophe = outerCharacter => quote === "'" && /\w/.test(outerCharacter || '');
+const CLOSING_DELIMITERS = { ')': '(', ']': '[', '}': '{' };
 
-  if (value[openIndex - 1] === '\\' || isApostrophe(value[openIndex - 1])) {
+function isMidWordApostrophe(value, index) {
+  return value[index] === "'" && /\w/.test(value[index - 1] || '') && /\w/.test(value[index + 1] || '');
+}
+
+/**
+ * Find the quote that closes the one at openIndex, or -1 when that character is
+ * plain text: it is escaped, never closed, or closed only inside a later tool.
+ */
+function findClosingQuote(value, openIndex, { keepApostrophes, crossTools }) {
+  if (value[openIndex - 1] === '\\' || (keepApostrophes && isMidWordApostrophe(value, openIndex))) {
     return -1;
   }
 
   for (let index = openIndex + 1; index < value.length; index += 1) {
     if (value[index] === '\\') {
       index += 1;
-    } else if (value[index] === quote && !isApostrophe(value[index + 1])) {
-      return index;
+    } else if (value[index] === value[openIndex] && !(keepApostrophes && isMidWordApostrophe(value, index))) {
+      const mayBeApostrophe = value[openIndex] === "'" && !crossTools;
+      const startsAnotherTool = /\)\s*,\s*[A-Za-z_].*\(/s.test(value.slice(openIndex, index));
+      return mayBeApostrophe && startsAnotherTool ? -1 : index;
     }
   }
   return -1;
 }
 
+/**
+ * Find the delimiter that closes the argument opened at openIndex, or -1.
+ */
+function findArgumentEnd(value, openIndex, quoteRules) {
+  const delimiters = [];
+
+  for (let index = openIndex; index < value.length; index += 1) {
+    const character = value[index];
+
+    if (character === '"' || character === "'") {
+      const closingIndex = findClosingQuote(value, index, quoteRules);
+      if (closingIndex !== -1) {
+        index = closingIndex;
+      }
+    } else if ('([{'.includes(character)) {
+      delimiters.push(character);
+    } else if (CLOSING_DELIMITERS[character] && delimiters.at(-1) === CLOSING_DELIMITERS[character]) {
+      delimiters.pop();
+      if (delimiters.length === 0) {
+        return index;
+      }
+    }
+  }
+  return -1;
+}
+
+/**
+ * Skip a tool argument. The same character is a quote in foo'('bar and an
+ * apostrophe in don't, so take the first reading in which the argument closes
+ * right before the next comma or the end of the list.
+ */
+function skipArgument(value, openIndex) {
+  const ends = [
+    { keepApostrophes: false, crossTools: false },
+    { keepApostrophes: true, crossTools: false },
+    { keepApostrophes: false, crossTools: true }
+  ].map(quoteRules => findArgumentEnd(value, openIndex, quoteRules));
+
+  const cleanEnd = ends.find(end => end !== -1 && /^\s*(,|$)/.test(value.slice(end + 1)));
+  return cleanEnd ?? ends.find(end => end !== -1) ?? value.length;
+}
+
 function splitTopLevelToolList(value) {
   const items = [];
-  const delimiters = [];
-  let quote = null;
-  let escaped = false;
   let itemStart = 0;
 
   for (let index = 0; index < value.length; index += 1) {
     const character = value[index];
 
-    if (quote) {
-      if (escaped) {
-        escaped = false;
-      } else if (character === '\\') {
-        escaped = true;
-      } else if (character === quote) {
-        quote = null;
-      }
-      continue;
-    }
-
-    // Inside a parenthesised argument an apostrophe may be plain text ("don't"),
-    // so a quote only opens there when the argument also closes it. Otherwise it
-    // would swallow the tools after it.
     if (character === '"' || character === "'") {
-      if (delimiters.length === 0) {
-        quote = character;
-      } else {
-        const closingIndex = findArgumentQuoteEnd(value, index);
-        if (closingIndex !== -1) {
-          index = closingIndex;
-        }
-      }
-      continue;
-    }
-
-    if (character === '(' || character === '[' || character === '{') {
-      delimiters.push(character);
-      continue;
-    }
-
-    const expectedOpener = {
-      ')': '(',
-      ']': '[',
-      '}': '{',
-    }[character];
-    if (expectedOpener && delimiters.at(-1) === expectedOpener) {
-      delimiters.pop();
-      continue;
-    }
-
-    if (character === ',' && delimiters.length === 0) {
+      do {
+        index += value[index] === '\\' ? 2 : 1;
+      } while (index < value.length && value[index] !== character);
+    } else if ('([{'.includes(character)) {
+      index = skipArgument(value, index);
+    } else if (character === ',') {
       items.push(value.slice(itemStart, index));
       itemStart = index + 1;
     }

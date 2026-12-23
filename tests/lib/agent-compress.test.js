@@ -168,6 +168,8 @@ function runTests() {
       assert.deepStrictEqual(tools('Bash(printf ")"), Edit'), ['Bash(printf ")")', 'Edit']);
       assert.deepStrictEqual(tools("Bash(printf '['), Edit"), ["Bash(printf '[')", 'Edit']);
       assert.deepStrictEqual(tools('Bash(grep "\\"("), Edit'), ['Bash(grep "\\"(")', 'Edit']);
+      assert.deepStrictEqual(tools('Bash(echo "), y("), Edit'), ['Bash(echo "), y(")', 'Edit']);
+      assert.deepStrictEqual(tools("Bash(grep 'f(a), b('), Edit"), ["Bash(grep 'f(a), b(')", 'Edit']);
     })
   )
     passed++;
@@ -180,6 +182,8 @@ function runTests() {
       assert.deepStrictEqual(tools("Read, x(don't), Edit"), ['Read', "x(don't)", 'Edit']);
       assert.deepStrictEqual(tools("x(echo 'tis), y(echo 'twas), Edit"), ["x(echo 'tis)", "y(echo 'twas)", 'Edit']);
       assert.deepStrictEqual(tools("x('don't ('), Edit"), ["x('don't (')", 'Edit']);
+      assert.deepStrictEqual(tools("x(echo 'tis), y(echo 'hello'), Edit"), ["x(echo 'tis)", "y(echo 'hello')", 'Edit']);
+      assert.deepStrictEqual(tools("x(don't), Edit, y(can't)"), ["x(don't)", 'Edit', "y(can't)"]);
     })
   )
     passed++;
@@ -736,6 +740,33 @@ function runTests() {
           ['Read', "mcp__x__y(text: 'don''t')", 'Edit']
         );
         assert.strictEqual(catalog.agents[0].description, "Handles don't");
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('catalog keeps tools separate when a quoted delimiter adjoins a word', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-catalog-'));
+      try {
+        const cases = [
+          ["Bash(echo foo'('bar), Read", ["Bash(echo foo'('bar)", 'Read']],
+          ["Bash(echo foo')'bar), Read", ["Bash(echo foo')'bar)", 'Read']],
+          ["Bash(echo foo'a('bar), Read", ["Bash(echo foo'a('bar)", 'Read']],
+          ['Bash(echo foo"("bar), Read', ['Bash(echo foo"("bar)', 'Read']],
+          ["Bash(echo don't foo'('bar), Read", ["Bash(echo don't foo'('bar)", 'Read']],
+          ['"Bash(echo a, b)", Read', ['Bash(echo a, b)', 'Read']]
+        ];
+        for (const [index, [tools, expected]] of cases.entries()) {
+          const file = path.join(dir, `quoted-${index}.md`);
+          fs.writeFileSync(file, `\uFEFF---\nname: quoted-${index}\ndescription: Quoted tools\nmodel: haiku\ntools: ${tools}\n---\n\nBody.`);
+          const agent = loadAgent(file);
+          assert.deepStrictEqual(agent.tools, expected, tools);
+          assert.deepStrictEqual(compressToCatalog(agent).tools, expected, tools);
+        }
       } finally {
         fs.rmSync(dir, { recursive: true, force: true });
       }
