@@ -9,8 +9,8 @@
       },
       {
         "id": "pre:powershell:gateguard-fact-force",
-        "description": "PowerShell fact-forcing gate: inspect destructive commands without running unrelated Bash-only preflight hooks",
-        "fingerprint": "46a805223053"
+        "description": "PowerShell fact-forcing gate: inspect destructive commands without running unrelated Bash-only preflight hooks; opt-in hard block of destructive commands with ECC_BLOCK_DESTRUCTIVE=1",
+        "fingerprint": "b7e3663e4d5d"
       },
       {
         "id": "pre:write:doc-file-warning",
