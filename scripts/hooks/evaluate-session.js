@@ -18,7 +18,6 @@ const {
   getLearnedSkillsDir,
   ensureDir,
   readFile,
-  countInFile,
   log
 } = require('../lib/utils');
 const { resolveHookSessionId } = require('../lib/hook-session');
@@ -53,6 +52,29 @@ process.stdin.on('end', () => {
     process.exit(0);
   });
 });
+
+/**
+ * Count user messages. Tool results, content injected in response to a tool
+ * call (`sourceToolUseID`, e.g. a skill body) and compaction summaries are
+ * also recorded with `type: "user"`, but nobody typed them.
+ */
+function countUserMessages(transcriptPath) {
+  let count = 0;
+  for (const line of (readFile(transcriptPath) || '').split('\n')) {
+    // Transcripts can be large: only parse lines that can be user entries.
+    if (!/"type"\s*:\s*"user"/.test(line)) continue;
+    try {
+      const entry = JSON.parse(line);
+      if (entry.type !== 'user' || entry.isCompactSummary === true || entry.sourceToolUseID) continue;
+      const content = entry.message?.content ?? entry.content;
+      if (Array.isArray(content) && content.some(block => block?.type === 'tool_result')) continue;
+      count++;
+    } catch {
+      // Skip malformed lines
+    }
+  }
+  return count;
+}
 
 async function main() {
   // Parse stdin JSON once; the parsed payload is reused by the delivery
@@ -103,8 +125,7 @@ async function main() {
     process.exit(0);
   }
 
-  // Count user messages in session (allow optional whitespace around colon)
-  const messageCount = countInFile(transcriptPath, /"type"\s*:\s*"user"/g);
+  const messageCount = countUserMessages(transcriptPath);
 
   // Skip short sessions
   if (messageCount < minSessionLength) {
