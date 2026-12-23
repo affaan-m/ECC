@@ -39,6 +39,7 @@ Experimental managed profiles and bounded task context:
   ecc profile rollback --state-root <directory> [--expected-revision N] [--json]
   ecc profile recover --state-root <directory> [--json]
   ecc profile routing-index --state-root <directory> [--dry-run] [--json]
+  ecc profile listing --state-root <directory> --project <directory> [--remove] [--dry-run] [--json]
   ecc profile start --state-root <directory> --native-root <directory> [--dry-run]
   ecc profile prepare-native --state-root <directory> --native-root <dedicated-directory> [--dry-run] [--json]
   ecc profile native-status --state-root <directory> --native-root <directory> [--json]
@@ -51,6 +52,8 @@ nothing is installed. Authenticate separately in the isolated home; credentials 
 Set stages owned generations; provider discovery is verified separately.
 Resolve returns context only with --load; suggest and --dry-run never return skill bodies.
 Use resolve --state-root <directory> to honor the saved base, mode and exclusions.
+Listing sets the project's .claude/settings.local.json so Claude Code shows routed and excluded ECC skills by name
+only. It covers ECC copies in the user and project skills folders, not plugin skills; --remove takes its keys back.
 Routing-index writes the metadata index read by the opt-in prompt suggestion hook; rebuild it after set, mode or rollback.
 Neighbors lists the provider home's other installed skills (names and descriptions; ECC's own copies excluded) as a
 snapshot. For claude it also reads the project's .claude/skills (the current directory, or --project). Pass it with --neighbors (or ECC_CONTEXT_NEIGHBORS for the suggestion hook) to list the ones that also match
@@ -178,7 +181,8 @@ function main(argv = process.argv.slice(2)) {
     if (operations.COMMANDS.includes(argv.find(arg => arg !== '--dry-run'))) {
       const response = operations.run(argv);
       process.stdout.write(argv.includes('--json') ? `${JSON.stringify(response, null, 2)}\n`
-        : formatText(response) + `${JSON.stringify(response.selection || response.store || response.launch || response.native || response.interactive, null, 2)}\n`);
+        : formatText(response) + `${JSON.stringify(response.selection || response.store || response.launch || response.native || response.interactive
+          || response.listing, null, 2)}\n`);
       if (response.interactive?.status === 'failed') return response.interactive.exitCode || 1;
       return response.status === 'error' ? 1 : 0;
     }
