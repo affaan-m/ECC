@@ -224,6 +224,8 @@ fn host_of(url: &str) -> Option<&str> {
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"))?;
     let authority = after.split(|c| c == '/' || c == '?' || c == '#').next()?;
+    // Strip userinfo (user@host → host) so user@127.0.0.1 yields 127.0.0.1
+    let authority = authority.rsplit_once('@').map(|(_, rest)| rest).unwrap_or(authority);
     let host = if authority.starts_with('[') {
         authority.trim_start_matches('[').split(']').next()?
     } else if let Some((head, port)) = authority.rsplit_once(':') {
@@ -252,10 +254,12 @@ fn is_private_host(host: &str) -> bool {
         || host == "ip6-loopback"
         || host == "::1"
         || host.starts_with("fe80:")
-        || host.starts_with("::ffff:")
     {
         return true;
     }
+    // IPv4-mapped IPv6 (::ffff:a.b.c.d): classify the embedded IPv4 address
+    // instead of rejecting every mapped address (public ones are allowed).
+    let host = host.strip_prefix("::ffff:").unwrap_or(&host);
     let octets: Vec<&str> = host.split('.').collect();
     if octets.len() != 4 {
         return false;
@@ -634,6 +638,13 @@ mod tests {
             "http://192.168.1.1/",
             "http://[::1]/",
             "http://[fe80::1]/",
+            // userinfo must be stripped before the host check
+            "http://user@127.0.0.1/",
+            "http://user@[::1]/",
+            // IPv4-mapped IPv6 addresses: embedded private IPv4 is blocked
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::ffff:10.0.0.5]/",
+            "http://[::ffff:192.168.1.1]/",
         ];
         for url in private {
             let config = WebhookNotificationConfig {
@@ -655,6 +666,9 @@ mod tests {
         let public = [
             "https://hooks.slack.test/services/abc",
             "https://example.com/",
+            // public IPv4-mapped IPv6 addresses are allowed
+            "https://[::ffff:8.8.8.8]/",
+            "https://[::ffff:1.1.1.1]/",
         ];
         for url in public {
             let config = WebhookNotificationConfig {
