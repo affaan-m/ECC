@@ -38,6 +38,7 @@ function withTempHome(homeDir) {
   return {
     HOME: homeDir,
     USERPROFILE: homeDir,
+    ECC_AGENT_DATA_HOME: path.join(homeDir, '.claude'),
   };
 }
 
@@ -45,7 +46,7 @@ function withTempHome(homeDir) {
 // runs get an empty home instead of the developer's real one unless a test
 // passes withTempHome().
 const ISOLATED_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'session-activity-home-'));
-const ISOLATED_HOME_ENV = { HOME: ISOLATED_HOME, USERPROFILE: ISOLATED_HOME };
+const ISOLATED_HOME_ENV = withTempHome(ISOLATED_HOME);
 process.on('exit', () => fs.rmSync(ISOLATED_HOME, { recursive: true, force: true }));
 
 function runScript(input, envOverrides = {}, options = {}) {
@@ -56,9 +57,9 @@ function runScript(input, envOverrides = {}, options = {}) {
     timeout: 10000,
     env: {
       ...process.env, ...ISOLATED_HOME_ENV,
-      // Empty values fall through to HOME, so a direct run cannot write to a
-      // data home or config dir configured in the developer's shell.
-      ECC_AGENT_DATA_HOME: '', CLAUDE_CONFIG_DIR: '',
+      // withTempHome pins ECC_AGENT_DATA_HOME so CURSOR_VERSION,
+      // CLAUDE_CONFIG_DIR or project configs cannot redirect metrics writes.
+      CLAUDE_CONFIG_DIR: '',
       ECC_SESSION_ID: '', CLAUDE_SESSION_ID: '',
       ...envOverrides,
     },
