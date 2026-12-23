@@ -349,12 +349,14 @@ async function runWindowsLock(shell) {
   });
   const counter = () => fs.readFileSync(counterFile, 'utf8').trim();
   let owner;
+  let ownerGone;
   try {
     fs.mkdirSync(path.join(testDir, '.observer-signal-counter.lock'));
     fs.writeFileSync(counterFile, '7\n');
     owner = spawn('python', ['-u', '-c',
       'import msvcrt,sys,time\nf=open(sys.argv[1],"a+b")\nf.write(b"0")\nf.flush()\nf.seek(0)\nmsvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)\nprint("locked",flush=True)\ntime.sleep(60)', guard],
     { windowsHide: true });
+    ownerGone = new Promise(resolve => { owner.once('close', resolve); owner.once('error', resolve); });
     await new Promise((resolve, reject) => {
       owner.once('error', reject);
       owner.once('close', () => reject(new Error('lock owner exited early')));
@@ -366,13 +368,15 @@ async function runWindowsLock(shell) {
     const waited = Date.now() - fs.statSync(path.join(testDir, '.observer-last-activity')).mtimeMs;
     assert.ok(waited >= 2000, 'a busy lock must be waited for, not treated as an interpreter failure');
     assert.strictEqual(counter(), '7', 'busy lock must not allow an unlocked update');
-    const closed = new Promise(resolve => owner.once('close', resolve));
     owner.kill(); // TerminateProcess on Windows
-    await closed;
+    await ownerGone;
     await observe();
     assert.strictEqual(counter(), '8', 'Windows must release the lock of a terminated owner');
   } finally {
-    if (owner) owner.kill();
+    if (owner) {
+      owner.kill();
+      await ownerGone; // Windows keeps the lock file undeletable until then
+    }
     cleanupDir(testDir);
   }
 }
