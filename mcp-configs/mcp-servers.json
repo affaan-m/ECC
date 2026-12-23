@@ -233,6 +233,14 @@
       "args": ["-y", "-p", "@mnemosyne_os/mcp@2.4.0", "mnemosyne-mcp"],
       "env": { "MNEMO_VAULTS": "YOUR_APPROVED_VAULT_NAMES", "MNEMO_DEFAULT_VAULT": "" },
       "description": "Opt-in Mnemosyne OS desktop-app memory and dashboard. Replace MNEMO_VAULTS with approved vault names before enabling; the app ingests selected folders into persistent vaults, and memory_ingest can save content for later agents. Vault scope does not restrict session tools, which read local coding-agent transcripts. Review folder and transcript access before enabling. Memory tools use the app at ws://127.0.0.1:7799. Tool results, including private memory and session data, go to the MCP client and its model provider. Version 2.4.0 adds mnemosyne_telegram_send, which uploads a local media or PDF file to the Telegram chat configured in the app, and on macOS mnemosyne_mac_update_install, which downloads the latest GitHub release and replaces the installed app; require client approval for both, or deny them if unused. Not enabled by default."
+    },
+    "everyinfra": {
+      "type": "http",
+      "url": "https://api.everyinfra.com/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_EVERYINFRA_API_KEY_HERE"
+      },
+      "description": "EveryInfra structured public web data across 156 platforms (1,595 capabilities in 11 categories, incl. Xiaohongshu, Douyin, TikTok, YouTube, X, Reddit, Amazon, Pinduoduo, 1688/alibaba1688, LinkedIn, Google Maps), 9 per-platform video transcripts, and 17 web search/read/map/crawl tools via 10 unified MCP tools. Listing tools and the compact catalog (https://api.everyinfra.com/api/v1/social/catalog?compact=1) work without a key; see https://everyinfra.com/auth.md or https://everyinfra.com/app?ref=d1-ecc-mcp-b1&ui_locales=en for an API key."
     }
   },
   "_comments": {
