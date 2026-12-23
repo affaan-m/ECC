@@ -697,6 +697,16 @@ function isPipedToPowerShellStdin(input, end) {
  */
 const CONTEXT_CLAUSE_KEYWORDS = /^(?:if|elseif|else|for|foreach|while|do|switch|default|try|catch|finally|trap|function|filter|workflow|begin|process|end|dynamicparam|clean)\b/i;
 
+/**
+ * How one scan of a command handles `foreach` statements and the commands that
+ * run blocks. The first scan ends the statement at its body and knows more of
+ * those commands; `endsLoop` and `differs` record that this mattered. The
+ * `prior` one works as every scan did before; see `scanBothLoopHandlings`.
+ */
+function createLoopHandling() {
+  return { prior: false, endsLoop: false, differs: false };
+}
+
 function createContainerScan(input, options) {
   return {
     input,
@@ -709,6 +719,7 @@ function createContainerScan(input, options) {
     context: '',
     contextTruncated: false,
     loopHeaderEnd: -1,
+    loops: options.loops ?? createLoopHandling(),
   };
 }
 
@@ -865,19 +876,21 @@ function queueCreatedScriptBlock(scan, group, clause, invokedAfter) {
 function queueContainerBody(scan, container, group, info) {
   const { options } = scan;
   const { isScriptBlock, isHashtable } = container;
-  const { prefix, invokesContainer, invokedAfter } = info;
+  const { prefix, invokesContainer, invokedAfter, runsBlock } = info;
   const clause = currentClause(prefix);
+  const isAssignedSwitch = !scan.loops.prior && isScriptBlock && /^[^\s$]*\$[^\s=]*\s*=\s*switch\b/i.test(clause);
+  if (isAssignedSwitch) scan.loops.differs = true;
+  const executesNestedScriptBlocks = isAssignedSwitch || (isScriptBlock && /^switch\b/i.test(clause));
   const shouldScan = scan.contextTruncated || !isScriptBlock || isHashtable || invokedAfter ||
-    isExecutableScriptBlock(prefix, options);
+    runsBlock || isAssignedSwitch || isExecutableScriptBlock(prefix, options);
   if (shouldScan) {
-    const executesNestedScriptBlocks = isScriptBlock && /^switch\b/i.test(clause);
     scan.bodies.push({
       body: group.body,
       isScriptBlock,
       options: {
         executeBareScriptBlocks: Boolean(options.executeBareScriptBlocks) ||
           invokedAfter || executesNestedScriptBlocks ||
-          (!isScriptBlock && invokesContainer),
+          (!isScriptBlock && (invokesContainer || runsBlock)),
       },
     });
   } else {
@@ -915,6 +928,48 @@ function resolveContainerCommand(scan, container, group, info) {
   return dynamic && !executableBlockExpression ? DYNAMIC_EXECUTION_MARKER : null;
 }
 
+// Commands that run the script blocks they are given, by name or by position.
+const BLOCK_RUNNING_COMMAND = /^(?:[^\s$]*\$[^\s=]*\s*=\s*|return\s+)?(?:[&.]\s*)?(?:[\w.-]+\\)?(?:icm|start-threadjob|new-module|nmo|sort-object|sort|select-object|select|group-object|group|measure-object|measure)(?:\s|$)/i;
+
+// `-ArgumentList` followed by nothing, or by values that a comma continues. It
+// is a parameter only after a blank that follows a finished argument: after a
+// comma, `-Name:` or a redirection it is a value. A quote or anything else that
+// is not listed leaves it unmatched, so the block is taken for one that runs.
+const ARGUMENT_LIST_TAIL = (() => {
+  const space = String.raw`(?:[ \t]|\x60\r?\n)`;
+  const value = String.raw`(?:[\w.$:\\/-]+|\([^()'"]*\)|\{[^{}'"]*\})`;
+  return new RegExp(
+    String.raw`[^\s,:>\x60](?:\x60\r?\n)*[ \t]${space}*-(ar[a-z]*)(?::${space}*|${space}+)(?:${value}${space}*,\s*)*$`,
+    'i'
+  );
+})();
+const ARGUMENT_LIST_MAX_LENGTH = 512;
+
+function isArgumentListValue(scan, index) {
+  if (/\s--\s/.test(currentClause(scan.context))) return false;
+  const match = scan.input.slice(Math.max(0, index - ARGUMENT_LIST_MAX_LENGTH), index).match(ARGUMENT_LIST_TAIL);
+  if (!match) return false;
+  const name = match[1].toLowerCase();
+  return name === 'args' || 'argumentlist'.startsWith(name);
+}
+
+/**
+ * Whether a command in BLOCK_RUNNING_COMMAND takes the container at `index`,
+ * and whether a block there runs or is only an argument for the one that does.
+ */
+function blockArgument(scan, container, index) {
+  const { loops } = scan;
+  if (loops.prior || scan.quote === '"') return { taken: false, runs: false };
+  const clause = currentClause(scan.context);
+  const commandStart = Math.max(clause.lastIndexOf('|') + 1, clause.lastIndexOf('&&') + 2 * Number(clause.includes('&&')));
+  if (!BLOCK_RUNNING_COMMAND.test(clause.slice(commandStart).trim())) return { taken: false, runs: false };
+  loops.differs = true;
+  return { taken: true, runs: !container.isHashtable && !isArgumentListValue(scan, index) };
+}
+
+// `foreach ($name in ...)`, with any variable PowerShell accepts for a name.
+const LOOP_HEADER = /^\s*(?:\$\{(?:\x60[\s\S]|[^}\x60])+\}\s*|\$[^\s{}()]+\s+)in\b/i;
+
 function recordContainer(scan, container, group, index) {
   const withinDoubleQuote = scan.quote === '"';
   const prefix = scan.context;
@@ -924,12 +979,16 @@ function recordContainer(scan, container, group, index) {
   const invokedAfter = isInvokedAfterContainer(scan.input, group.end);
   // A `foreach ($x in ...) {...}` statement ends with its body. Only the
   // pipeline alias takes further blocks, so only it keeps its clause.
-  const isLoopBody = container.isScriptBlock && scan.loopHeaderEnd !== -1 &&
+  const isLoopBody = !scan.loops.prior && container.isScriptBlock && scan.loopHeaderEnd !== -1 &&
     !/[^\s`]/.test(scan.input.slice(scan.loopHeaderEnd, index));
   const isLoopHeader = container.isGroupingExpression && !withinDoubleQuote &&
-    /^foreach$/i.test(currentClause(prefix)) && /^\s*\$[\w:{}]+\s+in\b/i.test(group.body);
+    /^foreach$/i.test(currentClause(prefix)) && LOOP_HEADER.test(group.body);
   scan.loopHeaderEnd = isLoopHeader ? group.end : -1;
-  queueContainerBody(scan, container, group, { prefix, invokesContainer, invokedAfter });
+  const argument = blockArgument(scan, container, index);
+  queueContainerBody(scan, container, group, {
+    prefix, invokesContainer, invokedAfter, runsBlock: argument.runs,
+  });
+  if (isLoopBody) scan.loops.endsLoop = true;
   maskRange(scan.masked, index, group.end);
   // PowerShell needs no separator after the body, so give the next command one.
   if (isLoopBody) scan.masked[group.end - 1] = ';';
@@ -939,7 +998,7 @@ function recordContainer(scan, container, group, index) {
     scan.masked[index] = resolvedCommand;
     if (!withinDoubleQuote) appendContainerContext(scan, resolvedCommand);
   } else if (container.isScriptBlock) {
-    if (invokesContainer && !isLoopBody) {
+    if ((invokesContainer || argument.taken) && !isLoopBody) {
       scan.context = prefix;
     } else {
       resetContainerContext(scan);
@@ -1257,8 +1316,9 @@ function decodeUtf16LeBase64(value) {
   return decoded;
 }
 
-function createScanState() {
+function createScanState(loops = createLoopHandling()) {
   return {
+    loops,
     deferredFunctions: new Map(),
     definitionHistory: new Map(),
     invocationSites: new Map(),
@@ -1902,12 +1962,19 @@ function scanScriptBlockConsumer(tokens, quotedTokens, findings, state) {
     '%',
     '?',
   ]);
-  if (!consumers.has(command)) return;
+  // A variable given to these is often a property name or a count, so only one
+  // that is known to hold a block matters.
+  const runsKnownBlock = !state.loops.prior && BLOCK_RUNNING_COMMAND.test(command);
+  if (!consumers.has(command) && !runsKnownBlock) return;
 
   for (const token of tokens.slice(1)) {
     const reference = variableReference(token);
-    if (reference && state.deferredFunctions.has(reference)) recordInvocation(state, reference);
+    if (reference && state.deferredFunctions.has(reference)) {
+      recordInvocation(state, reference);
+      if (runsKnownBlock) state.loops.differs = true;
+    }
   }
+  if (!consumers.has(command)) return;
 
   if (tokens.length === 2) {
     const positionalReference = variableReference(tokens[1]);
@@ -2266,6 +2333,7 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   const { bodies, deferredFunctions, outer } = extractExecutableContainers(withoutComments, {
     ...options,
     staticScalars: state.staticScalars,
+    loops: state.loops,
   });
   registerDeferredBindings(state, deferredFunctions.map(definition => ({
     ...definition, depth, blockDepth: blockDepth + 1
@@ -2330,14 +2398,36 @@ function flagUnresolvedVariableInvocations(findings, state) {
   }
 }
 
+function scanCommand(command, findings, analysis, loops) {
+  const state = createScanState(loops);
+  scanPowerShell(command, 0, findings, analysis, {}, state);
+  resolveDeferredFunctions(findings, analysis, state);
+  flagUnresolvedVariableInvocations(findings, state);
+}
+
+/**
+ * Scan a command, and scan it again with the handling that this one replaced if
+ * the difference mattered. What may run after a loop is not a closed list, so
+ * the second scan keeps every finding there was. Only `dynamic-execution` is
+ * left out of it after a loop: there it came from reading the rest of the
+ * command as blocks that the loop runs.
+ */
+function scanBothLoopHandlings(command, findings, analysis) {
+  const loops = createLoopHandling();
+  scanCommand(command, findings, analysis, loops);
+  if (!loops.endsLoop && !loops.differs) return;
+  const priorFindings = new Set();
+  scanCommand(command, priorFindings, analysis, { ...loops, prior: true });
+  for (const ruleId of priorFindings) {
+    if (ruleId !== RULE_IDS.DYNAMIC_EXECUTION || !loops.endsLoop) findings.add(ruleId);
+  }
+}
+
 function classifyPowerShellDestructiveCommand(command) {
   if (typeof command !== 'string' || !command.trim()) return [];
 
   const findings = new Set();
-  const state = createScanState();
-  scanPowerShell(command, 0, findings, null, {}, state);
-  resolveDeferredFunctions(findings, null, state);
-  flagUnresolvedVariableInvocations(findings, state);
+  scanBothLoopHandlings(command, findings, null);
   return [...findings];
 }
 
@@ -2345,11 +2435,7 @@ function isElevatedPowerShellCommand(command) {
   if (typeof command !== 'string' || !command.trim()) return false;
 
   const analysis = { elevated: false };
-  const state = createScanState();
-  const findings = new Set();
-  scanPowerShell(command, 0, findings, analysis, {}, state);
-  resolveDeferredFunctions(findings, analysis, state);
-  flagUnresolvedVariableInvocations(findings, state);
+  scanBothLoopHandlings(command, new Set(), analysis);
   return analysis.elevated;
 }
 

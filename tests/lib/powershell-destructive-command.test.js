@@ -657,6 +657,176 @@ test('the foreach pipeline alias keeps every block it is given', () => {
   ]) expectRules(command, [RULES.REMOVE_FORCE]);
 });
 
+test('scans the blocks that commands run, alone and after a foreach statement', () => {
+  const block = '{ Remove-Item -Force C:/tmp/demo }';
+  for (const statement of [
+    `icm ${block}`,
+    `icm -ScriptBlock ${block}`,
+    `icm -NoNewScope ${block}`,
+    `icm (${block})`,
+    `icm -ArgumentList 1 ${block}`,
+    `icm -ArgumentList 1, 2 ${block}`,
+    `icm -ArgumentList (1) ${block}`,
+    `icm -ArgumentList 'a b' ${block}`,
+    `icm -ArgumentList { 1 } ${block}`,
+    `icm -ArgumentList 1, { 1 } ${block}`,
+    `icm { 1 } ${block}`,
+    `icm '-ArgumentList' ${block}`,
+    `icm -- -ArgumentList ${block}`,
+    `icm x\` -ArgumentList ${block}`,
+    `$result = icm ${block}`,
+    `Start-ThreadJob ${block}`,
+    `Start-ThreadJob -Name demo ${block}`,
+    `Start-ThreadJob -ArgumentList 1 ${block}`,
+    `Start-ThreadJob -InitializationScript ${block} { 1 }`,
+    `New-Module ${block}`,
+    `New-Module demo ${block}`,
+    `New-Module -ArgumentList 1 ${block}`,
+    `nmo ${block}`,
+    `1 | Sort-Object ${block}`,
+    `1 | Sort-Object -Property Length, ${block}`,
+    `1 | Sort-Object -InputObject ${block}`,
+    `1 | sort -Descending ${block}`,
+    `1 | Select-Object ${block}`,
+    `1 | Group-Object ${block}`,
+    `1 | Measure-Object -Property ${block}`,
+  ]) {
+    expectRules(statement, [RULES.REMOVE_FORCE]);
+    expectRules(`foreach ($x in 1) { $x }\n${statement}`, [RULES.REMOVE_FORCE]);
+    expectRules(`foreach ($x in 1) { $x } ${statement}`, [RULES.REMOVE_FORCE]);
+  }
+});
+
+test('a foreach statement hides nothing that follows it', () => {
+  const block = '{ Remove-Item -Force C:/tmp/demo }';
+  for (const statement of [
+    `$job = Start-Job ${block}`,
+    `$job = Start-Job -Name demo ${block}`,
+    `$jobs += Start-Job ${block}`,
+    `return Start-Job ${block}`,
+    `& Start-Job ${block}`,
+    `$result += icm ${block}`,
+    `$a, $b = icm ${block}`,
+    `[string] $result = icm ${block}`,
+    `$table['a b'] = icm ${block}`,
+    `& 'icm' -ArgumentList 1 ${block}`,
+    `icm -ArgumentList a\`|b ${block}`,
+    `1, 2 | sort Length,\n  ${block}`,
+    `1 | Select-Object Name,\n  ${block}`,
+    `icm -ArgumentList 1,\n  2 ${block}`,
+    `Invoke-Command -ArgumentList 1,\n  2 ${block}`,
+    `icm -ArgumentList @{ a = 1 } ${block}`,
+    `1 | sort @{ e = 'Length' }, ${block}`,
+    `icm -ArgumentList a, -ar ${block}`,
+    `New-Module -Function a, -args ${block}`,
+    `New-Module -Name: -ar ${block}`,
+    `icm 2> -ar ${block}`,
+    `New-Module demo\`\n-ArgumentList ${block}`,
+    `$block = ${block}\nStart-ThreadJob $block`,
+    `$block = ${block}\n1 | sort $block`,
+    `$block = ${block}\nNew-Module $block`,
+    `$result = if (1) ${block}`,
+    `$result = try ${block} catch { 1 }`,
+    `$result = foreach ($y in 1) ${block}`,
+    `$result = switch (1) { default ${block} }`,
+    `:outer while (1) ${block}`,
+    `$result = switch (1) { 1 ${block} }`,
+    `Use-Block ${block}`,
+    "pwsh -c ('Remove-Item -Force C:/tmp/demo')",
+    `$block = ${block}\n1 | select @{ n = 'a'; e = $block }`,
+    `$block = ${block}\n$splat = @{ ScriptBlock = $block }\nicm @splat`,
+    `$block = ${block}\n(gv block).Value.Invoke()`,
+    `\${a b} = ${block}\nicm \${a b}`,
+    `$function:g = ${block}\ng`,
+    `$result = ${block} | iex`,
+    `function f ${block}\n$x, $y = f`,
+    `function f ${block}\n[string] $x = f`,
+    `function f.x ${block}\nf.x`,
+    `Write-Output ${block} | Use-Block`,
+    `echo ${block} \`\n | iex`,
+    `echo ${block}\n| iex`,
+    `echo ${block} '1;2' | iex`,
+    `Write-Output ${block} -OutVariable s\n$s | iex`,
+    `icm -ArgumentList ${block} { icm \${ar\`gs}[0] }`,
+  ]) {
+    const findings = classify(`foreach ($x in 1) { $x }\n${statement}`);
+    assert.ok(findings.includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(statement)}`);
+  }
+  for (const statement of ['1 | Sort-Object $property', '1 | Select-Object $names', 'Measure-Object -Property $name']) {
+    expectSafe(`foreach ($x in 1) { $x }\n${statement}`);
+  }
+});
+
+test('a foreach statement does not hide a block given as an argument', () => {
+  const block = '{ Remove-Item -Force C:/tmp/demo }';
+  for (const statement of [
+    `icm -ArgumentList ${block} { & $args[0] }`,
+    `icm -ArgumentList ${block} { . $args[0] }`,
+    `icm -ArgumentList ${block} { & @args }`,
+    `icm -ArgumentList ${block} { param($b) $b.Invoke() }`,
+    `icm -ArgumentList ${block} {\n  param($b)\n  icm $b\n}`,
+    `icm -ArgumentList ${block} { (Get-Variable a*).Value | icm }`,
+    `icm { $MyInvocation.UnboundArguments[0].Invoke() } -ArgumentList ${block}`,
+    `icm $run -ArgumentList ${block}`,
+    `icm $run \`\n  -ArgumentList ${block}`,
+    `icm -ArgumentList ${block} $run`,
+    `icm -ArgumentList ${block} { 1 } $run`,
+    `icm (Get-Block) -ArgumentList ${block}`,
+    `icm @options -ArgumentList ${block}`,
+    `icm -FilePath run.ps1 -ArgumentList ${block}`,
+    `icm server run.ps1 -ArgumentList ${block}`,
+    `icm -ArgumentList ${block} -FilePath run.ps1`,
+    `& './run.ps1' icm -ArgumentList ${block} { 1 }`,
+    `icm -ArgumentList ${block} { f }`,
+  ]) {
+    const command = `foreach ($x in 1) { $x }\n${statement}`;
+    assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+  }
+});
+
+test('leaves the blocks that commands take as data inert', () => {
+  const block = '{ Remove-Item -Force C:/tmp/demo }';
+  for (const statement of [
+    `icm -ArgumentList ${block} { Get-Date }`,
+    `icm -ArgumentList:${block} { Get-Date }`,
+    `icm -Args ${block} -ScriptBlock { Get-Date }`,
+    `icm { Get-Date } -ArgumentList ${block}`,
+    `icm { Get-Date } -ArgumentList 1, ${block}`,
+    `icm { Get-Date } -ArgumentList { 1 }, ${block}`,
+    `icm { Get-Date } \`\n  -ArgumentList ${block}`,
+    `Start-ThreadJob -ArgumentList ${block} { Get-Date }`,
+    `New-Module -ArgumentList ${block} { Get-Date }`,
+  ]) expectSafe(statement);
+  expectSafe(`Write-Output ${block}`);
+  expectSafe(`$block = ${block}`);
+  for (const statement of [
+    '1 | Select-Object -First ($count)',
+    '1 | Sort-Object ($property)',
+    "1 | Select-Object Name, @{ n = 'Size'; e = { $_.Length } }",
+    'icm { Get-Date } -ArgumentList ($value)',
+  ]) expectSafe(`foreach ($x in 1) { $x }\n${statement}`);
+});
+
+test('knowing more commands that run blocks loses no finding', () => {
+  for (const command of [
+    "$p = 'Remove-Item -Force C:/tmp/demo'\n$r = switch (1) { 2 { $p = 'x' } }\niex $p",
+    "$c = 'Remove-Item'\n$r = switch (1) { 2 { $c = 'x' } }\n& $c -Force C:/tmp/demo",
+    '$b = { Remove-Item -Force C:/tmp/demo }\n$f = { $b = { 1 } }\n1 | sort $f\n& $b',
+    '$b = { Remove-Item -Force C:/tmp/demo }\n$f = { $b = { 1 } }\n1 | select $f\n& $b',
+  ]) assert.ok(classify(command).length > 0, `nothing reported for ${JSON.stringify(command)}`);
+});
+
+test('a foreach statement may use any loop variable name', () => {
+  for (const name of ['$x', '${x}', '${file-name}', '${file name}', '${a`}b}', '$script:x', '${script:file-name}', '$\u00e9t\u00e9']) {
+    const loop = `foreach (${name} in 1) { $null }`;
+    expectSafe(`${loop}\n$d = (Get-Date)`);
+    expectSafe(`${loop} $d = (Get-Date)`);
+    expectRules(`${loop} Remove-Item -Force C:/tmp/demo`, [RULES.REMOVE_FORCE]);
+    expectRules(`${loop} Remove-Item -Force ($path)`, [RULES.REMOVE_FORCE]);
+  }
+  expectSafe('foreach (${file-name}in 1) { $null }\n$d = (Get-Date)');
+});
+
 test('short dynamic groups preserve following command boundaries', () => {
   for (const command of [
     'iex ($a)\nRemove-Item -Force C:/tmp/demo',
