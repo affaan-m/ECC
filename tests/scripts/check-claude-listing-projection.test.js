@@ -80,10 +80,26 @@ test('argument parsing requires known flags and values', () => {
 
 test('a relative --claude path is fixed to the starting folder, a bare name stays a PATH lookup', () => {
   const claudeOf = value => check.parseArgs(['--claude', value]).claude;
-  assert.equal(claudeOf('./bin/claude'), path.resolve('bin/claude'));
-  assert.equal(claudeOf('../claude'), path.resolve('../claude'));
+  for (const value of ['./bin/claude', '../claude']) {
+    assert.ok(path.isAbsolute(claudeOf(value)), value);
+    assert.equal(path.resolve(claudeOf(value)), path.resolve(value));
+  }
   assert.equal(claudeOf('claude-next'), 'claude-next');
 });
+
+// To the filesystem, `link/..` is the parent of the folder the link points to.
+test('a --claude path through a symlink still names the same file', t => sandbox(({ root }) => {
+  const claudeOf = value => check.parseArgs(['--claude', value]).claude;
+  const absolute = [root, 'link', '..', 'claude'].join(path.sep);
+  assert.equal(claudeOf(absolute), absolute);
+  if (process.platform === 'win32') return t.skip('Windows drops `..` before it follows links');
+  fs.mkdirSync(path.join(root, 'tools', 'bin'), { recursive: true });
+  fs.symlinkSync(path.join(root, 'tools', 'bin'), path.join(root, 'link'));
+  fs.writeFileSync(path.join(root, 'tools', 'claude'), 'wanted');
+  fs.writeFileSync(path.join(root, 'claude'), 'another');
+  const relative = [path.relative(process.cwd(), root), 'link', '..', 'claude'].join(path.sep);
+  for (const value of [absolute, relative]) assert.equal(fs.readFileSync(claudeOf(value), 'utf8'), 'wanted', value);
+}));
 
 test('without --run the script prints usage and does nothing', () => sandbox(({ homeDir, tmpDir }) => {
   const child = spawnSync(process.execPath, [SCRIPT, '--claude', path.join(homeDir, 'absent')], {

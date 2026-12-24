@@ -53,7 +53,9 @@ function parseArgs(argv) {
       const value = argv[index += 1];
       if (!value || value.startsWith('-')) throw new Error('Missing value for --claude');
       // The sessions run in a temporary project, so a relative path must not follow them there.
-      options.claude = path.basename(value) === value ? value : path.resolve(value);
+      // Joined as written: path.resolve() would drop `link/..`, which can name another file.
+      const asGiven = path.basename(value) === value || path.isAbsolute(value);
+      options.claude = asGiven ? value : `${process.cwd()}${path.sep}${value}`;
     } else throw new Error(`Unknown argument: ${arg}`);
   }
   return options;
