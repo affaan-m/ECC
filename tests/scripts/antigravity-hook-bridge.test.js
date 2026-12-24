@@ -265,6 +265,26 @@ async function main() {
     injectSteps: [{ errorMessage: { userMessage: 'Prompt blocked' } }],
   });
   assert.strictEqual(JSON.parse(promptBlock.spawnOptions.input).prompt, 'Check this prompt');
+  for (const [label, opts] of [
+    ['malformed json', { raw: '{' }],
+    ['empty input', { raw: '' }],
+    ['truncated input', { truncated: true }],
+    ['read error', { readError: true }],
+    ['launch failure', { child: { status: null, error: Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }) } }],
+    ['timeout', { child: { status: null, error: Object.assign(new Error('spawnSync ETIMEDOUT'), { code: 'ETIMEDOUT' }) } }],
+    ['signal kill', { child: { status: null, signal: 'SIGKILL' } }],
+    ['nonzero exit', { child: { status: 1, stderr: 'hookify crashed' } }],
+  ]) {
+    const failedPrompt = await invoke({ mode: 'pre-invocation', hook: 'prompt:hookify-runtime', ...opts });
+    assert.strictEqual(failedPrompt.response.terminationBehavior, 'terminate', label);
+    assert.ok(failedPrompt.response.injectSteps?.[0]?.errorMessage?.userMessage, label);
+  }
+  const promptTimeout = await invoke({
+    mode: 'pre-invocation', hook: 'pre:hookify-runtime',
+    child: { status: null, error: Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }) },
+  });
+  assert.strictEqual(promptTimeout.response.terminationBehavior, 'terminate');
+  assert.match(promptTimeout.response.injectSteps[0].errorMessage.userMessage, /timed out/i);
   assert.deepStrictEqual((await invoke({ mode: 'post-invocation', hook: 'post:invocation' })).response, {});
   assert.strictEqual((await invoke({ mode: 'post-tool-use', hook: 'post:skill:track', child: { status: 0, stdout: '' } })).response && typeof (await invoke({ mode: 'post-tool-use', hook: 'post:skill:track', child: { status: 0, stderr: '' } })).response, 'object');
   const postFeedback = await invoke({

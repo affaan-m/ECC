@@ -8,11 +8,21 @@ const root = path.resolve(__dirname, '../..');
 const bridge = path.join(root, 'scripts/hooks/antigravity-hook-bridge.js');
 const health = path.join(root, 'scripts/hooks/mcp-health-check.js');
 
+const isolatedEnv = {
+  ...process.env,
+  ECC_HOOKS_ENABLED: 'true',
+  ECC_HOOK_PROFILE: 'standard',
+  ECC_DISABLED_HOOKS: '',
+  ECC_DRY_RUN: '0',
+  ECC_HOOK_CONFIG: '',
+  ECC_ANTIGRAVITY_HOOK_ROOT: '',
+};
+
 test('malformed selected cwd denies pre-tool and emits empty post-tool output', () => {
   for (const mode of ['pre-tool-use', 'post-tool-use']) {
     const result = spawnSync(process.execPath, [bridge, '--mode', mode, '--hook', 'pre:config-protection'], {
       input: JSON.stringify({ toolCall: { name: 'edit_file', args: { Cwd: { invalid: true } } } }),
-      encoding: 'utf8', env: { ...process.env, ECC_HOOKS_ENABLED: 'true', ECC_DISABLED_HOOKS: '' },
+      encoding: 'utf8', env: isolatedEnv,
     });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stderr, /working directory/);
@@ -24,7 +34,7 @@ test('malformed selected cwd denies pre-tool and emits empty post-tool output', 
 test('malformed workspace paths are rejected when selected as working directory', () => {
   const result = spawnSync(process.execPath, [bridge, '--mode', 'pre-tool-use', '--hook', 'pre:config-protection'], {
     input: JSON.stringify({ workspacePaths: 'C:\\bad', toolCall: { name: 'edit_file', args: {} } }),
-    encoding: 'utf8', env: { ...process.env, ECC_HOOKS_ENABLED: 'true', ECC_DISABLED_HOOKS: '' },
+    encoding: 'utf8', env: isolatedEnv,
   });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(JSON.parse(result.stdout).decision, 'deny');

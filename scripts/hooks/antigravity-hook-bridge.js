@@ -122,9 +122,12 @@ function runChildHook(entry, eccJsonString, cwd, extraEnv = {}) {
       timeout: entry.timeout || 5000,
     }
   );
+  const errorDetail = child.error
+    ? (child.error.code === 'ETIMEDOUT' ? 'timed out' : `failed to launch (${child.error.code || child.error.message})`)
+    : (child.signal ? `terminated by signal ${child.signal}` : '');
   return {
     exitCode: child.error || child.status === null ? 2 : child.status,
-    stderr: child.stderr || '',
+    stderr: child.stderr || (errorDetail ? `ECC hook ${errorDetail}` : ''),
     stdout: typeof child.stdout === 'string' ? child.stdout : '',
   };
 }
@@ -287,8 +290,27 @@ function allowResponse(mode) {
   return mode === 'pre-tool-use' || mode === 'stop' ? { decision: 'allow' } : {};
 }
 
-function writeFailure(mode, reason) {
-  writeJson(mode === 'pre-tool-use' ? { decision: 'deny', reason } : allowResponse(mode));
+const BLOCKING_PRE_INVOCATION_HOOKS = new Set(['prompt:hookify-runtime', 'pre:hookify-runtime']);
+
+function isBlockingPreInvocationHook(hook) {
+  return BLOCKING_PRE_INVOCATION_HOOKS.has(hook);
+}
+
+function preInvocationTerminate(reason) {
+  const userMessage = String(reason || '').replace(/\r?\n/g, ' ').trim() || 'Blocked by ECC prompt hook';
+  return { terminationBehavior: 'terminate', injectSteps: [{ errorMessage: { userMessage } }] };
+}
+
+function writeFailure(mode, reason, hook) {
+  if (mode === 'pre-tool-use') {
+    writeJson({ decision: 'deny', reason });
+    return;
+  }
+  if (mode === 'pre-invocation' && isBlockingPreInvocationHook(hook)) {
+    writeJson(preInvocationTerminate(reason));
+    return;
+  }
+  writeJson(allowResponse(mode));
 }
 
 function validToolDirectory(parsed) {
@@ -299,7 +321,7 @@ function validToolDirectory(parsed) {
   return !cwd || (typeof cwd === 'string' && !cwd.includes('\0'));
 }
 
-async function readParsedInput(mode) {
+async function readParsedInput(mode, hook) {
   const maxStdin = resolveMaxStdin(process.env.ECC_HOOK_INPUT_MAX_BYTES);
   let raw = '';
   try {
@@ -307,7 +329,7 @@ async function readParsedInput(mode) {
     if (inputResult.truncated) throw new Error('Incomplete hook input');
     raw = inputResult.raw;
   } catch {
-    writeFailure(mode, 'ECC hook input could not be read completely');
+    writeFailure(mode, 'ECC hook input could not be read completely', hook);
     return null;
   }
 
@@ -319,17 +341,17 @@ async function readParsedInput(mode) {
     if (['pre-tool-use', 'post-tool-use'].includes(mode) && Object.hasOwn(parsed, 'toolCall')
         && (!isObject(parsed.toolCall)
           || (Object.hasOwn(parsed.toolCall, 'args') && !isObject(parsed.toolCall.args)))) {
-      writeFailure(mode, 'ECC hook toolCall and args must be JSON objects');
+      writeFailure(mode, 'ECC hook toolCall and args must be JSON objects', hook);
       return null;
     }
     if (['pre-tool-use', 'post-tool-use'].includes(mode) && !validToolDirectory(parsed)) {
       process.stderr.write('[ECC] Hook working directory must be a valid string\n');
-      writeFailure(mode, 'ECC hook working directory must be a valid string');
+      writeFailure(mode, 'ECC hook working directory must be a valid string', hook);
       return null;
     }
     return parsed;
   } catch {
-    writeFailure(mode, 'ECC hook input must be a valid JSON object');
+    writeFailure(mode, 'ECC hook input must be a valid JSON object', hook);
     return null;
   }
 }
@@ -482,7 +504,11 @@ function handlePostToolUse(hook, eccJsonString, antigravityPayload, eccPayload, 
   const eventName = (hook === 'post:mcp-health-check' || hook === 'post:skill:track') && antigravityPayload.error
     ? 'PostToolUseFailure'
     : 'PostToolUse';
-  const hookInputJson = adaptPostToolPayloadForHook(hook, eccPayload, antigravityPayload) || eccJsonString;
+  const basePayload = eventName === 'PostToolUseFailure'
+    ? { ...eccPayload, hook_event_name: eventName }
+    : eccPayload;
+  const hookInputJson = adaptPostToolPayloadForHook(hook, basePayload, antigravityPayload)
+    || (eventName === 'PostToolUseFailure' ? JSON.stringify(basePayload) : eccJsonString);
   const childRes = runToolChildHook(POST_TOOL_SCRIPT_HOOKS[hook], hookInputJson, antigravityPayload, cwd, {
     CLAUDE_HOOK_EVENT_NAME: eventName,
     ECC_HOOK_ID: hook,
@@ -542,8 +568,12 @@ function handlePreInvocation(hook, eccJsonString, cwd) {
   });
   const outcome = parsePreInvocationOutcome(child.stdout);
   if (outcome.blocked) {
-    const userMessage = String(outcome.reason).trim() || 'Blocked by ECC prompt hook';
-    writeJson({ terminationBehavior: 'terminate', injectSteps: [{ errorMessage: { userMessage } }] });
+    writeJson(preInvocationTerminate(outcome.reason));
+    return;
+  }
+  if (isBlockingPreInvocationHook(hook) && child.exitCode !== 0) {
+    const detail = firstNonEmpty([child.stderr, `Prompt guard exited with status ${child.exitCode}`]);
+    writeJson(preInvocationTerminate(detail));
     return;
   }
   writeJson(contextResponse(outcome.reason));
@@ -674,7 +704,7 @@ async function main() {
     return;
   }
 
-  const antigravityPayload = await readParsedInput(options.mode);
+  const antigravityPayload = await readParsedInput(options.mode, options.hook);
   if (!antigravityPayload) return;
 
   const dedupeKey = resolveTurnDedupeKey(options.mode, options.hook, antigravityPayload);
@@ -716,8 +746,8 @@ async function main() {
 if (require.main === module) {
   main().catch(err => {
     try {
-      const mode = parseArgs(process.argv).mode;
-      writeFailure(mode, `ECC hook bridge error: ${err.message}`);
+      const { mode, hook } = parseArgs(process.argv);
+      writeFailure(mode, `ECC hook bridge error: ${err.message}`, hook);
     } catch {
       writeJson({ decision: 'deny', reason: 'ECC hook bridge fatal error' });
     }

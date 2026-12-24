@@ -241,6 +241,38 @@ function startHttpFixture(child) {
   });
 }
 
+function waitForHttpReady(urlString, timeoutMs = 5000) {
+  const deadline = Date.now() + timeoutMs;
+
+  return new Promise((resolve, reject) => {
+    const attempt = () => {
+      const req = http.request(urlString, { method: 'GET' }, res => {
+        res.resume();
+        res.once('end', resolve);
+        res.once('error', error => {
+          if (Date.now() >= deadline) {
+            reject(new Error(`Timed out waiting for ${urlString}: ${error.message}`));
+            return;
+          }
+          setTimeout(attempt, 25);
+        });
+      });
+      req.setTimeout(250, () => {
+        req.destroy(new Error('timeout'));
+      });
+      req.on('error', error => {
+        if (Date.now() >= deadline) {
+          reject(new Error(`Timed out waiting for ${urlString}: ${error.message}`));
+          return;
+        }
+        setTimeout(attempt, 25);
+      });
+      req.end();
+    };
+    attempt();
+  });
+}
+
 function verifyLoopback(origin) {
   return new Promise((resolve, reject) => {
     const request = http.get(origin + '/ready', response => {
