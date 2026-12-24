@@ -46,8 +46,8 @@ function sanitizeNumber(raw, spec) {
   const units = spec.units || [spec.unit || ''];
   let unit = match[2];
   if (spec.ratio) {
+    if (unit && unit !== '%') return { ok: false, error: 'Use a percentage, like 50%' };
     if (unit === '%' || value > 1) value /= 100;
-    else if (unit) return { ok: false, error: 'Use a percentage, like 50%' };
     unit = '';
   } else {
     if (!unit) unit = spec.unit || '';
@@ -105,6 +105,8 @@ function parseColor(raw) {
   if (!fn) return null;
   const nums = fn[1].split(/[\s,/]+/).filter(Boolean);
   if (nums.length < 3 || nums.length > 4) return null;
+  const numToken = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:e[+-]?\d+)?%?$/;
+  if (nums.some(part => !numToken.test(part))) return null;
   const channel = part => (/%$/.test(part) ? parseFloat(part) * 2.55 : parseFloat(part));
   const rgb = nums.slice(0, 3).map(channel);
   let alpha = nums.length === 4 ? (/%$/.test(nums[3]) ? parseFloat(nums[3]) / 100 : parseFloat(nums[3])) : 1;
