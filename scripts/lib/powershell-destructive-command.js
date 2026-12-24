@@ -337,11 +337,14 @@ function noteMemberAccess(member, input, index, live, end = index) {
 }
 
 // Notes inert text from `index` to `end`: quoted and escaped characters, or a
-// comment, which stands between two characters as if it were not there
-// (`$x<# #>.`), line breaks inside a block comment included. Blanks part them.
+// comment. After an expression a comment stands as if it were not there
+// (`$x<# #>.`), line breaks inside a block comment included. After a plain word
+// it ends the word: `return<# #>1.5.` is a word and then a number. Blanks part
+// what they stand between.
 function noteInertText(member, state, input, index, end) {
   if (state.comment || state.blockComment) {
-    if (member.lastEnd === index - 1) member.lastEnd = end;
+    const expression = member.runIsName || member.runWord === false;
+    if (expression && member.lastEnd === index - 1) member.lastEnd = end;
   } else if (!isMemberTrivia(state, input, index)) {
     noteMemberAccess(member, input, index, false, end);
   }

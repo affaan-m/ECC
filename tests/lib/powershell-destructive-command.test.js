@@ -1089,6 +1089,11 @@ test('reads a member name after a comment as no command for a stop-parsing token
     const command = `whoami --% it's\n${before}\nfoo --% $(${remove})`;
     assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
   }
+  // After a plain word a comment starts a new run: the number takes the access.
+  for (const before of ['return<#a#>1.5.', 'echo<#a\nb#>$x.', 'a.b<#c#>(1).', '..<#c#>"abc".']) {
+    const command = `whoami --% it's\n${before} # c\nfoo --% 1; ${remove}`;
+    assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+  }
   // The first name of a chain is the member name, after any expression.
   for (const before of ['$x.', '"abc".', '(1).', '$a[0].', '1.5.']) {
     for (const name of ['foo', 'foo.bar', 'foo.bar.baz']) {
