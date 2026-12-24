@@ -146,7 +146,8 @@ function findParenSpanEnd(source, start) {
   const stack = [{ quotes: { inSingle: false, inDouble: false, ansiC: false }, depth: 1 }];
   let i = start;
   while (i < source.length && stack.length > 0) {
-    const frame = stack[stack.length - 1];
+    const topIndex = stack.length - 1;
+    const frame = stack[topIndex];
     const inner = source[i];
     if (inner === '\\' && escapesActive(frame.quotes)) {
       i = Math.min(i + 2, source.length);
@@ -154,7 +155,7 @@ function findParenSpanEnd(source, start) {
     }
     const toggled = toggleQuote(source, i, frame.quotes);
     if (toggled) {
-      frame.quotes = toggled;
+      stack[topIndex] = { ...frame, quotes: toggled };
     } else if (!frame.quotes.inSingle) {
       if (inner === '$' && source[i + 1] === '(') {
         stack.push({ quotes: { inSingle: false, inDouble: false, ansiC: false }, depth: 1 });
@@ -166,8 +167,9 @@ function findParenSpanEnd(source, start) {
         continue;
       }
       if (!frame.quotes.inDouble) {
-        frame.depth += parenDelta(inner);
-        if (frame.depth === 0) stack.pop();
+        const nextDepth = frame.depth + parenDelta(inner);
+        if (nextDepth === 0) stack.pop();
+        else if (nextDepth !== frame.depth) stack[topIndex] = { ...frame, depth: nextDepth };
       }
     }
     i += 1;
