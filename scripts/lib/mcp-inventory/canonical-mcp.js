@@ -23,6 +23,24 @@ const SECRET_VALUE_PATTERNS = [
 // A CLI flag whose following value is a secret (e.g. --modelApiKey sk-...).
 const SECRET_FLAG_PATTERN = /(^|[-_])(api[-_]?key|apikey|token|secret|password|passwd|auth|credential|access[-_]?key|private[-_]?key)$/i;
 
+// A header argument, alone or inline: "Authorization: x", --header=X-Api-Key:x.
+// Image references such as auth:latest have no capitals or spaces, so that form
+// counts as a header only after a header flag.
+const HEADER_FLAG_PATTERN = /^(?:-H|--(?:[a-z0-9-]+-)?headers?)$/i;
+const HEADER_ARG_PATTERN = /^(-H=?|--?[A-Za-z0-9_-]+=)?([A-Za-z0-9_-]+):(\s*)\S/;
+const IMAGE_REF_PATTERN = /^[a-z0-9_-]+:\S+$/;
+const SECRET_HEADER_PATTERN = /(authorization|cookie|(?<!idempotency-)key)$/i;
+
+function redactHeaderArg(arg, previous) {
+  const match = arg.match(HEADER_ARG_PATTERN);
+  if (!match) return null;
+  const [, prefix = '', name, space] = match;
+  const flag = prefix ? prefix.replace(/=$/, '') : previous;
+  if (IMAGE_REF_PATTERN.test(arg.slice(prefix.length)) && !HEADER_FLAG_PATTERN.test(flag || '')) return null;
+  if (!SECRET_HEADER_PATTERN.test(name) && !SECRET_FLAG_PATTERN.test(name)) return null;
+  return `${prefix}${name}:${space}${REDACTED}`;
+}
+
 function looksLikeSecretValue(value) {
   if (typeof value !== 'string') {
     return false;
@@ -72,10 +90,31 @@ function redactArgs(args) {
       continue;
     }
 
-    result.push(current);
+    const header = redactHeaderArg(current, previous);
+    if (header) {
+      result.push(header);
+      continue;
+    }
+
+    // A URL argument, as mcp-remote takes, can carry the same secrets as a url.
+    result.push(current.includes('://') ? redactUrl(current) : current);
   }
 
   return result;
+}
+
+// A query param name and its `=`. The scan goes on right after the `=`, so a
+// URL inside another param's value is checked too.
+const QUERY_PARAM_NAME = /[?&]([^=&#?]+)=/g;
+
+const QUERY_SECRET_KEY_PATTERN = /^(?:token|key|api[_-]?key|access[_-]?(?:token|key)|secret(?:_key)?|password|passwd|auth|credentials?|apiKey|accessKey|private(?:_(?:token|key))?|.*(?:ApiKey|AccessKey|Secret|Token|Password|Auth|Credential))$/i;
+
+function decodeParamName(name) {
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
 }
 
 // Redact embedded credentials in a server URL (userinfo + token query params).
@@ -84,9 +123,26 @@ function redactUrl(url) {
     return url;
   }
 
-  let safe = url.replace(/\/\/[^/@]+@/, `//${REDACTED}@`);
-  safe = safe.replace(/([?&](?:token|key|api[_-]?key|access[_-]?token|secret)=)[^&]+/gi, `$1${REDACTED}`);
-  return safe;
+  // Userinfo in every URL, also one inside a param value.
+  const safe = url.replace(/\/\/[^/@?#]+@/g, `//${REDACTED}@`);
+  // A query param named like a secret env key: token, api_key, exaApiKey,
+  // private_token, also when the name is percent-encoded. The value runs to
+  // the next & or #, so a fragment is kept.
+  let out = '';
+  let copied = 0;
+  QUERY_PARAM_NAME.lastIndex = 0;
+  let match;
+  while ((match = QUERY_PARAM_NAME.exec(safe))) {
+    if (!QUERY_SECRET_KEY_PATTERN.test(decodeParamName(match[1]))) continue;
+    const start = match.index + match[0].length;
+    let end = start;
+    while (end < safe.length && safe[end] !== '&' && safe[end] !== '#') end++;
+    if (end === start) continue;
+    out += `${safe.slice(copied, start)}${REDACTED}`;
+    copied = end;
+    QUERY_PARAM_NAME.lastIndex = end;
+  }
+  return out + safe.slice(copied);
 }
 
 function isObject(value) {
@@ -145,13 +201,14 @@ function summarizeEnv(env) {
 // A stable identity for de-duplication across harnesses. Two server configs
 // with the same transport + command + args + url collapse to one logical
 // server even if their names differ slightly.
-function buildSignature({ transport, command, args, url }) {
+function buildSignature({ transport, command, args, url, hasSecrets }) {
+  const secretIdentity = `secrets:${hasSecrets ? 1 : 0}`;
   if (transport === 'http' || transport === 'sse') {
-    return `${transport}:${url || ''}`;
+    return `${transport}:${url || ''}|${secretIdentity}`;
   }
 
   const argString = asStringArray(args).join(' ');
-  return `stdio:${[command, argString].filter(Boolean).join(' ')}`.trim();
+  return `stdio:${[command, argString].filter(Boolean).join(' ')}|${secretIdentity}`.trim();
 }
 
 // Normalize a single raw server entry (from any reader) to ecc.mcp.v1 shape.
@@ -184,7 +241,7 @@ function normalizeServerEntry(rawServer) {
     envKeys,
     hasSecrets: hasSecrets || argsCarrySecret || urlCarriesSecret,
     enabled: rawServer.enabled === false ? false : true,
-    signature: buildSignature({ transport, command, args, url }),
+    signature: buildSignature({ transport, command, args, url, hasSecrets: hasSecrets || argsCarrySecret || urlCarriesSecret }),
     sources: [{
       harness: asNonEmptyString(source.harness) || 'unknown',
       scope: asNonEmptyString(source.scope) || 'user',

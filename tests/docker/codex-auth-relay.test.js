@@ -18,6 +18,20 @@ async function availablePort() {
   return port;
 }
 
+async function startRelay(targetPort) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const relayPort = await availablePort();
+    const child = spawn(process.execPath, [script], { env: { ...process.env,
+      ECC_RELAY_LISTEN: String(relayPort), ECC_RELAY_TARGET: String(targetPort) } });
+    let stderr = '';
+    child.stderr.on('data', chunk => { stderr += chunk; });
+    const startup = await Promise.race([once(child.stdout, 'data'), once(child, 'close')]);
+    if (Buffer.isBuffer(startup[0])) return { child, relayPort };
+    if (!stderr.includes('EADDRINUSE')) assert.fail(`Relay exited before startup: ${stderr}`);
+  }
+  assert.fail('Relay could not bind a free port after five attempts');
+}
+
 test('actual relay forwards callback bytes and closes its upstream when the client leaves', { timeout: 10000 }, async t => {
   const upstreamSockets = new Set();
   const upstream = net.createServer(socket => {
@@ -27,16 +41,12 @@ test('actual relay forwards callback bytes and closes its upstream when the clie
   });
   upstream.listen(0, '127.0.0.1');
   await once(upstream, 'listening');
-  const relayPort = await availablePort();
-  const child = spawn(process.execPath, [script], { env: { ...process.env,
-    ECC_RELAY_LISTEN: String(relayPort), ECC_RELAY_TARGET: String(upstream.address().port) } });
+  const { child, relayPort } = await startRelay(upstream.address().port);
   t.after(async () => {
     child.kill();
     for (const socket of upstreamSockets) socket.destroy();
     await new Promise(resolve => upstream.close(resolve));
   });
-  const startup = await Promise.race([once(child.stdout, 'data'), once(child, 'exit')]);
-  assert.ok(Buffer.isBuffer(startup[0]), 'Relay must start before exiting');
   const client = net.connect(relayPort, '127.0.0.1');
   t.after(() => client.destroy());
   await once(client, 'connect');

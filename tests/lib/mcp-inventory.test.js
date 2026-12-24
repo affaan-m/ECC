@@ -14,6 +14,7 @@ const {
   redactArgs,
   redactUrl,
   normalizeServerEntry,
+  mergeServers,
   buildInventory
 } = require('../../scripts/lib/mcp-inventory/canonical-mcp');
 const { readClaudeCodeMcp } = require('../../scripts/lib/mcp-inventory/readers/claude-code');
@@ -97,9 +98,81 @@ test('redactArgs strips secrets in args (value, --flag value, --flag=value forms
   assert.ok(out.includes('--modelApiKey'), 'must keep the flag name itself');
 });
 
+test('redactArgs strips credential headers and keeps other colon arguments', () => {
+  assert.deepStrictEqual(redactArgs([
+    '--header', 'Authorization: Bearer fixture-secret',
+    '--header=Authorization: Bearer fixture-secret',
+    '-H', 'X-Api-Key:fixture-secret',
+    '-HAuthorization: Bearer fixture-secret',
+    '--header', 'Ocp-Apim-Subscription-Key: fixture-secret',
+    'Cookie: session=fixture-secret',
+    '--foo', 'Authorization:Bearer fixture-secret',
+    '--foo', 'X-Api-Key:fixture-secret',
+  ]), [
+    '--header', 'Authorization: ***',
+    '--header=Authorization: ***',
+    '-H', 'X-Api-Key:***',
+    '-HAuthorization: ***',
+    '--header', 'Ocp-Apim-Subscription-Key: ***',
+    'Cookie: ***',
+    '--foo', 'Authorization:***',
+    '--foo', 'X-Api-Key:***',
+  ]);
+  const plain = ['--header', 'Accept: text/event-stream', '--header', 'Idempotency-Key: request-a', 'auth-server:latest', 'C:\\tools\\server.js', 'https://mcp.example.com/sse'];
+  assert.deepStrictEqual(redactArgs(plain), plain);
+  const images = ['run', 'auth:latest', 'monkey:latest', '--image=auth:stable'];
+  assert.deepStrictEqual(redactArgs(images), images);
+  assert.deepStrictEqual(
+    redactArgs(['--password', 'backup-auth:part-two', '--password=backup-auth:part-two', '--password', 'Cookie: part-two']),
+    ['--password', '***', '--password=***', '--password', '***']
+  );
+});
+
 test('redactUrl strips userinfo and token query params', () => {
   assert.strictEqual(redactUrl('https://user:pass@mcp.example.com/sse'), 'https://***@mcp.example.com/sse');
   assert.ok(!redactUrl('https://mcp.example.com/sse?token=ghp_FAKEFAKEFAKEFAKEFAKE').includes('ghp_abcdef'));
+});
+
+test('redacts query params named like a secret, in url fields and URL args', () => {
+  const value = ['not', 'a', 'real', 'value'].join('-');
+  assert.strictEqual(redactUrl(`https://mcp.exa.ai/mcp?exaApiKey=${value}`), 'https://mcp.exa.ai/mcp?exaApiKey=***');
+  assert.strictEqual(redactUrl(`https://git.example.com/mcp?scope=read&private_token=${value}`),
+    'https://git.example.com/mcp?scope=read&private_token=***');
+  assert.strictEqual(redactUrl('https://mcp.example.com/sse?region=eu'), 'https://mcp.example.com/sse?region=eu');
+  assert.strictEqual(redactUrl('https://example.test/mcp?author=alice'), 'https://example.test/mcp?author=alice');
+  for (const name of ['access_key', 'secret_key', 'private_key', 'credentials']) {
+    assert.strictEqual(redactUrl(`https://example.test/mcp?${name}=plain-canary-value`),
+      `https://example.test/mcp?${name}=***`);
+  }
+  assert.strictEqual(redactUrl('https://ops:secret@gw.example/mcp?upstream=https://svc.example?token=prefix@suffix'),
+    'https://***@gw.example/mcp?upstream=https://svc.example?token=***');
+  // A URL in another param's value, a fragment and a percent-encoded name.
+  assert.strictEqual(redactUrl(`https://gw.example/mcp?upstream=https://svc.example/mcp?token=${value}`),
+    'https://gw.example/mcp?upstream=https://svc.example/mcp?token=***');
+  assert.strictEqual(redactUrl(`https://h.example/mcp?token=${value}#tools`), 'https://h.example/mcp?token=***#tools');
+  assert.strictEqual(redactUrl(`https://h.example/mcp?token=${value}&api_key=${value}`), 'https://h.example/mcp?token=***&api_key=***');
+  assert.strictEqual(redactUrl(`https://h.example/mcp?%74oken=${value}`), 'https://h.example/mcp?%74oken=***');
+  for (const url of ['https://h.example/mcp?%E0%A4%A=1', 'https://h.example/mcp?token=&region=eu']) {
+    assert.strictEqual(redactUrl(url), url);
+  }
+  assert.deepStrictEqual(redactArgs(['-y', 'mcp-remote', `https://mcp.exa.ai/mcp?api_key=${value}`]),
+    ['-y', 'mcp-remote', 'https://mcp.exa.ai/mcp?api_key=***']);
+  const record = normalizeServerEntry({ name: 'exa', type: 'http', url: `https://mcp.exa.ai/mcp?exaApiKey=${value}` });
+  assert.ok(!JSON.stringify(record).includes(value), 'URL secret must not appear anywhere');
+  assert.strictEqual(record.hasSecrets, true);
+  const withSecret = normalizeServerEntry({ name: 'same', type: 'http', url: 'https://example.test/mcp', env: { TOKEN: 'fake' }, source: { harness: 'h0' } });
+  const withoutSecret = normalizeServerEntry({ name: 'same', type: 'http', url: 'https://example.test/mcp', source: { harness: 'h1' } });
+  assert.strictEqual(mergeServers([withSecret, withoutSecret])[0].consistent, false);
+});
+
+test('masks userinfo in a URL inside a param value too', () => {
+  const pass = ['not', 'a', 'real', 'pass'].join('-');
+  const url = `https://ops:${pass}@gw.example/mcp?upstream=https://svc:${pass}@svc.example/mcp`;
+  const masked = 'https://***@gw.example/mcp?upstream=https://***@svc.example/mcp';
+  assert.strictEqual(redactUrl(url), masked);
+  assert.deepStrictEqual(redactArgs(['-y', 'mcp-remote', url]), ['-y', 'mcp-remote', masked]);
+  const record = normalizeServerEntry({ name: 'gw', type: 'http', url });
+  assert.ok(!JSON.stringify(record).includes(pass), 'nested userinfo must not appear anywhere');
 });
 
 test('normalizeServerEntry redacts secrets hidden in args, not just env, and flags hasSecrets', () => {
@@ -378,6 +451,16 @@ function captureStdout(fn) {
   }
   return lines.join('\n');
 }
+
+test('JSON readers accept configs saved with a UTF-8 BOM', () => {
+  const home = tmpHome();
+  fs.writeFileSync(path.join(home, '.claude.json'), '\uFEFF' + JSON.stringify({ mcpServers: { a: { command: 'x', args: ['--header', 'Authorization: Bearer fixture-secret'] } } }), 'utf8');
+  fs.writeFileSync(path.join(home, '.opencode.json'), '\uFEFF' + JSON.stringify({ mcp: { b: { type: 'local', command: ['y'] } } }), 'utf8');
+  const [claude] = readClaudeCodeMcp({ homeDir: home });
+  assert.strictEqual(claude.name, 'a');
+  assert.ok(!JSON.stringify(normalizeServerEntry(claude)).includes('fixture-secret'));
+  assert.deepStrictEqual(readOpencodeMcp({ homeDir: home }).map(r => r.name), ['b']);
+});
 
 test('readers return [] for missing files, malformed JSON, and missing blocks', () => {
   const home = tmpHome();

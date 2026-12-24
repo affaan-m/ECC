@@ -87,6 +87,59 @@ function runTests() {
     );
   })) passed++; else failed++;
 
+  if (test('heading anchors are unique across quotes and respect existing suffixes', () => {
+    const md = '# 计划 版本\n> ## 计划 版本\n# 计划 版本-2\n## 计划 版本\n# ***\n# ***';
+    const ids = Array.from(renderMarkdown(md).matchAll(/id="([^"]+)"/g), match => match[1]);
+    assert.deepStrictEqual(ids, ['计划-版本', '计划-版本-1', '计划-版本-2', '计划-版本-3', 'section', 'section-1']);
+    assert.strictEqual(renderMarkdown('# 计划'), '<h1 id="计划">计划</h1>');
+  })) passed++; else failed++;
+
+  if (test('longer fences preserve nested examples and tilde fences respect indentation', () => {
+    const md = 'Intro\n````md\n```js\n<x>\n```\n`````\n  ~~~js\n    example\n  ```\n  ~~~\nDone';
+    assert.strictEqual(renderMarkdown(md),
+      '<p>Intro</p>\n<pre><code class="language-md">```js\n&lt;x&gt;\n```</code></pre>\n' +
+      '<pre><code class="language-js">  example\n```</code></pre>\n<p>Done</p>');
+    assert.strictEqual(renderMarkdown('~~~mermaid\na-->b\n~~~'), '<pre class="mermaid">a--&gt;b</pre>');
+    assert.strictEqual(renderMarkdown('  ```x```\n## Next'), '<p><code>x</code></p>\n<h2 id="next">Next</h2>');
+    assert.strictEqual(renderMarkdown('  ```js\nvalid\n  ```'), '<pre><code class="language-js">valid</code></pre>');
+  })) passed++; else failed++;
+
+  if (test('tables release headings, quotes and adjacent table headers containing pipes', () => {
+    const table = 'A | B\n---|---\na | b\n';
+    const out = renderMarkdown(table + table + '## Review | Deploy\n' + table + '> A | B');
+    assert.strictEqual((out.match(/<table>/g) || []).length, 3);
+    assert.ok(out.includes('<h2 id="review-deploy">Review | Deploy</h2>'));
+    assert.ok(out.includes('<blockquote>\n<p>A | B</p>'));
+    const numeric = renderMarkdown('A | B\n---|---\n1234567890. build | ready');
+    assert.strictEqual((numeric.match(/<table>/g) || []).length, 1);
+    assert.ok(!numeric.includes('<ol>'));
+  })) passed++; else failed++;
+
+  if (test('nested lists preserve literal replacement text and mixed siblings', () => {
+    const md = '- parent\n  - $&\n  1. $\x60\n  - [x] done\n- next';
+    assert.strictEqual(renderMarkdown(md),
+      '<ul>\n<li>parent\n<ul>\n<li>$&amp;</li>\n</ul>\n<ol>\n<li>$`</li>\n</ol>\n' +
+      '<ul>\n<li class="task"><input type="checkbox" disabled checked> done</li>\n</ul>\n</li>\n<li>next</li>\n</ul>');
+    const many = renderMarkdown('- one\n1. two\n'.repeat(2000));
+    assert.strictEqual((many.match(/<li>/g) || []).length, 4000);
+  })) passed++; else failed++;
+
+  if (test('code spans can quote backticks and recover after unmatched runs', () => {
+    assert.strictEqual(renderMarkdown('Run `` `x` <tag> **raw** `` now'),
+      '<p>Run <code>`x` &lt;tag&gt; **raw**</code> now</p>');
+    assert.strictEqual(renderMarkdown('A `` unmatched `ok`'), '<p>A `` unmatched <code>ok</code></p>');
+    assert.strictEqual(renderMarkdown('See [``a`b``](#step)'), '<p>See <a href="#step"><code>a`b</code></a></p>');
+  })) passed++; else failed++;
+
+  if (test('two trailing spaces force a break without changing soft wraps or code spans', () => {
+    assert.strictEqual(renderMarkdown('Build  \n**Test**\nDeploy  '),
+      '<p>Build<br>\n<strong>Test</strong>\nDeploy</p>');
+    assert.strictEqual(renderMarkdown('> A  \r\n> B'), '<blockquote>\n<p>A<br>\nB</p>\n</blockquote>');
+    assert.strictEqual(renderMarkdown('Run `a  \nb`'), '<p>Run <code>a   b</code></p>');
+    assert.strictEqual(renderMarkdown('Intro  \n## Next'), '<p>Intro</p>\n<h2 id="next">Next</h2>');
+    assert.strictEqual(renderMarkdown('[Build  \nstatus](#step)'), '<p><a href="#step">Build<br>\nstatus</a></p>');
+  })) passed++; else failed++;
+
   // Paragraph and inline tests
   console.log('\nParagraphs and Inline:');
 
@@ -136,6 +189,27 @@ function runTests() {
     );
   })) passed++; else failed++;
 
+  if (test('keeps step numbers when other content splits an ordered list', () => {
+    assert.strictEqual(
+      renderMarkdown('1. one\n\n2. two\n   ```sh\n   run\n   ```\n3. three\n4. four\n\n## Later\n5. five'),
+      '<ol>\n<li>one</li>\n</ol>\n<ol start="2">\n<li>two</li>\n</ol>\n' +
+      '<pre><code class="language-sh">run</code></pre>\n' +
+      '<ol start="3">\n<li>three</li>\n<li>four</li>\n</ol>\n' +
+      '<h2 id="later">Later</h2>\n<ol start="5">\n<li>five</li>\n</ol>'
+    );
+  })) passed++; else failed++;
+
+  if (test('takes the start number from the first item only', () => {
+    assert.strictEqual(renderMarkdown('0. zero\n5. one'), '<ol start="0">\n<li>zero</li>\n<li>one</li>\n</ol>');
+    assert.strictEqual(renderMarkdown('007. seven'), '<ol start="7">\n<li>seven</li>\n</ol>');
+    assert.strictEqual(renderMarkdown('01. one\n\n- bullet'), '<ol>\n<li>one</li>\n</ol>\n<ul>\n<li>bullet</li>\n</ul>');
+    assert.strictEqual(
+      renderMarkdown('- phase\n  1. one\n  - note\n  2. two'),
+      '<ul>\n<li>phase\n<ol>\n<li>one</li>\n</ol>\n<ul>\n<li>note</li>\n</ul>\n' +
+      '<ol start="2">\n<li>two</li>\n</ol>\n</li>\n</ul>'
+    );
+  })) passed++; else failed++;
+
   if (test('renders unordered list nested inside ordered list', () => {
     const out = renderMarkdown('1. step one\n   - detail\n2. step two');
     assert.ok(out.startsWith('<ol>'), 'Outer list should be <ol>');
@@ -176,7 +250,7 @@ function runTests() {
   if (test('switching back to bullets after a numbered run starts a third list', () => {
     assert.strictEqual(
       renderMarkdown('1. one\n- bullet\n2. two'),
-      '<ol>\n<li>one</li>\n</ol>\n<ul>\n<li>bullet</li>\n</ul>\n<ol>\n<li>two</li>\n</ol>'
+      '<ol>\n<li>one</li>\n</ol>\n<ul>\n<li>bullet</li>\n</ul>\n<ol start="2">\n<li>two</li>\n</ol>'
     );
   })) passed++; else failed++;
 

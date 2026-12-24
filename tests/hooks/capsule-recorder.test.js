@@ -2,7 +2,8 @@
  * Integration tests for the opt-in capsule recorder hook.
  *
  * Runs the real hooks/hooks.json commands (SessionStart, the PostToolUse async
- * dispatcher, SessionEnd) against an isolated home and capsule directory.
+ * dispatcher, PostToolUseFailure, SessionEnd) against an isolated home and
+ * capsule directory.
  *
  * Run with: node tests/hooks/capsule-recorder.test.js
  */
@@ -42,8 +43,12 @@ function hookCommand(event, needle) {
 const COMMANDS = {
   SessionStart: hookCommand('SessionStart', 'session:start:capsule-recorder'),
   PostToolUse: hookCommand('PostToolUse', "posttooluse-dispatcher.js');process.env.CLAUDE_PLUGIN_ROOT=r;process.argv.splice(1,0,s);require(s).cli()\" async"),
+  PostToolUseFailure: hookCommand('PostToolUseFailure', 'post:failure:capsule-recorder'),
   SessionEnd: hookCommand('SessionEnd', 'session:end:capsule-recorder'),
 };
+const EVENTS = Object.keys(COMMANDS);
+// A credential-shaped string in the error text: it must reach the journal only as a digest.
+const FAILURE_ERROR = 'Exit code 1\nError: request failed with token=ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 
 function hookEnv(home, extra = {}) {
   const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_PLUGIN_ROOT: REPO_ROOT, ...extra };
@@ -60,6 +65,18 @@ function payloadFor(event, overrides = {}) {
   const base = { hook_event_name: event, session_id: SESSION, cwd: REPO_ROOT };
   if (event === 'SessionStart') return { ...base, source: 'startup', ...overrides };
   if (event === 'SessionEnd') return { ...base, reason: 'other', ...overrides };
+  if (event === 'PostToolUseFailure') {
+    return {
+      ...base,
+      tool_name: 'Bash',
+      tool_use_id: 'toolu_bash_1',
+      tool_input: { command: 'npm test', description: 'Run test suite' },
+      error: FAILURE_ERROR,
+      is_interrupt: false,
+      duration_ms: 4187,
+      ...overrides,
+    };
+  }
   return {
     ...base,
     tool_name: 'Read',
@@ -109,7 +126,7 @@ tests.push(['without ECC_CAPSULE_RECORDING the hooks write no capsule', () => {
   const home = makeTempDir();
   const capsules = path.join(home, 'capsules');
   const env = hookEnv(home, { ECC_CAPSULE_DIR: capsules });
-  for (const event of ['SessionStart', 'PostToolUse', 'SessionEnd']) {
+  for (const event of EVENTS) {
     const result = runHook(event, env);
     assert.strictEqual(result.status, 0, `${event}: ${result.stderr}`);
     assert.ok(!result.stderr.includes('[CapsuleRecorder]'), result.stderr);
@@ -121,7 +138,7 @@ tests.push(['a recorded session verifies and groups through the eval harness', (
   const home = makeTempDir();
   const capsules = path.join(home, 'capsules');
   const env = hookEnv(home, { ECC_CAPSULE_RECORDING: '1', ECC_CAPSULE_DIR: capsules });
-  for (const event of ['SessionStart', 'PostToolUse', 'SessionEnd']) {
+  for (const event of EVENTS) {
     const result = runHook(event, env);
     assert.strictEqual(result.status, 0, `${event}: ${result.stderr}`);
     assert.ok(!result.stderr.includes('[CapsuleRecorder]'), result.stderr);
@@ -129,9 +146,11 @@ tests.push(['a recorded session verifies and groups through the eval harness', (
   const dir = path.join(capsules, SESSION);
   assert.strictEqual(verify(dir).ok, true);
   const entries = readCapsule(dir).entries;
-  assert.deepStrictEqual(entries.map(entry => `${entry.lineage}/${entry.kind}/${entry.effect_class}`),
-    ['environment/session.start/SE0', 'interaction/tool.call/SE0', 'environment/session.end/SE0']);
-  assert.strictEqual(entries[1].payload.tool, 'Read');
+  assert.deepStrictEqual(entries.map(entry => `${entry.lineage}/${entry.kind}/${entry.effect_class}`), [
+    'environment/session.start/SE0', 'interaction/tool.call/SE0', 'interaction/tool.call/SE4', 'environment/session.end/SE0',
+  ]);
+  assert.deepStrictEqual(entries.slice(1, 3).map(entry => [entry.payload.tool, entry.payload.tool_call_id, entry.payload.status]),
+    [['Read', 'toolu_read_1', 'ok'], ['Bash', 'toolu_bash_1', 'error']]);
   const report = groupCapsules([dir]);
   assert.strictEqual(report.task_family, 'session');
 }]);
@@ -142,12 +161,40 @@ tests.push(['ECC_DISABLED_HOOKS turns off each recorder hook id', () => {
   const env = hookEnv(home, {
     ECC_CAPSULE_RECORDING: '1',
     ECC_CAPSULE_DIR: capsules,
-    ECC_DISABLED_HOOKS: 'session:start:capsule-recorder,post:capsule-recorder,session:end:capsule-recorder',
+    ECC_DISABLED_HOOKS: 'session:start:capsule-recorder,post:capsule-recorder,post:failure:capsule-recorder,session:end:capsule-recorder',
   });
-  for (const event of ['SessionStart', 'PostToolUse', 'SessionEnd']) {
+  for (const event of EVENTS) {
     assert.strictEqual(runHook(event, env).status, 0);
   }
   assert.strictEqual(fs.existsSync(capsules), false);
+}]);
+
+tests.push(['a failed tool call is journaled as a digest, never as error text', () => {
+  const home = makeTempDir();
+  const capsules = path.join(home, 'capsules');
+  const env = hookEnv(home, { ECC_CAPSULE_RECORDING: '1', ECC_CAPSULE_DIR: capsules });
+  for (const overrides of [{}, { tool_use_id: 'toolu_bash_2', is_interrupt: true }]) {
+    const result = runHook('PostToolUseFailure', env, overrides);
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.strictEqual(result.stdout, '');
+    assert.ok(!result.stderr.includes('[CapsuleRecorder]'), result.stderr);
+  }
+  const dir = path.join(capsules, SESSION);
+  const [failed, interrupted] = readCapsule(dir).entries;
+  assert.strictEqual(verify(dir).ok, true);
+  assert.deepStrictEqual([failed.payload.status, interrupted.payload.status], ['error', 'interrupted']);
+  assert.match(failed.payload.response_hash, /^[0-9a-f]{64}$/);
+  const journal = fs.readFileSync(path.join(dir, 'journal.ndjson'), 'utf8');
+  for (const text of ['Exit code 1', 'ghp_', 'npm test', 'Run test suite']) {
+    assert.ok(!journal.includes(text), `journal holds raw text: ${text}`);
+  }
+}]);
+
+tests.push(['the failure hook matches every tool and runs async, like the success recorder', () => {
+  const entries = HOOKS.PostToolUseFailure.filter(entry => JSON.stringify(entry).includes('post:failure:capsule-recorder'));
+  assert.strictEqual(entries.length, 1);
+  assert.strictEqual(entries[0].matcher, '.*');
+  assert.strictEqual(entries[0].hooks[0].async, true);
 }]);
 
 tests.push(['a refused entry is reported on stderr and never blocks the tool', () => {

@@ -25,7 +25,7 @@ The hook is `scripts/hooks/instinct-enforce.js`, registered on `Write|Edit|Multi
    - `domain` token appears in the path or command (word boundary), or
    - a quoted identifier from `trigger` or `content` (length >= 4, excluding `when` / `always` / `never` / `the` / `and`) appears in contents, command, or basename, or
    - `content` contains `NEVER <token>` / `do not <token>` / `don't <token>` and `<token>` appears in the payload; generic words such as `use`, `call` or `make` are skipped, so `NEVER use hardcoded secrets` matches on `hardcoded`
-4. A block needs a prohibition: a `NEVER <token>` hit, or a quoted identifier written inside the clause that forbids something (`NEVER edit \`config.prod.json\``). A quoted name in `trigger`, or in a clause with no prohibition, is guidance. Every match is checked for a prohibition; `--check` lists the top 3.
+4. A block needs a prohibition: a `NEVER <token>` hit, or a quoted identifier written inside the clause that forbids something (for example, NEVER edit `config.prod.json`). A quoted name in `trigger`, or in a clause with no prohibition, is guidance. Every match is checked for a prohibition; `--check` lists the top 3.
 
 | Best-match confidence | Default | Override |
 |-----------------------|---------|----------|

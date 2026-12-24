@@ -12,7 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { StringDecoder } = require('string_decoder');
-const { isHookEnabled, isDryRun } = require('../lib/hook-flags');
+const { isHookEnabled, isDryRun, parseBoolean } = require('../lib/hook-flags');
 const { showRecoveryHints } = require('../lib/hooks/recovery-hints');
 const { readStdinRaw: readBoundedStdin, resolveMaxStdin } = require('./hook-input');
 const { installHookWatchdog } = require('./hook-watchdog');
@@ -27,7 +27,8 @@ const GATEGUARD_HOOKS = new Set([
 
 const FAIL_CLOSED_ON_TRUNCATION_HOOKS = new Set([
   ...GATEGUARD_HOOKS,
-  'pre:mcp-health-check'
+  'pre:mcp-health-check',
+  'pre:powershell:block-destructive-ops'
 ]);
 
 const MAX_STDIN = resolveMaxStdin(process.env.ECC_HOOK_INPUT_MAX_BYTES, {
@@ -138,6 +139,11 @@ function truncatedInputResult(hookId, maxStdin) {
       String(process.env.ECC_MCP_HEALTH_FAIL_OPEN || '')
     );
     if (failOpen) return null;
+  }
+  // Opt-in hook: only fail closed when the user enabled the hard block.
+  if (hookId === 'pre:powershell:block-destructive-ops'
+    && !parseBoolean(process.env.ECC_BLOCK_DESTRUCTIVE, false)) {
+    return null;
   }
 
   return {

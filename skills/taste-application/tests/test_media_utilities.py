@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import pathlib
 import shutil
 import subprocess
@@ -220,6 +221,41 @@ class MediaUtilitiesTests(unittest.TestCase):
             concat.write_text("file first.mp4 unexpected\n")
             with self.assertRaises(ValueError):
                 capcut.read_concat(concat)
+
+    def test_concat_list_is_read_as_utf8(self):
+        names = [
+            "caf\N{LATIN SMALL LETTER E WITH ACUTE}.mp4",
+            "a\N{LATIN SMALL LETTER A WITH MACRON}.mp4",
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            concat = pathlib.Path(directory) / "concat.txt"
+            concat.write_bytes(
+                "".join(f"file '{name}'\n" for name in names).encode("utf-8")
+            )
+            script = (
+                "import json, sys; sys.path.insert(0, sys.argv[1]);"
+                "from tasteforge.media import capcut;"
+                "print(json.dumps([p.name for p in capcut.read_concat(sys.argv[2])]))"
+            )
+            env = {k: v for k, v in os.environ.items() if k != "PYTHONIOENCODING"}
+            env.update(PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C.UTF-8")
+            scripts = str(pathlib.Path(__file__).parents[1] / "scripts")
+            result = subprocess.run(
+                [sys.executable, "-c", script, scripts, str(concat)],
+                capture_output=True,
+                env=env,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), names)
+
+    def test_concat_list_bom_does_not_drop_the_first_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            concat = pathlib.Path(directory) / "concat.txt"
+            concat.write_bytes("file first.mp4\nfile second.mp4\n".encode("utf-8-sig"))
+            self.assertEqual(
+                [item.name for item in capcut.read_concat(concat)],
+                ["first.mp4", "second.mp4"],
+            )
 
     def test_probe_failure_and_valid_duration(self):
         with patch.object(

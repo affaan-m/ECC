@@ -1,5 +1,7 @@
 'use strict';
 
+const path = require('path');
+
 /**
  * Agent-space distance metric + collision avoidance (ECC 2.0, Layer 4 v0).
  *
@@ -193,15 +195,35 @@ function overlapRisk(a, b) {
   return clamp01(r);
 }
 
+function graphKey(file) {
+  const key = normalizePath(file);
+  return key && path.posix.normalize(key);
+}
+
+const graphIndexCache = new WeakMap();
+
+function graphAdjacency(graph) {
+  const adj = graph && graph.adjacency ? graph.adjacency : graph || {};
+  const cached = graph && typeof graph === 'object' ? graphIndexCache.get(graph) : null;
+  if (cached && cached.adjacency === adj && cached.files === graph.files) return cached.index;
+  const indexed = Object.create(null);
+  for (const [file, edges] of Object.entries(adj)) {
+    const key = graphKey(file);
+    indexed[key] = indexed[key] ? indexed[key].concat(edges) : edges;
+  }
+  if (graph && typeof graph === 'object') graphIndexCache.set(graph, { adjacency: adj, files: graph.files, index: indexed });
+  return indexed;
+}
+
 /**
  * Shortest-path distance in a directed dependency graph, treated as undirected
  * for reachability (a depends-on edge couples both endpoints). BFS, capped.
  */
 function graphDistance(graph, from, to, cap = 6) {
-  const start = normalizePath(from);
-  const goal = normalizePath(to);
+  const start = graphKey(from);
+  const goal = graphKey(to);
   if (start === goal) return 0;
-  const adj = graph && graph.adjacency ? graph.adjacency : graph || {};
+  const adj = graphAdjacency(graph);
   const seen = new Set([start]);
   let frontier = [start];
   for (let depth = 1; depth <= cap; depth += 1) {
@@ -209,7 +231,7 @@ function graphDistance(graph, from, to, cap = 6) {
     for (const node of frontier) {
       const neighbours = adj[node] || [];
       for (const nb of neighbours) {
-        const n = normalizePath(nb);
+        const n = graphKey(nb);
         if (n === goal) return depth;
         if (!seen.has(n)) {
           seen.add(n);

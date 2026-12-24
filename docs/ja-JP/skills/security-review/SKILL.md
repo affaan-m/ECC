@@ -181,7 +181,21 @@ CREATE POLICY "Users view own data"
 CREATE POLICY "Users update own data"
   ON users FOR UPDATE
   USING (auth.uid() = id);
+
+-- RLS は行を制限し、列は制限しない。安全なプロフィール列だけに更新を許可し、
+-- ユーザーが自分の行の role/is_admin を変更できないようにする。
+-- 実効権限の確認には PUBLIC と継承された権限付与も含める。
+REVOKE UPDATE ON TABLE users FROM PUBLIC, anon, authenticated;
+GRANT UPDATE (display_name, avatar_url) ON TABLE users TO authenticated;
+
+-- プロフィール作成は認可フィールドを設定する信頼できるサーバー経路で行う。
+-- ポリシーで同じ制限を強制しない限り、クライアントに INSERT を付与しない。
+REVOKE INSERT ON TABLE users FROM PUBLIC, anon, authenticated;
 ```
+
+ロールは RLS を有効にし、`anon` や `authenticated` 向けのポリシーを持たない
+別テーブルで管理することをお勧めします。詳しくは Supabase の
+[RBAC ガイド](https://supabase.com/docs/guides/database/postgres/custom-claims-and-role-based-access-control-rbac) を参照してください。
 
 #### 検証ステップ
 - [ ] トークンはhttpOnly Cookieに保存（localStorageではなく）

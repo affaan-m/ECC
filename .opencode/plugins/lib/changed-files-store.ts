@@ -14,7 +14,9 @@ function toRelative(p: string): string {
   const normalized = path.normalize(p)
   if (path.isAbsolute(normalized) && worktreeRoot) {
     const rel = path.relative(worktreeRoot, normalized)
-    return rel.startsWith("..") ? normalized : rel
+    return rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)
+      ? normalized
+      : rel
   }
   return normalized
 }
@@ -40,9 +42,16 @@ export type TreeNode = {
   children: TreeNode[]
 }
 
-function addToTree(children: TreeNode[], segs: string[], fullPath: string, changeType: ChangeType): void {
+function addToTree(
+  children: TreeNode[],
+  segs: string[],
+  fullPath: string,
+  changeType: ChangeType,
+  prefix = ""
+): void {
   if (segs.length === 0) return
   const [head, ...rest] = segs
+  const dirPath = prefix ? `${prefix}${path.sep}${head}` : head
   let child = children.find((c) => c.name === head)
 
   if (rest.length === 0) {
@@ -56,11 +65,10 @@ function addToTree(children: TreeNode[], segs: string[], fullPath: string, chang
   }
 
   if (!child) {
-    const dirPath = segs.slice(0, -rest.length).join(path.sep)
     child = { name: head, path: dirPath, children: [] }
     children.push(child)
   }
-  addToTree(child.children, rest, fullPath, changeType)
+  addToTree(child.children, rest, fullPath, changeType, dirPath)
 }
 
 export function buildTree(filter?: ChangeType): TreeNode[] {

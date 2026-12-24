@@ -9,8 +9,8 @@
       },
       {
         "id": "pre:powershell:gateguard-fact-force",
-        "description": "PowerShell fact-forcing gate: inspect destructive commands without running unrelated Bash-only preflight hooks",
-        "fingerprint": "46a805223053"
+        "description": "PowerShell fact-forcing gate: inspect destructive commands without running unrelated Bash-only preflight hooks; opt-in hard block of destructive commands with ECC_BLOCK_DESTRUCTIVE=1",
+        "fingerprint": "b7e3663e4d5d"
       },
       {
         "id": "pre:write:doc-file-warning",
@@ -116,6 +116,11 @@
         "id": "post:skill:track",
         "description": "Record hard Skill tool failures for skill-health telemetry",
         "fingerprint": "06d3de215e25"
+      },
+      {
+        "id": "post:failure:capsule-recorder",
+        "description": "Opt-in (ECC_CAPSULE_RECORDING=1): journal a failed tool call into the per-session eval capsule",
+        "fingerprint": "9f0ce5b9ecf5"
       }
     ],
     "Stop": [
