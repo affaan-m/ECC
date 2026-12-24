@@ -259,6 +259,24 @@ function runTests() {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+  t('selects the newest plugin by instant within the applicable scope', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-render-test-'));
+    try {
+      fs.mkdirSync(path.join(dir, '.git'));
+      fs.mkdirSync(path.join(dir, 'plugins'));
+      const plugins = {
+        'example@market': [
+          { scope: 'user', version: '3', lastUpdated: '2026-02-02T00:00:00Z' },
+          { scope: 'project', projectPath: dir, version: '1', lastUpdated: '2026-02-01T01:00:00+05:00' },
+          { scope: 'project', projectPath: dir, version: '2', installedAt: '2026-01-31T22:00:00Z' },
+        ],
+      };
+      fs.writeFileSync(path.join(dir, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins }));
+      assert.deepStrictEqual(readInstalledPlugins(dir, dir), [{ name: 'example', version: '2' }]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
   t('missing plugin file returns empty array', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-render-test-'));
     try {
