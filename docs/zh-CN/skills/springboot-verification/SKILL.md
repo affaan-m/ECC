@@ -168,7 +168,8 @@ mvn org.owasp:dependency-check-maven:check
 ./gradlew dependencyCheckAnalyze
 
 # Secrets in source
-grep -rn "password\s*=\s*\"" src/ --include="*.java" --include="*.yml" --include="*.properties"
+grep -rniE "password[[:space:]]*=[[:space:]]*\"([^\"$]|[$][^{]|[$][{][^}:]+:[^}])" src/ --include="*.java"
+grep -rniE "password[\"']?[[:space:]]*[:=][[:space:]]*[\"']?([^[:space:]}\"'#$]|[$][^{]|[$][{][^}:]+:[^}])" src/ --include="*.yml" --include="*.yaml" --include="*.properties"
 grep -rn "sk-\|api_key\|secret" src/ --include="*.java" --include="*.yml"
 
 # Secrets (git history)
