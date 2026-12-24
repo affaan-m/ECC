@@ -1040,6 +1040,19 @@ test('finds the stop-parsing token where PowerShell does', () => {
   ]) expectRules(command, [RULES.REMOVE_FORCE]);
 });
 
+test('reads no stop-parsing token inside a word', () => {
+  const remove = 'Remove-Item -Force C:/tmp/demo';
+  // `a--%` is one argument, so the quoted lines after it are still a string.
+  for (const word of ['a', 'a.b', 'C:\\tmp\\x', '-a', 'x=1', '%']) {
+    expectSafe(`Write-Output ${word}--% "\n${remove}\n"`);
+    expectRules(`Write-Output ${word}--% zz; ${remove}`, [RULES.REMOVE_FORCE]);
+  }
+  // A parameter with a colon ends before the token, and so does an expression.
+  for (const word of ['-InputObject:', '$tool.name', '"a"']) {
+    expectRules(`cmd /c echo ${word}--% {\n${remove}`, [RULES.REMOVE_FORCE]);
+  }
+});
+
 test('finds the command in a stop-parsing tail whatever surrounds it', () => {
   const remove = 'rd /s /q C:\\tmp\\demo';
   for (const command of [
@@ -1066,8 +1079,21 @@ test('reads a member name after a comment as no command for a stop-parsing token
       assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
     }
   }
+  // The first name of a chain is the member name, after any expression.
+  for (const before of ['$x.', '"abc".', '(1).', '$a[0].', '1.5.']) {
+    for (const name of ['foo', 'foo.bar', 'foo.bar.baz']) {
+      const command = `cmd --% /c echo {\n${before} # c\n${name} --% $(${remove})`;
+      assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+    }
+  }
   // A member name is not a command, and the next statement is one again.
   expectSafe(Array.from({ length: 40 }, () => '$x.\nfoo; icacls $path --% /grant Users:(F)').join('\n'));
+  expectSafe(Array.from({ length: 40 }, () => '$x. # c\nfoo.bar; icacls $path --% /grant Users:(F)').join('\n'));
+  // `.` and `a.` are arguments of a command and start no member access.
+  for (const argument of ['.', '..', 'a.', 'C:\\tmp\\a.', '::']) {
+    const command = `Write-Output ${argument} # note\nicacls $path --% /grant Users:(F)`;
+    expectSafe(Array.from({ length: 40 }, () => command).join('\n'));
+  }
 });
 
 test('splits a stop-parsing tail for a child PowerShell as Windows does', () => {
@@ -1082,6 +1108,21 @@ test('splits a stop-parsing tail for a child PowerShell as Windows does', () => 
     assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
   }
   expectSafe('pwsh --% -WorkingDirectory "C:\\tmp\\logs" -Command "Get-Date"');
+});
+
+test('reads a stop-parsing tail in each way it reaches a child PowerShell', () => {
+  const remove = 'Remove-Item -Force C:/tmp/demo';
+  const reported = tail => classify(`cmd --% /c echo {\npwsh --% ${tail}`).includes(RULES.REMOVE_FORCE);
+  // `""` inside quotes is one quote character, so this is a string to print.
+  assert.ok(!reported(`-Command "Write-Output ""; ${remove}"""`));
+  // pwsh stays inside the quotes after it, and the second pair ends the string.
+  assert.ok(reported(`-Command "Write-Output ""a"" ; ${remove}"`));
+  // PowerShell 7.3 and later pass the words as written: `\""` is then a
+  // backslash and an empty string, and the statement after it runs.
+  assert.ok(reported(`-Command Write-Output \\"" ; ${remove} #\\"`));
+  assert.ok(reported(`-Command "Write-Output 1; ${remove}"`));
+  assert.ok(!reported(`-Command "Write-Output '; ${remove}'"`));
+  expectSafe(Array.from({ length: 40 }, () => 'pwsh --% -Command "Write-Output ""a b"""').join('\n'));
 });
 
 test('leaves a word that only looks like a stop-parsing tail name alone', () => {
