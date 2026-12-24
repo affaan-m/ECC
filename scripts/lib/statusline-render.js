@@ -254,6 +254,14 @@ function readInstalledPlugins(claudeDir, workspace) {
     const normalized = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
     const enabled = pluginEnablement([path.join(dir, 'settings.json'),
       path.join(project, '.claude', 'settings.json'), path.join(project, '.claude', 'settings.local.json')]);
+    const updatedAt = entry => {
+      for (const value of [entry.lastUpdated, entry.installedAt]) {
+        if (typeof value !== 'string') continue;
+        const timestamp = Date.parse(value);
+        if (Number.isFinite(timestamp)) return timestamp;
+      }
+      return -Infinity;
+    };
     const ranks = { user: 0, project: 1, local: 2 };
     const applicable = entry => entry && typeof entry === 'object' &&
       ((!entry.scope || entry.scope === 'user') ||
@@ -265,7 +273,7 @@ function readInstalledPlugins(claudeDir, workspace) {
       if (enabled[id] === false) continue;
       const entry = (Array.isArray(entries) ? entries : [entries]).filter(applicable).sort((a, b) =>
         (ranks[b.scope || 'user'] - ranks[a.scope || 'user']) ||
-        String(b.lastUpdated || b.installedAt || '').localeCompare(String(a.lastUpdated || a.installedAt || '')) ||
+        (updatedAt(b) - updatedAt(a)) ||
         String(b.version || '').localeCompare(String(a.version || '')))[0];
       if (!entry) continue;
       plugins.push({ name: id.split('@')[0], version: entry?.version || '' });
