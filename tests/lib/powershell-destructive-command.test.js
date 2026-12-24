@@ -871,6 +871,13 @@ test('a block that only the loop ran leaves nothing behind for the rest of the c
   expectRules(`${loop} $p = 'Remove-Item -Force C:/tmp/demo'\niex $p`, [RULES.REMOVE_FORCE]);
   expectRules(`$p = 'Get-Date'\n${loop} $p = 'Remove-Item -Force C:/tmp/demo'\niex $p`, [RULES.DYNAMIC_EXECUTION]);
   expectRules(`${loop} $p = $env:P\niex $p`, [RULES.DYNAMIC_EXECUTION]);
+  // Backticks before the loop shorten the text that assignments are read from.
+  for (const before of ['Write-Output q`q`q`q`q', 'Write-Output `a`b', "Write-Output 'q`q' `q"]) {
+    for (const call of ['& $b', '$b.Invoke()']) {
+      expectRules(`${before}\n$b = { Get-Date }\n${loop} 1\n$b = $env:P\n${call}`, [RULES.DYNAMIC_EXECUTION]);
+      expectRules(`${before}\n$b = { Get-Date }\n${loop} $b = $env:P\n${call}`, [RULES.DYNAMIC_EXECUTION]);
+    }
+  }
 });
 
 test('a foreach statement may use any loop variable name', () => {

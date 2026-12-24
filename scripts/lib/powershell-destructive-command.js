@@ -1073,6 +1073,7 @@ function extractExecutableContainers(input, options = {}) {
 
 // The text with `;` for the closing brace of each loop body, as in the masked
 // text, so that an assignment on the line of a loop body starts a statement.
+// The offsets are those of the text the containers were read from.
 function endLoopBodies(text, loopBodyEnds) {
   if (loopBodyEnds.length === 0) return text;
   const chars = text.split('');
@@ -2382,7 +2383,7 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   }
   registerDeferredBindings(state, deferredFunctions.map(definition => ({
     ...definition, depth, blockDepth: blockDepth + 1
-  })), endLoopBodies(unquoted, loopBodyEnds));
+  })), loopBodyEnds.length > 0 ? maskQuotedStrings(endLoopBodies(withoutComments, loopBodyEnds)) : unquoted);
   recordInvokedBlockVariables(unquoted, state);
   for (const entry of bodies) {
     if (entry.isScriptBlock) {
