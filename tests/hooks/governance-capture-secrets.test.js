@@ -5,10 +5,13 @@
 'use strict';
 
 const assert = require('assert');
+const path = require('path');
+const { spawnSync } = require('child_process');
+const hookPath = path.join(__dirname, '..', '..', 'scripts', 'hooks', 'governance-capture.js');
 const {
   detectSecrets,
   analyzeForGovernanceEvents,
-} = require('../../scripts/hooks/governance-capture');
+} = require(hookPath);
 
 let passed = 0;
 let failed = 0;
@@ -82,6 +85,112 @@ test('detects ANSI-colored tokens, OSC 8 hyperlink URL tokens, and serialized es
     for (const [token, type] of [[ghToken, 'github_token'], ['github_pat_' + 'EXAMPLE'.repeat(3), 'github_token'], [skToken, 'api_key']]) {
       assert.ok(detectSecrets('some text' + escaped + token).some(f => f.name === type), `${escaped} ${type}`);
     }
+  }
+});
+
+test('exempts joined quoted refs, empty assignment newlines, and env-only operators while detecting braced literal tails', () => {
+  const pw = 'PASS' + 'WORD';
+  const tok = 'TOK' + 'EN';
+  const sec = 'sec' + 'ret';
+  const inert = [
+    `${pw}="\${PREFIX}\${SUFFIX}"`,
+    `${pw}="\${PREFIX}"\${SUFFIX}`,
+    `${pw}=\${PREFIX}"\${SUFFIX}"`,
+    `${pw}="$A""$B"`,
+    `${pw}="$A$B"`,
+    `${pw}=$A$B`,
+    `${pw}=\nNEXT=ok`,
+    `${pw}=\r\nNEXT=ok`,
+    `${pw}= \nNEXT=ok`,
+    `${pw}=\n${tok}=\${TOK}`,
+    `${pw}=\n"abcdefghi"`,
+    `${pw}=\nKEY=val12345`,
+    `${pw}=\n  NEXT=ok`,
+    `${pw}=\${PREFIX:-}`,
+    `${pw}=\${PREFIX:-\${FALLBACK}}`,
+    `${pw}=\${PREFIX:+\${ALT}}`,
+    `${pw}=\${PREFIX:?\${ERR}}`,
+    `${pw}=\${PREFIX:=\${DEF}}`,
+    `${pw}=\${PREFIX:-"\${FALLBACK}"}`,
+    `${pw}=$PREFIX || $FALLBACK`,
+    `${pw}=process.env.A || process.env.B`,
+    `${pw}=process.env.A ?? process.env.B`,
+    `${pw}=process.env.A + process.env.B`,
+    `${pw}=\${A} || \${B}`,
+    `${pw}="\${A}" + "\${B}"`,
+    `${pw}=\${A:-""}`,
+    `${pw}=\${A} + ""`,
+  ];
+  for (const content of inert) {
+    assert.deepStrictEqual(detectSecrets(content), [], content);
+    assert.ok(!analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content } }).some(e => e.eventType === 'secret_detected'), content);
+    assert.ok(!analyzeForGovernanceEvents({ tool_name: 'Read', tool_input: { file_path: 'a.sh' }, tool_response: content }).some(e => e.eventType === 'secret_detected'), content);
+  }
+
+  const flagged = [
+    `${pw}="\${PREFIX}"'\${SUFFIX}'`,
+    `${pw}=\${PREFIX:-short}`,
+    `${pw}=process.env.A || "fallback"`,
+    `${pw}=process.env.A ?? 'fallback'`,
+    `${pw}=process.env.A + "x"`,
+    `${pw}=process.env.A || process.env.B || "fallback"`,
+    `${pw}=\${A}hardcoded-tail`,
+    `${pw}=\${A}x`,
+    `${pw}=\${A}:literal`,
+    `${pw}=\${A}/literal`,
+    `${pw}=\${A}-literal`,
+    `${pw}=\${A}123`,
+    `${pw}=\${A}_literal`,
+    `${pw}=\${A:-}hardcoded-tail`,
+    `${pw}=\${A:-\${B}}literal`,
+    `${tok}=\n${sec}=12345678`,
+    `const password =\n  "example-password";`,
+    `password:\n  "example-password"`,
+    `password:\n  'example-password'`,
+  ];
+  for (const content of flagged) {
+    assert.ok(detectSecrets(content).some(f => f.name === 'generic_secret'), content);
+    assert.ok(analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content } }).some(e => e.eventType === 'secret_detected'), content);
+    assert.ok(analyzeForGovernanceEvents({ tool_name: 'Read', tool_input: { file_path: 'a.sh' }, tool_response: content }).some(e => e.eventType === 'secret_detected'), content);
+  }
+
+  const started = Date.now();
+  assert.ok(detectSecrets(`${pw}=` + '${A:-'.repeat(2000)).some(f => f.name === 'generic_secret'));
+  assert.ok(detectSecrets(`${pw}=` + '${A:-'.repeat(2000) + '}').some(f => f.name === 'generic_secret'));
+  assert.ok(Date.now() - started < 500, `Malformed braced input took ${Date.now() - started} ms`);
+});
+
+test('normalizes colon-form ANSI colors in real hook execution alongside semicolon control', () => {
+  const ghToken = 'ghp_' + 'EXAMPLE'.repeat(6);
+  const skToken = 'sk-' + 'EXAMPLE'.repeat(4);
+  const cases = [
+    [`\x1b[38;2;255;0;0m${ghToken}\x1b[0m`, 'github_token', 'semicolon truecolor'],
+    [`\x1b[38:2::255:0:0m${ghToken}\x1b[0m`, 'github_token', 'colon truecolor'],
+    [`\x1b[38:5:196mghp_${'EX\x1b[0mAMPLE'.repeat(6)}\x1b[0m`, 'github_token', 'colon 256-color split'],
+    [`\x1b[38:2:255:0:0msk-${'EX\x1b[4:3mAMPLE'.repeat(4)}\x1b[0m`, 'api_key', 'colon underline split'],
+    [`\x1b[4:3m${skToken}\x1b[0m`, 'api_key', 'colon underline'],
+  ];
+  for (const [stdout, expectedType, label] of cases) {
+    assert.ok(detectSecrets(stdout).some(f => f.name === expectedType), label);
+    const payload = JSON.stringify({
+      hook_event_name: 'PostToolUse',
+      tool_name: 'Bash',
+      tool_input: { command: 'echo ok' },
+      tool_response: { stdout, stderr: '' },
+    });
+    const res = spawnSync('node', [hookPath], {
+      input: payload,
+      encoding: 'utf8',
+      env: { ...process.env, ECC_GOVERNANCE_CAPTURE: '1', ECC_SESSION_ID: 'ansi-test' },
+    });
+    assert.strictEqual(res.status, 0, `${label}: ${res.stderr}`);
+    assert.strictEqual(res.stdout, payload, `${label}: stdout pass-through`);
+    const lines = res.stderr.trim().split('\n').filter(l => l.startsWith('[governance] '));
+    assert.ok(lines.length > 0, `${label}: expected governance event on stderr`);
+    const event = JSON.parse(lines[0].slice('[governance] '.length));
+    assert.strictEqual(event.eventType, 'secret_detected', label);
+    assert.strictEqual(event.payload.location, 'output', label);
+    assert.ok(event.payload.secretTypes.includes(expectedType), `${label}: ${JSON.stringify(event.payload.secretTypes)}`);
   }
 });
 

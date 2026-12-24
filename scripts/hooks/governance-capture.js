@@ -34,77 +34,174 @@ function classifyDestructiveCommand(toolName, command) {
 
 // Patterns that indicate potential hardcoded secrets
 const ENV_REF_EXEMPTION = String.raw`(?:\$(?:\{[A-Za-z_]\w*\}|[A-Za-z_]\w*)|process\.env(?:\.[A-Za-z_$][\w$]*|\[\\?["'][A-Za-z_$][\w$]*\\?["']\]))`;
-const ENV_REF_EXACT_RE = new RegExp(`^${ENV_REF_EXEMPTION}$`, 'i');
 const GENERIC_SECRET_KEY_RE = /(?:secret|password|token|api[_-]?key)\s*[:=]\s*/gi;
+const SIMPLE_ENV_VAR_RE = /\$[A-Za-z_]\w*/y;
+const JS_ENV_REF_RE = /process\.env(?:\.[A-Za-z_$][\w$]*|\[["'][A-Za-z_$][\w$]*["']\])/iy;
+const BRACED_VAR_OPEN_RE = /\$\{[A-Za-z_]\w*/y;
+const BRACED_OP_RE = /(:[-=+?]|[-=+?])/y;
+const METHOD_CALL_RE = /\.[A-Za-z_$][\w$]*[ \t]*\(/y;
+const NEXT_LINE_ASSIGN_RE = /^[A-Za-z_]\w*[ \t]*=/;
+
+function isEmptyAssignmentNewline(text, sepStart, valueStart) {
+  const sep = text.slice(sepStart, valueStart);
+  if (!sep.includes('\n') && !sep.includes('\r')) return false;
+  const lineStart = Math.max(text.lastIndexOf('\n', valueStart - 1), text.lastIndexOf('\r', valueStart - 1)) + 1;
+  const indent = text.slice(lineStart, valueStart);
+  if (indent.length === 0) return true;
+  return NEXT_LINE_ASSIGN_RE.test(text.slice(valueStart));
+}
+
+function matchBracedEnvBody(text, start, depth, failed) {
+  let i = start;
+  let hasLiteral = false;
+  while (i < text.length && text[i] !== '}') {
+    const ch = text[i];
+    if (ch === '"') {
+      i += 1;
+      while (i < text.length && text[i] !== '"') {
+        if (text[i] === '\\' && i + 1 < text.length) { hasLiteral = true; i += 2; continue; }
+        const nested = matchEnvRef(text, i, depth + 1, failed);
+        if (nested) { if (nested.hasLiteral) hasLiteral = true; i = nested.end; }
+        else { hasLiteral = true; i += 1; }
+      }
+      if (i < text.length && text[i] === '"') i += 1;
+    } else if (ch === "'") {
+      const end = text.indexOf("'", i + 1);
+      if ((end < 0 ? text.length : end) > i + 1) hasLiteral = true;
+      i = end < 0 ? text.length : end + 1;
+    } else {
+      const nested = matchEnvRef(text, i, depth + 1, failed);
+      if (nested) { if (nested.hasLiteral) hasLiteral = true; i = nested.end; }
+      else { hasLiteral = true; i += 1; }
+    }
+  }
+  return i < text.length && text[i] === '}' ? { end: i + 1, hasLiteral } : null;
+}
+
+function matchEnvRef(text, start, depth = 0, failed = null) {
+  if (depth > 16 || (failed && failed.has(start))) return null;
+  BRACED_VAR_OPEN_RE.lastIndex = start;
+  const braced = BRACED_VAR_OPEN_RE.exec(text);
+  if (braced) {
+    let i = start + braced[0].length;
+    if (text[i] === '}') return { end: i + 1, hasLiteral: false };
+    BRACED_OP_RE.lastIndex = i;
+    const op = BRACED_OP_RE.exec(text);
+    const parsed = op ? matchBracedEnvBody(text, i + op[0].length, depth, failed) : null;
+    if (!parsed && failed) failed.add(start);
+    return parsed;
+  }
+  SIMPLE_ENV_VAR_RE.lastIndex = start;
+  const simple = SIMPLE_ENV_VAR_RE.exec(text);
+  if (simple) return { end: start + simple[0].length, hasLiteral: false };
+  JS_ENV_REF_RE.lastIndex = start;
+  const jsRef = JS_ENV_REF_RE.exec(text);
+  return jsRef ? { end: start + jsRef[0].length, hasLiteral: false } : null;
+}
+
+function skipHorizontal(text, i) {
+  while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i += 1;
+  return i;
+}
+
+function skipFallbackOperator(text, i) {
+  const next = skipHorizontal(text, i);
+  const op = /^(?:\|\||\?\?|\+)/.exec(text.slice(next, next + 2));
+  return op ? skipHorizontal(text, next + op[0].length) : -1;
+}
+
+function consumeDoubleQuotedValue(text, start, state, failed) {
+  let i = start + 1;
+  let segLen = 0;
+  while (i < text.length && text[i] !== '"') {
+    if (text[i] === '\\' && i + 1 < text.length) {
+      state.hasLiteral = true; segLen += 2; state.totalLen += 2; i += 2;
+      continue;
+    }
+    const envRef = matchEnvRef(text, i, 0, failed);
+    if (envRef) {
+      state.sawEnvRef = true;
+      if (envRef.hasLiteral) state.hasLiteral = true;
+      segLen += envRef.end - i; i = envRef.end;
+    } else {
+      state.hasLiteral = true; segLen += 1; state.totalLen += 1; i += 1;
+    }
+  }
+  if (state.first) state.firstSegLen = segLen;
+  return i < text.length && text[i] === '"' ? i + 1 : i;
+}
+
+function consumeSingleQuotedValue(text, start, state) {
+  const end = text.indexOf("'", start + 1);
+  const innerLen = (end < 0 ? text.length : end) - (start + 1);
+  if (innerLen > 0) { state.hasLiteral = true; state.totalLen += innerLen; }
+  if (state.first) { state.firstSegIsSingle = true; state.firstSegLen = innerLen; }
+  return end < 0 ? text.length : end + 1;
+}
+
+function consumeBareOrEnvValue(text, start, state, failed) {
+  const envRef = matchEnvRef(text, start, 0, failed);
+  if (envRef) {
+    state.sawEnvRef = true;
+    if (envRef.hasLiteral) state.hasLiteral = true;
+    if (state.first) state.firstSegLen = envRef.end - start;
+    return envRef.end;
+  }
+  if (!state.first && !state.sawEnvRef) {
+    METHOD_CALL_RE.lastIndex = start;
+    if (METHOD_CALL_RE.test(text)) return -1;
+  }
+  let i = start;
+  while (i < text.length && !/[\s"'`,;}\]]/.test(text[i])) {
+    if (i > start && (text[i] === '$' || text[i] === 'p' || text[i] === 'P') && matchEnvRef(text, i, 0, failed)) break;
+    if (state.sawEnvRef && (text[i] === '+' || (text[i] === '|' && text[i + 1] === '|') || (text[i] === '?' && text[i + 1] === '?'))) break;
+    i += 1;
+  }
+  if (i === start) return -1;
+  state.hasLiteral = true;
+  state.totalLen += i - start;
+  if (state.first) state.firstSegLen = i - start;
+  return i;
+}
+
+function scanRawSecretValue(text, start, failed) {
+  const state = { sawEnvRef: false, hasLiteral: false, totalLen: 0, firstSegIsSingle: false, firstSegLen: 0, first: true };
+  let i = start;
+  while (i < text.length) {
+    const ch = text[i];
+    if (/[\s,;}\]]/.test(ch)) {
+      const afterOp = state.sawEnvRef && !state.hasLiteral ? skipFallbackOperator(text, i) : -1;
+      if (afterOp < 0) break;
+      i = afterOp; state.first = false; continue;
+    }
+    if (ch === '"') i = consumeDoubleQuotedValue(text, i, state, failed);
+    else if (ch === "'") i = consumeSingleQuotedValue(text, i, state);
+    else if (state.sawEnvRef && !state.hasLiteral && (ch === '+' || (ch === '|' && text[i + 1] === '|') || (ch === '?' && text[i + 1] === '?'))) {
+      i = skipHorizontal(text, i + (ch === '+' ? 1 : 2));
+    } else {
+      const next = consumeBareOrEnvValue(text, i, state, failed);
+      if (next < 0) break;
+      i = next;
+    }
+    state.first = false;
+  }
+  return state;
+}
 
 function hasGenericSecretRaw(text) {
   GENERIC_SECRET_KEY_RE.lastIndex = 0;
+  const failed = new Set();
   let match;
   while ((match = GENERIC_SECRET_KEY_RE.exec(text))) {
-    let i = match.index + match[0].length;
-    if (!text[i]) continue;
-    let sawEnvRef = false;
-    let hasLiteral = false;
-    let totalLen = 0;
-    let firstSegIsSingle = false;
-    let firstSegLen = 0;
-    let first = true;
-    while (i < text.length && !/[\s,;}\]]/.test(text[i])) {
-      const ch = text[i];
-      if (ch === '"') {
-        const segStart = i + 1;
-        i = segStart;
-        while (i < text.length && text[i] !== '"') {
-          if (text[i] === '\\' && i + 1 < text.length) i += 2;
-          else i += 1;
-        }
-        const inner = text.slice(segStart, i);
-        if (i < text.length && text[i] === '"') i += 1;
-        if (ENV_REF_EXACT_RE.test(inner)) {
-          sawEnvRef = true;
-        } else if (inner.length > 0) {
-          hasLiteral = true;
-          totalLen += inner.length;
-        }
-        if (first) firstSegLen = inner.length;
-      } else if (ch === "'") {
-        // Single-quoted shell strings are literal values (not expansions).
-        const end = text.indexOf("'", i + 1);
-        const inner = end < 0 ? text.slice(i + 1) : text.slice(i + 1, end);
-        i = end < 0 ? text.length : end + 1;
-        if (inner.length > 0) {
-          hasLiteral = true;
-          totalLen += inner.length;
-        }
-        if (first) {
-          firstSegIsSingle = true;
-          firstSegLen = inner.length;
-        }
-      } else {
-        const rest = text.slice(i);
-        const envMatch = new RegExp(`^${ENV_REF_EXEMPTION}`, 'i').exec(rest);
-        if (envMatch && (rest.length === envMatch[0].length || /[\s"'`,;}\]]/.test(rest[envMatch[0].length]))) {
-          sawEnvRef = true;
-          i += envMatch[0].length;
-        } else {
-          const bare = /^[^\s"'`,;}\]]+/.exec(rest);
-          if (!bare) break;
-          // Stop before chained method calls on a quoted literal (e.g. "short".trim()).
-          if (!first && !sawEnvRef && /^\.[A-Za-z_$][\w$]*\s*\(/.test(bare[0])) break;
-          hasLiteral = true;
-          totalLen += bare[0].length;
-          if (first) firstSegLen = bare[0].length;
-          i += bare[0].length;
-        }
-      }
-      first = false;
-    }
-    if (sawEnvRef) {
-      // Adjoining literal content or a fallback operator after whitespace (||, ??, +).
-      if (hasLiteral || /^[ \t]+(?:\|\||\?\?|\+)/.test(text.slice(i))) return true;
+    const valueStart = match.index + match[0].length;
+    if (!text[valueStart]) continue;
+    if (isEmptyAssignmentNewline(text, match.index, valueStart)) continue;
+    const s = scanRawSecretValue(text, valueStart, failed);
+    if (s.sawEnvRef) {
+      if (s.hasLiteral) return true;
       continue;
     }
-    if (hasLiteral && (totalLen >= 8 || (firstSegIsSingle && firstSegLen >= 8))) return true;
+    if (s.hasLiteral && (s.totalLen >= 8 || (s.firstSegIsSingle && s.firstSegLen >= 8))) return true;
   }
   return false;
 }
@@ -170,7 +267,7 @@ function collectStrings(value, out = []) {
 function stripAnsi(str) {
   if (typeof str !== 'string') return '';
   // eslint-disable-next-line no-control-regex
-  return str.replace(/\x1b(?:\[[0-9;?]*[A-Za-z]|\][^\x07\x1b]*(?:\x07|\x1b\\)|\([A-Z]|[A-Z])/g, '');
+  return str.replace(/\x1b(?:\[[0-9;:?]*[A-Za-z]|\][^\x07\x1b]*(?:\x07|\x1b\\)|\([A-Z]|[A-Z])/g, '');
 }
 
 /**
