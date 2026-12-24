@@ -249,11 +249,32 @@ function normalizeToolInput(args, toolName) {
       args.TargetFile, args.Path, nativeEdit ? undefined : args.Target, args.file_path, args.path,
     ]),
   });
-  // Drop raw legacy/native content aliases once normalized to `content` so large
-  // writes are not doubled past downstream hook stdin limits (#4096).
+  // Drop raw legacy/native content aliases once normalized so large writes and
+  // edits are not doubled past downstream hook stdin limits (#4096).
   delete base.CodeContent;
   delete base.Content;
+  if (nativeEdit) {
+    if (typeof base.Target === 'string') delete base.Target;
+    if (typeof base.Replacement === 'string') delete base.Replacement;
+  }
+  if (typeof base.TargetContent === 'string') delete base.TargetContent;
+  if (typeof base.ReplacementContent === 'string') delete base.ReplacementContent;
+  if (Array.isArray(args.ReplacementChunks) && !Array.isArray(args.edits)) {
+    delete base.ReplacementChunks;
+  }
   return base;
+}
+
+function sessionStartMetadata(antigravityData, mode) {
+  if (mode !== 'session-start') return {};
+  const source = typeof antigravityData.source === 'string' && antigravityData.source.trim()
+    ? antigravityData.source
+    : (antigravityData.isResume || antigravityData.resumed ? 'resume' : 'startup');
+  const fields = { source };
+  if (typeof antigravityData.hookName === 'string' && antigravityData.hookName.trim()) {
+    fields.hookName = antigravityData.hookName;
+  }
+  return fields;
 }
 
 function adaptAntigravityInputToEcc(antigravityData, mode) {
@@ -268,6 +289,8 @@ function adaptAntigravityInputToEcc(antigravityData, mode) {
   const prompt = typeof antigravityData.lastUserInput === 'string' ? antigravityData.lastUserInput
     : [antigravityData.prompt, antigravityData.userPrompt, antigravityData.message, args.prompt]
       .find(value => typeof value === 'string' && value.length > 0);
+  const transcriptPath = [antigravityData.transcript_path, antigravityData.transcriptPath]
+    .find(value => typeof value === 'string' && value.trim().length > 0);
 
   return {
     hook_event_name: MODE_EVENT_MAP[mode] || antigravityData.hook_event_name || '',
@@ -278,6 +301,8 @@ function adaptAntigravityInputToEcc(antigravityData, mode) {
     cwd: firstNonEmpty([args.Cwd, antigravityData.cwd, antigravityData.workspacePaths?.[0]]),
     conversation_id: antigravityData.conversationId || '',
     workspace_paths: antigravityData.workspacePaths || [],
+    ...(transcriptPath ? { transcript_path: transcriptPath } : {}),
+    ...sessionStartMetadata(antigravityData, mode),
     ...(prompt !== undefined ? { prompt, user_prompt: prompt } : {}),
   };
 }

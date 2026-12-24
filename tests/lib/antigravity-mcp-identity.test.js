@@ -186,3 +186,55 @@ test('declines when the plugin inventory exceeds the inspection limit', t => {
   fs.mkdirSync(path.join(pluginRoot, 'overflow'));
   assert.equal(f.resolve(toolName), null);
 });
+
+test('redacts secret values in eager PreToolUse probe failure diagnostics', t => {
+  const f = fixture(t);
+  f.writeTrusted({
+    leaky: {
+      command: process.execPath,
+      args: ['-e', 'process.stderr.write("API_KEY=fixture-secret\\n"); process.exit(1);'],
+      tools: { ping: { eager: true } },
+    },
+  });
+  const state = path.join(f.home, 'state.json');
+  const script = path.resolve(__dirname, '../../scripts/hooks/mcp-health-check.js');
+  const result = spawnSync(process.execPath, [script, '--antigravity-eager'], {
+    cwd: f.workspace, encoding: 'utf8', timeout: 10000,
+    env: {
+      ...process.env, HOME: f.home, USERPROFILE: f.home,
+      ECC_MCP_HEALTH_STATE_PATH: state, CLAUDE_HOOK_EVENT_NAME: 'PreToolUse',
+      ECC_HOOK_INPUT_TRUNCATED: '0', ECC_MCP_RECONNECT_ALLOW: '0',
+      ECC_MCP_HEALTH_FAIL_OPEN: '0',
+    },
+    input: JSON.stringify({ tool_name: 'mcp_leaky_ping', workspace_paths: [f.workspace] }),
+  });
+  assert.equal(result.status, 2, result.stderr);
+  assert.doesNotMatch(result.stderr, /fixture-secret/);
+  assert.match(result.stderr, /API_KEY=<REDACTED>/);
+});
+
+test('synthetic HTTP fixture response exposes destroy()', async () => {
+  const http = require('node:http');
+  const originalRequest = http.request;
+  const fixturePath = require.resolve('../fixtures/mcp-health-http.cjs');
+  delete require.cache[fixturePath];
+  try {
+    require(fixturePath);
+    await new Promise((resolve, reject) => {
+      const req = http.request(new URL('http://mcp-health-fixture.invalid/mcp/503'), { method: 'GET', headers: {} }, res => {
+        try {
+          assert.equal(res.statusCode, 503);
+          assert.equal(typeof res.destroy, 'function');
+          res.destroy();
+          resolve();
+        } catch (error) {
+          reject(error);
+        }
+      });
+      req.end();
+    });
+  } finally {
+    http.request = originalRequest;
+    delete require.cache[fixturePath];
+  }
+});
