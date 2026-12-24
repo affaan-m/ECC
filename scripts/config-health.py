@@ -108,6 +108,7 @@ try:
         _normalize,
         audit_roots,
         claude_data_dir,
+        expand_placeholders,
         placeholder_env,
         read_json,
         read_text,
@@ -164,6 +165,15 @@ def _command_counts(stats, unparsed, bodies, too_deep):
     )
 
 
+def _is_project_relative_match(resolved_path, token, single_quoted, context):
+    """Whether a relative token resolved against the project root itself."""
+    expanded, _, _ = expand_placeholders(token, context['env'], single_quoted)
+    project_candidate = _normalize(
+        os.path.join(context['project_norm'], expanded)
+    )
+    return _normalize(resolved_path) == project_candidate
+
+
 def _audit_hook_tokens(event, tokens, context, seen, stats):
     """Resolve and deduplicate tokens, returning findings and fresh counts."""
     findings = []
@@ -181,7 +191,8 @@ def _audit_hook_tokens(event, tokens, context, seen, stats):
             stats = _updated_counts(stats, skipped=1)
             continue
         if status == AUDIT_OK and relative \
-                and _normalize(paths[0]) != context['project_norm']:
+                and not _is_project_relative_match(
+                    paths[0], token, single_quoted, context):
             stats = _updated_counts(stats, other_root=1)
         if status == AUDIT_MISSING:
             findings = findings + [
