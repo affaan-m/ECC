@@ -560,8 +560,8 @@ function scanElixirDeps(content) {
   // inside #{...} cannot close the surrounding literal.
   const pairs = { '(': ')', '[': ']', '{': '}', '<': '>' };
   const literal = /(~[a-zA-Z][a-zA-Z0-9]*)?("""|'''|["'])|(~[a-zA-Z][a-zA-Z0-9]*)([/|([{<])/y;
-  const character = /(?<![\p{ID_Continue}!?])\?/uy;
-  const tuple = /\{(?:\s|#[^\r\n]*[\r\n])*:(\w+)(?:\s|#[^\r\n]*[\r\n])*,/y;
+  const character = /(?<![\p{ID_Continue}?])\?/uy;
+  const tuple = /\{(?:\s|#[^\r\n]*[\r\n])*:(?:(\w+)|"(\w+)"|'(\w+)')(?:\s|#[^\r\n]*[\r\n])*,/y;
   const deps = [];
   let frame = null;
   let i = 0;
@@ -598,7 +598,7 @@ function scanElixirDeps(content) {
     } else if (ch === '{') {
       tuple.lastIndex = i;
       const dep = tuple.exec(content);
-      if (dep) deps.push(dep[1]);
+      if (dep) deps.push(dep[1] || dep[2] || dep[3]);
     }
     i++;
   }

@@ -649,6 +649,9 @@ function runTests() {
     const dir = createTempDir();
     try {
       const cases = [
+        ['@flag !?"\n{:phoenix, "~> 1.7"}', ['phoenix']],
+        ['{:"phoenix", "~> 1.7"}', ['phoenix']],
+        ["{:'phoenix', 1}", ['phoenix']],
         ['café?# {:phoenix, "~> 1.7"}', []],
         ['@raw ~S2"#{literal"\n{:phoenix, "~> 1.7"}', ['phoenix']],
         ['{:phoenix # note\n , "~> 1.7"}', ['phoenix']]
