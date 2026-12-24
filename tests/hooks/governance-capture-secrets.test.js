@@ -88,75 +88,65 @@ test('detects ANSI-colored tokens, OSC 8 hyperlink URL tokens, and serialized es
   }
 });
 
-test('exempts joined quoted refs, empty assignment newlines, and env-only operators while detecting braced literal tails', () => {
-  const pw = 'PASS' + 'WORD';
-  const tok = 'TOK' + 'EN';
-  const sec = 'sec' + 'ret';
-  const inert = [
-    `${pw}="\${PREFIX}\${SUFFIX}"`,
-    `${pw}="\${PREFIX}"\${SUFFIX}`,
-    `${pw}=\${PREFIX}"\${SUFFIX}"`,
-    `${pw}="$A""$B"`,
-    `${pw}="$A$B"`,
-    `${pw}=$A$B`,
-    `${pw}=\nNEXT=ok`,
-    `${pw}=\r\nNEXT=ok`,
-    `${pw}= \nNEXT=ok`,
-    `${pw}=\n${tok}=\${TOK}`,
-    `${pw}=\n"abcdefghi"`,
-    `${pw}=\nKEY=val12345`,
-    `${pw}=\n  NEXT=ok`,
-    `${pw}=\${PREFIX:-}`,
-    `${pw}=\${PREFIX:-\${FALLBACK}}`,
-    `${pw}=\${PREFIX:+\${ALT}}`,
-    `${pw}=\${PREFIX:?\${ERR}}`,
-    `${pw}=\${PREFIX:=\${DEF}}`,
-    `${pw}=\${PREFIX:-"\${FALLBACK}"}`,
-    `${pw}=$PREFIX || $FALLBACK`,
-    `${pw}=process.env.A || process.env.B`,
-    `${pw}=process.env.A ?? process.env.B`,
-    `${pw}=process.env.A + process.env.B`,
-    `${pw}=\${A} || \${B}`,
-    `${pw}="\${A}" + "\${B}"`,
-    `${pw}=\${A:-""}`,
-    `${pw}=\${A} + ""`,
-  ];
-  for (const content of inert) {
+const PW = 'PASS' + 'WORD';
+const TOK = 'TOK' + 'EN';
+const SEC = 'sec' + 'ret';
+
+function assertSecretFlag(content, shouldFlag) {
+  const direct = detectSecrets(content).some(f => f.name === 'generic_secret');
+  const write = analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content } }).some(e => e.eventType === 'secret_detected');
+  const read = analyzeForGovernanceEvents({ tool_name: 'Read', tool_input: { file_path: 'a.sh' }, tool_response: content }).some(e => e.eventType === 'secret_detected');
+  if (shouldFlag) {
+    assert.ok(direct && write && read, content);
+  } else {
     assert.deepStrictEqual(detectSecrets(content), [], content);
-    assert.ok(!analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content } }).some(e => e.eventType === 'secret_detected'), content);
-    assert.ok(!analyzeForGovernanceEvents({ tool_name: 'Read', tool_input: { file_path: 'a.sh' }, tool_response: content }).some(e => e.eventType === 'secret_detected'), content);
+    assert.ok(!write && !read, content);
   }
+}
+
+test('exempts joined quoted refs and env-only operators while detecting braced literal tails', () => {
+  const inert = [
+    `${PW}="\${PREFIX}\${SUFFIX}"`, `${PW}="\${PREFIX}"\${SUFFIX}`, `${PW}=\${PREFIX}"\${SUFFIX}"`,
+    `${PW}="$A""$B"`, `${PW}="$A$B"`, `${PW}=$A$B`,
+    `${PW}=\${PREFIX:-}`, `${PW}=\${PREFIX:-\${FALLBACK}}`, `${PW}=\${PREFIX:+\${ALT}}`,
+    `${PW}=\${PREFIX:?\${ERR}}`, `${PW}=\${PREFIX:=\${DEF}}`, `${PW}=\${PREFIX:-"\${FALLBACK}"}`,
+    `${PW}=$PREFIX || $FALLBACK`, `${PW}=process.env.A || process.env.B`,
+    `${PW}=process.env.A ?? process.env.B`, `${PW}=process.env.A + process.env.B`,
+    `${PW}=\${A} || \${B}`, `${PW}="\${A}" + "\${B}"`, `${PW}=\${A:-""}`, `${PW}=\${A} + ""`,
+  ];
+  for (const content of inert) assertSecretFlag(content, false);
 
   const flagged = [
-    `${pw}="\${PREFIX}"'\${SUFFIX}'`,
-    `${pw}=\${PREFIX:-short}`,
-    `${pw}=process.env.A || "fallback"`,
-    `${pw}=process.env.A ?? 'fallback'`,
-    `${pw}=process.env.A + "x"`,
-    `${pw}=process.env.A || process.env.B || "fallback"`,
-    `${pw}=\${A}hardcoded-tail`,
-    `${pw}=\${A}x`,
-    `${pw}=\${A}:literal`,
-    `${pw}=\${A}/literal`,
-    `${pw}=\${A}-literal`,
-    `${pw}=\${A}123`,
-    `${pw}=\${A}_literal`,
-    `${pw}=\${A:-}hardcoded-tail`,
-    `${pw}=\${A:-\${B}}literal`,
-    `${tok}=\n${sec}=12345678`,
-    `const password =\n  "example-password";`,
-    `password:\n  "example-password"`,
-    `password:\n  'example-password'`,
+    `${PW}="\${PREFIX}"'\${SUFFIX}'`, `${PW}=\${PREFIX:-short}`,
+    `${PW}=process.env.A || "fallback"`, `${PW}=process.env.A ?? 'fallback'`,
+    `${PW}=process.env.A + "x"`, `${PW}=process.env.A || process.env.B || "fallback"`,
+    `${PW}=\${A}hardcoded-tail`, `${PW}=\${A}x`, `${PW}=\${A}:literal`, `${PW}=\${A}/literal`,
+    `${PW}=\${A}-literal`, `${PW}=\${A}123`, `${PW}=\${A}_literal`,
+    `${PW}=\${A:-}hardcoded-tail`, `${PW}=\${A:-\${B}}literal`,
   ];
-  for (const content of flagged) {
-    assert.ok(detectSecrets(content).some(f => f.name === 'generic_secret'), content);
-    assert.ok(analyzeForGovernanceEvents({ tool_name: 'Write', tool_input: { content } }).some(e => e.eventType === 'secret_detected'), content);
-    assert.ok(analyzeForGovernanceEvents({ tool_name: 'Read', tool_input: { file_path: 'a.sh' }, tool_response: content }).some(e => e.eventType === 'secret_detected'), content);
-  }
+  for (const content of flagged) assertSecretFlag(content, true);
+});
 
+test('exempts empty shell assignment newlines while preserving indented multiline JS/YAML alerts', () => {
+  const inert = [
+    `${PW}=\nNEXT=ok`, `${PW}=\r\nNEXT=ok`, `${PW}= \nNEXT=ok`,
+    `${PW}=\n${TOK}=\${TOK}`, `${PW}=\n"abcdefghi"`, `${PW}=\nKEY=val12345`, `${PW}=\n  NEXT=ok`,
+  ];
+  for (const content of inert) assertSecretFlag(content, false);
+
+  const flagged = [
+    `${TOK}=\n${SEC}=12345678`,
+    'const password =\n  "example-password";',
+    'password:\n  "example-password"',
+    "password:\n  'example-password'",
+  ];
+  for (const content of flagged) assertSecretFlag(content, true);
+});
+
+test('handles malformed unclosed braced expressions within bounded runtime', () => {
   const started = Date.now();
-  assert.ok(detectSecrets(`${pw}=` + '${A:-'.repeat(2000)).some(f => f.name === 'generic_secret'));
-  assert.ok(detectSecrets(`${pw}=` + '${A:-'.repeat(2000) + '}').some(f => f.name === 'generic_secret'));
+  assert.ok(detectSecrets(`${PW}=` + '${A:-'.repeat(2000)).some(f => f.name === 'generic_secret'));
+  assert.ok(detectSecrets(`${PW}=` + '${A:-'.repeat(2000) + '}').some(f => f.name === 'generic_secret'));
   assert.ok(Date.now() - started < 500, `Malformed braced input took ${Date.now() - started} ms`);
 });
 
