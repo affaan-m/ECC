@@ -429,8 +429,8 @@ function advanceShellQuote(text, heredocRanges, s, target) {
       if (ch === '\n') { s.inComment = false; s.commentOpen = null; s.wordStart = true; s.scan++; continue; }
       if (s.commentOpen === null) {
         if (isQuoteStart(text, s.scan)) { s.commentOpen = ch === '$' ? "$'" : ch; s.scan += s.commentOpen.length; }
-        else s.scan += ch === '\\' ? 2 : 1;
-      } else if (s.commentOpen !== "'" && ch === '\\') s.scan += 2;
+        else s.scan += ch === '\\' && text[s.scan + 1] !== '\n' ? 2 : 1;
+      } else if (s.commentOpen !== "'" && ch === '\\') s.scan += text[s.scan + 1] !== '\n' ? 2 : 1;
       else { if (ch === (s.commentOpen === '"' ? '"' : "'")) s.commentOpen = null; s.scan++; }
     } else if (s.open === null) {
       if (ch === '#' && s.wordStart) { s.inComment = true; s.commentOpen = null; s.scan++; continue; }

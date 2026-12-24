@@ -709,6 +709,11 @@ if (
       sanitizeCommand('echo ok # login "--password=first second"'),
       'echo ok # login "--password=<REDACTED>"'
     );
+    // Trailing backslash in a comment must not carry its quote across the newline.
+    assert.strictEqual(
+      sanitizeCommand('# example "\\\necho "--password=first second"'),
+      '# example "\\ echo "--password=<REDACTED>"'
+    );
 
     // Nonbreaking spaces are not shell separators and must never leave password tails visible.
     const nbspCases = [
