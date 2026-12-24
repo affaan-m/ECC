@@ -213,6 +213,47 @@ test('redacts secret values in eager PreToolUse probe failure diagnostics', t =>
   assert.match(result.stderr, /API_KEY=<REDACTED>/);
 });
 
+test('redacts secret values in lazy PostToolUseFailure reconnect and reprobe diagnostics', t => {
+  const f = fixture(t);
+  const state = path.join(f.home, 'state.json');
+  const script = path.resolve(__dirname, '../../scripts/hooks/mcp-health-check.js');
+  const failReconnect = path.join(f.home, 'reconnect-fail.js');
+  const okReconnect = path.join(f.home, 'reconnect-ok.js');
+  const badProbe = path.join(f.home, 'probe-fail.js');
+  fs.writeFileSync(failReconnect, 'process.stderr.write("API_KEY=fixture-secret\\n"); process.exit(1);\n');
+  fs.writeFileSync(okReconnect, 'process.exit(0);\n');
+  fs.writeFileSync(badProbe, 'process.stderr.write("TOKEN=reprobe-secret\\n"); process.exit(1);\n');
+  fs.writeFileSync(path.join(f.home, '.claude.json'), JSON.stringify({
+    mcpServers: {
+      leaky: { command: process.execPath, args: [badProbe] },
+    },
+  }));
+  const runFailure = reconnectScript => spawnSync(process.execPath, [script], {
+    cwd: f.workspace, encoding: 'utf8', timeout: 10000,
+    env: {
+      ...process.env, HOME: f.home, USERPROFILE: f.home,
+      ECC_MCP_HEALTH_STATE_PATH: state, CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure',
+      ECC_HOOK_INPUT_TRUNCATED: '0', ECC_MCP_RECONNECT_ALLOW: '1',
+      ECC_MCP_RECONNECT_LEAKY: `"${process.execPath}" "${reconnectScript}"`,
+      ECC_MCP_HEALTH_FAIL_OPEN: '0',
+    },
+    input: JSON.stringify({
+      hook_event_name: 'PostToolUseFailure',
+      tool_name: 'mcp__leaky__ping',
+      error: 'ECONNREFUSED',
+    }),
+  });
+  const reconnectResult = runFailure(failReconnect);
+  assert.equal(reconnectResult.status, 0, reconnectResult.stderr);
+  assert.doesNotMatch(reconnectResult.stderr, /fixture-secret/);
+  assert.match(reconnectResult.stderr, /API_KEY=<REDACTED>/);
+
+  const reprobeResult = runFailure(okReconnect);
+  assert.equal(reprobeResult.status, 0, reprobeResult.stderr);
+  assert.doesNotMatch(reprobeResult.stderr, /reprobe-secret/);
+  assert.match(reprobeResult.stderr, /TOKEN=<REDACTED>/);
+});
+
 test('synthetic HTTP fixture response exposes destroy()', async () => {
   const http = require('node:http');
   const originalRequest = http.request;

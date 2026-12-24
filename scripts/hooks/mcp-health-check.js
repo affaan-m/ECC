@@ -1307,7 +1307,7 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
   }
 
   if (!reconnect.success) {
-    logs.push(`[MCPHealthCheck] ${target.server} reconnect failed: ${reconnect.reason}`);
+    logs.push(`[MCPHealthCheck] ${target.server} reconnect failed: ${redactFailureSummary(reconnect.reason)}`);
     return { rawInput, exitCode: 0, logs };
   }
 
@@ -1334,7 +1334,7 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
     return { rawInput, exitCode: 0, logs };
   }
   if (!reprobe.ok) {
-    logs.push(`[MCPHealthCheck] ${target.server} reconnect command ran, but health probe still failed: ${reprobe.reason}`);
+    logs.push(`[MCPHealthCheck] ${target.server} reconnect command ran, but health probe still failed: ${redactFailureSummary(reprobe.reason)}`);
     return { rawInput, exitCode: 0, logs };
   }
 
