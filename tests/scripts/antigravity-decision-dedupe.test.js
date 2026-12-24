@@ -51,3 +51,24 @@ test('dedupe preferences are isolated from the caller environment', t => {
   assert.equal(key({ ECC_ANTIGRAVITY_HOOK_DEDUPE: '0' }), null);
   assert.equal(key({ ECC_HOOK_CONFIG: setup }), null);
 });
+
+test('session-start dedupe keys distinguish event source, hookName, and turn markers', () => {
+  const key = payload => resolveTurnDedupeKey('session-start', 'session:start', payload, {});
+  const startup = key({ conversationId: 'session' });
+  assert.equal(startup, key({ conversationId: 'session', source: 'startup' }));
+  assert.notEqual(startup, key({ conversationId: 'session', source: 'resume' }));
+  assert.notEqual(startup, key({ conversationId: 'session', isResume: true }));
+  assert.notEqual(startup, key({ conversationId: 'session', hookName: 'SessionStart:compact' }));
+  assert.equal(
+    key({ conversationId: 'session', source: 'resume', stepIdx: 1 }),
+    key({ conversationId: 'session', source: ' RESUME ', stepIdx: 1 })
+  );
+  assert.notEqual(
+    key({ conversationId: 'session', source: 'resume', stepIdx: 1 }),
+    key({ conversationId: 'session', source: 'resume', stepIdx: 2 })
+  );
+  assert.notEqual(
+    key({ conversationId: 'session', source: 'foo:bar' }),
+    key({ conversationId: 'session', source: 'foo', hookName: 'bar' })
+  );
+});

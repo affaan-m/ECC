@@ -698,7 +698,18 @@ function resolveTurnDedupeKey(mode, hook, antigravityPayload, env = process.env)
   if (!mode || ['pre-tool-use', 'pre-invocation', 'stop'].includes(mode) || !isTurnDedupeEnabled(env)) return null;
   const sessionId = firstNonEmpty([antigravityPayload?.conversationId, antigravityPayload?.session_id]);
   if (!sessionId) return null;
-  if (mode === 'session-start') return `session-start:${sessionId}:${hook}`;
+  if (mode === 'session-start') {
+    const { source, hookName = '' } = sessionStartMetadata(antigravityPayload, mode);
+    const turnMarker = extractTurnMarker(mode, antigravityPayload);
+    return JSON.stringify([
+      'session-start',
+      sessionId,
+      source.trim().toLowerCase(),
+      hookName.trim().toLowerCase(),
+      turnMarker,
+      hook,
+    ]);
+  }
 
   const turnMarker = extractTurnMarker(mode, antigravityPayload);
   return turnMarker ? `${mode}:${sessionId}:${turnMarker}:${hook}` : null;
