@@ -405,6 +405,8 @@ const SHELL_SEGMENT_SEPARATORS = new Set([';', '|', '&', '\n', '\r']);
 // Keep only the lexical information needed for Bash's reserved word `time`.
 // Quoted/escaped `time` is an external command, not a shell pipeline prefix.
 const SHELL_TIME_TOKENS = new WeakMap();
+// Segments whose output goes through `|` to the next one.
+const PIPED_SEGMENTS = new WeakSet();
 
 /**
  * Quote-aware split of a command line into segments, with quotes removed from
@@ -487,6 +489,7 @@ function quoteAwareSegments(input) {
       continue;
     }
     if (SHELL_SEGMENT_SEPARATORS.has(ch)) {
+      if (ch === '|' && source[i + 1] !== '|') PIPED_SEGMENTS.add(words);
       flushSegment();
       continue;
     }
@@ -501,7 +504,7 @@ function quoteAwareSegments(input) {
   return segments;
 }
 
-const SHELL_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
+const SHELL_WRAPPERS = new Set(['sh', 'ash', 'bash', 'zsh', 'dash', 'ksh']);
 
 /**
  * SQL clients whose `-c`/`-e`/positional arguments carry SQL statements.
@@ -1048,8 +1051,10 @@ function isDestructiveQuoteAware(raw, depth = 0) {
   // program whose literal heredoc data must also stay outside execution.
   const executable = depth === 0 ? raw : stripHeredocBodies(raw);
   for (const body of collectExecutableBodies(executable)) {
-    for (const tokens of quoteAwareSegments(body)) {
+    const segments = quoteAwareSegments(body);
+    for (const [index, tokens] of segments.entries()) {
       if (tokens.length === 0) continue;
+      if (isPipedIntoProgram(tokens, segments[index + 1], depth)) return true;
       if (isDestructiveRmOrGit(tokens)) return true;
       if (isDestructiveDd(tokens)) return true;
       if (isDestructiveSqlClient(tokens)) return true;
@@ -1083,8 +1088,124 @@ function nestedShellCommandLines(argv) {
     const ci = argv.findIndex((arg, i) => i > 0 && /^-[A-Za-z]*c[A-Za-z]*$/.test(arg));
     return ci !== -1 && argv[ci + 1] ? [argv[ci + 1]] : [];
   }
-  return base === 'su' ? suCommandLines(argv) : [];
+  if (base === 'su') return suCommandLines(argv);
+  if (base === 'git') return gitCommandLines(argv);
+  // Words from prose or a document (`- git reset`) do not start programs.
+  const isProgram = /^[\w$~][\w.${}+~-]*$/.test(base);
+  const isParsed = PARSED_COMMANDS.has(base) || Object.prototype.hasOwnProperty.call(DD_LAUNCHER_OPTIONS, base);
+  return !isProgram || isParsed || TEXT_COMMANDS.has(base) ? [] : startedCommandLines(argv);
 }
+
+/** Commands git starts itself: `submodule foreach`, `rebase --exec`, `bisect run`. */
+function gitCommandLines(argv) {
+  const sub = findGitSubcommand(argv);
+  if (!sub) return [];
+  const { command, rest } = sub;
+  if (command === 'rebase') {
+    return rest.flatMap((word, i) => (/^(?:-x|--exec)$/.test(word) ? [rest[i + 1] || ''] : /^--exec=/.test(word) ? [word.slice(7)] : []));
+  }
+  const verb = rest.findIndex(word => !word.startsWith('-'));
+  if (!(command === 'submodule' && rest[verb] === 'foreach') && !(command === 'bisect' && rest[verb] === 'run')) return [];
+  const words = rest.slice(verb + 1);
+  while (/^--?(?:recursive|quiet|q)$/.test(words[0])) words.shift();
+  if (isGitDryRun(words)) return [];
+  return [words.length === 1 ? words[0] : words.map(word => `'${word.replace(/'/g, "'\\''")}'`).join(' ')];
+}
+
+/** `echo "drop table x" | psql`: the next program reads the printed words. */
+function isPipedIntoProgram(tokens, next, depth) {
+  if (!PIPED_SEGMENTS.has(tokens) || !next || !['echo', 'printf'].includes(commandBasename(tokens[0]))) return false;
+  const reader = unwrapLeadWrappers(next, true, true);
+  const text = tokens.slice(1).join(' ').replace(/\\n/g, '\n');
+  const readsSql = reader.some(word => SQL_CLIENT_COMMANDS.has(commandBasename(word)));
+  if (readsSql) return DESTRUCTIVE_SQL.test(stripSqlLiterals(text));
+  return reader.some(word => SHELL_WRAPPERS.has(commandBasename(word))) && isDestructiveQuoteAware(text, depth + 1);
+}
+
+// Programs whose arguments are read exactly elsewhere in this file.
+const PARSED_COMMANDS = new Set(['git', 'find', 'time', 'command', 'exec', 'env', 'sudo', 'doas']);
+
+// Programs that only print, search or store the words they are given.
+const TEXT_COMMANDS = new Set([
+  'echo', 'printf', 'cat', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'sed', 'awk', 'jq', 'head', 'tail',
+  'less', 'man', 'wc', 'diff', 'sort', 'uniq', 'logger', 'notify-send', 'ls', 'touch', 'mkdir', 'cp', 'mv', 'tee', 'export', 'gh', 'glab', 'curl', 'wget'
+]);
+
+/**
+ * Any other program may start a command it is given, as separate words
+ * (`ssh host rm -rf x`) or as one quoted word (`ssh host 'rm -rf x'`), so both
+ * are read as commands. Nothing starts after a `--dry-run`.
+ *
+ * @param {string[]} argv
+ * @returns {string[]}
+ */
+function startedCommandLines(argv) {
+  const lines = [];
+  let text = false;
+  let started = 0;
+  for (let i = 1; i < argv.length; i += 1) {
+    if (argv[i] === '#' || /^--dry-run(?:=(?!false|none)|$)/.test(argv[i])) break;
+    text = text || TEXT_COMMANDS.has(commandBasename(argv[i]));
+    // `--command='rm -rf x'` carries its value in the same word.
+    const [, option, value] = /^(--?[\w-]+)=([^]*)$/.exec(argv[i]) || [null, argv[i - 1], argv[i]];
+    // `--query` is a search text for most programs and SQL for a database tool.
+    if ((option === '--query' || !TEXT_OPTIONS.test(option)) && !text && DROP_STATEMENT.test(value)) {
+      lines.push(`psql -c '${value.replace(/'/g, "'\\''")}'`);
+    }
+    if (TEXT_OPTIONS.test(option)) continue;
+    const name = commandBasename(value);
+    if (/\s/.test(value)) {
+      if (!text && isCommandText(value)) lines.push(value);
+    } else if (started < MAX_STARTED_WORDS && value === argv[i] && (STARTED_COMMANDS.has(name) || SHELL_WRAPPERS.has(name) || SQL_CLIENT_COMMANDS.has(name))) {
+      started += 1;
+      if (!isGitDryRun(argv.slice(i))) lines.push(argv.slice(i).map(word => `'${word.replace(/'/g, "'\\''")}'`).join(' '));
+    }
+  }
+  return lines;
+}
+
+// A whole SQL statement, so any program that is handed it is a SQL client.
+const DROP_STATEMENT =
+  /^\s*(?:drop\s+(?:table|database|schema)\s+(?:if\s+exists\s+)?|alter\s+table\s+(?:if\s+exists\s+)?[\w."`]+\s+drop\s+column\s+(?:if\s+exists\s+)?)[\w."`]+(?:\s*,\s*[\w."`]+)*(?:\s+(?:cascade|restrict|sync))?\s*(?:;|$)/i;
+
+// Options whose value is a text in any program.
+const TEXT_OPTIONS =
+  /^(?:-m|--(?:title|name|message|msg|body|text|content|description|desc|summary|subject|comment|notes?|labels?|tags?|query|search|pattern|filter|grep|reason|prompt|topic|details?))$/;
+
+// Programs that start others, as the second program in a quoted command line.
+const LAUNCHERS = new Set([
+  'ssh', 'docker', 'podman', 'kubectl', 'nerdctl', 'oc', 'docker-compose', 'podman-compose', 'chroot', 'nsenter'
+]);
+
+/**
+ * Whether a quoted word is a command line and not a sentence that names one:
+ * it starts with a program known here, and rm, dd and git would accept it.
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+function isCommandText(text) {
+  return quoteAwareSegments(text).some(tokens => {
+    const argv = unwrapLeadWrappers(tokens, true, true);
+    const base = commandBasename(argv[0]);
+    if (isGitDryRun(argv)) return false;
+    const comment = argv.indexOf('#');
+    const words = argv.slice(1, comment === -1 ? argv.length : comment)
+      .filter((word, i, all) => !/[<>]/.test(word) && !/[<>]$/.test(all[i - 1] || ''));
+    if (base === 'rm') return words.some(word => !word.startsWith('-'));
+    if (base === 'dd') return !words.some(word => word === 'if=' || /^[A-Za-z]+$/.test(word));
+    if (base === 'git') {
+      const reset = words.indexOf('reset');
+      return reset === -1 || !words.includes('--hard') || words.slice(reset + 1).filter(word => !word.startsWith('-')).length < 2;
+    }
+    return LAUNCHERS.has(base) || STARTED_COMMANDS.has(base) || SHELL_WRAPPERS.has(base) ||
+      SQL_CLIENT_COMMANDS.has(base) || PARSED_COMMANDS.has(base);
+  });
+}
+
+// Each such word is read with the rest of the line, so a long line stays fast.
+const MAX_STARTED_WORDS = 16;
+const STARTED_COMMANDS = new Set(['rm', 'git', 'dd', 'find', 'su', 'sudo', 'doas', 'env']);
 
 /**
  * Strip a leading path and trailing `.exe` from a command token so
@@ -1305,6 +1426,55 @@ function isDestructiveGitPush(rest) {
   if (bareForce || (plusRefspecForce && !withLease)) return true;
   // A lease-checked force still rewrites a shared branch's history.
   return withLease && pushTargetsSharedBranch(rest);
+}
+
+// Long options that can stand next to `--dry-run` without changing what it does.
+const PLAIN_PUSH_OPTION =
+  /^--(?:force|force-if-includes|force-with-lease(?:=.*)?|(?:push-option|repo)=.*|verbose|quiet|set-upstream|porcelain|progress|all|mirror|branches|tags|follow-tags|atomic|prune|delete|no-verify|ipv4|ipv6)$/;
+
+/**
+ * `git push --dry-run` reports what a push would do and updates nothing. Any
+ * option not recognized here keeps the force check, because git also accepts
+ * abbreviations (`--no-dry`) and options that swallow the next word
+ * (`-fo --dry-run`). Comment words, redirection targets and variables are not
+ * visible options.
+ *
+ * @param {string[]} rest
+ * @returns {boolean}
+ */
+function isDryRunPush(rest) {
+  let dryRun = false;
+  for (let i = 0; i < rest.length; i += 1) {
+    const word = rest[i];
+    if (/^#|[$`]/.test(word)) return false;
+    if (word === '-o' || word === '--push-option' || /[<>]$/.test(word)) i += 1;
+    else if (word === '--dry-run') dryRun = true;
+    else if (/^-[nfvqud46]+$/.test(word)) dryRun = dryRun || word.includes('n');
+    else if (word.startsWith('-') && !PLAIN_PUSH_OPTION.test(word)) return false;
+  }
+  return dryRun;
+}
+
+/**
+ * A dry run that another program starts. It is only asked for lines this file
+ * did not read before, so it never allows what was denied.
+ *
+ * @param {string[]} argv
+ * @returns {boolean}
+ */
+function isGitDryRun(argv) {
+  if (commandBasename(argv[0]) !== 'git') return false;
+  const { command, rest = [] } = findGitSubcommand(argv) || {};
+  return command === 'push' ? isDryRunPush(rest) : command === 'clean' && isDryRunClean(rest);
+}
+
+/** `git clean -n` lists files and removes nothing, also next to `-f`. */
+function isDryRunClean(rest) {
+  // A redirection target or an expanded variable is not a visible option.
+  if (rest.some(word => /[<>$`]/.test(word))) return false;
+  const options = rest.filter(word => /^[-#]/.test(word));
+  return options.every(word => /^(?:-[nfdxXq]+|--dry-run|--force|--quiet)$/.test(word)) &&
+    options.some(word => word === '--dry-run' || /^-[a-zX]*n/.test(word));
 }
 
 // `git branch -D` (long spelling: `--delete --force`) deletes a

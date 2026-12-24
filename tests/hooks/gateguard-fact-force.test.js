@@ -675,6 +675,80 @@ function runDdRegressionTests() {
         assert.deepStrictEqual(hook.classifyDestructiveCommand('Bash', command), []);
       });
     }
+    // A program the guard does not parse may start the command it is given.
+    const startedDestructive = [
+      'ssh web01.example.com rm -rf /srv/app/cache',
+      "ssh -p 2222 deploy@web01.example.com 'cd /srv/app && git reset --hard'",
+      'docker exec -w /srv/app web git clean -fd',
+      'docker compose exec -T db psql -U app -c "drop table users"',
+      "docker run --rm -v /srv:/srv alpine ash -c 'rm -rf /srv/app'",
+      'kubectl exec -n demo deploy/web -- rm -rf /srv/app/cache',
+      "flyctl ssh console -C 'rm -rf /data/cache'",
+      "vagrant ssh -c 'git push --force origin main'",
+      "gcloud compute ssh web --command='rm -rf /srv/app/cache'",
+      'tmux new-session -d "git reset --hard"',
+      'systemd-run --wait dd if=/dev/zero of=/dev/sdb',
+      'watch -n 60 rm -rf /tmp/cache',
+      'ssh web01.example.com "docker exec db psql -c \'drop table users\'"',
+      'echo "drop table users" | docker exec -i db psql -U app',
+      "printf 'rm -rf /srv/app\\n' | ssh web01.example.com bash",
+      'docker exec web git push --force origin main # --dry-run',
+      'docker exec web git push -fo --dry-run origin main',
+      'docker exec web git push --dry-run --no-dry-run --force origin main',
+      'docker exec web git push --force origin main > --dry-run',
+      'docker exec web git clean -fd # -n',
+      'docker exec web git clean -fe -n',
+      'docker exec web git clean -f > -n',
+      'docker exec web git clean -fd 2> --dry-run',
+      'docker exec web git clean -f $OPTIONS -n',
+      "git submodule foreach --recursive 'git reset --hard'",
+      'git submodule foreach git clean -fdx',
+      "git rebase --exec 'git push --force' main",
+      'git bisect run rm -rf build',
+      'mysqlsh app@db.example.com -e "alter table orders drop column notes"',
+      'clickhouse-client --query "drop table app.events"',
+      "wrangler d1 execute app --command='drop table if exists users'"
+    ];
+    const startedPassive = [
+      'ssh web01.example.com rm /srv/app/cache/one.tmp',
+      "ssh web01.example.com 'git status'",
+      'docker exec web echo "rm -rf /srv/app"',
+      'docker exec web grep -rn "git reset --hard" /srv/app/docs',
+      'kubectl exec deploy/db -- psql -c "select 1"',
+      'kubectl run tmp --image=alpine --dry-run=client -- rm -rf /data',
+      'docker rm -f web',
+      'jest -t "rejects git push --force" --runInBand',
+      "task add 'Replace rm -rf in the Makefile with a safer clean'",
+      "logger -t deploy 'blocked attempt: rm -rf /srv/app'",
+      'notify --title="Why git reset --hard is blocked"',
+      "code --goto 'notes/dd if= examples.md:12'",
+      "fzf --query 'rm -rf'",
+      'echo "drop table users" | wc -c',
+      'echo "drop table users" || docker exec db psql -c "select 1"',
+      'docker run --name rm alpine ls -rf',
+      'docker exec web git push --force --dry-run origin main',
+      'man git reset --hard',
+      'wc -l "rm -rf notes.txt"',
+      'docker exec web git clean -n -d -f',
+      "ssh web01.example.com 'git push -nf origin main'",
+      'git submodule foreach git status',
+      'git submodule foreach git clean --dry-run -fdx',
+      "git submodule foreach 'echo git reset --hard'",
+      "git rebase -x 'npm test' main",
+      'mysqlsh app@db.example.com -e "select * from orders"',
+      'jira create --title "drop table users"',
+      "task add 'Drop table users after the migration'"
+    ];
+    for (const [commands, expected] of [
+      [startedDestructive, ['gateguard.bash-compatible-destructive']],
+      [startedPassive, []]
+    ]) {
+      for (const command of commands) {
+        check(`started command classification: ${JSON.stringify(command)}`, () => {
+          assert.deepStrictEqual(hook.classifyDestructiveCommand('Bash', command), expected);
+        });
+      }
+    }
     // #2832: rm/Git behind a command wrapper read as a call to the wrapper.
     const wrappedRmGitDestructive = [
       'sudo rm -rf build',
