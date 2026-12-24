@@ -552,12 +552,10 @@ function getElixirDeps(projectDir) {
     const mixPath = path.join(projectDir, 'mix.exs');
     if (!fs.existsSync(mixPath)) return [];
     const content = fs.readFileSync(mixPath, 'utf8');
-    const deps = [];
-    const matches = content.match(/\{:(\w+)/g);
-    if (matches) {
-      matches.forEach(m => deps.push(m.replace('{:', '')));
-    }
-    return deps;
+    // Skip comments and quoted examples before looking for Mix dependency
+    // tuples. A hash inside a string (e.g. a path) does not end the line.
+    const code = content.replace(/"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|#[^\r\n]*/g, ' ');
+    return Array.from(code.matchAll(/\{\s*:(\w+)\s*,/g), match => match[1]);
   } catch {
     return [];
   }

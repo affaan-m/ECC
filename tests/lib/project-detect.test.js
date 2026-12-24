@@ -579,6 +579,32 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('ignores inactive Mix tuples but reads spaced and multiline dependencies', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'mix.exs', [
+        'defmodule Example.MixProject do',
+        '  @moduledoc """',
+        '  To enable the web UI add {:phoenix, "~> 1.7"}',
+        '  """',
+        '  defp deps do',
+        '    [',
+        '      # {:phoenix, "~> 1.7"},',
+        '      { :ecto, "~> 3.0" }, # {:disabled, "~> 1.0"}',
+        '      {:custom, path: "lib/#dev"}, {:jason, "~> 1.0"},',
+        '      {',
+        '        :plug, "~> 1.0"}',
+        '    ]',
+        '  end',
+        'end'
+      ].join('\n'));
+      assert.deepStrictEqual(getElixirDeps(dir), ['ecto', 'custom', 'jason', 'plug']);
+      assert.ok(!detectProjectType(dir).frameworks.includes('phoenix'));
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   // Elixir detection
   console.log('\nElixir Detection:');
 
