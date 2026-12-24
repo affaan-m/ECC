@@ -559,8 +559,9 @@ function scanElixirDeps(content) {
   // Track strings separately from interpolation expressions. A nested quote
   // inside #{...} cannot close the surrounding literal.
   const pairs = { '(': ')', '[': ']', '{': '}', '<': '>' };
-  const literal = /(~[a-zA-Z]+)?("""|'''|["'])|(~[a-zA-Z]+)([/|([{<])/y;
-  const tuple = /\{\s*:(\w+)\s*,/y;
+  const literal = /(~[a-zA-Z][a-zA-Z0-9]*)?("""|'''|["'])|(~[a-zA-Z][a-zA-Z0-9]*)([/|([{<])/y;
+  const character = /(?<![\p{ID_Continue}!?])\?/uy;
+  const tuple = /\{(?:\s|#[^\r\n]*[\r\n])*:(\w+)(?:\s|#[^\r\n]*[\r\n])*,/y;
   const deps = [];
   let frame = null;
   let i = 0;
@@ -571,7 +572,8 @@ function scanElixirDeps(content) {
       continue;
     }
     // A trailing question mark in an identifier is not a character literal.
-    if (ch === '?' && (i === 0 || !/[\w!?]/.test(content[i - 1]))) {
+    character.lastIndex = i;
+    if (ch === '?' && character.test(content)) {
       i += content[i + 1] === '\\' ? 3 : 2;
       continue;
     }

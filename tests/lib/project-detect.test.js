@@ -645,6 +645,23 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('Mix handles Unicode predicates, numbered raw sigils and tuple comments', () => {
+    const dir = createTempDir();
+    try {
+      const cases = [
+        ['café?# {:phoenix, "~> 1.7"}', []],
+        ['@raw ~S2"#{literal"\n{:phoenix, "~> 1.7"}', ['phoenix']],
+        ['{:phoenix # note\n , "~> 1.7"}', ['phoenix']]
+      ];
+      for (const [source, expected] of cases) {
+        writeTestFile(dir, 'mix.exs', source);
+        assert.deepStrictEqual(getElixirDeps(dir), expected, source);
+      }
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   // Elixir detection
   console.log('\nElixir Detection:');
 
