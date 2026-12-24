@@ -1118,6 +1118,34 @@ test('reads --%<# in a command as a word and not as the start of a comment', () 
   expectSafe('cmd --%<#\nGet-ChildItem');
 });
 
+test('reads <# inside a word of a command as text', () => {
+  const remove = 'Remove-Item -Force C:/tmp/demo';
+  for (const before of [
+    'cmd a<#', 'cmd a<#b', 'cmd a<# #>', 'cmd a"b c"<#', 'cmd "a"b<#', "cmd 'a'b<#", 'cmd $x<#', 'cmd ${x}<#', 'cmd $env:a/b<#',
+    'cmd $x.y-z<#', 'cmd $x[0]a<#', 'cmd (1)a<#', 'cmd a$(1)<#', 'cmd 1<#', 'cmd -a<#', 'cmd -a:b<#', 'cmd [a]<#',
+    'cmd a,\n$x<#', 'cmd a `\n$x<#', 'cmd a`\n<#', 'cmd > a<#', 'cmd a>b<#', 'cmd %<#', 'foo<#', '.\\foo<#', '7z<#', '& $x<#',
+    '$a = b<#', '$a = cmd $x<#', '$x | foo $y<#', 'foo && bar a<#', '-a b<#', '$x > a<#', 'cmd "a"<# c #> b<#',
+    '$x # a\ncmd a<#', "$x<# don't #>; cmd a<#",
+  ]) {
+    const command = `${before}\n${remove}`;
+    assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+  }
+  for (const [open, close] of [['"', '"'], ['@"\n', '\n"@'], ['& { ', ' }'], ['if ($x) { ', ' }'], ["iex '", "'"]]) {
+    expectRules(`${open}$(cmd a<#\n${remove})${close}`, [RULES.REMOVE_FORCE]);
+  }
+});
+
+test('reads <# after a value as the start of a comment', () => {
+  const comment = '<#\nRemove-Item -Force C:/tmp/demo\n#>';
+  for (const [before, after] of [
+    ['$x', ''], ['$x.y', ''], ['1', ''], ['[int]$x', ''], ['$x = 1', ''], ['$x = $y', ''], ['$x + $y', ''], ['$i --%', ' 3'],
+    ['param($x', ')'], ['param(\n  $a,\n  [string]$x', '\n)'], ['foreach ($i in $y', ') { $i }'], ['$x.f($y', ')'], ['return $x', ''],
+    ['cmd ', ''], ['cmd a,', ' b'], ['cmd "a b"', ''], ["cmd 'a'", ''], ['cmd $x.y', ''], ['cmd $x[0]', ''],
+    ['cmd (1)', ''], ['cmd {1}', ''], ['cmd $(1)', ''], ['cmd -a:', ' b'], ['cmd 2>&1', ''], ['& "a"', ''],
+  ]) expectSafe(`${before}${comment}${after}`);
+  expectSafe('$x<# c #>; cmd $y<# c #>\n'.repeat(40));
+});
+
 test('splits a stop-parsing tail for a child PowerShell as Windows does', () => {
   const remove = 'Remove-Item -Force C:/tmp/demo';
   for (const tail of [

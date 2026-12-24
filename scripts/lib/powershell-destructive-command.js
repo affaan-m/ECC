@@ -83,6 +83,8 @@ const MAX_BLOCK_DEPTH = 32;
 const MAX_CONTEXT_LENGTH = 4096;
 const DYNAMIC_EXECUTION_MARKER = '__ecc_dynamic_execution__';
 const STOP_PARSING_OPERATOR = '--%__ecc_operator__';
+// Stands for a `<#` that is text. It is shorter, so the command never grows.
+const COMMENT_OPENER_IN_WORD = '_';
 const MAX_STOP_PARSING_READINGS = 8;
 const MAX_STOP_PARSING_WORK = 256 * 1024;
 
@@ -299,11 +301,107 @@ function isStopParsingToken(input, index, memberNameStart) {
   return after === undefined || (/[\s\u0085;,(){}|&]/.test(after) && after !== '\uFEFF');
 }
 
-// `--%<#` goes on as one word in a command, up to a blank or a delimiter, so its
-// `<#` starts no comment. After a value it is the operators and a comment.
-function readStopParsingWord(input, index) {
-  if (!input.startsWith('--%<#', index)) return '';
-  return input.slice(index).match(/^(?:[^\s\u0085;,(){}|&"'`$]|\uFEFF)+/)[0];
+// A complete value or parameter name. In a command the next character starts a
+// new argument after one of these, and goes on with any other word.
+const COMPLETE_ARGUMENT = (() => {
+  const quoted = String.raw`@?(?:"[^"]*")+@?|@?(?:'[^']*')+@?`;
+  const group = String.raw`(?!\$\{)[$@]?[({][^]*[)}]`;
+  const variable = String.raw`\$[\w:?^$]*|\$\{[^}]*\}`;
+  const member = String.raw`(?:\.|::)\w+|\[[^\]]*\]`;
+  return new RegExp(
+    String.raw`^(?:(?:${variable}|${quoted}|${group})(?:${member})+|${quoted}|${group}|` +
+    String.raw`-[A-Za-z_?][^\s:]*:|[\d*]?>>?(?:&\d?)?|<|\]|@)$`
+  );
+})();
+
+// What an expression statement starts with. Other text is a command name, such as
+// `7z` and `-a`.
+const EXPRESSION_START = new RegExp(
+  String.raw`^(?:[$[({@"'+!,]|-(?:[ic]?split|join|b?not)\b|-(?![A-Za-z])|` +
+  String.raw`\d[\d.]*(?:[kmgtp]b)?(?![\w.\\/:$@>-]))`,
+  'i'
+);
+
+// Follows what PowerShell reads: per open group, whether the statement is a
+// command or an expression (`value`), and where it and the word it is in start.
+function createWordTracker() {
+  return { levels: [{ mode: '', start: -1, wordStart: -1 }], last: '' };
+}
+
+// A blank ends a word, and a line break also a statement, unless a comma goes on
+// with its list. After `return` a statement starts.
+function trackBlank(tracker, level, input, index) {
+  const isReturn = level.wordStart === level.start && index - level.start <= 6 &&
+    /^(?:return|throw|exit)$/i.test(input.slice(level.start, index));
+  if (isReturn || (/[\r\n]/.test(input[index]) && tracker.last !== ',')) level.mode = '';
+  level.wordStart = -1;
+}
+
+// Notes a character that ends a group, a statement or a word, if it is one.
+function trackDelimiter(tracker, level, input, index) {
+  const char = input[index];
+  if (char === ')' || char === '}') {
+    if (tracker.levels.length > 1) tracker.levels.pop();
+    else level.wordStart = -1;
+    return true;
+  }
+  // `2>&1` is one redirection.
+  if (char === '&' && input[index - 1] === '>') return true;
+  const endsStatement = /[;|&]/.test(char) || (char === '=' && level.mode === 'value');
+  if (!endsStatement && char !== ',') return false;
+  const isCall = char === '&' && tracker.last !== '&' && !level.mode;
+  if (endsStatement) level.mode = isCall ? 'command' : '';
+  level.wordStart = -1;
+  return true;
+}
+
+function trackWordCharacter(tracker, level, input, index) {
+  const char = input[index];
+  if (!level.mode) {
+    level.mode = EXPRESSION_START.test(input.slice(index, index + 32)) ? 'value' : 'command';
+    level.start = index;
+  } else if (char === '>') {
+    // What follows a redirection is read as an argument.
+    level.mode = 'command';
+  }
+  const isGroup = char === '(' || char === '{';
+  if (level.wordStart === -1 || (isGroup && !/[$@]/.test(input[index - 1]))) level.wordStart = index;
+  if (isGroup) tracker.levels.push({ mode: '', start: -1, wordStart: -1 });
+}
+
+// Notes a live character, or the one that opens quoted or escaped text.
+function trackWord(tracker, state, input, index) {
+  if (state.comment) return;
+  const char = input[index];
+  const level = tracker.levels[tracker.levels.length - 1];
+  if (/[\s\u0085]/.test(char) && char !== '\uFEFF') {
+    trackBlank(tracker, level, input, index);
+    return;
+  }
+  if (!trackDelimiter(tracker, level, input, index)) trackWordCharacter(tracker, level, input, index);
+  tracker.last = char;
+}
+
+// Escaped text is part of a word, and the line break after `# comment` ends a
+// statement. Quoted text was noted where it opened.
+function trackInertCharacter(tracker, state, input, index) {
+  if (state.quote || state.blockComment || state.bracedVariable || state.comment) return;
+  const escapes = input[index] === '`' && !/[\r\n]/.test(input[index + 1] || '\n');
+  if (escapes || /[\r\n]/.test(input[index])) trackWord(tracker, state, input, index);
+}
+
+// In a command `<#` goes on with the word before it (`a<#`, `$x<#`), up to a
+// blank or a delimiter. Elsewhere it starts a comment, and this is null.
+function readCommentOpenerInWord(tracker, input, index, stopParsing) {
+  if (!stopParsing || !input.startsWith('<#', index)) return null;
+  const level = tracker.levels[tracker.levels.length - 1];
+  const { mode, wordStart } = level;
+  level.wordStart = -1;
+  if (mode !== 'command' || wordStart === -1 || COMPLETE_ARGUMENT.test(input.slice(wordStart, index))) return null;
+  level.wordStart = index;
+  stopParsing.found = true;
+  const [word] = input.slice(index).match(/^(?:[^\s\u0085;,(){}|&"'`$]|\uFEFF)+/);
+  return { start: index, end: index + word.length, value: COMMENT_OPENER_IN_WORD };
 }
 
 // Blanks and comments, which may stand between `.` or `::` and a member name.
@@ -343,7 +441,7 @@ function followsNativeCommand(input, index, memberNameStart) {
   const start = from + boundary + 1 + head.slice(boundary + 1).search(/\S|$/);
   if (start === memberNameStart) return false;
   const after = input[index + 3];
-  return (after === undefined || /[ \t\r\n<]/.test(after)) && NATIVE_COMMAND_HEAD.test(head.slice(boundary + 1));
+  return (after === undefined || /[ \t\r\n]/.test(after)) && NATIVE_COMMAND_HEAD.test(head.slice(boundary + 1));
 }
 
 // The tail ends at a line break, or outside double quotes at a pipe or `&&`.
@@ -360,8 +458,8 @@ function stopParsingTailEnd(input, start) {
 
 // What one scan knows about stop-parsing tokens: the `readings` chosen for its
 // ambiguous ones in the order they are met (`false` for the operators `--` and
-// `%`), how many it met, whether it met any token, and the tails it took out of
-// the text.
+// `%`), how many it met, whether it read anything `main` does not, and the tails
+// it took out of the text.
 function createStopParsing(readings, tailName) {
   return { readings, tailName, ambiguous: 0, found: false, tails: [] };
 }
@@ -380,19 +478,21 @@ function createStopParsingTailName(command) {
  * commands that run it look it up with `withStopParsingTail`.
  */
 function readStopParsingToken(input, index, stopParsing, memberNameStart) {
-  if (!stopParsing) return null;
-  const word = readStopParsingWord(input, index);
-  if (!word && !isStopParsingToken(input, index, memberNameStart)) return null;
+  if (!stopParsing || !isStopParsingToken(input, index, memberNameStart)) return null;
   stopParsing.found = true;
   if (!followsNativeCommand(input, index, memberNameStart)) {
     const reading = stopParsing.readings[stopParsing.ambiguous];
     stopParsing.ambiguous += 1;
     if (reading === false) return { start: index, end: index + 3, value: STOP_PARSING_OPERATOR };
   }
-  if (word) return { start: index, end: index + word.length, value: STOP_PARSING_OPERATOR };
   const end = stopParsingTailEnd(input, index + 3);
   stopParsing.tails.push(input.slice(index + 3, end));
   return { start: index, end, value: ` ${stopParsing.tailName}${stopParsing.tails.length - 1}__ ` };
+}
+
+function readReplacedWord(tracker, input, index, stopParsing, memberNameStart) {
+  return readCommentOpenerInWord(tracker, input, index, stopParsing) ||
+    readStopParsingToken(input, index, stopParsing, memberNameStart);
 }
 
 // Words of a native command line: double quotes group. Backslashes before a
@@ -451,26 +551,30 @@ function normalizeHereStrings(input, executablePayloads = [], stopParsing = null
   const replacements = [];
   const state = createLexState();
   const member = { pending: false, nameStart: -1, lastLive: -1 };
+  const tracker = createWordTracker();
 
   for (let index = 0; index < input.length - 1; index += 1) {
     const inertEnd = consumeInertChar(state, input, index);
     if (inertEnd !== -1) {
       if (!isMemberTrivia(state, input, index)) noteMemberAccess(member, input, index, false);
+      trackInertCharacter(tracker, state, input, index);
       index = inertEnd;
       continue;
     }
 
-    const stopParsingToken = readStopParsingToken(input, index, stopParsing, member.nameStart);
-    if (stopParsingToken) {
+    const replacedWord = readReplacedWord(tracker, input, index, stopParsing, member.nameStart);
+    if (replacedWord) {
       noteMemberAccess(member, input, index, false);
-      replacements.push(stopParsingToken);
-      index = stopParsingToken.end - 1;
+      trackWord(tracker, state, input, index);
+      replacements.push(replacedWord);
+      index = replacedWord.end - 1;
       continue;
     }
 
     const quote = input[index + 1];
     if (input[index] !== '@' || (quote !== "'" && quote !== '"')) {
       const regionEnd = openInertRegion(state, input, index);
+      trackWord(tracker, state, input, index);
       if (regionEnd !== -1) {
         if (!state.comment) noteMemberAccess(member, input, index, false);
         index = regionEnd;
@@ -480,6 +584,7 @@ function normalizeHereStrings(input, executablePayloads = [], stopParsing = null
       continue;
     }
     noteMemberAccess(member, input, index, false);
+    trackWord(tracker, state, input, index);
 
     const openerLineEnd = hereStringOpenerLineEnd(input, index);
     if (input[openerLineEnd] !== '\n') {
@@ -536,21 +641,30 @@ function stripPowerShellComments(input) {
  * Read one balanced PowerShell container. Quotes do not affect delimiter
  * balance, and a backtick protects exactly the following character. Callers
  * stop after the first unmatched opener, which keeps malformed input linear.
- * With `stopParsing`, `--%<#` is a word here. The scan without it reads the
- * comment.
+ * With `stopParsing`, a `<#` inside a word is text. The scan without it reads
+ * the comment.
  */
 function readBalancedGroup(input, openingIndex, open, close, stopParsing = null) {
   let depth = 1;
   const state = createLexState();
+  const tracker = stopParsing && createWordTracker();
 
   for (let index = openingIndex + 1; index < input.length; index += 1) {
     let end = consumeInertChar(state, input, index);
-    const word = end === -1 && stopParsing ? readStopParsingWord(input, index) : '';
-    if (word) {
-      stopParsing.found = true;
-      end = index + word.length - 1;
+    if (end !== -1) {
+      if (tracker) trackInertCharacter(tracker, state, input, index);
+      index = end;
+      continue;
     }
-    if (end === -1) end = openInertRegion(state, input, index);
+
+    const word = readCommentOpenerInWord(tracker, input, index, stopParsing);
+    if (word) {
+      index = word.end - 1;
+      continue;
+    }
+
+    end = openInertRegion(state, input, index);
+    if (tracker) trackWord(tracker, state, input, index);
     if (end !== -1) {
       index = end;
       continue;
