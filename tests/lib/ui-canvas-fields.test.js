@@ -83,8 +83,20 @@ test('ratio fields take 50, 50% or 0.5 and land on 0..1', () => {
   assert.strictEqual(sanitizeNumber('50%', ratio).value, 0.5);
   assert.strictEqual(sanitizeNumber('0.5', ratio).value, 0.5);
   assert.strictEqual(sanitizeNumber('1', ratio).value, 1);
+  assert.strictEqual(sanitizeNumber('1%', ratio).value, 0.01);
   assert.strictEqual(sanitizeNumber('250%', ratio).value, 1);
   assert.strictEqual(sanitizeNumber('0.5px', ratio).ok, false);
+});
+
+test('ratio fields reject non-percent units even when the number exceeds 1', () => {
+  const ratio = { ratio: true, min: 0, max: 1, step: 0.01 };
+  for (const bad of ['50px', '2rem', '10em', '100%%', '1.5vh', '0.5px']) {
+    assert.deepStrictEqual(
+      sanitizeNumber(bad, ratio),
+      { ok: false, error: 'Use a percentage, like 50%' },
+      bad
+    );
+  }
 });
 
 test('sanitizeBoxList handles 1 to 4 sides, auto and part limits', () => {
@@ -113,6 +125,22 @@ test('parseColor rejects anything it cannot read', () => {
   for (const bad of ['', null, 'red', '#12', '#12345', 'rgb(1,2)', 'rgb(a,b,c)', 'rgb(1,2,3,4,5)', 'hsl(0,0%,0%)']) {
     assert.strictEqual(parseColor(bad), null, String(bad));
   }
+});
+
+test('parseColor rejects rgb()/rgba() channels or alpha with trailing units or junk', () => {
+  for (const bad of [
+    'rgb(10px, 20, 30)',
+    'rgb(10, 20em, 30)',
+    'rgba(10, 20, 30, 0.5px)',
+    'rgb(100%%, 0%, 0%)',
+    'rgb(10., 20, 30)',
+    'rgb(10 20 30 / 50%foo)',
+    'rgb(10foo, 20bar, 30baz)'
+  ]) {
+    assert.strictEqual(parseColor(bad), null, bad);
+  }
+  assert.deepStrictEqual(parseColor('rgb(1e2, 0, 0)'), { r: 100, g: 0, b: 0, a: 1 });
+  assert.deepStrictEqual(parseColor('rgba(22, 163, 74, .5)'), { r: 22, g: 163, b: 74, a: 0.5 });
 });
 
 test('formatColor and colorHex round-trip opaque and translucent colors', () => {
@@ -149,10 +177,12 @@ test('sanitizeCssText keeps valid CSS and blocks rule breakers', () => {
 
 test('inlined helper source runs standalone and matches the module', () => {
   const sandbox = {};
-  vm.runInNewContext(FIELD_HELPERS_JS + '\nthis.out = { n: sanitizeNumber("1.5rem", { unit: "px", units: ["px", "rem"], step: 0.1 }), c: formatColor(hslToRgb(rgbToHsl(parseColor("#16a34a")))), b: sanitizeBoxList("4 8", { unit: "px", units: ["px"] }).css, t: sanitizeCssText("a;b").ok };', sandbox);
+  vm.runInNewContext(FIELD_HELPERS_JS + '\nthis.out = { n: sanitizeNumber("1.5rem", { unit: "px", units: ["px", "rem"], step: 0.1 }), r: sanitizeNumber("50px", { ratio: true, min: 0, max: 1, step: 0.01 }).ok, c: formatColor(hslToRgb(rgbToHsl(parseColor("#16a34a")))), badColor: parseColor("rgb(10px, 20, 30)"), b: sanitizeBoxList("4 8", { unit: "px", units: ["px"] }).css, t: sanitizeCssText("a;b").ok };', sandbox);
   assert.deepStrictEqual(JSON.parse(JSON.stringify(sandbox.out)), {
     n: sanitizeNumber('1.5rem', { unit: 'px', units: ['px', 'rem'], step: 0.1 }),
+    r: false,
     c: formatColor(hslToRgb(rgbToHsl(parseColor('#16a34a')))),
+    badColor: null,
     b: '4px 8px',
     t: false
   });
