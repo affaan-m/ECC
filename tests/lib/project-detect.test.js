@@ -605,6 +605,23 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('quotes and hashes inside sigils do not hide later Mix dependencies', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'mix.exs', [
+        'defmodule Example.MixProject do',
+        '  @quote ~r/"/',
+        '  @example ~S|{:disabled, 1}|',
+        '  @words ~w(foo #bar)',
+        '  defp deps, do: [{:phoenix, "~> 1.7"}]',
+        'end'
+      ].join('\n'));
+      assert.deepStrictEqual(getElixirDeps(dir), ['phoenix']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   // Elixir detection
   console.log('\nElixir Detection:');
 

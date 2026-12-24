@@ -554,8 +554,23 @@ function getElixirDeps(projectDir) {
     const content = fs.readFileSync(mixPath, 'utf8');
     // Skip comments and quoted examples before looking for Mix dependency
     // tuples. A hash inside a string (e.g. a path) does not end the line.
-    const code = content.replace(/"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|#[^\r\n]*/g, ' ');
-    return Array.from(code.matchAll(/\{\s*:(\w+)\s*,/g), match => match[1]);
+    const pairs = { '(': ')', '[': ']', '{': '}', '<': '>' };
+    const token = /#[^\r\n]*|(?:~[a-zA-Z]+)?("""|'''|["'])|~[a-zA-Z]+([/|([{<])|\{\s*:(\w+)\s*,/g;
+    const deps = [];
+    let match;
+    while ((match = token.exec(content))) {
+      if (match[3]) deps.push(match[3]);
+      const opener = match[1] || match[2];
+      if (!opener) continue;
+      // Sigils can contain both quotes and hashes, e.g. ~r/"/.
+      const closer = pairs[opener] || opener;
+      let i = token.lastIndex;
+      while (i < content.length && !content.startsWith(closer, i)) {
+        i += content[i] === '\\' ? 2 : 1;
+      }
+      token.lastIndex = i + closer.length;
+    }
+    return deps;
   } catch {
     return [];
   }
