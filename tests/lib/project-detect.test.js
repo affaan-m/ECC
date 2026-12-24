@@ -622,6 +622,29 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('Mix character literals and interpolated strings keep later dependencies visible', () => {
+    const dir = createTempDir();
+    try {
+      for (const literal of [
+        '?"', "?'", '?\\"', "?\\'", '?#',
+        '"#{String.trim("\\"")}"',
+        '"#{%{key: "{:disabled, 1}"}}"',
+        '"""\ninline """ marker\n{:disabled, 1}\n  """',
+        '~S"""\ninline """ marker\n{:disabled, 1}\n  """'
+      ]) {
+        writeTestFile(dir, 'mix.exs', [
+          'defmodule Example.MixProject do',
+          '  @value ' + literal,
+          '  defp deps, do: [{:phoenix, "~> 1.7"}]',
+          'end'
+        ].join('\n'));
+        assert.deepStrictEqual(getElixirDeps(dir), ['phoenix'], literal);
+      }
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   // Elixir detection
   console.log('\nElixir Detection:');
 

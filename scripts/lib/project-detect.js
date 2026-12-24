@@ -552,23 +552,59 @@ function getElixirDeps(projectDir) {
     const mixPath = path.join(projectDir, 'mix.exs');
     if (!fs.existsSync(mixPath)) return [];
     const content = fs.readFileSync(mixPath, 'utf8');
-    // Skip comments and quoted examples before looking for Mix dependency
-    // tuples. A hash inside a string (e.g. a path) does not end the line.
+    // Track strings separately from interpolation expressions. A nested quote
+    // inside #{...} cannot close the surrounding literal.
     const pairs = { '(': ')', '[': ']', '{': '}', '<': '>' };
-    const token = /#[^\r\n]*|(?:~[a-zA-Z]+)?("""|'''|["'])|~[a-zA-Z]+([/|([{<])|\{\s*:(\w+)\s*,/g;
+    const literal = /(~[a-zA-Z]+)?("""|'''|["'])|(~[a-zA-Z]+)([/|([{<])/y;
+    const tuple = /\{\s*:(\w+)\s*,/y;
     const deps = [];
-    let match;
-    while ((match = token.exec(content))) {
-      if (match[3]) deps.push(match[3]);
-      const opener = match[1] || match[2];
-      if (!opener) continue;
-      // Sigils can contain both quotes and hashes, e.g. ~r/"/.
-      const closer = pairs[opener] || opener;
-      let i = token.lastIndex;
-      while (i < content.length && !content.startsWith(closer, i)) {
-        i += content[i] === '\\' ? 2 : 1;
+    const stack = [];
+    let i = 0;
+    while (i < content.length) {
+      const frame = stack[stack.length - 1];
+      const ch = content[i];
+      if (frame && frame.close) {
+        if (ch === '\\') {
+          i += 2;
+        } else if (frame.interpolate && content.startsWith('#{', i)) {
+          stack.push({ depth: 1 });
+          i += 2;
+        } else if (content.startsWith(frame.close, i) &&
+                   (frame.close.length === 1 || /^[ \t]*$/.test(content.slice(content.lastIndexOf('\n', i) + 1, i)))) {
+          stack.pop();
+          i += frame.close.length;
+        } else {
+          i++;
+        }
+        continue;
       }
-      token.lastIndex = i + closer.length;
+      // A trailing question mark in an identifier is not a character literal.
+      if (ch === '?' && (i === 0 || !/[\w!?]/.test(content[i - 1]))) {
+        i += content[i + 1] === '\\' ? 3 : 2;
+        continue;
+      }
+      if (ch === '#') {
+        while (i < content.length && !/[\r\n]/.test(content[i])) i++;
+        continue;
+      }
+      literal.lastIndex = i;
+      const match = literal.exec(content);
+      if (match) {
+        const opener = match[2] || match[4];
+        const sigil = match[1] || match[3];
+        stack.push({ close: pairs[opener] || opener, interpolate: !sigil || /^~[a-z]/.test(sigil) });
+        i = literal.lastIndex;
+        continue;
+      }
+      if (frame) {
+        if (ch === '{') frame.depth++;
+        if (ch === '}' && --frame.depth === 0) stack.pop();
+      } else if (ch === '{') {
+        tuple.lastIndex = i;
+        const dep = tuple.exec(content);
+        if (dep) deps.push(dep[1]);
+      }
+      i++;
     }
     return deps;
   } catch {
