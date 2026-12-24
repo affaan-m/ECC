@@ -68,6 +68,57 @@ test('literal outer quotes do not suppress substitutions', () => {
 test('literal outer quotes preserve shell quoting inside a substitution', () => {
   assert.deepStrictEqual(extractCommandSubstitutions("'$(echo '$(ignored)')'", { literalOuterQuotes: true }), ["echo '$(ignored)'"]);
 });
+test("an escaped apostrophe does not close a $'...' string before $() or backticks", () => {
+  assert.deepStrictEqual(extractCommandSubstitutions("echo $'it\\'s'; $(rm -rf /tmp/x)"), ['rm -rf /tmp/x']);
+  assert.deepStrictEqual(extractCommandSubstitutions("echo $'it\\'s'; `rm -rf /tmp/x`"), ['rm -rf /tmp/x']);
+});
+test("a $'...' string ending in an escaped backslash still closes before $()", () => {
+  assert.deepStrictEqual(extractCommandSubstitutions("echo $'C:\\\\'; $(rm -rf /tmp/x)"), ['rm -rf /tmp/x']);
+});
+test("a $() body with an escaped apostrophe in $'...' keeps the rest of the body", () => {
+  assert.deepStrictEqual(
+    extractCommandSubstitutions("echo $(echo $'it\\')'; rm -rf /tmp/x)"),
+    ["echo $'it\\')'; rm -rf /tmp/x"]
+  );
+});
+test("command substitutions inside $'...' remain literal", () => {
+  assert.deepStrictEqual(extractCommandSubstitutions("echo $'$(rm -rf /tmp/x)'"), []);
+});
+test('an escaped $ before a single quote keeps plain single-quote semantics', () => {
+  assert.deepStrictEqual(extractCommandSubstitutions("echo \\$'C:\\'; $(rm -rf /tmp/x)"), ['rm -rf /tmp/x']);
+});
+test('$$ before a single quote is PID expansion, not ANSI-C quoting', () => {
+  assert.deepStrictEqual(extractCommandSubstitutions("echo $$'C:\\'; $(rm -rf /tmp/x)"), ['rm -rf /tmp/x']);
+  assert.deepStrictEqual(extractCommandSubstitutions("echo $(echo $$'C:\\'); $(rm -rf /tmp/x)"), ["echo $$'C:\\'", 'rm -rf /tmp/x']);
+  assert.deepStrictEqual(extractCommandSubstitutions("echo \\$$'it\\'s'; $(rm -rf /tmp/x)"), ['rm -rf /tmp/x']);
+  assert.deepStrictEqual(extractCommandSubstitutions("echo $$$'it\\'s'; $(rm -rf /tmp/x)"), ['rm -rf /tmp/x']);
+});
+test('nested double-quoted $() containing single-quoted double quotes keeps outer $() balanced', () => {
+  assert.deepStrictEqual(
+    extractCommandSubstitutions('echo $(echo "$(echo \'a"b\')"; rm -rf /tmp/x)'),
+    ['echo "$(echo \'a"b\')"; rm -rf /tmp/x', "echo 'a\"b'"]
+  );
+});
+test('unquoted backticks inside $() do not corrupt outer quote tracking', () => {
+  assert.deepStrictEqual(
+    extractCommandSubstitutions('echo "$(echo `echo \\\\"a\\"`) \'$(rm -rf /tmp/x)\'"'),
+    ['echo `echo \\\\"a\\"`', 'echo \\"a\\"', 'rm -rf /tmp/x']
+  );
+});
+test('backtick unescaping exposes nested substitutions inside backticks', () => {
+  assert.deepStrictEqual(
+    extractCommandSubstitutions('echo "`echo \\"a\'b\\"; $(rm -rf /tmp/x)`"'),
+    ['echo "a\'b"; $(rm -rf /tmp/x)', 'rm -rf /tmp/x']
+  );
+  assert.deepStrictEqual(
+    extractCommandSubstitutions("echo `echo $'it\\\\'s'; $(rm -rf /tmp/x)`"),
+    ["echo $'it\\'s'; $(rm -rf /tmp/x)", 'rm -rf /tmp/x']
+  );
+  assert.deepStrictEqual(
+    extractCommandSubstitutions('echo `echo \\`rm -rf /tmp/x\\``'),
+    ['echo `rm -rf /tmp/x`', 'rm -rf /tmp/x']
+  );
+});
 
 console.log('\nextractCommandSubstitutions - escaped substitutions:');
 test('escaped \\$() is NOT extracted (literal dollar)', () => {
@@ -178,6 +229,26 @@ test('a (...) body with a quote ending in a backslash keeps its nested group', (
 test("a (...) body with an escaped apostrophe in $'...' still closes", () => {
   assert.deepStrictEqual(extractSubshellGroups("(echo $'it\\'s'; npm run dev)"), ["echo $'it\\'s'; npm run dev"]);
 });
+test('a double-quoted $() or backtick holding single-quoted double quotes does not hide a following subshell', () => {
+  assert.deepStrictEqual(extractSubshellGroups('echo "$(echo \'a"b\')"; (rm -rf /tmp/x)'), ['rm -rf /tmp/x']);
+  assert.deepStrictEqual(extractSubshellGroups('echo "`echo \'a"b\'`"; (rm -rf /tmp/x)'), ['rm -rf /tmp/x']);
+  assert.deepStrictEqual(extractSubshellGroups('echo "$(echo "$(echo \'a"b\')")"; (rm -rf /tmp/x)'), ['rm -rf /tmp/x']);
+});
+test('a (...) body containing a double-quoted $() with single-quoted double quotes still closes', () => {
+  assert.deepStrictEqual(extractSubshellGroups('(echo "$(echo \'a"b\')"; (rm -rf /tmp/x))'), [
+    'echo "$(echo \'a"b\')"; (rm -rf /tmp/x)',
+    'rm -rf /tmp/x'
+  ]);
+});
+test('$$ before a single quote and unquoted backticks inside $() do not hide following subshells', () => {
+  assert.deepStrictEqual(extractSubshellGroups("echo $$'C:\\'; (npm run dev)"), ['npm run dev']);
+  assert.deepStrictEqual(extractSubshellGroups('x=$(echo `echo \\\\"a\\"`); (npm run dev)'), ['npm run dev']);
+});
+test('deeply nested $() spans do not overflow the call stack when skipping substitutions', () => {
+  const deep = '$(echo '.repeat(10000) + 'hi' + ')'.repeat(10000);
+  assert.deepStrictEqual(extractSubshellGroups(`${deep}; (npm run dev)`), ['npm run dev']);
+  assert.deepStrictEqual(extractBraceGroups(`${deep}; { rm -rf /tmp/x; }`), [' rm -rf /tmp/x; ']);
+});
 
 console.log('\nextractSubshellGroups - security-relevant:');
 test('surfaces a destructive command inside a subshell', () => {
@@ -245,6 +316,20 @@ test('double-quoted braces are literal', () => {
 });
 test('a $() span inside the body is retained, not treated as a close', () => {
   assert.deepStrictEqual(extractBraceGroups('{ echo $(date); }'), [' echo $(date); ']);
+});
+test('a double-quoted $() or backtick holding single-quoted double quotes does not hide a following brace group', () => {
+  assert.deepStrictEqual(extractBraceGroups('echo "$(echo \'a"b\')"; { rm -rf /tmp/x; }'), [' rm -rf /tmp/x; ']);
+  assert.deepStrictEqual(extractBraceGroups('echo "`echo \'a"b\'`"; { rm -rf /tmp/x; }'), [' rm -rf /tmp/x; ']);
+});
+test('a { ...; } body containing a double-quoted $() with single-quoted double quotes still closes', () => {
+  assert.deepStrictEqual(
+    extractBraceGroups('{ echo "$(echo \'a"b\')"; }; { rm -rf /tmp/x; }'),
+    [' echo "$(echo \'a"b\')"; ', ' rm -rf /tmp/x; ']
+  );
+});
+test('$$ before a single quote and unquoted backticks inside $() do not hide following brace groups', () => {
+  assert.deepStrictEqual(extractBraceGroups("echo $$'C:\\'; { rm -rf /tmp/x; }"), [' rm -rf /tmp/x; ']);
+  assert.deepStrictEqual(extractBraceGroups('x=$(echo `echo \\\\"a\\"`); { rm -rf /tmp/x; }'), [' rm -rf /tmp/x; ']);
 });
 
 console.log('\nextractBraceGroups - security-relevant:');
