@@ -8,7 +8,7 @@ const vm = require('vm');
 
 const bridgePath = path.resolve(__dirname, '../../scripts/hooks/antigravity-hook-bridge.js');
 
-async function invokeStop(child) {
+async function invokeStop(child, hook = 'stop:hookify-runtime') {
   let output = '';
   const module = { exports: {} };
   const imports = {
@@ -28,7 +28,7 @@ async function invokeStop(child) {
   requireStub.main = module;
   vm.runInNewContext(fs.readFileSync(bridgePath, 'utf8'), {
     require: requireStub, module, __dirname: path.dirname(bridgePath),
-    process: { argv: ['node', bridgePath, '--mode', 'stop', '--hook', 'stop:hookify-runtime'], env: {}, platform: process.platform, execPath: process.execPath, stdin: {}, stdout: { write: value => { output += value; } } },
+    process: { argv: ['node', bridgePath, '--mode', 'stop', '--hook', hook], env: {}, platform: process.platform, execPath: process.execPath, stdin: {}, stdout: { write: value => { output += value; } } },
   });
   await new Promise(resolve => setImmediate(resolve));
   return JSON.parse(output);
@@ -41,5 +41,37 @@ test('stop hookify block decisions become Antigravity continuations', async () =
 
 test('stop hookify diagnostics without a block do not cause a continuation loop', async () => {
   const result = await invokeStop({ status: 0, stdout: '', stderr: 'A rule was skipped' });
+  assert.deepEqual(result, { decision: 'allow' });
+});
+
+test('stop evaluate-session block nudge becomes an Antigravity continuation', async () => {
+  const result = await invokeStop(
+    { status: 0, stdout: JSON.stringify({ decision: 'block', reason: '[ContinuousLearning] Session has 12 messages' }), stderr: '' },
+    'stop:evaluate-session'
+  );
+  assert.deepEqual(result, { decision: 'continue', reason: '[ContinuousLearning] Session has 12 messages' });
+});
+
+test('stop evaluate-session advisory stderr without a block returns allow', async () => {
+  const result = await invokeStop(
+    { status: 0, stdout: '', stderr: '[ContinuousLearning] Session too short (5 messages)' },
+    'stop:evaluate-session'
+  );
+  assert.deepEqual(result, { decision: 'allow' });
+});
+
+test('stop format-typecheck block decision on stdout becomes an Antigravity continuation', async () => {
+  const result = await invokeStop(
+    { status: 0, stdout: JSON.stringify({ decision: 'block', reason: 'Type error in app.ts:12' }), stderr: '' },
+    'stop:format-typecheck'
+  );
+  assert.deepEqual(result, { decision: 'continue', reason: 'Type error in app.ts:12' });
+});
+
+test('stop format-typecheck echoed Stop payload without a block returns allow', async () => {
+  const result = await invokeStop(
+    { status: 0, stdout: JSON.stringify({ hook_event_name: 'Stop' }), stderr: '' },
+    'stop:format-typecheck'
+  );
   assert.deepEqual(result, { decision: 'allow' });
 });
