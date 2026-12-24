@@ -32,6 +32,25 @@ function runTests() {
   // --- parseFrontmatter ---
 
   if (
+    test('nested metadata and block text cannot replace catalog fields', () => {
+      for (const indent of ['', '  ']) {
+        const header = [
+          '# catalog metadata', 'name: reviewer', 'tools: Read, Grep',
+          'metadata:', '  name: owner', '  tools: Write', 'notes: |',
+          '  model: example', 'description: Reviews changes',
+        ].map(line => indent + line);
+        const { frontmatter } = parseFrontmatter(['---', ...header, '---', 'Body'].join('\n'));
+        assert.strictEqual(frontmatter.name, 'reviewer');
+        assert.deepStrictEqual(frontmatter.tools, ['Read', 'Grep']);
+        assert.strictEqual(frontmatter.model, undefined);
+        assert.strictEqual(frontmatter.description, 'Reviews changes');
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('parseFrontmatter extracts YAML frontmatter and body', () => {
       const content = '---\nname: test-agent\ndescription: A test\ntools: ["Read", "Grep"]\nmodel: sonnet\n---\n\nBody text here.';
       const { frontmatter, body } = parseFrontmatter(content);
