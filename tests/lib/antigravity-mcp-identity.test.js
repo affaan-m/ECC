@@ -17,6 +17,7 @@ function fixture(t) {
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, 'home');
   const workspace = path.join(root, 'workspace');
+  fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(workspace);
   const globalPath = path.join(home, '.gemini', 'config', 'mcp_config.json');
   const localPath = path.join(workspace, '.agents', 'mcp_config.json');
@@ -25,6 +26,7 @@ function fixture(t) {
     fs.writeFileSync(file, JSON.stringify({ mcpServers }));
   };
   return {
+    root,
     home,
     workspace,
     globalPath,
@@ -41,9 +43,31 @@ test('requires an exact trusted eager tool, including underscores in server and 
   const target = f.resolve('mcp_docs_team_search_index');
   assert.equal(target.server, 'docs_team');
   assert.equal(target.tool, 'search_index');
-  assert.equal(target.resolvedConfig.source, f.globalPath);
+  const canonicalGlobalPath = path.join(fs.realpathSync(f.home), '.gemini', 'config', 'mcp_config.json');
+  assert.equal(target.resolvedConfig.source, canonicalGlobalPath);
   assert.equal(f.resolve('mcp_docs_team_unknown'), null);
   assert.equal(f.resolve('call_mcp_tool'), null);
+});
+
+test('resolves eager target consistently when temp root uses an aliased path', t => {
+  const f = fixture(t);
+  f.writeTrusted({ docs_team: server('search_index') });
+  const aliasedHome = path.join(f.root, 'home-alias');
+  const realHome = fs.realpathSync(f.home);
+  const nativeRealpath = fs.realpathSync;
+  const mock = t.mock.method(fs, 'realpathSync', (file, ...args) => {
+    const resolved = path.resolve(String(file));
+    if (resolved === path.resolve(aliasedHome) || resolved.startsWith(`${path.resolve(aliasedHome)}${path.sep}`)) {
+      return nativeRealpath(path.join(realHome, path.relative(aliasedHome, resolved)), ...args);
+    }
+    return nativeRealpath(file, ...args);
+  });
+  const target = resolveAntigravityEagerTarget('mcp_docs_team_search_index', {
+    home: aliasedHome, workspacePaths: [f.workspace],
+  });
+  mock.mock.restore();
+  assert.equal(target.server, 'docs_team');
+  assert.equal(target.resolvedConfig.source, path.join(realHome, '.gemini', 'config', 'mcp_config.json'));
 });
 
 test('health hook records only verified eager failures and ignores successful posts', t => {

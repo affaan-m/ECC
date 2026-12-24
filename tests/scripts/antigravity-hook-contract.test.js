@@ -119,7 +119,10 @@ test('generated Antigravity commands honor native and legacy hook contracts', t 
     assert.match(userMessage, /Matched prompt-case fixture/);
   }
   assert.deepEqual(run(prompt, { lastUserInput: 'ordinary prompt' }).response, {});
-  assert.equal(run(prompt, '{').stdout, '{}');
+  const malformedPrompt = run(prompt, '{').response;
+  assert.equal(malformedPrompt.terminationBehavior, 'terminate');
+  assert.match(malformedPrompt.injectSteps[0].errorMessage.userMessage, /valid JSON object/i);
+  assert.equal(run(prompt, '{', { ECC_DISABLED_HOOKS: 'ecc-hookify-prompt' }).stdout, '{}');
   assert.deepEqual(run(prompt, { lastUserInput: '', userPrompt: 'verify-prompt' }).response, {});
   assert.deepEqual(run(prompt, { lastUserInput: 'verify-prompt' }, { ECC_DISABLED_HOOKS: 'ecc-hookify-prompt' }).response, {});
 

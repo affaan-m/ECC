@@ -160,12 +160,32 @@ for (const target of ['antigravity', 'antigravity-home']) {
   });
 }
 
-test('linked setup directories cannot supply the planning or runtime policy', t => {
+function canonicalPath(filePath, realpath = fs.realpathSync) {
+  try {
+    return realpath(filePath);
+  } catch {
+    return path.join(realpath(path.dirname(filePath)), path.basename(filePath));
+  }
+}
+
+function matchesTargetPath(file, expected, realpath = fs.realpathSync) {
+  const candidate = path.resolve(String(file));
+  const rawExpected = path.resolve(expected);
+  if (candidate === rawExpected) return true;
+  try {
+    return candidate === canonicalPath(rawExpected, realpath);
+  } catch {
+    return false;
+  }
+}
+
+function setupLinkedPolicyTest(t, rootAlias = path => path) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-agy-policy-scope-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const project = path.join(root, 'project');
+  const testRoot = rootAlias(root);
+  const project = path.join(testRoot, 'project');
   const targetRoot = path.join(project, '.agents');
-  const other = path.join(root, 'other-ecc');
+  const other = path.join(testRoot, 'other-ecc');
   fs.mkdirSync(targetRoot, { recursive: true });
   fs.mkdirSync(other);
   const policy = JSON.stringify({ hooks: { enabled: false } });
@@ -187,14 +207,14 @@ test('linked setup directories cannot supply the planning or runtime policy', t 
     fs.writeFileSync(targetSetup, policy);
     const realpath = fs.realpathSync;
     const redirect = t.mock.method(fs, 'realpathSync', (file, ...args) => (
-      path.relative(targetSetup, file) ? realpath(file, ...args) : realpath(otherSetup, ...args)
+      matchesTargetPath(file, targetSetup, realpath) ? realpath(otherSetup, ...args) : realpath(file, ...args)
     ));
     restorePolicyDir = () => redirect.mock.restore();
   }
 
   const adapter = getInstallTargetAdapter('antigravity');
   const plan = () => adapter.planOperations({
-    repoRoot: path.resolve(__dirname, '../..'), projectRoot: project, homeDir: root, env: {},
+    repoRoot: path.resolve(__dirname, '../..'), projectRoot: project, homeDir: testRoot, env: {},
     modules: [{ id: 'hooks-runtime', paths: ['hooks'] }],
   });
   const guardEnabled = () => plan().find(op => path.basename(op.destinationPath) === 'hooks.json').mergePayload['ecc-guard'].enabled;
@@ -217,10 +237,18 @@ test('linked setup directories cannot supply the planning or runtime policy', t 
   assert.equal(guardEnabled(), true, 'a local receipt can restore a previously declined install');
   const realpath = fs.realpathSync;
   const receiptRedirect = t.mock.method(fs, 'realpathSync', (file, ...args) => (
-    path.relative(installStatePath, file) ? realpath(file, ...args) : realpath(otherSetup, ...args)
+    matchesTargetPath(file, installStatePath, realpath) ? realpath(otherSetup, ...args) : realpath(file, ...args)
   ));
   assert.equal(guardEnabled(), false, 'a redirected receipt cannot restore hooks');
   receiptRedirect.mock.restore();
+}
+
+test('linked setup directories cannot supply the planning or runtime policy', t => {
+  setupLinkedPolicyTest(t);
+});
+
+test('linked setup directories reject redirected receipts with canonical temp root', t => {
+  setupLinkedPolicyTest(t, root => fs.realpathSync(root));
 });
 
 test('the bridge applies revised profiles and removed opt-ins to existing commands', t => {
@@ -325,7 +353,7 @@ test('PostToolUse and warnings honor the same execution controls', () => {
     }
     assert.match(invoke('pre-tool-use', 'pre:write:doc-file-warning', doc).reason, /Ad-hoc documentation/);
     invoke('post-tool-use', 'post:edit:accumulator', edit);
-    assert.equal(fs.readFileSync(accumulator, 'utf8').trim(), edit.toolCall.args.TargetFile);
+    assert.equal(canonicalPath(fs.readFileSync(accumulator, 'utf8').trim()), canonicalPath(edit.toolCall.args.TargetFile));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(privateTmp, { recursive: true, force: true });
