@@ -13,7 +13,11 @@ const { EventEmitter } = require("node:events")
 function runTest(name, fn) {
   return Promise.resolve()
     .then(fn)
-    .then(() => {
+    .then((result) => {
+      if (result?.skipped) {
+        console.log(`  - SKIP ${name}: ${result.skipped}`)
+        return { passed: 0, failed: 0 }
+      }
       console.log(`  ✓ ${name}`)
       return { passed: 1, failed: 0 }
     })
@@ -844,7 +848,7 @@ async function main() {
       "package-manager shims start in a directory without its own npm",
       async () => withTempProject([], async (projectDir) => {
         // Only Windows goes through the .cmd shims; elsewhere this would just need a system npx.
-        if (process.platform !== "win32") return
+        if (process.platform !== "win32") return { skipped: "Windows only" }
         const support = pathToFileURL(
           path.join(__dirname, "..", ".opencode", "dist", "plugins", "lib", "ecc-runtime-support.js")
         ).href
