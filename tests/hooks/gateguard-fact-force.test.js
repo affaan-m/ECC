@@ -707,7 +707,39 @@ function runDdRegressionTests() {
       'git bisect run rm -rf build',
       'mysqlsh app@db.example.com -e "alter table orders drop column notes"',
       'clickhouse-client --query "drop table app.events"',
-      "wrangler d1 execute app --command='drop table if exists users'"
+      "wrangler d1 execute app --command='drop table if exists users'",
+      "ssh cat 'rm -rf /srv/app'",
+      "ssh -l cat web01 'rm -rf /srv/app'",
+      "gcloud compute ssh cat --command='rm -rf /srv/app'",
+      "flyctl ssh console -a cat -C 'rm -rf /data'",
+      "vagrant ssh -c'rm -rf /srv/app'",
+      "git rebase -x'rm -rf /srv/app' main",
+      "git rebase -ix 'rm -rf /srv/app' main",
+      "git rebase --exe 'rm -rf /srv/app' main",
+      "printf '%s' 'rm -rf /srv/app' | bash",
+      "printf '%s %s %s' rm -rf /srv/app | sh",
+      "printf -- 'rm -rf /srv/app' | sh",
+      "command echo 'rm -rf /srv/app' | bash",
+      "echo -e 'rm -rf /srv/app' | bash",
+      "echo 'rm -rf /srv/app' | tee log.txt | bash",
+      "echo 'rm -rf /srv/app' | docker exec -i mysql bash",
+      "echo 'rm -rf /srv/app' | ssh web01.example.com 'sudo bash'",
+      "echo 'rm -rf /srv/app' | docker exec -i cat bash",
+      "docker compose -p grep exec -T db psql -c 'drop table users'",
+      "echo 'rm -rf /srv/app' | ssh web01.example.com 'su app -s /bin/bash'",
+      "echo 'rm -rf /srv/app' | cat header.sh - | bash",
+      `printf 'git reset %s\\n' --hard | bash`,
+      `printf '%s\\n' 'echo ok' 'rm -rf /srv/app' | bash`,
+      `printf "$FMT" 'rm -rf /srv/app' | bash`,
+      `printf $'%s\\n' 'rm -rf /srv/app' | bash`,
+      `printf '${'a'.repeat(30000)}%s' ${'b '.repeat(30000)} | bash; echo 'rm -rf /srv/app' | bash`,
+      "echo 'rm -rf /srv/app' | xargs -I{} bash -c '{}'",
+      "echo 'rm -rf /srv/app' | bash -o pipefail",
+      "echo 'rm -rf /srv/app' | bash -c 'cat | bash'",
+      "ssh web01.example.com echo ok '&& rm -rf /srv/app'",
+      "ssh web01.example.com ls '| xargs rm -rf'",
+      "gcloud compute ssh web -- echo ok '&& rm -rf /srv/app'",
+      `echo 'rm -rf /srv/app' | bash -c "$(cat)"`
     ];
     const startedPassive = [
       'ssh web01.example.com rm /srv/app/cache/one.tmp',
@@ -737,14 +769,41 @@ function runDdRegressionTests() {
       "git rebase -x 'npm test' main",
       'mysqlsh app@db.example.com -e "select * from orders"',
       'jira create --title "drop table users"',
-      "task add 'Drop table users after the migration'"
+      "task add 'Drop table users after the migration'",
+      'echo "drop table users" | grep psql',
+      'echo "rm -rf x" | grep -c bash',
+      "echo 'drop table users' | docker exec -i web grep psql",
+      "echo 'rm -rf x' | tee sh | wc -l",
+      "ssh -t web grep 'rm -rf /x' notes.txt",
+      "ssh -p 22 web grep 'rm -rf /x' notes.txt",
+      "printf '%s' 'npm test' | bash",
+      'git rebase -Xours main',
+      "git rebase -x'npm test' main",
+      "ssh web01.example.com sudo -i grep 'rm -rf /x' notes.txt",
+      "gcloud compute ssh web -- sudo -n grep 'rm -rf /x' notes.txt",
+      "docker exec -u app web grep 'rm -rf /x' notes.txt",
+      "echo 'rm -rf /x' | cat notes.txt | bash",
+      "npx jest -t 'git reset --hard'",
+      "pytest -k 'rm -rf dist'",
+      "docker compose run --rm --no-deps app grep 'rm -rf /x' notes.txt",
+      "echo 'DROP TABLE x;' | docker exec -i postgres tee /tmp/a.sql",
+      `trap 'rm -rf "$tmp"' EXIT`,
+      "echo 'git reset --hard' | bash -c 'grep git'",
+      "echo 'rm -rf /srv/app' | bash script.sh",
+      "echo 'rm -rf /srv/app' | kubectl exec -i pod -- sh -c 'cat > /tmp/a'",
+      "docker exec web echo git reset --hard",
+      "docker exec web echo rm -rf /srv/app",
+      "docker exec web echo ok '&& rm -rf /srv/app'",
+      "ssh web01.example.com echo ok 'rm -rf /srv/app'",
+      "fzf --query 'drop table users'",
+      "printf 'echo %s\\n' 'git reset --hard' | sh"
     ];
     for (const [commands, expected] of [
       [startedDestructive, ['gateguard.bash-compatible-destructive']],
       [startedPassive, []]
     ]) {
       for (const command of commands) {
-        check(`started command classification: ${JSON.stringify(command)}`, () => {
+        check(`started command classification: ${JSON.stringify(command.slice(0, 120))}`, () => {
           assert.deepStrictEqual(hook.classifyDestructiveCommand('Bash', command), expected);
         });
       }

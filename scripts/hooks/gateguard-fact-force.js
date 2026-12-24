@@ -1045,8 +1045,14 @@ function isDestructiveSqlClient(tokens) {
  * @param {number} [depth] recursion guard for shell -c wrappers
  * @returns {boolean}
  */
+// Texts already read in this call and found harmless, so that repeated words are not read again and again.
+const harmlessTexts = new Set();
+
 function isDestructiveQuoteAware(raw, depth = 0) {
   if (depth > 4) return true;
+  if (depth === 0) harmlessTexts.clear();
+  const seen = `${depth}:${raw}`;
+  if (harmlessTexts.has(seen)) return false;
   // The outer command was preprocessed already; shell -c introduces a new
   // program whose literal heredoc data must also stay outside execution.
   const executable = depth === 0 ? raw : stripHeredocBodies(raw);
@@ -1054,7 +1060,7 @@ function isDestructiveQuoteAware(raw, depth = 0) {
     const segments = quoteAwareSegments(body);
     for (const [index, tokens] of segments.entries()) {
       if (tokens.length === 0) continue;
-      if (isPipedIntoProgram(tokens, segments[index + 1], depth)) return true;
+      if (isPipedIntoProgram(segments, index, depth)) return true;
       if (isDestructiveRmOrGit(tokens)) return true;
       if (isDestructiveDd(tokens)) return true;
       if (isDestructiveSqlClient(tokens)) return true;
@@ -1071,6 +1077,7 @@ function isDestructiveQuoteAware(raw, depth = 0) {
       }
     }
   }
+  harmlessTexts.add(seen);
   return false;
 }
 
@@ -1102,7 +1109,11 @@ function gitCommandLines(argv) {
   if (!sub) return [];
   const { command, rest } = sub;
   if (command === 'rebase') {
-    return rest.flatMap((word, i) => (/^(?:-x|--exec)$/.test(word) ? [rest[i + 1] || ''] : /^--exec=/.test(word) ? [word.slice(7)] : []));
+    // `-x cmd`, `-x'cmd'`, `-ix cmd`, `--exec cmd`, `--exec=cmd` and git's shortened `--exe`.
+    return rest.flatMap((word, i) => {
+      const option = /^(?:-[ifkmnqrv]*x([^]+)?|--ex(?:ec?)?(?:=([^]*))?)$/.exec(word);
+      return option ? [option[1] || option[2] || rest[i + 1] || ''] : [];
+    });
   }
   const verb = rest.findIndex(word => !word.startsWith('-'));
   if (!(command === 'submodule' && rest[verb] === 'foreach') && !(command === 'bisect' && rest[verb] === 'run')) return [];
@@ -1112,14 +1123,127 @@ function gitCommandLines(argv) {
   return [words.length === 1 ? words[0] : words.map(word => `'${word.replace(/'/g, "'\\''")}'`).join(' ')];
 }
 
-/** `echo "drop table x" | psql`: the next program reads the printed words. */
-function isPipedIntoProgram(tokens, next, depth) {
-  if (!PIPED_SEGMENTS.has(tokens) || !next || !['echo', 'printf'].includes(commandBasename(tokens[0]))) return false;
-  const reader = unwrapLeadWrappers(next, true, true);
-  const text = tokens.slice(1).join(' ').replace(/\\n/g, '\n');
-  const readsSql = reader.some(word => SQL_CLIENT_COMMANDS.has(commandBasename(word)));
-  if (readsSql) return DESTRUCTIVE_SQL.test(stripSqlLiterals(text));
-  return reader.some(word => SHELL_WRAPPERS.has(commandBasename(word))) && isDestructiveQuoteAware(text, depth + 1);
+/**
+ * `echo "drop table x" | psql`: the next program reads the printed words. Of the
+ * printf format only the places for values are filled in, once; of the escapes
+ * only `\n` and `\t` are decoded.
+ */
+function isPipedIntoProgram(segments, index, depth) {
+  if (!PIPED_SEGMENTS.has(segments[index])) return false;
+  const printer = unwrapLeadWrappers(segments[index], true, true);
+  if (!['echo', 'printf'].includes(commandBasename(printer[0]))) return false;
+  let next = index + 1;
+  let reader = unwrapLeadWrappers(segments[next] || [], true, true);
+  // `tee file`, a bare `cat` and `cat file -` hand the text on.
+  while (PIPED_SEGMENTS.has(segments[next]) && (commandBasename(reader[0]) === 'tee' || (commandBasename(reader[0]) === 'cat' && (reader.slice(1).every(word => word.startsWith('-')) || reader.includes('-') || reader.includes('/dev/stdin'))))) {
+    next += 1;
+    reader = unwrapLeadWrappers(segments[next] || [], true, true);
+  }
+  const programs = programNames(reader);
+  // `xargs bash -c` gets its command from the pipe.
+  if (segments[next].some(word => FILLS_ARGUMENTS.has(commandBasename(word)))) programs.push(commandBasename(reader[0]));
+  const readsSql = programs.some(name => SQL_CLIENT_COMMANDS.has(name));
+  const readsShell = programs.some(name => SHELL_WRAPPERS.has(name));
+  if (!readsSql && !readsShell) return false;
+  // The `$` of `$'...'` is still in front of the word.
+  const words = printer.slice(1).map(word => word.replace(/\\n/g, '\n').replace(/\\t/g, '\t').replace(/^\$(?=%|\w+\s)/, ''));
+  const texts = [];
+  if (commandBasename(printer[0]) === 'echo') {
+    texts.push(words.slice(words.findIndex(word => !/^-[neE]+$/.test(word))).join(' '));
+  } else {
+    const [format = '', ...values] = words[0] === '--' ? words.slice(1) : words;
+    let used = 0;
+    texts.push(format.replace(/%(?:%|[-+ #\d.*]*[A-Za-z])/g, place => (place === '%%' ? '%' : values[used++] || '')));
+    // Printed with the same format again, or into a format that is not known (`printf "$FMT" 'rm -rf x'`).
+    if (used < values.length) texts.push(values.slice(used).join('\n'));
+  }
+  return texts.some(text => (readsSql && DESTRUCTIVE_SQL.test(stripSqlLiterals(text))) || (readsShell && isDestructiveQuoteAware(text, depth + 1)));
+}
+
+/**
+ * Whether a shell with these arguments runs what is piped into it. `bash -c cmd`
+ * and `bash script.sh` do not, unless that command takes its text from the pipe.
+ *
+ * @param {string[]} args
+ * @param {number} start where the arguments of the shell begin
+ * @returns {boolean}
+ */
+function runsPipedText(args, start) {
+  for (let i = start; i < args.length; i += 1) {
+    if (/^(?:-|\/dev\/(?:stdin|fd\/0)|-[a-z]*s[a-z]*|\d*[<>&].*)$/.test(args[i])) return true;
+    if (/^-[A-Za-z]*c[A-Za-z]*$/.test(args[i])) return args.length === i + 1 || /\$\(|`|\/dev\/(?:stdin|fd)|\b(?:eval|read)\b/.test(args[i + 1]);
+    if (/^(?:[-+][oO]|--(?:rcfile|init-file))$/.test(args[i])) i += 1;
+    else if (!/^[-+]/.test(args[i])) return false;
+  }
+  return true;
+}
+
+/** Names in an argv that may be programs, also inside one quoted command (`ssh host 'bash -s'`). */
+function programNames(argv, depth = 0) {
+  const names = new Set();
+  const end = textProgramIndex(argv, names);
+  const startsPrograms = argv.some(word => LAUNCHERS.has(commandBasename(word)) || SHELL_WRAPPERS.has(commandBasename(word)));
+  const fillsArguments = argv.some(word => FILLS_ARGUMENTS.has(commandBasename(word)));
+  const reads = (word, i) => !SHELL_WRAPPERS.has(commandBasename(word)) || fillsArguments || runsPipedText(argv, i + 1);
+  return argv.slice(0, end).filter((word, i) => !names.has(i) && reads(word, i)).flatMap(word => {
+    if (!/\s/.test(word) || depth > 2) return [commandBasename(word)];
+    if (!startsPrograms) return [];
+    return quoteAwareSegments(word).map(tokens => unwrapLeadWrappers(tokens, true, true)).flatMap(inner => {
+      const base = commandBasename(inner[0]);
+      return TEXT_COMMANDS.has(base) ? [] : programNames(inner, depth + 1);
+    });
+  });
+}
+
+const FILLS_ARGUMENTS = new Set(['xargs', 'parallel']);
+
+// Programs that run a command in a container: `docker exec NAME command`.
+const CONTAINER_COMMANDS = new Set(['docker', 'podman', 'nerdctl', 'kubectl', 'oc', 'docker-compose', 'podman-compose']);
+
+// ssh options that take a value, and common options elsewhere that take none.
+const SSH_VALUE_OPTION = /^-[46AaCfGgKkMNnqsTtVvXxYy]*[BbcDEeFIiJLlmOoPpQRSWw]$/;
+const OPTION_WITHOUT_VALUE = /^(?:-[itdTqP]+|--(?:rm|no-deps|service-ports|build|publish-all|internal-ip|interactive|tty|stdin|detach|privileged|init|no-tty|no-TTY|quiet|verbose|read-only|tunnel-through-iap)?)$/;
+
+/**
+ * Where a program that only handles text starts; the words from there on are
+ * its text. The name of a host or container and the value of an option are not
+ * programs, whatever they are called: `ssh cat 'rm -rf x'`.
+ *
+ * @param {string[]} argv
+ * @param {Set<number>} [names] filled with the places of those names and values
+ * @returns {number} argv.length when there is none
+ */
+function textProgramIndex(argv, names = new Set()) {
+  let i = 0;
+  const last = { exec: argv.lastIndexOf('exec'), run: argv.lastIndexOf('run') };
+  const nextOf = word => (last[word] > i ? argv.indexOf(word, i + 1) : argv.length);
+  // First plain word from `from` on; options and their values are skipped.
+  const plainWord = (from, takesValue) => {
+    let at = from;
+    while (at < argv.length && argv[at].startsWith('-')) at += takesValue(argv[at]) ? 2 : 1;
+    return at;
+  };
+  const mayTakeValue = option => !option.includes('=') && !OPTION_WITHOUT_VALUE.test(option);
+  while (i < argv.length) {
+    const base = commandBasename(argv[i]);
+    const from = i + 1;
+    if (TEXT_COMMANDS.has(base)) return i;
+    if (CONTAINER_COMMANDS.has(base)) {
+      const start = Math.min(nextOf('exec'), nextOf('run'));
+      // What follows the name is a command line of its own.
+      i = start === argv.length ? i + 1 : plainWord(start + 1, mayTakeValue) + 1;
+    } else if (base === 'ssh' && (i === 0 || commandBasename(argv[0]) === 'sshpass')) {
+      i = plainWord(1, option => SSH_VALUE_OPTION.test(option)) + 1;
+    } else if (base === 'ssh') {
+      // `gcloud compute ssh NAME --command=...`: options may follow the name.
+      i = plainWord(i + 1, mayTakeValue) + 1;
+      while (i < argv.length && argv[i].startsWith('-') && argv[i] !== '--') i = plainWord(i, mayTakeValue);
+    } else {
+      i += 1;
+    }
+    for (let at = from; at < i; at += 1) names.add(at);
+  }
+  return argv.length;
 }
 
 // Programs whose arguments are read exactly elsewhere in this file.
@@ -1128,8 +1252,12 @@ const PARSED_COMMANDS = new Set(['git', 'find', 'time', 'command', 'exec', 'env'
 // Programs that only print, search or store the words they are given.
 const TEXT_COMMANDS = new Set([
   'echo', 'printf', 'cat', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'sed', 'awk', 'jq', 'head', 'tail',
-  'less', 'man', 'wc', 'diff', 'sort', 'uniq', 'logger', 'notify-send', 'ls', 'touch', 'mkdir', 'cp', 'mv', 'tee', 'export', 'gh', 'glab', 'curl', 'wget'
+  'less', 'man', 'wc', 'diff', 'sort', 'uniq', 'logger', 'notify-send', 'ls', 'touch', 'mkdir', 'cp', 'mv', 'tee', 'export', 'gh', 'glab', 'curl', 'wget',
+  'zgrep', 'pgrep', 'pkill', 'journalctl', 'bat', 'fzf', 'ast-grep', 'semgrep', 'test', '[', '[[', 'trap', 'select-string', 'write-host', 'write-output'
 ]);
+
+// Test runners: `-t`, `-k` and `-g` choose tests by name.
+const TEST_RUNNERS = new Set(['jest', 'vitest', 'mocha', 'playwright', 'pytest', 'py.test']);
 
 /**
  * Any other program may start a command it is given, as separate words
@@ -1141,22 +1269,29 @@ const TEXT_COMMANDS = new Set([
  */
 function startedCommandLines(argv) {
   const lines = [];
-  let text = false;
+  const names = new Set();
+  const textFrom = textProgramIndex(argv, names);
+  const before = argv.slice(0, textFrom).filter((word, i) => !names.has(i)).map(commandBasename);
+  const launched = before.some(name => LAUNCHERS.has(name));
+  // ssh joins its words with spaces and the other machine reads the line again: `ssh host echo ok '&& rm -rf x'`.
+  if (before.includes('ssh') && textFrom < argv.length) lines.push(argv.slice(textFrom).join(' '));
+  const runsTests = argv.some(word => TEST_RUNNERS.has(commandBasename(word)));
+  const isTextOption = option => TEXT_OPTIONS.test(option) || (runsTests && /^-[tkg]$/.test(option));
   let started = 0;
   for (let i = 1; i < argv.length; i += 1) {
     if (argv[i] === '#' || /^--dry-run(?:=(?!false|none)|$)/.test(argv[i])) break;
-    text = text || TEXT_COMMANDS.has(commandBasename(argv[i]));
-    // `--command='rm -rf x'` carries its value in the same word.
-    const [, option, value] = /^(--?[\w-]+)=([^]*)$/.exec(argv[i]) || [null, argv[i - 1], argv[i]];
+    const text = i >= textFrom;
+    // `--command='rm -rf x'` and `-c'rm -rf x'` carry their value in the same word.
+    const [, option, value] = /^(--?[\w-]+)=([^]*)$/.exec(argv[i]) || /^(-[cCe])(\w+\s[^]*)$/.exec(argv[i]) || [null, argv[i - 1], argv[i]];
     // `--query` is a search text for most programs and SQL for a database tool.
-    if ((option === '--query' || !TEXT_OPTIONS.test(option)) && !text && DROP_STATEMENT.test(value)) {
+    if ((option === '--query' || !isTextOption(option)) && !text && DROP_STATEMENT.test(value)) {
       lines.push(`psql -c '${value.replace(/'/g, "'\\''")}'`);
     }
-    if (TEXT_OPTIONS.test(option)) continue;
+    if (isTextOption(option)) continue;
     const name = commandBasename(value);
     if (/\s/.test(value)) {
       if (!text && isCommandText(value)) lines.push(value);
-    } else if (started < MAX_STARTED_WORDS && value === argv[i] && (STARTED_COMMANDS.has(name) || SHELL_WRAPPERS.has(name) || SQL_CLIENT_COMMANDS.has(name))) {
+    } else if (!(text && launched) && started < MAX_STARTED_WORDS && value === argv[i] && (STARTED_COMMANDS.has(name) || SHELL_WRAPPERS.has(name) || SQL_CLIENT_COMMANDS.has(name))) {
       started += 1;
       if (!isGitDryRun(argv.slice(i))) lines.push(argv.slice(i).map(word => `'${word.replace(/'/g, "'\\''")}'`).join(' '));
     }
