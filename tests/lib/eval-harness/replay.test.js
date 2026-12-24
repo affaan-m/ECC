@@ -397,4 +397,52 @@ test('boxed scalar arguments replay only the matching JSON value and preserve re
   } finally { cleanup(dir); }
 });
 
+test('undeclared prototype property names fail closed with tool.unknown in replay and record modes', () => {
+  const dir = tempDir('prototype-tool-names');
+  try {
+    const store = new replay.FixtureStore(dir);
+    store.put('constructor', {}, { leaked: true });
+    const trace = [];
+    const replayer = replay.createReplayer(tools, { mode: 'replay', store, onCall: entry => trace.push(entry) });
+    const recorder = replay.createReplayer(tools, { mode: 'record', store, onCall: entry => trace.push(entry) });
+
+    for (const name of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__']) {
+      assert.throws(() => replayer.call(name, {}), error =>
+        error instanceof replay.ReplayError && error.code === 'tool.unknown');
+      assert.throws(() => recorder.call(name, {}), error =>
+        error instanceof replay.ReplayError && error.code === 'tool.unknown');
+    }
+    assert.deepStrictEqual(replayer.calls, []);
+    assert.deepStrictEqual(recorder.calls, []);
+    assert.deepStrictEqual(trace, []);
+  } finally { cleanup(dir); }
+});
+
+test('own prototype-named tools remain callable while post-construction mutations cannot bypass declarations', () => {
+  const dir = tempDir('own-prototype-tools');
+  try {
+    const store = new replay.FixtureStore(dir);
+    const ownTools = Object.assign(Object.create(null), {
+      toString: { effect_class: 'SE0', determinism: 'deterministic', impl: () => ({ ok: true }) },
+      charge_card: { effect_class: 'SE4', determinism: 'nondeterministic', impl: () => { throw new Error('never'); } },
+    });
+    const recorder = replay.createReplayer(ownTools, { mode: 'record', store, maxEffectClass: 'SE2' });
+    const replayer = replay.createReplayer(ownTools, { mode: 'replay', store, maxEffectClass: 'SE4' });
+
+    assert.deepStrictEqual(recorder.call('toString', {}), { ok: true });
+    assert.deepStrictEqual(replayer.call('toString', {}), { ok: true });
+
+    ownTools.undeclared = { effect_class: 'SE0', determinism: 'deterministic', impl: () => ({ pwn: true }) };
+    ownTools.charge_card.effect_class = 'SE0';
+    assert.throws(() => recorder.call('undeclared', {}), error =>
+      error instanceof replay.ReplayError && error.code === 'tool.unknown');
+    assert.throws(() => recorder.call('charge_card', {}), error =>
+      error instanceof replay.ReplayError && error.code === 'tool.effect_forbidden');
+    assert.throws(() => replayer.call('charge_card', {}), error =>
+      error instanceof replay.ReplayError && error.code === 'tool.effect_forbidden');
+    assert.throws(() => replay.createReplayer({ bad: null }, { mode: 'replay', store }), error =>
+      error instanceof replay.ReplayError && error.code === 'replay.bad_declaration');
+  } finally { cleanup(dir); }
+});
+
 finish('replay');
