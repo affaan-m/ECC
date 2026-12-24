@@ -1,14 +1,17 @@
 'use strict';
 
 /**
- * Find the commit message of a `git commit` command, reading the arguments
- * the way Bash passes them and Git's option parser reads them, so that only a
- * real -m or --message value is treated as the message.
+ * Find the commit message of a `git commit` command line, reading the simple
+ * commands Bash runs (scripts/lib/shell-commands.js) and each git commit's
+ * arguments the way Git's option parser reads them, so that only a real -m or
+ * --message value is treated as the message.
  *
- * - Only git commit commands are read, not other commands on the line
- *   (`echo -am x && git commit ...`, `printf x | git commit ...`).
- * - Words are read after quote removal (`"-am" x` is -am), and redirections
- *   with their targets are not arguments (`-m 2>/dev/null "msg"`).
+ * - Commands come from the whole line's structure: lists, pipelines,
+ *   conditions, negation, groups, loops, case items, substitutions. Comments,
+ *   here-document bodies and redirections are not arguments.
+ * - Wrappers that run the command after them are skipped: `command` (but not
+ *   `command -v`), `env` with its options and assignments, `env -S` payloads,
+ *   `exec` (with `-a name`), `nohup`, `time`.
  * - `--` ends the options: what follows is a pathspec.
  * - An option that takes a value consumes it (`-F -message.txt`), including
  *   the rest of a short-flag cluster (`-Cm`).
@@ -17,7 +20,7 @@
  *   (`-m""`) leaves -m bare, so the next word is the message.
  */
 
-const { readWord, splitShellSegments } = require('./shell-split');
+const { commandsOf } = require('./shell-commands');
 
 // Short flags of git commit that take no value, so another flag may follow
 // them in one cluster.
@@ -32,97 +35,73 @@ const VALUE_LONG = new Set([
 // git options before the subcommand that take the next word as their value.
 const GIT_VALUE_OPTIONS = new Set(['-C', '-c', '--config-env', '--git-dir', '--namespace', '--work-tree']);
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
-// Commands that run the command after them: `command git commit`, `env X=1 git commit`.
-const WRAPPERS = new Set(['command', 'env', 'exec', 'nohup', 'time']);
-// env options that take the next word as their value.
-const ENV_VALUE_OPTIONS = new Set(['-C', '-S', '-u', '--chdir', '--split-string', '--unset']);
-// A redirection operator, with an optional file-descriptor number before it.
-const REDIRECTION = /\d*(?:&>>|&>|>>|>&|<&|<<<|<<-|<<|<>|>\||>|<)/y;
-const PIPE = /\|&?/y;
-
-function skipSpace(segment, index) {
-  while (index < segment.length && /[ \t\n]/.test(segment[index])) index++;
-  return index;
-}
+// Commands that run the command after them, and their options that take the next word.
+const WRAPPER_VALUE_OPTIONS = {
+  command: new Set(),
+  env: new Set(['-C', '-u', '--chdir', '--unset']),
+  exec: new Set(['-a']),
+  nohup: new Set(),
+  time: new Set(),
+};
+const ENV_SPLIT_STRING = /^(?:-S|--split-string=?)/;
 
 /**
- * The shell words of one command segment, as { word, start, end } with raw
- * offsets, and { pipe: true } at each `|`. A redirection and its target are
- * left out. A word whose quote does not close runs to the end, with word null.
+ * Read one wrapper's options from `index`. Returns { index } of the word after them,
+ * { payload } for env -S, or null when the wrapper does not run the command (`command -v`).
  */
-function* words(segment) {
-  let index = skipSpace(segment, 0);
-  while (index < segment.length) {
-    PIPE.lastIndex = index;
-    REDIRECTION.lastIndex = index;
-    if (PIPE.test(segment)) {
-      yield { pipe: true };
-      index = PIPE.lastIndex;
-    } else if (REDIRECTION.test(segment)) {
-      // The target is the next word: a file, a file descriptor, or a here-document delimiter.
-      const target = readWord(segment, skipSpace(segment, REDIRECTION.lastIndex));
-      index = target === null ? segment.length : target.end;
-    } else {
-      const read = readWord(segment, index);
-      if (read === null) {
-        yield { word: null, start: index, end: segment.length };
-        return;
-      }
-      if (read.end === index) {
-        // A character readWord stops at without reading anything, such as a stray `(`.
-        index++;
-      } else {
-        yield { word: read.word, start: index, end: read.end };
-        index = read.end;
-      }
+function wrapperOptions(words, index, wrapper) {
+  for (let i = index; i < words.length; i++) {
+    const option = words[i].value ?? '';
+    if (option === '--') return { index: i + 1 };
+    if (!option.startsWith('-') || (option === '-' && wrapper !== 'env')) return { index: i };
+    if (wrapper === 'command' && /^-[pvV]*[vV]/.test(option)) return null;
+    const split = wrapper === 'env' && ENV_SPLIT_STRING.exec(option);
+    if (split) {
+      const attached = option.slice(split[0].length);
+      if (attached || split[0].endsWith('=')) return { payload: attached };
+      return words[i + 1] && words[i + 1].value !== null ? { payload: words[i + 1].value } : null;
     }
-    index = skipSpace(segment, index);
+    if (WRAPPER_VALUE_OPTIONS[wrapper].has(option)) i++;
   }
+  return { index: words.length };
 }
 
-/** The index of the command word after assignments and wrappers such as `env X=1` or `command`. */
-function commandWordIndex(list) {
+/** The index of the command word after assignments and wrappers, { payload } for env -S, or null. */
+function commandWord(words) {
   let index = 0;
   for (;;) {
-    while (index < list.length && ENV_ASSIGNMENT.test(list[index].word || '')) index++;
-    const wrapper = list[index] && list[index].word;
-    if (!WRAPPERS.has(wrapper)) return index;
-    index++;
-    while (index < list.length && (list[index].word || '').startsWith('-')) {
-      index += wrapper === 'env' && ENV_VALUE_OPTIONS.has(list[index].word) ? 2 : 1;
-    }
+    while (index < words.length && ENV_ASSIGNMENT.test(words[index].value ?? '')) index++;
+    const wrapper = words[index] && words[index].value;
+    if (!Object.hasOwn(WRAPPER_VALUE_OPTIONS, wrapper ?? '')) return { index };
+    const next = wrapperOptions(words, index + 1, wrapper);
+    if (next === null || next.payload !== undefined) return next;
+    index = next.index;
   }
 }
 
 /** The arguments after `git [options] commit` in one simple command, or null. */
-function commitArguments(list) {
-  let index = commandWordIndex(list);
-  if (!list[index] || !/(?:^|[\\/])git(?:\.exe)?$/.test(list[index].word || '')) return null;
-  index++;
-  while (index < list.length && (list[index].word || '').startsWith('-')) {
-    index += GIT_VALUE_OPTIONS.has(list[index].word) ? 2 : 1;
+function commitArguments(words, index) {
+  if (!words[index] || !/(?:^|[\\/])git(?:\.exe)?$/.test(words[index].value ?? '')) return null;
+  let i = index + 1;
+  while (i < words.length && (words[i].value ?? '').startsWith('-')) {
+    i += GIT_VALUE_OPTIONS.has(words[i].value) ? 2 : 1;
   }
-  return list[index] && list[index].word === 'commit' ? list.slice(index + 1) : null;
+  return words[i] && words[i].value === 'commit' ? words.slice(i + 1) : null;
 }
 
-/** The arguments of each git commit in a segment, split at its pipes. */
-function* commitsIn(segment) {
-  let command = [];
-  for (const item of [...words(segment), { pipe: true }]) {
-    if (!item.pipe) {
-      command.push(item);
-      continue;
-    }
-    const args = commitArguments(command);
-    if (args) yield args;
-    command = [];
+/**
+ * Where the value after `prefix` in an option word starts. { text, start } with the raw offset;
+ * when one quote opens the word before the prefix (`"-mFix"`), the rest of the word reopened
+ * with that quote; otherwise { message }, the decoded value.
+ */
+function valueOf(text, arg, prefix) {
+  const raw = text.slice(arg.start, arg.end);
+  if (raw.startsWith(prefix)) return { text, start: arg.start + prefix.length };
+  const quote = raw[0];
+  if ((quote === '"' || quote === "'") && raw.startsWith(prefix, 1)) {
+    return { text: quote + raw.slice(1 + prefix.length), start: 0 };
   }
-}
-
-/** Where the value after `prefix` starts: its raw offset, or the decoded value when quoting hides it. */
-function valueOf(segment, arg, prefix) {
-  const raw = segment.slice(arg.start, arg.start + prefix.length);
-  return raw === prefix ? { start: arg.start + prefix.length } : { message: arg.word.slice(prefix.length) };
+  return { message: arg.value.slice(prefix.length) };
 }
 
 /**
@@ -130,13 +109,13 @@ function valueOf(segment, arg, prefix) {
  * { value } for an attached message, { nextIsMessage } when -m takes the next
  * word, { nextIsValue } when another flag does, or {} otherwise.
  */
-function readCluster(segment, arg) {
-  const word = arg.word;
+function readCluster(text, arg) {
+  const word = arg.value;
   for (let index = 1; index < word.length; index++) {
     const flag = word[index];
     if (flag === 'm') {
       return index + 1 < word.length
-        ? { value: valueOf(segment, arg, word.slice(0, index + 1)) }
+        ? { value: valueOf(text, arg, word.slice(0, index + 1)) }
         : { nextIsMessage: true };
     }
     if (VALUE_SHORT.has(flag)) return index + 1 < word.length ? {} : { nextIsValue: true };
@@ -145,23 +124,28 @@ function readCluster(segment, arg) {
   return {};
 }
 
-/** The message of one git commit's arguments, as { start } or { message }, or null. */
-function messageOf(segment, args) {
-  const next = index => (args[index + 1] ? { start: args[index + 1].start } : null);
+/** The message word after an option: its offset, or null when there is none to read. */
+function separateValue(text, arg) {
+  if (!arg || arg.substitution) return null;
+  return { text, start: arg.start };
+}
+
+/** The message of one git commit's arguments, as { text, start } or { message }, or null. */
+function messageOf(text, args) {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
-    const word = arg.word || '';
+    const word = arg.value ?? '';
     if (word === '--') return null;
-    if (word.startsWith('--message=')) return valueOf(segment, arg, '--message=');
-    if (word === '--message') return next(index);
+    if (word.startsWith('--message=')) return valueOf(text, arg, '--message=');
+    if (word === '--message') return separateValue(text, args[index + 1]);
     if (VALUE_LONG.has(word)) {
       index++;
       continue;
     }
     if (/^-[A-Za-z]/.test(word)) {
-      const cluster = readCluster(segment, arg);
+      const cluster = readCluster(text, arg);
       if (cluster.value) return cluster.value;
-      if (cluster.nextIsMessage) return next(index);
+      if (cluster.nextIsMessage) return separateValue(text, args[index + 1]);
       if (cluster.nextIsValue) index++;
     }
   }
@@ -173,30 +157,26 @@ function messageOf(segment, args) {
  * { text, start }: the text to read the message from and the offset in it of
  * the first -m/--message value (an opening quote, or the first character of an
  * unquoted or attached value); or { message } when quoting around the option
- * itself leaves no raw offset (`"-mFix"`). Null when no git commit gives one.
- *
- * `text` is the whole command whenever the segment can be placed in it, so the
- * message is read from the original characters: a literal quote inside a
- * here-document body can make the splitter end a segment early, but cannot
- * move where the -m value starts.
+ * leaves neither. `text` is `command` itself, except for a quoted option
+ * (`"-mFix"`) or an `env -S` payload. Null when no git commit gives a message.
+ * @param {string} command
+ * @returns {{text: string, start: number}|{message: string}|null}
  */
 function findCommitMessage(command) {
-  let cursor = 0;
-  for (const segment of splitShellSegments(command)) {
-    // Segments are trimmed and may drop here-document bodies, but each starts
-    // with its own original characters up to the end of its first line.
-    const firstLine = segment.split('\n', 1)[0];
-    const at = command.indexOf(firstLine, cursor);
-    if (at !== -1) cursor = at + firstLine.length;
-    for (const args of commitsIn(segment)) {
-      const found = messageOf(segment, args);
-      if (found === null) continue;
-      if (found.message !== undefined) return found;
-      const placed = at !== -1 && command.startsWith(segment.slice(0, found.start), at);
-      return placed ? { text: command, start: at + found.start } : { text: segment, start: found.start };
-    }
+  for (const words of commandsOf(command)) {
+    const resolved = commandWord(words);
+    if (resolved === null) continue;
+    const found = resolved.payload !== undefined
+      ? findCommitMessage(resolved.payload)
+      : messageOfCommit(command, words, resolved.index);
+    if (found) return found;
   }
   return null;
+}
+
+function messageOfCommit(command, words, index) {
+  const args = commitArguments(words, index);
+  return args ? messageOf(command, args) : null;
 }
 
 module.exports = { findCommitMessage };

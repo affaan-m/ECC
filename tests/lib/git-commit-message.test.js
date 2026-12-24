@@ -105,8 +105,10 @@ test('a literal quote in a here-document body does not move the message start', 
 test('options are read after quote removal, as Git receives them', () => {
   assert.strictEqual(messageText('git commit "-am" x'), 'x');
   assert.strictEqual(messageText("git commit '--message' x"), 'x');
-  assert.deepStrictEqual(findCommitMessage('git commit "-mFix stuff"'), { message: 'Fix stuff' });
-  assert.deepStrictEqual(findCommitMessage('git commit "--message=Fix"'), { message: 'Fix' });
+  // A quote around the option itself: the rest of the word, reopened with that quote.
+  assert.deepStrictEqual(findCommitMessage('git commit "-mFix stuff"'), { text: '"Fix stuff"', start: 0 });
+  assert.deepStrictEqual(findCommitMessage("git commit '--message=Fix'"), { text: "'Fix'", start: 0 });
+  assert.deepStrictEqual(findCommitMessage('git commit -"m"Fix'), { message: 'Fix' });
 });
 
 test('an empty attached value leaves -m bare, so the next word is the message', () => {
@@ -129,6 +131,81 @@ test('each command of a pipeline is read on its own', () => {
 
 test('a commit without a message does not hide a later one', () => {
   assert.strictEqual(messageText('git commit -F msg.txt && git commit --allow-empty -m "fix: a"'), '"fix: a"');
+});
+
+test('conditions: a commit in any part of if, while or a list is read, other commands are not', () => {
+  assert.strictEqual(messageText('if git commit -m "fix: a"; then :; fi'), '"fix: a"; then :; fi');
+  assert.strictEqual(messageText('if git diff --quiet; then :; else git commit -am "fix: a"; fi'), '"fix: a"; fi');
+  assert.strictEqual(messageText('[ -f x ] && git commit -m "fix: a"'), '"fix: a"');
+  assert.strictEqual(findCommitMessage('if git diff --quiet; then echo -am x; fi'), null);
+  assert.strictEqual(findCommitMessage('git commit -F msg.txt || echo -m x'), null);
+  assert.strictEqual(findCommitMessage('while git commit -F m; do echo -m x; done'), null);
+});
+
+test('negation and groups: the commit inside is read, other commands are not', () => {
+  assert.strictEqual(messageText('! git commit -m "fix: a"'), '"fix: a"');
+  assert.strictEqual(messageText('{ git commit -m "fix: a"; }'), '"fix: a"; }');
+  assert.strictEqual(messageText('(git commit -m "fix: a")'), '"fix: a")');
+  assert.strictEqual(findCommitMessage('! echo -m x'), null);
+  assert.strictEqual(findCommitMessage('{ echo -am x; git commit; }'), null);
+  assert.strictEqual(findCommitMessage('(echo -am x) && git commit -F m'), null);
+});
+
+test('continued lines join the commit\'s words, and stay separate from other commands', () => {
+  assert.strictEqual(messageText('git commit \\\n  -m "fix: a"'), '"fix: a"');
+  assert.strictEqual(messageText('git \\\ncommit -am "fix: a"'), '"fix: a"');
+  assert.strictEqual(findCommitMessage('echo \\\n  -am x && git commit'), null);
+  assert.strictEqual(messageText('if git diff --quiet; then :; else \\\n  git commit -am "fix: a"; fi'), '"fix: a"; fi');
+  // A backslash at the end of a comment does not continue it: the next line is its own command.
+  assert.strictEqual(findCommitMessage('git commit -F msg.txt # note \\\n-m "x"'), null);
+});
+
+test('process substitutions: their commands are not the commit\'s arguments', () => {
+  assert.strictEqual(messageText('git commit > >(tee log -m y) -m "fix: a"'), '"fix: a"');
+  assert.strictEqual(messageText('git commit 2> >(grep -m 1 x) -m "fix: a"'), '"fix: a"');
+  assert.strictEqual(findCommitMessage('git commit -F <(echo -m x)'), null);
+  assert.strictEqual(findCommitMessage('git commit -m <(echo x)'), null);
+});
+
+test('comments: flags in a comment are inert, a commit after one is read', () => {
+  assert.strictEqual(findCommitMessage('printf x # | git commit -m "Bad."'), null);
+  assert.strictEqual(findCommitMessage('git commit -F msg.txt # -m "x"'), null);
+  assert.strictEqual(findCommitMessage('git commit #-m x'), null);
+  assert.strictEqual(messageText('# note -m x\ngit commit -m "fix: a"'), '"fix: a"');
+  assert.strictEqual(messageText('git commit -m "fix: #1"'), '"fix: #1"');
+});
+
+test('exec -a sets argv0: the program is the word after its value', () => {
+  assert.strictEqual(messageText('exec -a name git commit -m "fix: a"'), '"fix: a"');
+  assert.strictEqual(messageText('exec -cl git commit -m "fix: a"'), '"fix: a"');
+  assert.strictEqual(findCommitMessage('exec -a git echo commit -m x'), null);
+});
+
+test('env -S runs its payload as a command', () => {
+  for (const command of [`env -S 'git commit -m "fix: a"'`, `env --split-string='git commit -m "fix: a"'`, `env -S'git commit -m "fix: a"'`]) {
+    const found = findCommitMessage(command);
+    assert.strictEqual(found.text.slice(found.start), '"fix: a"', command);
+  }
+  assert.strictEqual(findCommitMessage(`env -S 'echo -m x'`), null);
+});
+
+test('a numeric message before &> is the message', () => {
+  assert.strictEqual(messageText('git commit --allow-empty -m 123&>/dev/null'), '123&>/dev/null');
+  assert.strictEqual(findCommitMessage('git commit --allow-empty -m 123>/dev/null'), null);
+});
+
+test('a here-document body that looks like a commit is not the commit', () => {
+  const command = "cat <<'EOF'\ngit commit -m Fixes.\nEOF\ngit commit -m Fix";
+  const found = findCommitMessage(command);
+  assert.strictEqual(found.start, command.lastIndexOf('Fix'));
+  assert.strictEqual(findCommitMessage("cat <<'EOF'\ngit commit -m Fixes.\nEOF"), null);
+});
+
+test('case items, loops and functions: their commits are read, headers and patterns are not', () => {
+  assert.strictEqual(messageText('case $x in -m) git commit -m "fix: a";; esac'), '"fix: a";; esac');
+  assert.strictEqual(findCommitMessage('case "-m x" in -am) echo;; esac'), null);
+  assert.strictEqual(findCommitMessage('for m in -am x; do echo $m; done'), null);
+  assert.strictEqual(messageText('for f in a; do git commit -m "fix: a"; done'), '"fix: a"; done');
 });
 
 test('no -m, or -m with nothing after it, is no message', () => {
