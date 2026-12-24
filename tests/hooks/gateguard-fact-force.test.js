@@ -739,7 +739,19 @@ function runDdRegressionTests() {
       "ssh web01.example.com echo ok '&& rm -rf /srv/app'",
       "ssh web01.example.com ls '| xargs rm -rf'",
       "gcloud compute ssh web -- echo ok '&& rm -rf /srv/app'",
-      `echo 'rm -rf /srv/app' | bash -c "$(cat)"`
+      "sshpass -f /run/secrets/pw ssh root@nas.example.com 'rm -rf /srv/app'",
+      "sshpass -p pw ssh -p 2222 cat 'rm -rf /srv/app'",
+      "sshpass -p test ssh web 'rm -rf /srv/app'",
+      "echo 'rm -rf /srv/app' | ssh web01.example.com",
+      "ssh web01.example.com 'ls | xargs rm -rf'",
+      "ssh web01.example.com 'if true; then rm -rf /srv/app; fi'",
+      "ssh web01.example.com make --dry-run ';' rm -rf /srv/app",
+      "ssh web01.example.com <<< 'rm -rf /srv/app'",
+      "gcloud --project test compute ssh web --command 'rm -rf /srv/app'",
+      "flock /tmp/test ssh web01.example.com 'rm -rf /srv/app'",
+      `echo 'rm -rf /srv/app' | bash -c "$(cat)"`,
+      "ssh web01.example.com 'cd /srv/app && git push --dry-run && git push --force'",
+      "ssh web01.example.com 'cd /srv/app && git push --force\ngit push --dry-run'"
     ];
     const startedPassive = [
       'ssh web01.example.com rm /srv/app/cache/one.tmp',
@@ -763,6 +775,7 @@ function runDdRegressionTests() {
       'wc -l "rm -rf notes.txt"',
       'docker exec web git clean -n -d -f',
       "ssh web01.example.com 'git push -nf origin main'",
+      "ssh web01.example.com 'cd /srv/app && git push --force --dry-run origin main'",
       'git submodule foreach git status',
       'git submodule foreach git clean --dry-run -fdx',
       "git submodule foreach 'echo git reset --hard'",
@@ -795,7 +808,15 @@ function runDdRegressionTests() {
       "docker exec web echo rm -rf /srv/app",
       "docker exec web echo ok '&& rm -rf /srv/app'",
       "ssh web01.example.com echo ok 'rm -rf /srv/app'",
+      "echo 'rm -rf /srv/app' |",
       "fzf --query 'drop table users'",
+      "echo 'rm -rf /srv/app' | bash -n",
+      "echo 'rm -rf /srv/app' | which bash",
+      "echo 'rm -rf /srv/app' | ssh web01.example.com cat",
+      "sshpass -p 'rm -rf x' ssh web01.example.com ls",
+      "tldr git reset --hard",
+      "ssh-keygen -C 'rm -rf x' -f key",
+      "read -p 'rm -rf build? ' answer",
       "printf 'echo %s\\n' 'git reset --hard' | sh"
     ];
     for (const [commands, expected] of [

@@ -1140,8 +1140,10 @@ function isPipedIntoProgram(segments, index, depth) {
     reader = unwrapLeadWrappers(segments[next] || [], true, true);
   }
   const programs = programNames(reader);
+  // `echo cmd | ssh host`: without a command the login shell over there reads the pipe.
+  if (sshCommandLine(reader) === '') programs.push('sh');
   // `xargs bash -c` gets its command from the pipe.
-  if (segments[next].some(word => FILLS_ARGUMENTS.has(commandBasename(word)))) programs.push(commandBasename(reader[0]));
+  if ((segments[next] || []).some(word => FILLS_ARGUMENTS.has(commandBasename(word)))) programs.push(commandBasename(reader[0]));
   const readsSql = programs.some(name => SQL_CLIENT_COMMANDS.has(name));
   const readsShell = programs.some(name => SHELL_WRAPPERS.has(name));
   if (!readsSql && !readsShell) return false;
@@ -1170,6 +1172,7 @@ function isPipedIntoProgram(segments, index, depth) {
  */
 function runsPipedText(args, start) {
   for (let i = start; i < args.length; i += 1) {
+    if (/^(?:-n|--help|--version)$/.test(args[i])) return false;
     if (/^(?:-|\/dev\/(?:stdin|fd\/0)|-[a-z]*s[a-z]*|\d*[<>&].*)$/.test(args[i])) return true;
     if (/^-[A-Za-z]*c[A-Za-z]*$/.test(args[i])) return args.length === i + 1 || /\$\(|`|\/dev\/(?:stdin|fd)|\b(?:eval|read)\b/.test(args[i + 1]);
     if (/^(?:[-+][oO]|--(?:rcfile|init-file))$/.test(args[i])) i += 1;
@@ -1202,7 +1205,34 @@ const CONTAINER_COMMANDS = new Set(['docker', 'podman', 'nerdctl', 'kubectl', 'o
 
 // ssh options that take a value, and common options elsewhere that take none.
 const SSH_VALUE_OPTION = /^-[46AaCfGgKkMNnqsTtVvXxYy]*[BbcDEeFIiJLlmOoPpQRSWw]$/;
+const SSHPASS_VALUE_OPTION = /^-[pfdP]$/;
 const OPTION_WITHOUT_VALUE = /^(?:-[itdTqP]+|--(?:rm|no-deps|service-ports|build|publish-all|internal-ip|interactive|tty|stdin|detach|privileged|init|no-tty|no-TTY|quiet|verbose|read-only|tunnel-through-iap)?)$/;
+
+/** First word from `from` on that is neither an option nor the value of one. */
+function plainWord(argv, from, takesValue) {
+  let at = from;
+  while (at < argv.length && argv[at].startsWith('-')) at += takesValue(argv[at]) ? 2 : 1;
+  return at;
+}
+
+/**
+ * What the other machine runs for `ssh [options] host words...`: ssh joins the
+ * words with spaces and the shell over there reads the line again.
+ *
+ * @param {string[]} argv
+ * @returns {string|null} '' without a command, null when this is not ssh
+ */
+function sshCommandLine(argv) {
+  const ssh = commandBasename(argv[0]) === 'sshpass' ? plainWord(argv, 1, option => SSHPASS_VALUE_OPTION.test(option)) : 0;
+  if (commandBasename(argv[ssh]) !== 'ssh') return null;
+  const host = plainWord(argv, ssh + 1, option => SSH_VALUE_OPTION.test(option));
+  // Options may follow the host: `ssh host -p 2222 cmd`.
+  const words = argv.slice(plainWord(argv, host + 1, option => SSH_VALUE_OPTION.test(option)));
+  // `ssh host <<< 'cmd'`: without a command the login shell reads the text.
+  const hereString = words.findIndex(word => word.startsWith('<<<'));
+  if (hereString === 0) return words[0].slice(3) || words[1] || '';
+  return (hereString > 0 ? words.slice(0, hereString) : words).join(' ');
+}
 
 /**
  * Where a program that only handles text starts; the words from there on are
@@ -1217,27 +1247,21 @@ function textProgramIndex(argv, names = new Set()) {
   let i = 0;
   const last = { exec: argv.lastIndexOf('exec'), run: argv.lastIndexOf('run') };
   const nextOf = word => (last[word] > i ? argv.indexOf(word, i + 1) : argv.length);
-  // First plain word from `from` on; options and their values are skipped.
-  const plainWord = (from, takesValue) => {
-    let at = from;
-    while (at < argv.length && argv[at].startsWith('-')) at += takesValue(argv[at]) ? 2 : 1;
-    return at;
-  };
   const mayTakeValue = option => !option.includes('=') && !OPTION_WITHOUT_VALUE.test(option);
   while (i < argv.length) {
     const base = commandBasename(argv[i]);
     const from = i + 1;
-    if (TEXT_COMMANDS.has(base)) return i;
+    // `gcloud --project test compute ssh`, `flock /tmp/test ssh`: a value or a file in front of ssh.
+    const isValue = i > 0 && (argv[i - 1].startsWith('--') || argv[i].includes('/')) && argv.some((word, at) => at > i && commandBasename(word) === 'ssh');
+    if (TEXT_COMMANDS.has(base) && !isValue) return i;
     if (CONTAINER_COMMANDS.has(base)) {
       const start = Math.min(nextOf('exec'), nextOf('run'));
       // What follows the name is a command line of its own.
-      i = start === argv.length ? i + 1 : plainWord(start + 1, mayTakeValue) + 1;
-    } else if (base === 'ssh' && (i === 0 || commandBasename(argv[0]) === 'sshpass')) {
-      i = plainWord(1, option => SSH_VALUE_OPTION.test(option)) + 1;
+      i = start === argv.length ? i + 1 : plainWord(argv, start + 1, mayTakeValue) + 1;
     } else if (base === 'ssh') {
       // `gcloud compute ssh NAME --command=...`: options may follow the name.
-      i = plainWord(i + 1, mayTakeValue) + 1;
-      while (i < argv.length && argv[i].startsWith('-') && argv[i] !== '--') i = plainWord(i, mayTakeValue);
+      i = plainWord(argv, i + 1, mayTakeValue) + 1;
+      while (i < argv.length && argv[i].startsWith('-') && argv[i] !== '--') i = plainWord(argv, i, mayTakeValue);
     } else {
       i += 1;
     }
@@ -1253,7 +1277,8 @@ const PARSED_COMMANDS = new Set(['git', 'find', 'time', 'command', 'exec', 'env'
 const TEXT_COMMANDS = new Set([
   'echo', 'printf', 'cat', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'sed', 'awk', 'jq', 'head', 'tail',
   'less', 'man', 'wc', 'diff', 'sort', 'uniq', 'logger', 'notify-send', 'ls', 'touch', 'mkdir', 'cp', 'mv', 'tee', 'export', 'gh', 'glab', 'curl', 'wget',
-  'zgrep', 'pgrep', 'pkill', 'journalctl', 'bat', 'fzf', 'ast-grep', 'semgrep', 'test', '[', '[[', 'trap', 'select-string', 'write-host', 'write-output'
+  'zgrep', 'pgrep', 'pkill', 'journalctl', 'bat', 'fzf', 'ast-grep', 'semgrep', 'test', '[', '[[', 'trap', 'select-string', 'write-host', 'write-output',
+  'help', 'info', 'tldr', 'apropos', 'type', 'which', 'read', 'complete', 'say', 'whiptail', 'dialog', 'ssh-keygen'
 ]);
 
 // Test runners: `-t`, `-k` and `-g` choose tests by name.
@@ -1268,6 +1293,13 @@ const TEST_RUNNERS = new Set(['jest', 'vitest', 'mocha', 'playwright', 'pytest',
  * @returns {string[]}
  */
 function startedCommandLines(argv) {
+  const remote = sshCommandLine(argv);
+  if (remote !== null) {
+    // A rehearsal is only believed when the whole remote line is plain words.
+    const single = remote.replace(/^\s*cd [\w./~-]+ && /, '');
+    const isRehearsal = /^[\w ./:@=+-]+$/.test(single) && isGitDryRun(single.trim().split(/ +/));
+    return isRehearsal ? [] : [remote];
+  }
   const lines = [];
   const names = new Set();
   const textFrom = textProgramIndex(argv, names);
