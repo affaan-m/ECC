@@ -143,13 +143,13 @@ Invece di ricostruire quel processo in ogni prompt, lo installi una volta sola e
 
 ECC è open source con licenza MIT. Oggi funziona al meglio con Claude Code, ha percorsi nativi per i plugin di Codex e Qoder e fornisce adapter con funzionalità limitate per Cursor, OpenCode, Gemini, Zed, GitHub Copilot, Antigravity, Qwen e altri harness. Consulta la [matrice dello stato di supporto](#supporto-alle-piattaforme) prima di dare per scontata la parità di funzionalità.
 
-Accesso a 72 agent, 329 skill e 99 shim di comandi legacy, oltre a hook, regole, memoria, apprendimento continuo e scansione di sicurezza con AgentShield. Gli agent sono specializzati in pianificazione, review, riparazione delle build, sicurezza, architettura e lavoro di dominio.
+Accesso a 72 agent, 330 skill e 100 shim di comandi legacy, oltre a hook, regole, memoria, apprendimento continuo e scansione di sicurezza con AgentShield. Gli agent sono specializzati in pianificazione, review, riparazione delle build, sicurezza, architettura e lavoro di dominio.
 
 | Incluso | Quantità | Cosa ti offre |
 | --- | ---: | --- |
 | Agent | 72 agent | Pianificazione, review, riparazione delle build, sicurezza, architettura e lavoro di dominio |
-| Skill | 329 skill | TDD, ricerca, sicurezza, documentazione, frontend, dati, ML, operations e altro ancora |
-| Comandi | 99 comandi | Punti di ingresso comodi mentre ECC passa a un'interfaccia basata prima di tutto sulle skill |
+| Skill | 330 skill | TDD, ricerca, sicurezza, documentazione, frontend, dati, ML, operations e altro ancora |
+| Comandi | 100 comandi | Punti di ingresso comodi mentre ECC passa a un'interfaccia basata prima di tutto sulle skill |
 | Hook e memoria | Runtime | Applicazione delle regole, riepiloghi di sessione, apprendimento continuo, instinct e controlli sul contesto |
 | Regole | Selettivo | Standard sempre caricati, che scegli per linguaggio o progetto |
 | AgentShield | Incluso | Scansione di prompt, hook, configurazione MCP, permessi, segreti e file degli agent |
@@ -862,8 +862,8 @@ Promozione a stabile della linea 2.0: substrato del control pane, servizio per i
 ```text
 ECC/
 |-- agents/           # 72 subagent specializzati a cui delegare
-|-- skills/           # 329 workflow riutilizzabili caricati su richiesta
-|-- commands/         # 99 shim di slash command mantenuti
+|-- skills/           # 330 workflow riutilizzabili caricati su richiesta
+|-- commands/         # 100 shim di slash command mantenuti
 |-- rules/            # standard comuni e per linguaggio, opt-in
 |-- hooks/            # automazione di runtime e applicazione delle regole
 |-- scripts/          # installazione, riparazione, sync, orchestrazione e controlli

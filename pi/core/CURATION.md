@@ -1,6 +1,6 @@
 # Curation
 
-pi/core includes 139 of 329 skills and 24 of 99 commands from the root of ECC.
+pi/core includes 139 of 330 skills and 24 of 100 commands from the root of ECC.
 Everything excluded is listed here with its reason.
 
 ## Rules
@@ -97,6 +97,7 @@ Exclude anything that:
 | `homelab-wireguard-vpn` | homelab niche domain pack |
 | `hookify-rules` | hookify (Claude-Code-only hooks) |
 | `i18n-sync` | built around a third-party npm CLI (locakit) with external source links; not self-contained |
+| `instinct-enforce` | Claude-Code-only PreToolUse hook for continuous-learning instincts |
 | `inventory-demand-planning` | supply chain niche domain |
 | `investor-materials` | fundraising/marketing content |
 | `investor-outreach` | fundraising outreach |
@@ -239,6 +240,7 @@ Exclude anything that:
 | `hookify-help` | hookify (Claude-Code-only hooks) |
 | `hookify-list` | hookify (Claude-Code-only hooks) |
 | `hookify` | hookify (Claude-Code-only hooks) |
+| `instinct-enforce` | instincts (continuous-learning) |
 | `instinct-export` | instincts (continuous-learning) |
 | `instinct-import` | instincts (continuous-learning) |
 | `instinct-status` | instincts (continuous-learning) |

@@ -1,6 +1,6 @@
 {
   "coverage": {
-    "skills": 329,
+    "skills": 330,
     "withTriggers": 43
   },
   "generatedAt": "2026-12-21T12:11:19.440Z",
@@ -10,7 +10,7 @@
     "id": "hand-seeded",
     "source": "manual-curation-pending-regeneration"
   },
-  "registryDigest": "7826adc3752106e09168ca0d376f11e081f30de6f1d41535729e1bb0ff07c788",
+  "registryDigest": "cfc780e07c293d4b02d6eeb314479006993a07d2d7b38ce1f8538fba63e67ba5",
   "schemaVersion": 1,
   "triggers": {
     "skill:agent-runtime-gateway-smoke-test": [

@@ -392,7 +392,7 @@ Falls du Methoden gestapelt hast, räume in dieser Reihenfolge auf:
 /plugin list ecc@ecc
 ```
 
-**Das war's!** Du hast nun Zugriff auf 72 Agents, 329 Skills und 99 Legacy-Command-Shims.
+**Das war's!** Du hast nun Zugriff auf 72 Agents, 330 Skills und 100 Legacy-Command-Shims.
 
 ### Dashboard-GUI
 
@@ -1426,8 +1426,8 @@ Die Konfiguration wird automatisch aus `.opencode/opencode.json` erkannt.
 | Feature | Claude Code | OpenCode | Status |
 |---------|-------------|----------|--------|
 | Agents | PASS: 72 Agents | PASS: 12 Agents | **Claude Code führt** |
-| Commands | PASS: 99 Commands | PASS: 35 Commands | **Claude Code führt** |
-| Skills | PASS: 329 Skills | PASS: 37 Skills | **Claude Code führt** |
+| Commands | PASS: 100 Commands | PASS: 35 Commands | **Claude Code führt** |
+| Skills | PASS: 330 Skills | PASS: 37 Skills | **Claude Code führt** |
 | Hooks | PASS: 8 Event-Typen | PASS: 11 Events | **OpenCode hat mehr!** |
 | Rules | PASS: 29 Rules | PASS: 13 Instructions | **Claude Code führt** |
 | MCP-Server | PASS: 14 Server | PASS: Vollständig | **Vollständige Parität** |
@@ -1587,8 +1587,8 @@ ECC ist das **erste Plugin, das jedes große KI-Coding-Tool ausreizt**. So vergl
 | Feature | Claude Code | Cursor IDE | Codex CLI | OpenCode | GitHub Copilot |
 |---------|------------|------------|-----------|----------|----------------|
 | **Agents** | 72 | Gemeinsam (AGENTS.md) | Gemeinsam (AGENTS.md) | 12 | Nicht verfügbar |
-| **Commands** | 99 | Gemeinsam | Instruction-basiert | 35 | 5 Prompts |
-| **Skills** | 329 | Gemeinsam | 10 (natives Format) | 37 | Über Instructions |
+| **Commands** | 100 | Gemeinsam | Instruction-basiert | 35 | 5 Prompts |
+| **Skills** | 330 | Gemeinsam | 10 (natives Format) | 37 | Über Instructions |
 | **Hook-Events** | 8 Typen | 15 Typen | Noch keine | 11 Typen | Keine |
 | **Hook-Skripte** | 20+ Skripte | 16 Skripte (DRY-Adapter) | Nicht verfügbar | Plugin-Hooks | Nicht verfügbar |
 | **Rules** | 34 (common + Sprache) | 34 (YAML-Frontmatter) | Instruction-basiert | 13 Instructions | 1 stets aktive Datei |
