@@ -382,10 +382,14 @@ async function runWindowsLock(shell) {
 }
 
 (async () => {
-  const windowsShell = isWindows && spawnSync('python', ['--version']).status === 0 ? findShellBinary() : null;
-  if (windowsShell) {
-    await asyncTest('native Windows waits for a busy lock and recovers from a terminated owner', () => runWindowsLock(windowsShell));
-  } else if (!isWindows && hasPython) {
+  if (isWindows) {
+    await asyncTest('native Windows waits for a busy lock and recovers from a terminated owner', async () => {
+      const shell = findShellBinary();
+      assert.ok(shell, 'Git Bash is required for this test');
+      assert.strictEqual(spawnSync('python', ['--version']).status, 0, 'python on PATH is required for this test');
+      await runWindowsLock(shell);
+    });
+  } else if (hasPython) {
     await asyncTest('sequential invocations increment the counter exactly once each', runSequential);
     await asyncTest('concurrent invocations never lose a counter increment', runConcurrent);
     await asyncTest('stranded mkdir lock cannot delay or freeze later observations', runStrandedLock);
@@ -402,7 +406,7 @@ async function runWindowsLock(shell) {
         () => runCounterBoundary('08\n', 20, 9, forcePython));
     }
   } else {
-    console.log('  - skipping shell-execution tests (requires python, and Git Bash on Windows)');
+    console.log('  - skipping shell-execution tests (requires python3)');
   }
 
   console.log('\n=== Test Results ===');
