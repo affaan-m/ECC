@@ -1094,6 +1094,30 @@ test('reads --% at the end of a plain word as part of the word', () => {
   }
 });
 
+test('reads --%<# in a command as a word and not as the start of a comment', () => {
+  const remove = 'Remove-Item -Force C:/tmp/demo';
+  for (const before of [
+    'cmd --%<#', 'icacls $x --%<#', 'cmd--%<#', 'cmd a--%<#', 'cmd $x.y--%<#', 'cmd "a"--%<#', 'cmd (1)--%<#',
+    'cmd -n:--%<#', 'cmd a, --%<#', 'cmd > --%<#', '$o = cmd --%<#', 'cmd --%<#a;', 'cmd --%<##', 'cmd --%<#<#',
+    '$i --%<# c #> 3; cmd a, --%<#', "$i --%<# don't #> 3; cmd --%<#",
+  ]) {
+    const command = `${before}\n${remove}`;
+    assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+  }
+  expectRules(`cmd --%<##; ${remove}`, [RULES.REMOVE_FORCE]);
+  expectRules(`cmd --%<#$(${remove})`, [RULES.REMOVE_FORCE]);
+  // The end of a subexpression is found past it, also when a `#>` comes later.
+  for (const [open, close] of [['"', '"'], ['"', ' #>"'], ['@"\n', '\n"@'], ['@"\n', '\n"@\n<# c #>']]) {
+    expectRules(`${open}$(cmd --%<#\n${remove})${close}`, [RULES.REMOVE_FORCE]);
+  }
+  // After a value it is two operators and a comment.
+  for (const value of ['$i', '$x.y', '1', '$x.\nfoo']) {
+    expectSafe(`${value} --%<# c #> 3`);
+    expectSafe(`${value} --%<# ${remove} #> 3`);
+  }
+  expectSafe('cmd --%<#\nGet-ChildItem');
+});
+
 test('splits a stop-parsing tail for a child PowerShell as Windows does', () => {
   const remove = 'Remove-Item -Force C:/tmp/demo';
   for (const tail of [

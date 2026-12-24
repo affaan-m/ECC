@@ -236,14 +236,14 @@ function hereStringClosingEnd(input, openerLineEnd, quote) {
 
 // Expandable here-strings execute their unescaped subexpressions while the
 // string value is being formed, independently of any later consumer.
-function collectHereStringSubexpressions(input, start, end, executablePayloads) {
+function collectHereStringSubexpressions(input, start, end, executablePayloads, stopParsing) {
   for (let offset = start; offset < end; offset += 1) {
     if (input[offset] === '`') {
       offset += 1;
       continue;
     }
     if (input[offset] !== '$' || input[offset + 1] !== '(') continue;
-    const group = readBalancedGroup(input, offset + 1, '(', ')');
+    const group = readBalancedGroup(input, offset + 1, '(', ')', stopParsing);
     if (!group || group.end > end) break;
     executablePayloads.push(group.body);
     offset = group.end - 1;
@@ -299,6 +299,13 @@ function isStopParsingToken(input, index, memberNameStart) {
   return after === undefined || (/[\s\u0085;,(){}|&]/.test(after) && after !== '\uFEFF');
 }
 
+// `--%<#` goes on as one word in a command, up to a blank or a delimiter, so its
+// `<#` starts no comment. After a value it is the operators and a comment.
+function readStopParsingWord(input, index) {
+  if (!input.startsWith('--%<#', index)) return '';
+  return input.slice(index).match(/^(?:[^\s\u0085;,(){}|&"'`$]|\uFEFF)+/)[0];
+}
+
 // Blanks and comments, which may stand between `.` or `::` and a member name.
 function isMemberTrivia(state, input, index) {
   const char = input[index];
@@ -336,7 +343,7 @@ function followsNativeCommand(input, index, memberNameStart) {
   const start = from + boundary + 1 + head.slice(boundary + 1).search(/\S|$/);
   if (start === memberNameStart) return false;
   const after = input[index + 3];
-  return (after === undefined || /[ \t\r\n]/.test(after)) && NATIVE_COMMAND_HEAD.test(head.slice(boundary + 1));
+  return (after === undefined || /[ \t\r\n<]/.test(after)) && NATIVE_COMMAND_HEAD.test(head.slice(boundary + 1));
 }
 
 // The tail ends at a line break, or outside double quotes at a pipe or `&&`.
@@ -353,9 +360,10 @@ function stopParsingTailEnd(input, start) {
 
 // What one scan knows about stop-parsing tokens: the `readings` chosen for its
 // ambiguous ones in the order they are met (`false` for the operators `--` and
-// `%`), how many it met, and the tails it took out of the text.
+// `%`), how many it met, whether it met any token, and the tails it took out of
+// the text.
 function createStopParsing(readings, tailName) {
-  return { readings, tailName, ambiguous: 0, tails: [] };
+  return { readings, tailName, ambiguous: 0, found: false, tails: [] };
 }
 
 // The start of the words that stand for the tails of one command. It carries a
@@ -372,12 +380,16 @@ function createStopParsingTailName(command) {
  * commands that run it look it up with `withStopParsingTail`.
  */
 function readStopParsingToken(input, index, stopParsing, memberNameStart) {
-  if (!stopParsing || !isStopParsingToken(input, index, memberNameStart)) return null;
+  if (!stopParsing) return null;
+  const word = readStopParsingWord(input, index);
+  if (!word && !isStopParsingToken(input, index, memberNameStart)) return null;
+  stopParsing.found = true;
   if (!followsNativeCommand(input, index, memberNameStart)) {
     const reading = stopParsing.readings[stopParsing.ambiguous];
     stopParsing.ambiguous += 1;
     if (reading === false) return { start: index, end: index + 3, value: STOP_PARSING_OPERATOR };
   }
+  if (word) return { start: index, end: index + word.length, value: STOP_PARSING_OPERATOR };
   const end = stopParsingTailEnd(input, index + 3);
   stopParsing.tails.push(input.slice(index + 3, end));
   return { start: index, end, value: ` ${stopParsing.tailName}${stopParsing.tails.length - 1}__ ` };
@@ -488,7 +500,7 @@ function normalizeHereStrings(input, executablePayloads = [], stopParsing = null
       value: `'${content.replace(/'/g, "''")}'`,
     });
     if (quote === '"') {
-      collectHereStringSubexpressions(input, openerLineEnd + 1, contentEnd, executablePayloads);
+      collectHereStringSubexpressions(input, openerLineEnd + 1, contentEnd, executablePayloads, stopParsing);
     }
 
     if (closingEnd === -1) break;
@@ -524,13 +536,20 @@ function stripPowerShellComments(input) {
  * Read one balanced PowerShell container. Quotes do not affect delimiter
  * balance, and a backtick protects exactly the following character. Callers
  * stop after the first unmatched opener, which keeps malformed input linear.
+ * With `stopParsing`, `--%<#` is a word here. The scan without it reads the
+ * comment.
  */
-function readBalancedGroup(input, openingIndex, open, close) {
+function readBalancedGroup(input, openingIndex, open, close, stopParsing = null) {
   let depth = 1;
   const state = createLexState();
 
   for (let index = openingIndex + 1; index < input.length; index += 1) {
     let end = consumeInertChar(state, input, index);
+    const word = end === -1 && stopParsing ? readStopParsingWord(input, index) : '';
+    if (word) {
+      stopParsing.found = true;
+      end = index + word.length - 1;
+    }
     if (end === -1) end = openInertRegion(state, input, index);
     if (end !== -1) {
       index = end;
@@ -1148,7 +1167,7 @@ function extractExecutableContainers(input, options = {}) {
     const container = readContainerOpener(scan, index);
     if (!container) continue;
 
-    const group = readBalancedGroup(input, container.openingIndex, container.open, container.close);
+    const group = readBalancedGroup(input, container.openingIndex, container.open, container.close, options.stopParsing);
     if (!group) {
       maskRange(scan.masked, index, input.length);
       break;
@@ -2456,6 +2475,7 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   const { bodies, deferredFunctions, outer } = extractExecutableContainers(withoutComments, {
     ...options,
     staticScalars: state.staticScalars,
+    stopParsing: state.stopParsing,
   });
   registerDeferredBindings(state, deferredFunctions.map(definition => ({
     ...definition, depth, blockDepth: blockDepth + 1
@@ -2541,7 +2561,7 @@ function scanStopParsingReadings(command, findings, analysis) {
     const stopParsing = createStopParsing(readings, tailName);
     scanCommand(command, findings, analysis, stopParsing);
     if (scans === 1) {
-      if (stopParsing.ambiguous === 0 && stopParsing.tails.length === 0) return;
+      if (!stopParsing.found) return;
       scanCommand(command, findings, analysis);
     }
 
