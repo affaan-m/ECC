@@ -54,6 +54,8 @@ function inRepoWithCommittedFile(fn) {
     git(repoDir, 'init', '-q');
     git(repoDir, 'config', 'user.name', 'ECC Test');
     git(repoDir, 'config', 'user.email', 'ecc@example.com');
+    // A global commit.gpgsign would make the fixture's own commit need a key.
+    git(repoDir, 'config', 'commit.gpgsign', 'false');
     fs.writeFileSync(path.join(repoDir, 'index.js'), 'const clean = true;\n');
     git(repoDir, 'add', 'index.js');
     git(repoDir, 'commit', '-q', '-m', 'chore: init');
@@ -133,6 +135,44 @@ test('quoted options, an empty attached value, redirections and pipes reach the 
     assert.strictEqual(hook.validateCommitMessage(command).message, 'Fix stuff.', command);
     assert.deepStrictEqual(issueTypes(command), ['format', 'punctuation'], command);
   }
+});
+
+test('a here-document given to a quoted attached option is read like a separate one', () => {
+  for (const command of [
+    'git commit "-m$(cat <<\'EOF\'\nfix: handle input\nEOF\n)"',
+    'git commit "--message=$(cat <<\'EOF\'\nfix: handle input\nEOF\n)"',
+  ]) {
+    const res = hook.validateCommitMessage(command);
+    assert.strictEqual(res.message, 'fix: handle input', command);
+    assert.deepStrictEqual(res.issues, [], command);
+  }
+});
+
+test('shell structure decides which command is the commit', () => {
+  const real = [
+    'if git diff --quiet; then :; else git commit -am "Fix stuff."; fi',
+    '! git commit -m "Fix stuff."',
+    '{ git commit -m "Fix stuff."; }',
+    'git commit \\\n  -m "Fix stuff."',
+    'git commit > >(tee log -m "fix: y") -m "Fix stuff."',
+    'exec -a name git commit -m "Fix stuff."',
+    "cat <<'EOF'\ngit commit -m \"feat: body\"\nEOF\ngit commit -m \"Fix stuff.\"",
+  ];
+  for (const command of real) {
+    assert.strictEqual(hook.validateCommitMessage(command).message, 'Fix stuff.', command);
+  }
+  const none = [
+    'printf x # | git commit -m "Bad."',
+    'if git diff --quiet; then echo -am "Bad."; fi',
+    '{ echo -am "Bad."; }',
+    'git commit -F <(echo -m "Bad.")',
+    'exec -a git echo commit -m "Bad."',
+  ];
+  for (const command of none) assert.strictEqual(hook.validateCommitMessage(command), null, command);
+});
+
+test('a numeric message before &> is checked', () => {
+  assert.deepStrictEqual(issueTypes('git commit --allow-empty -m 123&>/dev/null'), ['format']);
 });
 
 test('a literal double quote in a here-document body keeps the whole message', () => {

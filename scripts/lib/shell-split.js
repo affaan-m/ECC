@@ -382,4 +382,4 @@ function heredocBodyRanges(command) {
   return ranges;
 }
 
-module.exports = { heredocBodyRanges, readWord, splitShellSegments };
+module.exports = { decodeAnsiC, heredocBodyRanges, readWord, splitShellSegments };
