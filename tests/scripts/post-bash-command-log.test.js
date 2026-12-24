@@ -699,6 +699,16 @@ if (
       sanitizeCommand("cat <<EOF\nhello\nEOF\n# don't\nPASSWORD= git status"),
       "cat <<EOF hello EOF # don't PASSWORD= git status"
     );
+    // Escaped space before `#` is part of the word, not a comment start.
+    assert.strictEqual(
+      sanitizeCommand('env NOTE=a\\ #note cat > app.ini <<EOF\npassword= synthetic-value\nEOF'),
+      'env NOTE=a\\ #note cat > app.ini <<EOF password=<REDACTED> EOF'
+    );
+    // Quoted credentials inside shell comments stay completely redacted.
+    assert.strictEqual(
+      sanitizeCommand('echo ok # login "--password=first second"'),
+      'echo ok # login "--password=<REDACTED>"'
+    );
 
     // Nonbreaking spaces are not shell separators and must never leave password tails visible.
     const nbspCases = [

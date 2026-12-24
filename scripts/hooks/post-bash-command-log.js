@@ -212,11 +212,63 @@ function isShellWordBreak(ch) {
     || ch === '>' || ch === '(' || ch === ')';
 }
 
-// Compute exact [bodyStart, bodyEnd) character ranges of confirmed heredoc bodies
-// so assignments after a closing delimiter revert to normal shell parsing.
-// Skips quoted, escaped, and commented `<<` operators as well as `<<<` here-strings,
-// and handles multiple heredocs declared on one line and escaped/quoted delimiters
-// such as `<<\EOF` or `<<'END-TAG'`.
+function advanceHeredocRange(ranges, idx, pos) {
+  while (idx < ranges.length && ranges[idx][1] <= pos) idx++;
+  const inRange = idx < ranges.length && pos >= ranges[idx][0] && pos < ranges[idx][1];
+  return { idx, range: inRange ? ranges[idx] : null };
+}
+
+function skipHeredocDelim(line, start) {
+  let i = start;
+  while (i < line.length && !isShellWordBreak(line[i])) {
+    if (isQuoteStart(line, i)) i = skipQuoted(line, i);
+    else i += line[i] === '\\' && i + 1 < line.length ? 2 : 1;
+  }
+  return i;
+}
+
+function scanHeredocHeaderLine(line, quote, pending) {
+  let i = 0;
+  let lineContinued = false;
+  let wordStart = true;
+  while (i < line.length) {
+    const ch = line[i];
+    if (quote !== null) {
+      if (quote !== "'" && ch === '\\') {
+        if (i + 1 >= line.length) { lineContinued = true; break; }
+        i += 2;
+      } else {
+        if (ch === (quote === '"' ? '"' : "'")) quote = null;
+        i++;
+      }
+    } else if (ch === '\\') {
+      if (i + 1 >= line.length) { lineContinued = true; break; }
+      wordStart = false;
+      i += 2;
+    } else if (ch === '#' && wordStart) {
+      break;
+    } else if (isQuoteStart(line, i)) {
+      quote = line[i] === '$' ? "$'" : line[i];
+      wordStart = false;
+      i += quote.length;
+    } else if (ch === '<' && line[i + 1] === '<') {
+      if (line[i + 2] === '<') { wordStart = true; i += 3; continue; }
+      i += 2;
+      const stripTabs = line[i] === '-';
+      if (stripTabs) i++;
+      while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i++;
+      const delimEnd = skipHeredocDelim(line, i);
+      if (delimEnd > i) pending.push({ stripTabs, delim: unquoteHeredocDelim(line.slice(i, delimEnd)) });
+      wordStart = delimEnd < line.length ? isShellWordBreak(line[delimEnd]) : false;
+      i = delimEnd;
+    } else {
+      wordStart = isShellWordBreak(ch);
+      i++;
+    }
+  }
+  return { quote, lineContinued };
+}
+
 function findHeredocRanges(text) {
   const ranges = [];
   const pending = [];
@@ -226,9 +278,7 @@ function findHeredocRanges(text) {
   let quote = null;
   while (pos <= text.length) {
     const nl = text.indexOf('\n', pos);
-    const lineEnd = nl < 0 ? text.length : nl;
-    const rawLine = text.slice(pos, lineEnd);
-    const line = rawLine.replace(/\r$/, '');
+    const line = text.slice(pos, nl < 0 ? text.length : nl).replace(/\r$/, '');
     if (active) {
       const candidate = active.stripTabs ? line.replace(/^\t+/, '') : line;
       if (candidate === active.delim) {
@@ -237,46 +287,9 @@ function findHeredocRanges(text) {
         bodyStart = active ? (nl < 0 ? text.length : nl + 1) : -1;
       }
     } else {
-      let i = 0;
-      let lineContinued = false;
-      while (i < line.length) {
-        const ch = line[i];
-        if (quote !== null) {
-          if (quote !== "'" && ch === '\\') {
-            if (i + 1 < line.length) { i += 2; continue; }
-            lineContinued = true;
-            break;
-          }
-          if (ch === (quote === '"' ? '"' : "'")) quote = null;
-          i++;
-        } else if (ch === '\\') {
-          if (i + 1 < line.length) { i += 2; continue; }
-          lineContinued = true;
-          break;
-        } else if (ch === '#' && (i === 0 || isShellWordBreak(line[i - 1]))) {
-          break;
-        } else if (isQuoteStart(line, i)) {
-          quote = line[i] === '$' ? "$'" : line[i];
-          i += quote.length;
-        } else if (ch === '<' && line[i + 1] === '<') {
-          if (line[i + 2] === '<') { i += 3; continue; }
-          i += 2;
-          const stripTabs = line[i] === '-';
-          if (stripTabs) i++;
-          while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i++;
-          const delimStart = i;
-          while (i < line.length && !isShellWordBreak(line[i])) {
-            if (isQuoteStart(line, i)) i = skipQuoted(line, i);
-            else i += line[i] === '\\' && i + 1 < line.length ? 2 : 1;
-          }
-          if (i > delimStart) {
-            pending.push({ stripTabs, delim: unquoteHeredocDelim(line.slice(delimStart, i)) });
-          }
-        } else {
-          i++;
-        }
-      }
-      if (pending.length > 0 && nl >= 0 && quote === null && !lineContinued) {
+      const scanned = scanHeredocHeaderLine(line, quote, pending);
+      quote = scanned.quote;
+      if (pending.length > 0 && nl >= 0 && quote === null && !scanned.lineContinued) {
         active = pending.shift();
         bodyStart = nl + 1;
       }
@@ -284,9 +297,7 @@ function findHeredocRanges(text) {
     if (nl < 0) break;
     pos = nl + 1;
   }
-  if (active && bodyStart >= 0 && bodyStart < text.length) {
-    ranges.push([bodyStart, text.length]);
-  }
+  if (active && bodyStart >= 0 && bodyStart < text.length) ranges.push([bodyStart, text.length]);
   return ranges;
 }
 
@@ -319,160 +330,124 @@ const SHELL_WRAPPERS = new Set(['env', 'sudo', 'command', 'exec', 'nohup']);
 const ASSIGN_PREFIX_RE = /[A-Za-z_]\w*=/y;
 const CMD_WORD_RE = /[^ \t\r\n;|&()`\\]+/y;
 
-function createCommandStartTracker(text, heredocRanges = []) {
-  let pos = 0;
-  let heredocIdx = 0;
-  let prefixOk = true;
-  let inAssignValue = false;
-  let quote = null;
-  const stack = [];
+function stepTrackerQuote(text, s) {
+  if (s.quote !== "'" && text[s.pos] === '\\') s.pos += 2;
+  else {
+    if (text[s.pos] === (s.quote === '"' ? '"' : "'")) s.quote = null;
+    s.pos++;
+  }
+}
 
+function stepTrackerSub(text, s, ch) {
+  if (ch === '`') {
+    if (s.stack.length > 0 && s.stack[s.stack.length - 1].kind === 'backtick') {
+      const frame = s.stack.pop();
+      s.prefixOk = frame.outerPrefixOk;
+      s.inAssignValue = frame.outerAssignValue;
+    } else {
+      s.stack.push({ kind: 'backtick', outerPrefixOk: s.inAssignValue, outerAssignValue: s.inAssignValue });
+      s.prefixOk = true;
+      s.inAssignValue = false;
+    }
+    s.pos++;
+  } else if (ch === '$' && text[s.pos + 1] === '(') {
+    s.stack.push({ kind: 'paren', outerPrefixOk: s.inAssignValue, outerAssignValue: s.inAssignValue });
+    s.prefixOk = true; s.inAssignValue = false; s.pos += 2;
+  } else if (ch === '(') {
+    s.stack.push({ kind: 'paren', outerPrefixOk: false, outerAssignValue: false });
+    s.prefixOk = true; s.inAssignValue = false; s.pos++;
+  } else {
+    const frame = s.stack.length > 0 && s.stack[s.stack.length - 1].kind === 'paren' ? s.stack.pop() : null;
+    s.prefixOk = frame ? frame.outerPrefixOk : false;
+    s.inAssignValue = frame ? frame.outerAssignValue : false;
+    s.pos++;
+  }
+  s.wordStart = true;
+}
+
+function stepTrackerPlain(text, s, index, ch) {
+  if (ch === ' ' || ch === '\t' || ch === '\r') { s.inAssignValue = false; s.wordStart = true; s.pos++; return; }
+  if (ch === '\n' || ch === ';' || ch === '|' || ch === '&') {
+    s.inAssignValue = false; s.prefixOk = true; s.wordStart = true; s.pos++; return;
+  }
+  if (isQuoteStart(text, s.pos)) {
+    if (!s.inAssignValue) s.prefixOk = false;
+    s.quote = text[s.pos] === '$' ? "$'" : text[s.pos];
+    s.wordStart = false; s.pos += s.quote.length; return;
+  }
+  if (s.inAssignValue || !s.prefixOk) { s.wordStart = isShellWordBreak(ch); s.pos++; return; }
+  ASSIGN_PREFIX_RE.lastIndex = s.pos;
+  const eq = ASSIGN_PREFIX_RE.exec(text);
+  if (eq && s.pos + eq[0].length <= index) { s.pos += eq[0].length; s.inAssignValue = true; s.wordStart = false; return; }
+  CMD_WORD_RE.lastIndex = s.pos;
+  const word = CMD_WORD_RE.exec(text);
+  if (word && s.pos + word[0].length <= index && SHELL_WRAPPERS.has(word[0])) {
+    s.pos += word[0].length; s.wordStart = false; return;
+  }
+  s.prefixOk = false; s.wordStart = false;
+  s.pos += word && s.pos + word[0].length <= index ? word[0].length : 1;
+}
+
+function createCommandStartTracker(text, heredocRanges = []) {
+  const s = { pos: 0, hIdx: 0, prefixOk: true, inAssignValue: false, quote: null, wordStart: true, stack: [] };
   return function startsShellCommandAt(index) {
-    while (pos < index) {
-      while (heredocIdx < heredocRanges.length && heredocRanges[heredocIdx][1] <= pos) {
-        heredocIdx++;
-      }
-      if (heredocIdx < heredocRanges.length
-        && pos >= heredocRanges[heredocIdx][0]
-        && pos < heredocRanges[heredocIdx][1]) {
-        pos = heredocRanges[heredocIdx][1];
-        heredocIdx++;
-        if (quote === null) {
-          prefixOk = true;
-          inAssignValue = false;
-        }
+    while (s.pos < index) {
+      const adv = advanceHeredocRange(heredocRanges, s.hIdx, s.pos);
+      s.hIdx = adv.idx;
+      if (adv.range) {
+        s.pos = adv.range[1]; s.hIdx++;
+        if (s.quote === null) { s.prefixOk = true; s.inAssignValue = false; s.wordStart = true; }
         continue;
       }
-      if (quote !== null) {
-        if (quote !== "'" && text[pos] === '\\') {
-          pos += 2;
-        } else {
-          if (text[pos] === (quote === '"' ? '"' : "'")) quote = null;
-          pos++;
-        }
-        continue;
-      }
-      const ch = text[pos];
-      if (ch === '#' && (pos === 0 || isShellWordBreak(text[pos - 1]))) {
-        const nl = text.indexOf('\n', pos);
-        pos = nl < 0 || nl >= index ? index : nl + 1;
-        if (nl >= 0 && nl < index) {
-          prefixOk = true;
-          inAssignValue = false;
-        }
-        continue;
-      }
-      if (ch === '\\') {
-        if (text[pos + 1] === '\n') {
-          // Escaped newline is a line continuation: preserve command context.
-          pos += 2;
-        } else {
-          if (!inAssignValue) prefixOk = false;
-          pos += 2;
-        }
-        continue;
-      }
-      if (ch === '`') {
-        if (stack.length > 0 && stack[stack.length - 1].kind === 'backtick') {
-          const frame = stack.pop();
-          prefixOk = frame.outerPrefixOk;
-          inAssignValue = frame.outerAssignValue;
-        } else {
-          // A substitution outside an assignment value supplies the command word.
-          stack.push({ kind: 'backtick', outerPrefixOk: inAssignValue, outerAssignValue: inAssignValue });
-          prefixOk = true;
-          inAssignValue = false;
-        }
-        pos++;
-        continue;
-      }
-      if (ch === '$' && text[pos + 1] === '(') {
-        stack.push({ kind: 'paren', outerPrefixOk: inAssignValue, outerAssignValue: inAssignValue });
-        prefixOk = true;
-        inAssignValue = false;
-        pos += 2;
-        continue;
-      }
-      if (ch === '(') {
-        stack.push({ kind: 'paren', outerPrefixOk: false, outerAssignValue: false });
-        prefixOk = true;
-        inAssignValue = false;
-        pos++;
-        continue;
-      }
-      if (ch === ')') {
-        if (stack.length > 0 && stack[stack.length - 1].kind === 'paren') {
-          const frame = stack.pop();
-          prefixOk = frame.outerPrefixOk;
-          inAssignValue = frame.outerAssignValue;
-        } else {
-          prefixOk = false;
-          inAssignValue = false;
-        }
-        pos++;
-        continue;
-      }
-      if (inAssignValue) {
-        if (ch === ' ' || ch === '\t' || ch === '\r') {
-          inAssignValue = false;
-          pos++;
-        } else if (ch === '\n' || ch === ';' || ch === '|' || ch === '&') {
-          inAssignValue = false;
-          prefixOk = true;
-          pos++;
-        } else if (isQuoteStart(text, pos)) {
-          quote = text[pos] === '$' ? "$'" : text[pos];
-          pos += quote.length;
-        } else {
-          pos++;
-        }
-        continue;
-      }
-      if (ch === ' ' || ch === '\t' || ch === '\r') {
-        pos++;
-      } else if (ch === '\n' || ch === ';' || ch === '|' || ch === '&') {
-        prefixOk = true;
-        pos++;
-      } else if (isQuoteStart(text, pos)) {
-        prefixOk = false;
-        quote = text[pos] === '$' ? "$'" : text[pos];
-        pos += quote.length;
-      } else if (prefixOk) {
-        ASSIGN_PREFIX_RE.lastIndex = pos;
-        const eq = ASSIGN_PREFIX_RE.exec(text);
-        if (eq && pos + eq[0].length <= index) {
-          pos += eq[0].length;
-          inAssignValue = true;
-          continue;
-        }
-        CMD_WORD_RE.lastIndex = pos;
-        const word = CMD_WORD_RE.exec(text);
-        if (word && pos + word[0].length <= index && SHELL_WRAPPERS.has(word[0])) {
-          pos += word[0].length;
-          continue;
-        }
-        prefixOk = false;
-        if (word && pos + word[0].length <= index) {
-          pos += word[0].length;
-        } else {
-          pos++;
-        }
+      if (s.quote !== null) { stepTrackerQuote(text, s); continue; }
+      const ch = text[s.pos];
+      if (ch === '#' && s.wordStart) {
+        const nl = text.indexOf('\n', s.pos);
+        s.pos = nl < 0 || nl >= index ? index : nl + 1;
+        if (nl >= 0 && nl < index) { s.prefixOk = true; s.inAssignValue = false; s.wordStart = true; }
+      } else if (ch === '\\') {
+        if (text[s.pos + 1] === '\n') { s.wordStart = true; }
+        else { if (!s.inAssignValue) s.prefixOk = false; s.wordStart = false; }
+        s.pos += 2;
+      } else if (ch === '`' || ch === '(' || ch === ')' || (ch === '$' && text[s.pos + 1] === '(')) {
+        stepTrackerSub(text, s, ch);
       } else {
-        pos++;
+        stepTrackerPlain(text, s, index, ch);
       }
     }
-    return prefixOk && !inAssignValue;
+    return s.prefixOk && !s.inAssignValue;
   };
+}
+
+function advanceShellQuote(text, heredocRanges, s, target) {
+  while (s.scan < target) {
+    const adv = advanceHeredocRange(heredocRanges, s.hIdx, s.scan);
+    s.hIdx = adv.idx;
+    if (adv.range) { s.scan = adv.range[1]; s.hIdx++; s.wordStart = true; s.inComment = false; s.commentOpen = null; continue; }
+    const ch = text[s.scan];
+    if (s.inComment) {
+      if (ch === '\n') { s.inComment = false; s.commentOpen = null; s.wordStart = true; s.scan++; continue; }
+      if (s.commentOpen === null) {
+        if (isQuoteStart(text, s.scan)) { s.commentOpen = ch === '$' ? "$'" : ch; s.scan += s.commentOpen.length; }
+        else s.scan += ch === '\\' ? 2 : 1;
+      } else if (s.commentOpen !== "'" && ch === '\\') s.scan += 2;
+      else { if (ch === (s.commentOpen === '"' ? '"' : "'")) s.commentOpen = null; s.scan++; }
+    } else if (s.open === null) {
+      if (ch === '#' && s.wordStart) { s.inComment = true; s.commentOpen = null; s.scan++; continue; }
+      if (isQuoteStart(text, s.scan)) { s.open = ch === '$' ? "$'" : ch; s.wordStart = false; s.scan += s.open.length; }
+      else if (ch === '\\') { s.wordStart = text[s.scan + 1] === '\n'; s.scan += 2; }
+      else { s.wordStart = isShellWordBreak(ch); s.scan++; }
+    } else if (s.open !== "'" && ch === '\\') s.scan += 2;
+    else { if (ch === (s.open === '"' ? '"' : "'")) s.open = null; s.scan++; }
+  }
 }
 
 // Redact credential values in one pass, tracking the enclosing quote.
 function redactAssignments(text) {
   let out = '';
   let copied = 0;
-  let scan = 0;
-  let scanHeredocIdx = 0;
   let matchHeredocIdx = 0;
-  let open = null; // '"', "'", "$'" or null
+  const quoteState = { scan: 0, hIdx: 0, open: null, wordStart: true, inComment: false, commentOpen: null };
   const heredocRanges = text.includes('<<') ? findHeredocRanges(text) : [];
   const startsShellCommandAt = createCommandStartTracker(text, heredocRanges);
   ASSIGNMENT_KEY.lastIndex = 0;
@@ -486,47 +461,11 @@ function redactAssignments(text) {
       ? /^\S+\s+/.exec(text.slice(match.index + match[0].length))
       : /^(?:bearer|basic|token|bot)(?:\s+|[-_](?=<REDACTED>))/i.exec(text.slice(match.index + match[0].length));
     const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
-    while (matchHeredocIdx < heredocRanges.length && heredocRanges[matchHeredocIdx][1] <= match.index) {
-      matchHeredocIdx++;
-    }
-    const heredocRange = matchHeredocIdx < heredocRanges.length
-      && match.index >= heredocRanges[matchHeredocIdx][0]
-      && match.index < heredocRanges[matchHeredocIdx][1]
-      ? heredocRanges[matchHeredocIdx]
-      : null;
-    // Keep shell quote tracking strictly outside heredoc bodies so body
-    // apostrophes/quotes never leak into shell state or swallow commands.
-    const scanTarget = heredocRange ? heredocRange[0] : valueStart;
-    while (scan < scanTarget) {
-      while (scanHeredocIdx < heredocRanges.length && heredocRanges[scanHeredocIdx][1] <= scan) {
-        scanHeredocIdx++;
-      }
-      if (scanHeredocIdx < heredocRanges.length
-        && scan >= heredocRanges[scanHeredocIdx][0]
-        && scan < heredocRanges[scanHeredocIdx][1]) {
-        scan = heredocRanges[scanHeredocIdx][1];
-        scanHeredocIdx++;
-        continue;
-      }
-      if (open === null) {
-        if (text[scan] === '#' && (scan === 0 || isShellWordBreak(text[scan - 1]))) {
-          const nl = text.indexOf('\n', scan);
-          scan = nl < 0 || nl >= scanTarget ? scanTarget : nl + 1;
-          continue;
-        }
-        if (isQuoteStart(text, scan)) {
-          open = text[scan] === '$' ? "$'" : text[scan];
-          scan += open.length;
-        } else scan += text[scan] === '\\' ? 2 : 1;
-      } else if (open !== "'" && text[scan] === '\\') scan += 2;
-      else {
-        if (text[scan] === (open === '"' ? '"' : "'")) open = null;
-        scan++;
-      }
-    }
-    const effectiveOpen = heredocRange ? null : open;
-    // A shell assignment ending at the equals sign has no value. Spaces
-    // between it and the next command must not make that command a password.
+    const adv = advanceHeredocRange(heredocRanges, matchHeredocIdx, match.index);
+    matchHeredocIdx = adv.idx;
+    const heredocRange = adv.range;
+    advanceShellQuote(text, heredocRanges, quoteState, heredocRange ? heredocRange[0] : valueStart);
+    const effectiveOpen = heredocRange ? null : (quoteState.inComment ? quoteState.commentOpen : quoteState.open);
     if (effectiveOpen === null && !heredocRange
       && /^[A-Za-z_]\w*$/.test(match[1])
       && match[0].slice(match[1].length).startsWith('=')
