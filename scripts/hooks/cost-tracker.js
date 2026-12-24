@@ -156,18 +156,18 @@ function normalizeUsageTotals(totals) {
  * (verified: a session with 704 assistant lines had only 286 unique
  * message.ids — $867 line-summed vs $333 deduped). Usage is therefore
  * counted once per message.id, keeping the last line seen for each id.
+ * Subagent transcripts under <session-id>/subagents/** fold into the same
+ * map (#4499), so delegated work is priced at each model's own rates.
  */
-function sumUsageFromTranscript(transcriptPath) {
+function collectTranscriptUsage(transcriptPath, usageById, keyState) {
   let content;
   try {
     content = fs.readFileSync(transcriptPath, 'utf8');
   } catch {
-    return null;
+    return { ok: false, model: null };
   }
 
-  const usageById = new Map();
-  let syntheticKey = 0;
-  let model = 'unknown';
+  let model = null;
 
   for (const line of content.split('\n')) {
     if (!line.trim()) continue;
@@ -182,7 +182,7 @@ function sumUsageFromTranscript(transcriptPath) {
     // per-line behavior via a synthetic key.
     const key = (typeof msg.id === 'string' && msg.id)
       ? msg.id
-      : `__line_${++syntheticKey}`;
+      : `__line_${++keyState.syntheticKey}`;
     const previous = usageById.get(key);
     const requestModel = msg.model && msg.model !== 'unknown'
       ? msg.model
@@ -190,6 +190,45 @@ function sumUsageFromTranscript(transcriptPath) {
     usageById.set(key, { usage: msg.usage, model: requestModel });
 
     if (msg.model && msg.model !== 'unknown') model = msg.model;
+  }
+
+  return { ok: true, model };
+}
+
+function listSubagentTranscripts(transcriptPath) {
+  const sessionDir = path.join(
+    path.dirname(transcriptPath),
+    path.basename(transcriptPath).replace(/\.jsonl$/i, '')
+  );
+  const files = [];
+  const walk = (dir) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile() && /\.jsonl$/i.test(entry.name)) files.push(full);
+    }
+  };
+  walk(path.join(sessionDir, 'subagents'));
+  return files;
+}
+
+function sumUsageFromTranscript(transcriptPath) {
+  const usageById = new Map();
+  const keyState = { syntheticKey: 0 };
+
+  const main = collectTranscriptUsage(transcriptPath, usageById, keyState);
+  if (!main.ok) return null;
+  const model = main.model || 'unknown';
+
+  // Subagent transcripts live beside the main transcript under
+  // <session-id>/subagents/ (workflows/<run>/ below that). Fold them into
+  // the same dedupe map so delegated work is priced too; entries keep
+  // their own model, so a child on a different model bills at its rates.
+  for (const subagentPath of listSubagentTranscripts(transcriptPath)) {
+    collectTranscriptUsage(subagentPath, usageById, keyState);
   }
 
   let inputTokens = 0;

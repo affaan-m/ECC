@@ -819,6 +819,42 @@ function runTests() {
     }
   }) ? passed++ : failed++);
 
+  // 12. Folds subagent transcripts into the session total (#4499)
+  (test('folds direct and workflow subagent transcripts, deduped across files', () => {
+    const tmpHome = makeTempDir();
+    const transcriptPath = path.join(tmpHome, 'session.jsonl');
+    const mainUsage = { input_tokens: 1000, output_tokens: 500 };
+    writeTranscript(transcriptPath, [
+      { type: 'assistant', message: { id: 'msg_main', model: 'claude-sonnet-4-20250514', usage: mainUsage } },
+    ]);
+    const subagentsDir = path.join(tmpHome, 'session', 'subagents');
+    fs.mkdirSync(path.join(subagentsDir, 'workflows', 'run-1'), { recursive: true });
+    writeTranscript(path.join(subagentsDir, 'agent-child.jsonl'), [
+      // Same message.id as the main transcript: dedupe spans files, counted once.
+      { type: 'assistant', message: { id: 'msg_main', model: 'claude-sonnet-4-20250514', usage: mainUsage } },
+      { type: 'assistant', message: { id: 'msg_child', model: 'claude-opus-4-20250514', usage: { input_tokens: 2000, output_tokens: 1000 } } },
+    ]);
+    writeTranscript(path.join(subagentsDir, 'workflows', 'run-1', 'agent-wf.jsonl'), [
+      { type: 'assistant', message: { id: 'msg_wf', model: 'claude-sonnet-4-20250514', usage: { input_tokens: 100, output_tokens: 50 } } },
+    ]);
+
+    const result = runScript(
+      { session_id: 'subagent-fold-session', transcript_path: transcriptPath },
+      withTempHome(tmpHome)
+    );
+    assert.strictEqual(result.code, 0, `Expected exit code 0, got ${result.code}`);
+
+    const metricsFile = path.join(tmpHome, '.claude', 'metrics', 'costs.jsonl');
+    const row = JSON.parse(fs.readFileSync(metricsFile, 'utf8').trim());
+    assert.strictEqual(row.input_tokens, 3100, 'Expected main + direct subagent + workflow subagent inputs, deduped');
+    assert.strictEqual(row.output_tokens, 1550, 'Expected main + direct subagent + workflow subagent outputs, deduped');
+    // Sonnet legacy main+wf: (1000*3 + 500*15 + 100*3 + 50*15)/1e6 = 0.01155
+    // Opus legacy child on its own model: (2000*15 + 1000*75)/1e6 = 0.105
+    assert.strictEqual(row.estimated_cost_usd, 0.11655, 'Expected each transcript priced at its own model rates');
+
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }) ? passed++ : failed++);
+
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
   process.exitCode = failed > 0 ? 1 : 0;
 }
