@@ -785,6 +785,30 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('delivers the Stop nudge for an Antigravity minute-scoped lease file', () => {
+    const testDir = createTestDir();
+    const transcript = createTranscript(testDir, 12);
+    const homunculusDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-delivery-home-'));
+    const sessionId = 'delivery-antigravity-1';
+    const prevHarness = process.env.ECC_OBSERVER_LEASE_HARNESS;
+    try {
+      process.env.ECC_OBSERVER_LEASE_HARNESS = 'antigravity';
+      const leaseFile = registerLeaseFor(testDir, homunculusDir, sessionId);
+      assert.ok(leaseFile.endsWith('.antigravity.json'), `Expected antigravity lease file, got: ${leaseFile}`);
+      const result = withOptInConfig(true, () => runEvaluatePayload(
+        stopPayload(transcript, sessionId, testDir),
+        { CLV2_HOMUNCULUS_DIR: homunculusDir, CLAUDE_PROJECT_DIR: testDir }
+      ));
+      assert.strictEqual(result.code, 0);
+      assert.ok(result.stdout.includes('block') || result.stdout.includes('evaluate'), `Expected Stop nudge stdout, got: ${result.stdout}`);
+    } finally {
+      if (prevHarness === undefined) delete process.env.ECC_OBSERVER_LEASE_HARNESS;
+      else process.env.ECC_OBSERVER_LEASE_HARNESS = prevHarness;
+      cleanupTestDir(testDir);
+      fs.rmSync(homunculusDir, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
   // Summary
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);
