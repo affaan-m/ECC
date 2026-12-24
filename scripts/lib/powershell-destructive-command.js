@@ -548,12 +548,13 @@ function stopParsingTailEnd(input, start) {
 }
 
 // What one scan knows about stop-parsing tokens and comment openers: whether it
-// read anything `main` does not, and the tails it took out of the text. The words
+// read anything `main` does not, the tails it took out of the text, how a child
+// PowerShell is handed one (`split`), and whether one was (`childTail`). The words
 // that stand for the tails carry a digest of the command, so nothing the command
 // spells, plainly or encoded, can be taken for one of them.
-function createStopParsing(command) {
+function createStopParsing(command, split = 0) {
   const digest = createHash('sha256').update(command).digest('hex').slice(0, 16);
-  return { tailName: `__ecc_stop_parsing_tail_${digest}_`, found: false, tails: [] };
+  return { tailName: `__ecc_stop_parsing_tail_${digest}_`, split, found: false, tails: [], childTail: false };
 }
 
 /**
@@ -591,8 +592,10 @@ function readReplacedWord(tracker, input, index, stopParsing) {
 
 // Words of a native command line: double quotes group. Backslashes before a
 // quote count in pairs, each pair one backslash, and an odd one left over makes
-// the quote a character of the word; anywhere else a backslash is itself.
-function splitNativeArguments(text) {
+// the quote a character of the word; anywhere else a backslash is itself. `""`
+// inside quotes is one quote character. After it pwsh is still inside the
+// quotes and Windows PowerShell is outside them (`doubledQuoteCloses`).
+function splitNativeArguments(text, doubledQuoteCloses = false) {
   const words = [];
   let word = null;
   let quoted = false;
@@ -605,6 +608,10 @@ function splitNativeArguments(text) {
       const escapesQuote = beforeQuote && run % 2 === 1;
       word = `${word ?? ''}${'\\'.repeat(beforeQuote ? Math.floor(run / 2) : run)}${escapesQuote ? '"' : ''}`;
       index += escapesQuote ? run : run - 1;
+    } else if (char === '"' && quoted && text[index + 1] === '"') {
+      word += '"';
+      index += 1;
+      quoted = !doubledQuoteCloses;
     } else if (char === '"') {
       word = word ?? '';
       quoted = !quoted;
@@ -616,6 +623,24 @@ function splitNativeArguments(text) {
     }
   }
   return word === null ? words : [...words, word];
+}
+
+// The ways a tail reaches a child PowerShell. Windows PowerShell, and a later
+// one in its Legacy mode, pass it as written and the child splits it: pwsh, then
+// Windows PowerShell. Otherwise PowerShell 7.3 and later split it at spaces and
+// pass each word as it is written, quotes included.
+const STOP_PARSING_TAIL_SPLITS = [
+  tail => splitNativeArguments(tail),
+  tail => splitNativeArguments(tail, true),
+  tail => tail.split(' ').filter(Boolean),
+];
+
+// Without a quote, or a blank other than a space, they all give the same words.
+const STOP_PARSING_SPLITS_DIFFER = /"|[^\S ]/;
+
+// Whether a child PowerShell took a tail that these ways do not all read alike.
+function hasOtherTailSplits(stopParsing) {
+  return stopParsing.childTail && stopParsing.tails.some(tail => STOP_PARSING_SPLITS_DIFFER.test(tail));
 }
 
 // Replaces each word that names a stop-parsing tail with the words of the tail,
@@ -1896,7 +1921,9 @@ function scanCommandFlag(tokens, index, scan, upstreamTokens) {
 
 function scanNestedPowerShell(commandTokens, depth, findings, analysis, scanState, upstreamTokens = null) {
   const scan = { depth, findings, analysis, scanState };
-  const tokens = withStopParsingTail(commandTokens, scanState, splitNativeArguments);
+  const stopParsing = scanState?.stopParsing;
+  const tokens = withStopParsingTail(commandTokens, scanState, STOP_PARSING_TAIL_SPLITS[stopParsing?.split ?? 0]);
+  if (tokens !== commandTokens) stopParsing.childTail = true;
   for (let index = 1; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (isEncodedCommandFlag(token)) {
@@ -2757,6 +2784,10 @@ function scanCommandReadings(command, findings, analysis) {
   const stopParsing = createStopParsing(command);
   scanCommand(command, findings, analysis, stopParsing);
   if (stopParsing.found) scanCommand(command, findings, analysis);
+  if (!hasOtherTailSplits(stopParsing)) return;
+  for (let split = 1; split < STOP_PARSING_TAIL_SPLITS.length; split += 1) {
+    scanCommand(command, findings, analysis, createStopParsing(command, split));
+  }
 }
 
 function classifyPowerShellDestructiveCommand(command) {
