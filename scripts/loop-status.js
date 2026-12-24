@@ -6,6 +6,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { getDefaultClaudeAgentDataHome } = require('./lib/agent-data-home');
+const { isApiRequestCopy } = require('./lib/llm-summary');
 
 const DEFAULT_BASH_TIMEOUT_SECONDS = 30 * 60;
 const DEFAULT_LIMIT = 10;
@@ -364,7 +365,8 @@ function readJsonlEntries(transcriptPath) {
     }
 
     try {
-      entries.push(JSON.parse(line));
+      const entry = JSON.parse(line);
+      if (!isApiRequestCopy(entry)) entries.push(entry);
     } catch (_error) {
       parseErrors += 1;
     }

@@ -76,6 +76,18 @@ try {
     assert.ok(calls <= 35, `parsed ${calls} records for a 25-turn summary`);
   });
 
+  test('does not spend turns on copies of API requests', () => {
+    const lines = Array.from({ length: 30 }, (_, index) => [
+      user(`turn ${index}`),
+      JSON.stringify({ type: 'api-request-blob', message: {
+        role: 'user', content: [{ type: 'text', text: `turn ${index}` }]
+      } })
+    ]).flat();
+    const { result } = extractWithParseCount(transcript(lines));
+    assert.strictEqual(result, Array.from({ length: 25 }, (_, index) =>
+      `**User:** turn ${5 + index}`).join('\n\n'));
+  });
+
   test('preserves chronological role order and the limit across a dual-role record', () => {
     const lines = [
       ...Array.from({ length: 1000 }, (_, index) => user(`old ${index}`)),
