@@ -1272,10 +1272,10 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
   saveState(statePathValue, state, target.server);
 
   const reconnectSuffix = reconnect.attempted
-    ? ` Reconnect attempt: ${reconnect.success ? 'ok' : reconnect.reason}.`
+    ? ` Reconnect attempt: ${reconnect.success ? 'ok' : redactFailureSummary(reconnect.reason)}.`
     : '';
   logs.push(
-    `[MCPHealthCheck] ${target.server} is unavailable (${failure.reason}). Blocking ${target.tool || 'tool'} so Claude can fall back to non-MCP tools.${reconnectSuffix}`
+    `[MCPHealthCheck] ${target.server} is unavailable (${redactFailureSummary(failure.reason)}). Blocking ${target.tool || 'tool'} so Claude can fall back to non-MCP tools.${reconnectSuffix}`
   );
 
   return { rawInput, exitCode: shouldFailOpen() ? 0 : 2, logs };

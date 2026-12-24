@@ -33,7 +33,7 @@ if (require.main === module) {
     const statusCode = statusForRequest(options.method, url, options.headers);
     const request = new EventEmitter();
     request.setTimeout = () => {};
-    request.end = () => queueMicrotask(() => respond({ statusCode, resume() {} }));
+    request.end = () => queueMicrotask(() => respond({ statusCode, resume() {}, destroy() {} }));
     return request;
   };
 }

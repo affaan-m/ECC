@@ -243,7 +243,7 @@ function filterHandlers(entries, allows) {
   });
 }
 
-function resolveAntigravityHookInstallPolicy(targetRoot, env) {
+function resolveAntigravityHookInstallPolicy(targetRoot, env = process.env) {
   const managed = readManagedHookConfig({ ECC_ANTIGRAVITY_HOOK_ROOT: targetRoot });
   // A new consented install can restore hooks removed by a prior decline.
   // A manually disabled setup on an enabled install stays disabled.

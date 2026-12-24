@@ -161,6 +161,32 @@ async function main() {
   adaptAntigravityInputToEcc({ toolCall: { name: 'write_file', args: nativeArgs } });
   assert.deepStrictEqual(nativeArgs, { Path: '/tmp/a.js', Content: 'body' }, 'caller args must not be mutated');
   assert.strictEqual(adaptAntigravityInputToEcc({ toolCall: { name: 'write_file', args: { TargetFile: '/tmp/a.js', Path: '/tmp/b.js' } } }).tool_input.file_path, '/tmp/a.js');
+  // Native edit bodies and chunk aliases are moved, not duplicated, preserving empty replacements.
+  const movedEdit = adaptAntigravityInputToEcc({
+    toolCall: { name: 'edit_file', args: { Path: '/tmp/a.js', Target: 'old-body', Replacement: '' } },
+  }).tool_input;
+  assert.strictEqual(movedEdit.old_string, 'old-body');
+  assert.strictEqual(movedEdit.new_string, '');
+  assert.ok(!('Target' in movedEdit), 'Target should not be duplicated');
+  assert.ok(!('Replacement' in movedEdit), 'Replacement should not be duplicated');
+  const movedChunks = adaptAntigravityInputToEcc({
+    toolCall: { name: 'multi_replace_file_content', args: { TargetFile: '/tmp/a.js', ReplacementChunks: [{ TargetContent: 'a', ReplacementContent: '' }] } },
+  }).tool_input;
+  assert.deepStrictEqual(movedChunks.edits, [{ old_string: 'a', new_string: '' }]);
+  assert.ok(!('ReplacementChunks' in movedChunks), 'ReplacementChunks should not be duplicated');
+  // SessionStart supplies source (preserving resume) and PreInvocation forwards transcript_path.
+  assert.strictEqual(adaptAntigravityInputToEcc({}, 'session-start').source, 'startup');
+  assert.strictEqual(adaptAntigravityInputToEcc({ source: 'resume' }, 'session-start').source, 'resume');
+  assert.strictEqual(adaptAntigravityInputToEcc({ isResume: true }, 'session-start').source, 'resume');
+  assert.strictEqual(adaptAntigravityInputToEcc({ hookName: 'SessionStart:compact' }, 'session-start').hookName, 'SessionStart:compact');
+  assert.strictEqual(
+    adaptAntigravityInputToEcc({ transcriptPath: '/tmp/transcript.jsonl' }, 'pre-invocation').transcript_path,
+    '/tmp/transcript.jsonl'
+  );
+  assert.strictEqual(
+    adaptAntigravityInputToEcc({ transcript_path: '/tmp/other.jsonl' }, 'pre-invocation').transcript_path,
+    '/tmp/other.jsonl'
+  );
   assert.ok(!('content' in adaptAntigravityInputToEcc({ toolCall: { name: 'run_command', args: { CommandLine: 'ls' } } }).tool_input));
   assert.strictEqual(adaptAntigravityInputToEcc({ toolCall: { name: 'toString', args: {} } }).tool_name, 'toString');
   const session = adaptAntigravityInputToEcc({ conversationId: 'session-a', workspacePaths: ['/workspace/app'] });
