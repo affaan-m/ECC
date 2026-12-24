@@ -843,6 +843,8 @@ async function main() {
     [
       "package-manager shims start in a directory without its own npm",
       async () => withTempProject([], async (projectDir) => {
+        // Only Windows goes through the .cmd shims; elsewhere this would just need a system npx.
+        if (process.platform !== "win32") return
         const support = pathToFileURL(
           path.join(__dirname, "..", ".opencode", "dist", "plugins", "lib", "ecc-runtime-support.js")
         ).href
