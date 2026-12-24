@@ -196,6 +196,37 @@ print(json.dumps({'unchanged': True, 'body_count': 3, 'unreadable_count': 1}))
       `the cross-root trade must be visible, got: ${r.stdout.trim()}`);
   });
 
+  t('a relative hook satisfied by the project itself is not disclosed as other_root', () => {
+    const fx = makeFixture();
+    fs.mkdirSync(path.join(fx.proj, '.claude', 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(fx.proj, '.claude', 'scripts', 'project-local.py'), '', 'utf8');
+    for (const rel of ['.claude/scripts/project-local.py', './.claude/scripts/project-local.py']) {
+      fs.writeFileSync(
+        path.join(fx.proj, '.claude', 'settings.json'),
+        HOOKS_JSON(rel),
+        'utf8'
+      );
+      const r = run('--check', fx);
+      assert.strictEqual(r.status, 0, `expected exit 0, got ${r.status}`);
+      assert.ok(r.stdout.includes('[ok] normal'),
+        `a healthy project-local hook must report normal, got: ${r.stdout.trim()}`);
+      assert.ok(!r.stdout.includes('satisfied by the user home or plugin root'),
+        `a project-local hook (${rel}) must not be counted as other_root, got: ${r.stdout.trim()}`);
+    }
+  });
+
+  t('a relative hook satisfied by a plugin root nested inside the project is still disclosed', () => {
+    const fx = makeFixture();
+    const nestedPlugin = path.join(fx.proj, 'plugins', 'ecc');
+    fs.mkdirSync(path.join(nestedPlugin, 'scripts', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(nestedPlugin, 'scripts', 'hooks', 'nested-plugin.py'), '', 'utf8');
+    writeSettings(fx.home, ONE_HOOK('python3 scripts/hooks/nested-plugin.py'));
+    const r = run('--check', fx, '', { CLAUDE_PLUGIN_ROOT: nestedPlugin });
+    assert.strictEqual(r.status, 0, `expected exit 0, got ${r.status}`);
+    assert.ok(r.stdout.includes('satisfied by the user home or plugin root'),
+      `a hook resolved only via a nested plugin root must still be disclosed, got: ${r.stdout.trim()}`);
+  });
+
   t('an option between the interpreter and -c does not orphan the body', () => {
     const fx = makeFixture();
     // The payload is chosen per interpreter: a shell body is a command line
