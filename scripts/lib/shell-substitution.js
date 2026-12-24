@@ -1,15 +1,21 @@
 'use strict';
 
 /** @returns {{ body: string, endIndex: number }} */
-function readBacktickSubstitution(source, startIndex) {
+function readBacktickSubstitution(source, startIndex, inDouble = false) {
   let body = '';
   let endIndex = startIndex + 1;
   while (endIndex < source.length) {
     const inner = source[endIndex];
     if (inner === '\\') {
       const escaped = source[endIndex + 1];
-      body = escaped === undefined ? `${body}\\` : `${body}\\${escaped}`;
-      endIndex += escaped === undefined ? 1 : 2;
+      if (escaped === undefined) {
+        body = `${body}\\`;
+        endIndex += 1;
+        continue;
+      }
+      const unescape = escaped === '$' || escaped === '`' || escaped === '\\' || (inDouble && escaped === '"');
+      body = unescape ? `${body}${escaped}` : `${body}\\${escaped}`;
+      endIndex += 2;
       continue;
     }
     if (inner === '`') break;
@@ -21,27 +27,8 @@ function readBacktickSubstitution(source, startIndex) {
 
 /** @returns {{ body: string, endIndex: number }} */
 function readDollarSubstitution(source, startIndex) {
-  let body = '';
-  let depth = 1;
-  let inSingle = false;
-  let inDouble = false;
-  let endIndex = startIndex + 2;
-  while (endIndex < source.length && depth > 0) {
-    const inner = source[endIndex];
-    if (inner === '\\' && !inSingle) {
-      const escaped = source[endIndex + 1];
-      body = escaped === undefined ? `${body}\\` : `${body}\\${escaped}`;
-      endIndex += escaped === undefined ? 1 : 2;
-      continue;
-    }
-    if (inner === "'" && !inDouble) inSingle = !inSingle;
-    else if (inner === '"' && !inSingle) inDouble = !inDouble;
-    else if (!inSingle && !inDouble && inner === '(') depth += 1;
-    else if (!inSingle && !inDouble && inner === ')') depth -= 1;
-    if (depth > 0) body = `${body}${inner}`;
-    endIndex += depth > 0 ? 1 : 0;
-  }
-  return { body, endIndex };
+  const { body, end } = readSubshellBody(source, startIndex + 2);
+  return { body, endIndex: end };
 }
 
 /**
@@ -56,24 +43,22 @@ function readDollarSubstitution(source, startIndex) {
 function* iterateCommandSubstitutions(input, options = {}) {
   const source = String(input || '');
   const literalOuterQuotes = options.literalOuterQuotes === true;
-  let inSingle = false;
-  let inDouble = false;
+  let quotes = { inSingle: false, inDouble: false, ansiC: false };
   for (let i = 0; i < source.length; i += 1) {
     const ch = source[i];
-    if (ch === '\\' && !inSingle) {
+    if (ch === '\\' && escapesActive(quotes)) {
       i += 1;
       continue;
     }
-    if (!literalOuterQuotes && ch === "'" && !inDouble) {
-      inSingle = !inSingle;
-      continue;
+    if (!literalOuterQuotes) {
+      const toggled = toggleQuote(source, i, quotes);
+      if (toggled) {
+        quotes = toggled;
+        continue;
+      }
     }
-    if (!literalOuterQuotes && ch === '"' && !inSingle) {
-      inDouble = !inDouble;
-      continue;
-    }
-    if (inSingle) continue;
-    const span = ch === '`' ? readBacktickSubstitution(source, i) : null;
+    if (quotes.inSingle) continue;
+    const span = ch === '`' ? readBacktickSubstitution(source, i, quotes.inDouble) : null;
     const substitution = ch === '$' && source[i + 1] === '(' ? readDollarSubstitution(source, i) : span;
     if (!substitution) continue;
     i = substitution.endIndex;
@@ -105,13 +90,16 @@ function parenDelta(ch) {
   return 0;
 }
 
-// `$'...'` (ANSI-C quoting) opens only on an unescaped `$`: an odd run of
-// backslashes before it makes the `$` literal and the quote a plain one.
+// `$'...'` (ANSI-C quoting) opens only on a standalone unescaped `$`: even runs
+// like `$$` expand to the PID (so `$$'...'` is a plain single-quoted string),
+// and an odd run of backslashes before the `$` run escapes its leading `$`.
 function opensAnsiC(source, i) {
-  if (source[i - 1] !== '$') return false;
+  let dollars = 0;
+  while (source[i - 1 - dollars] === '$') dollars += 1;
+  if (dollars === 0) return false;
   let backslashes = 0;
-  while (source[i - 2 - backslashes] === '\\') backslashes += 1;
-  return backslashes % 2 === 0;
+  while (source[i - 1 - dollars - backslashes] === '\\') backslashes += 1;
+  return (dollars - (backslashes % 2)) % 2 === 1;
 }
 
 // Backslash escapes apply outside single quotes and inside `$'...'`.
@@ -138,24 +126,49 @@ function toggleQuote(source, i, quotes) {
 }
 
 /**
+ * Index just past a `$(...)` or backtick command-substitution span starting at
+ * `source[i]`, or -1 when `source[i]` does not open one. Both forms start a
+ * fresh quote context even when nested inside double quotes.
+ */
+function findSubstitutionSpanEnd(source, i) {
+  const ch = source[i];
+  if (ch === '$' && source[i + 1] === '(') return findParenSpanEnd(source, i + 2);
+  if (ch === '`') return Math.min(findBacktickEnd(source, i + 1) + 1, source.length);
+  return -1;
+}
+
+/**
  * Index just past the `)` that closes a paren span whose first inner character
- * is at `start`, honoring quotes and escapes inside the span.
+ * is at `start`, honoring quotes, escapes, and nested substitutions iteratively
+ * so deep `$()` nesting cannot overflow the JS call stack.
  */
 function findParenSpanEnd(source, start) {
-  let quotes = { inSingle: false, inDouble: false, ansiC: false };
-  let depth = 1;
+  const stack = [{ quotes: { inSingle: false, inDouble: false, ansiC: false }, depth: 1 }];
   let i = start;
-  while (i < source.length && depth > 0) {
+  while (i < source.length && stack.length > 0) {
+    const frame = stack[stack.length - 1];
     const inner = source[i];
-    if (inner === '\\' && escapesActive(quotes)) {
-      i += 2;
+    if (inner === '\\' && escapesActive(frame.quotes)) {
+      i = Math.min(i + 2, source.length);
       continue;
     }
-    const toggled = toggleQuote(source, i, quotes);
+    const toggled = toggleQuote(source, i, frame.quotes);
     if (toggled) {
-      quotes = toggled;
-    } else if (!quotes.inSingle && !quotes.inDouble) {
-      depth += parenDelta(inner);
+      frame.quotes = toggled;
+    } else if (!frame.quotes.inSingle) {
+      if (inner === '$' && source[i + 1] === '(') {
+        stack.push({ quotes: { inSingle: false, inDouble: false, ansiC: false }, depth: 1 });
+        i += 2;
+        continue;
+      }
+      if (inner === '`') {
+        i = Math.min(findBacktickEnd(source, i + 1) + 1, source.length);
+        continue;
+      }
+      if (!frame.quotes.inDouble) {
+        frame.depth += parenDelta(inner);
+        if (frame.depth === 0) stack.pop();
+      }
     }
     i += 1;
   }
@@ -189,15 +202,17 @@ function skipOuterSpan(source, i, quotes) {
   if (ch === '\\' && escapesActive(quotes)) return { skipped: i + 1, quotes };
   const toggled = toggleQuote(source, i, quotes);
   if (toggled) return { skipped: i, quotes: toggled };
-  if (quotes.inSingle || quotes.inDouble) return { skipped: i, quotes };
-  if (ch === '$' && source[i + 1] === '(') return { skipped: findParenSpanEnd(source, i + 2) - 1, quotes };
-  if (ch === '`') return { skipped: findBacktickEnd(source, i + 1), quotes };
+  if (quotes.inSingle) return { skipped: i, quotes };
+  const subEnd = findSubstitutionSpanEnd(source, i);
+  if (subEnd !== -1) return { skipped: subEnd - 1, quotes };
+  if (quotes.inDouble) return { skipped: i, quotes };
   return { skipped: -1, quotes };
 }
 
 /**
- * Read a `(...)` subshell body starting just inside the opening paren. Returns
- * the body text and the index of the closing paren (or where input ran out).
+ * Read a `(...)` subshell or `$(...)` body starting just inside the opening
+ * paren. Returns the body text and the index of the closing paren (or where
+ * input ran out).
  */
 function readSubshellBody(source, start) {
   let quotes = { inSingle: false, inDouble: false, ansiC: false };
@@ -216,9 +231,17 @@ function readSubshellBody(source, start) {
     const toggled = toggleQuote(source, i, quotes);
     if (toggled) {
       quotes = toggled;
-    } else if (!quotes.inSingle && !quotes.inDouble) {
-      depth += parenDelta(inner);
-      if (depth === 0) break;
+    } else if (!quotes.inSingle) {
+      const spanEnd = findSubstitutionSpanEnd(source, i);
+      if (spanEnd !== -1) {
+        body += source.slice(i, spanEnd);
+        i = spanEnd;
+        continue;
+      }
+      if (!quotes.inDouble) {
+        depth += parenDelta(inner);
+        if (depth === 0) break;
+      }
     }
     body += inner;
     i += 1;
@@ -273,10 +296,9 @@ function extractSubshellGroups(input) {
  * past the span, or -1 when `source[i]` does not open one.
  */
 function findNestedSpanEnd(source, i) {
-  const ch = source[i];
-  if (ch === '$' && source[i + 1] === '(') return findParenSpanEnd(source, i + 2);
-  if (ch === '`') return Math.min(findBacktickEnd(source, i + 1) + 1, source.length);
-  if (ch === '(') return findParenSpanEnd(source, i + 1);
+  const subEnd = findSubstitutionSpanEnd(source, i);
+  if (subEnd !== -1) return subEnd;
+  if (source[i] === '(') return findParenSpanEnd(source, i + 1);
   return -1;
 }
 
@@ -285,6 +307,16 @@ function findNestedSpanEnd(source, i) {
 function opensBraceGroup(source, i) {
   if (source[i] !== '{' || !/\s/.test(source[i + 1] || '')) return false;
   return i === 0 || /[\s;|&(]/.test(source[i - 1]);
+}
+
+// Inside a brace body, nested `{` opens a sub-group only after a delimiter and
+// before whitespace, and `}` closes a group only after `;` or whitespace.
+function braceDepthDelta(source, i) {
+  const inner = source[i];
+  const prev = source[i - 1];
+  if (inner === '{' && /\s/.test(source[i + 1] || '') && /[\s;|&(]/.test(prev)) return 1;
+  if (inner === '}' && (prev === ';' || /\s/.test(prev))) return -1;
+  return 0;
 }
 
 /**
@@ -298,7 +330,6 @@ function readBraceBody(source, start) {
   let i = start;
   while (i < source.length && depth > 0) {
     const inner = source[i];
-    const prev = source[i - 1];
     if (inner === '\\' && escapesActive(quotes)) {
       body += source.slice(i, i + 2);
       i = Math.min(i + 2, source.length);
@@ -306,24 +337,19 @@ function readBraceBody(source, start) {
     }
     const toggled = toggleQuote(source, i, quotes);
     if (toggled) quotes = toggled;
-    if (toggled || quotes.inSingle || quotes.inDouble) {
+    if (toggled || quotes.inSingle) {
       body += inner;
       i += 1;
       continue;
     }
-    const spanEnd = findNestedSpanEnd(source, i);
+    const spanEnd = quotes.inDouble ? findSubstitutionSpanEnd(source, i) : findNestedSpanEnd(source, i);
     if (spanEnd !== -1) {
       body += source.slice(i, spanEnd);
       i = spanEnd;
       continue;
     }
-    if (inner === '{' && /\s/.test(source[i + 1] || '')) {
-      // Match the outer-scan boundary rule for nested `{` so tokens like
-      // `foo{` (no boundary, but followed by space via `foo{ bar`) cannot
-      // bump nested depth.
-      if (/[\s;|&(]/.test(prev)) depth += 1;
-    } else if (inner === '}' && (prev === ';' || /\s/.test(prev))) {
-      depth -= 1;
+    if (!quotes.inDouble) {
+      depth += braceDepthDelta(source, i);
       if (depth === 0) break;
     }
     body += inner;
