@@ -23,7 +23,10 @@ function testDevEngines() {
     assert.equal(detectFromPackageJson(projectDir), null);
     for (const manager of [null, 'pnpm', [{ name: 'bun' }], { name: 'constructor' }, { name: 'unknown' }]) {
       write({ devEngines: { packageManager: manager } });
-      assert.equal(getPackageManager({ projectDir }).name, 'npm');
+      assert.equal(detectFromPackageJson(projectDir), null);
+      const fallback = getPackageManager({ projectDir });
+      assert.equal(fallback.name, 'npm');
+      assert.equal(fallback.source, 'lock-file');
     }
   } finally {
     if (previous !== undefined) process.env.CLAUDE_PACKAGE_MANAGER = previous;
