@@ -205,6 +205,11 @@
       "args": ["-y", "token-optimizer-mcp"],
       "description": "Token optimization for 95%+ context reduction via content deduplication and compression"
     },
+    "startupperks": {
+      "type": "http",
+      "url": "https://startupperks.co/mcp",
+      "description": "Startup credits, discounts and free plans for the services a project uses (cloud, AI APIs, databases, email, payments): who qualifies, how to apply and the source page of each offer. Read-only, no account or key."
+    },
     "laraplugins": {
       "type": "http",
       "url": "https://laraplugins.io/mcp/plugins",
