@@ -46,7 +46,11 @@ const sources = {
     ['String dbPassword = "hardcoded";', true],
     ['static final String DB_PASSWORD = "hardcoded";', true],
     ['@Cfg(password = "${DB_PASSWORD:hardcoded}")', true],
+    ['@Cfg(password = "${A}demo")', true],
     ['@Cfg(password = "${DB_PASSWORD}")', false],
+    ['@Cfg(password = "${DB_PASSWORD:}")', false],
+    ['@Cfg(password = "${A:${B}}")', false],
+    ['String password = "";', false],
     ['String password = request.getPassword();', false],
     ['@Value("${db.password}") String password;', false],
     ['if (password == "x") {}', false],
@@ -59,6 +63,11 @@ const sources = {
     ['  password: ${DB_PASSWORD:hardcoded}', true],
     ['  password: hardcoded # was: ${DB_PASSWORD}', true],
     ['  password: $hardcoded', true],
+    ['  password: "}demo"', true],
+    ['  password: "#demo"', true],
+    ['  password: ${A}demo', true],
+    ['  password: ${A:${B}}', false],
+    ['  db: {password: ${A}, user: x}', false],
     ['  password: ${DB_PASSWORD}', false],
     ['  password: "${DB_PASSWORD}"', false],
     ['  password: ${DB_PASSWORD:}  # from env', false],
@@ -75,6 +84,12 @@ const sources = {
     ['spring.datasource.password=hardcoded', true],
     ['dbPassword=hardcoded', true],
     ['app.password = "hardcoded"', true],
+    ['app.password="}demo"', true],
+    ['app.password="#demo"', true],
+    ['app.password=${A}demo', true],
+    ['app.password=""', false],
+    ['app.password=${DB_PASSWORD:}', false],
+    ['app.password=${A:${B}}', false],
     ['spring.datasource.password=${DB_PASSWORD}', false],
     ['spring.datasource.password=', false],
   ],
@@ -106,9 +121,10 @@ function runScan(bash, keep) {
   }
 }
 
+let scanResult = 'password scan';
 const bash = process.platform === 'win32' ? resolveWindowsBashCandidates(['bash.exe', 'bash'])[0] : 'bash';
 if (!bash || spawnSync(bash, ['-c', ':']).error?.code === 'ENOENT') {
-  console.log('SKIP Spring Boot password scan run: no POSIX bash on PATH');
+  scanResult = 'password scan SKIPPED (no POSIX bash on PATH)';
 } else {
   const mixed = runScan(bash, () => true);
   assert.deepStrictEqual(mixed.found, mixed.expected, 'scan must report exactly the hardcoded passwords');
@@ -124,4 +140,4 @@ for (const file of ['rules/common/performance.md', '.cursor/rules/common-perform
   assert.ok(!text.includes('already starts at `xhigh`'), file);
 }
 
-console.log('PASS Spring Boot report freshness, result fields, password scan, and effective effort guidance');
+console.log(`PASS Spring Boot report freshness, result fields, ${scanResult}, and effective effort guidance`);
