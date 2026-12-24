@@ -1047,6 +1047,11 @@ test('reads no stop-parsing token inside a word', () => {
     expectSafe(`Write-Output ${word}--% "\n${remove}\n"`);
     expectRules(`Write-Output ${word}--% zz; ${remove}`, [RULES.REMOVE_FORCE]);
   }
+  // A member name is no plain word: both readings are scanned.
+  for (const before of ['$x. foo', '$x. <# c #> foo', '[int]:: foo', '$x.\nfoo', '$x. # c\nfoo.bar']) {
+    expectRules(`${before}--% {\n${remove}`, [RULES.REMOVE_FORCE]);
+    expectRules(`cmd --% /c echo {\n${before}--% $(${remove})`, [RULES.REMOVE_FORCE]);
+  }
   // A parameter with a colon ends before the token, and so does an expression.
   for (const word of ['-InputObject:', '$tool.name', '"a"']) {
     expectRules(`cmd /c echo ${word}--% {\n${remove}`, [RULES.REMOVE_FORCE]);
@@ -1078,6 +1083,11 @@ test('reads a member name after a comment as no command for a stop-parsing token
       const command = `cmd --% /c echo ${tail}\n${before}\nfoo --% $(${remove})`;
       assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
     }
+  }
+  // A comment before `.` or `::` does not part it from its expression.
+  for (const before of ['$x<#a#>.<#c#>', '$x<#a#>.#c', '[a]<#a#>::<#c#>', '$x.y<#a#>.#c', '$x<#a\nb#>.#c', '[a]<#a\r\nb#>::<#c\nd#>']) {
+    const command = `whoami --% it's\n${before}\nfoo --% $(${remove})`;
+    assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
   }
   // The first name of a chain is the member name, after any expression.
   for (const before of ['$x.', '"abc".', '(1).', '$a[0].', '1.5.']) {
@@ -1123,6 +1133,16 @@ test('reads a stop-parsing tail in each way it reaches a child PowerShell', () =
   assert.ok(reported(`-Command "Write-Output 1; ${remove}"`));
   assert.ok(!reported(`-Command "Write-Output '; ${remove}'"`));
   expectSafe(Array.from({ length: 40 }, () => 'pwsh --% -Command "Write-Output ""a b"""').join('\n'));
+  // A token that only one way shows is read both ways there too: as written
+  // this is a string, and as words `$i --% $( )` decrements and divides.
+  assert.ok(reported(`-Command \\"" ; $i --% $(${remove}) #\\"`));
+  assert.ok(reported(`-Command "$i = 5; $i --% $(${remove})"`));
+  // A tab parts words for the child that splits the tail, not for PowerShell 7.3.
+  assert.ok(reported(`-CustomPipeName a\t-e -Command ${remove}`));
+  // Ordinary tails stay quiet.
+  for (const tail of ['-File %USERPROFILE%\\x.ps1', '-Command "Get-Date -UFormat %Y%m%d"', '-Command "whoami --% /all"']) {
+    expectSafe(`pwsh --% ${tail}`);
+  }
 });
 
 test('leaves a word that only looks like a stop-parsing tail name alone', () => {

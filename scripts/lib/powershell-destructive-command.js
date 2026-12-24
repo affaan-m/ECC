@@ -291,12 +291,14 @@ function isStopParsingToken(input, index) {
 
 // `a--%` is one word and holds no token. PowerShell's parser finds none after a
 // plain word that starts a command or an argument, except after a parameter
-// with a colon (`-Name:--%`).
-function continuesPlainWord(input, index) {
+// with a colon (`-Name:--%`). A member name is no such word: `$x. foo--% 2`
+// decrements and divides.
+function continuesPlainWord(input, index, memberNames) {
   const from = Math.max(0, index - NATIVE_COMMAND_HEAD_MAX_LENGTH);
   let start = index;
   while (start > from && /[\w.\\/:=+~%-]/.test(input[start - 1])) start -= 1;
   if (start === index || (start > 0 && !/[ \t\r\n;|({]/.test(input[start - 1]))) return false;
+  if (memberNames.has(start) || /(?:\.|::)[\s`]*$/.test(input.slice(from, start))) return false;
   return !(input[start] === '-' && input[index - 1] === ':');
 }
 
@@ -332,6 +334,17 @@ function noteMemberAccess(member, input, index, live, end = index) {
   else if (member.runWord === null && /\w/.test(char)) member.runWord = !/\d/.test(char);
   member.lastLive = live ? index : -1;
   member.lastEnd = end;
+}
+
+// Notes inert text from `index` to `end`: quoted and escaped characters, or a
+// comment, which stands between two characters as if it were not there
+// (`$x<# #>.`), line breaks inside a block comment included. Blanks part them.
+function noteInertText(member, state, input, index, end) {
+  if (state.comment || state.blockComment) {
+    if (member.lastEnd === index - 1) member.lastEnd = end;
+  } else if (!isMemberTrivia(state, input, index)) {
+    noteMemberAccess(member, input, index, false, end);
+  }
 }
 
 function followsNativeCommand(input, index, memberNames) {
@@ -383,7 +396,7 @@ function createStopParsingTailName(command) {
  * commands that run it look it up with `withStopParsingTail`.
  */
 function readStopParsingToken(input, index, stopParsing, memberNames) {
-  if (!stopParsing || !isStopParsingToken(input, index) || continuesPlainWord(input, index)) return null;
+  if (!stopParsing || !isStopParsingToken(input, index) || continuesPlainWord(input, index, memberNames)) return null;
   if (!followsNativeCommand(input, index, memberNames)) {
     const reading = stopParsing.readings[stopParsing.ambiguous];
     stopParsing.ambiguous += 1;
@@ -439,11 +452,14 @@ const STOP_PARSING_TAIL_SPLITS = [
   tail => tail.split(' ').filter(Boolean),
 ];
 
+// Without a quote, or a blank other than a space, they all give the same words.
+const STOP_PARSING_SPLITS_DIFFER = /"|[^\S ]/;
+
 // The other ways to try after a scan that used the first one.
 function otherTailSplits(stopParsing) {
-  if (!stopParsing.childTail || !stopParsing.tails.some(tail => tail.includes('"'))) return [];
-  return stopParsing.tails.some(tail => tail.includes('""')) ? [1, 2] : [2];
+  return stopParsing.childTail && stopParsing.tails.some(tail => STOP_PARSING_SPLITS_DIFFER.test(tail)) ? [1, 2] : [];
 }
+
 
 // Replaces each word that names a stop-parsing tail with the words of the tail,
 // marked as single-quoted: this PowerShell expands nothing in them.
@@ -476,7 +492,7 @@ function normalizeHereStrings(input, executablePayloads = [], stopParsing = null
   for (let index = 0; index < input.length - 1; index += 1) {
     const inertEnd = consumeInertChar(state, input, index);
     if (inertEnd !== -1) {
-      if (!isMemberTrivia(state, input, index)) noteMemberAccess(member, input, index, false, inertEnd);
+      noteInertText(member, state, input, index, inertEnd);
       index = inertEnd;
       continue;
     }
@@ -493,7 +509,7 @@ function normalizeHereStrings(input, executablePayloads = [], stopParsing = null
     if (input[index] !== '@' || (quote !== "'" && quote !== '"')) {
       const regionEnd = openInertRegion(state, input, index);
       if (regionEnd !== -1) {
-        if (!state.comment) noteMemberAccess(member, input, index, false, regionEnd);
+        noteInertText(member, state, input, index, regionEnd);
         index = regionEnd;
       } else if (!isMemberTrivia(state, input, index)) {
         noteMemberAccess(member, input, index, true);
@@ -2567,39 +2583,44 @@ function scanCommand(command, findings, analysis, stopParsing = null) {
  * Scan the command once for each combination of readings of its ambiguous
  * stop-parsing tokens and report the union. A command with any such token is
  * also scanned without this handling, so it never reports less for having one.
- * A tail that a child PowerShell took is read in each way it can reach it, in
- * a scan of its own. Past the bound the command is reported instead of scanned
- * further.
+ * A tail that a child PowerShell took is read in each way it can reach it.
+ * Each way has its own scans and its own combinations, since the text the
+ * child runs, and so the tokens in it, differ. Past the bound, for any of the
+ * ways, the command is reported instead of scanned further.
  */
 function scanStopParsingReadings(command, findings, analysis) {
-  const pending = [[]];
   const tailName = createStopParsingTailName(command);
-  for (let scans = 1; pending.length > 0; scans += 1) {
-    const readings = pending.pop();
-    const stopParsing = createStopParsing(readings, tailName);
+  const pending = [{ readings: [], split: 0 }];
+  const planned = STOP_PARSING_TAIL_SPLITS.map((_, split) => (split === 0 ? 1 : 0));
+  // False past the bound for that way, and then nothing more is planned.
+  const plan = (split, readings) => {
+    planned[split] += 1;
+    if (planned[split] > MAX_STOP_PARSING_READINGS || planned[split] * command.length > MAX_STOP_PARSING_WORK) return false;
+    pending.push({ readings: readings(), split });
+    return true;
+  };
+  for (let first = true; pending.length > 0; first = false) {
+    const { readings, split } = pending.pop();
+    const stopParsing = createStopParsing(readings, tailName, split);
     scanCommand(command, findings, analysis, stopParsing);
-    if (scans === 1) {
+    if (first) {
       if (stopParsing.ambiguous === 0 && stopParsing.tails.length === 0) return;
       scanCommand(command, findings, analysis);
     }
 
     // Tokens past the chosen readings were taken for stop-parsing ones. Each
     // is still to be read as operators, with the tokens before it as they were.
-    const splits = otherTailSplits(stopParsing);
-    const undecided = stopParsing.ambiguous - readings.length;
-    const planned = scans + pending.length + undecided;
-    if (
-      (undecided > 0 && planned > MAX_STOP_PARSING_READINGS) ||
-      (undecided + splits.length > 0 && planned * (1 + splits.length) * command.length > MAX_STOP_PARSING_WORK)
-    ) {
+    let bounded = true;
+    for (let taken = 0; bounded && taken < stopParsing.ambiguous - readings.length; taken += 1) {
+      bounded = plan(split, () => [...readings, ...Array.from({ length: taken }, () => true), false]);
+    }
+    // The other ways start over, once: they meet their own tokens.
+    for (const other of split === 0 ? otherTailSplits(stopParsing) : []) {
+      if (bounded && planned[other] === 0) bounded = plan(other, () => []);
+    }
+    if (!bounded) {
       findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
       return;
-    }
-    for (const split of splits) {
-      scanCommand(command, findings, analysis, createStopParsing(readings, tailName, split));
-    }
-    for (let taken = 0; taken < undecided; taken += 1) {
-      pending.push([...readings, ...Array.from({ length: taken }, () => true), false]);
     }
   }
 }
