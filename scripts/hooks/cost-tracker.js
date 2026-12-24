@@ -159,20 +159,22 @@ function normalizeUsageTotals(totals) {
  * Subagent transcripts under <session-id>/subagents/** fold into the same
  * map (#4499), so delegated work is priced at each model's own rates.
  */
-function collectTranscriptUsage(transcriptPath, usageById, keyState) {
+function collectTranscriptUsage(transcriptPath, usageById, syntheticKey) {
   let content;
   try {
     content = fs.readFileSync(transcriptPath, 'utf8');
   } catch {
-    return { ok: false, model: null };
+    return { ok: false, model: null, syntheticKey };
   }
 
   let model = null;
+  let nextSyntheticKey = syntheticKey;
 
   for (const line of content.split('\n')) {
     if (!line.trim()) continue;
     let entry;
     try { entry = JSON.parse(line); } catch { continue; }
+    if (!entry || typeof entry !== 'object') continue;
 
     if (entry.type !== 'assistant') continue;
     const msg = entry.message;
@@ -182,7 +184,7 @@ function collectTranscriptUsage(transcriptPath, usageById, keyState) {
     // per-line behavior via a synthetic key.
     const key = (typeof msg.id === 'string' && msg.id)
       ? msg.id
-      : `__line_${++keyState.syntheticKey}`;
+      : `__line_${++nextSyntheticKey}`;
     const previous = usageById.get(key);
     const requestModel = msg.model && msg.model !== 'unknown'
       ? msg.model
@@ -192,7 +194,7 @@ function collectTranscriptUsage(transcriptPath, usageById, keyState) {
     if (msg.model && msg.model !== 'unknown') model = msg.model;
   }
 
-  return { ok: true, model };
+  return { ok: true, model, syntheticKey: nextSyntheticKey };
 }
 
 function listSubagentTranscripts(transcriptPath) {
@@ -203,7 +205,16 @@ function listSubagentTranscripts(transcriptPath) {
   const files = [];
   const walk = (dir) => {
     let entries;
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (err) {
+      // A missing subagents directory is the normal no-subagent case; any
+      // other listing failure means child usage may be silently excluded.
+      if (!err || err.code !== 'ENOENT') {
+        process.stderr.write(
+          `[Hook] cost-tracker: cannot list subagent transcripts in ${dir}: ${(err && err.message) || err}\n`
+        );
+      }
+      return;
+    }
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
@@ -217,10 +228,11 @@ function listSubagentTranscripts(transcriptPath) {
 
 function sumUsageFromTranscript(transcriptPath) {
   const usageById = new Map();
-  const keyState = { syntheticKey: 0 };
+  let syntheticKey = 0;
 
-  const main = collectTranscriptUsage(transcriptPath, usageById, keyState);
+  const main = collectTranscriptUsage(transcriptPath, usageById, syntheticKey);
   if (!main.ok) return null;
+  syntheticKey = main.syntheticKey;
   const model = main.model || 'unknown';
 
   // Subagent transcripts live beside the main transcript under
@@ -228,7 +240,13 @@ function sumUsageFromTranscript(transcriptPath) {
   // the same dedupe map so delegated work is priced too; entries keep
   // their own model, so a child on a different model bills at its rates.
   for (const subagentPath of listSubagentTranscripts(transcriptPath)) {
-    collectTranscriptUsage(subagentPath, usageById, keyState);
+    const child = collectTranscriptUsage(subagentPath, usageById, syntheticKey);
+    syntheticKey = child.syntheticKey;
+    if (!child.ok) {
+      process.stderr.write(
+        `[Hook] cost-tracker: cannot read subagent transcript ${subagentPath}; its usage is excluded\n`
+      );
+    }
   }
 
   let inputTokens = 0;
