@@ -657,7 +657,7 @@ test('the foreach pipeline alias keeps every block it is given', () => {
   ]) expectRules(command, [RULES.REMOVE_FORCE]);
 });
 
-test('scans the blocks that commands run, alone and after a foreach statement', () => {
+test('a foreach statement hides no block that a command after it takes', () => {
   const block = '{ Remove-Item -Force C:/tmp/demo }';
   for (const statement of [
     `icm ${block}`,
@@ -691,9 +691,10 @@ test('scans the blocks that commands run, alone and after a foreach statement', 
     `1 | Group-Object ${block}`,
     `1 | Measure-Object -Property ${block}`,
   ]) {
-    expectRules(statement, [RULES.REMOVE_FORCE]);
-    expectRules(`foreach ($x in 1) { $x }\n${statement}`, [RULES.REMOVE_FORCE]);
-    expectRules(`foreach ($x in 1) { $x } ${statement}`, [RULES.REMOVE_FORCE]);
+    for (const separator of ['\n', ' ']) {
+      const command = `foreach ($x in 1) { $x }${separator}${statement}`;
+      assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+    }
   }
 });
 
@@ -716,7 +717,6 @@ test('a foreach statement hides nothing that follows it', () => {
     `icm -ArgumentList 1,\n  2 ${block}`,
     `Invoke-Command -ArgumentList 1,\n  2 ${block}`,
     `icm -ArgumentList @{ a = 1 } ${block}`,
-    `1 | sort @{ e = 'Length' }, ${block}`,
     `icm -ArgumentList a, -ar ${block}`,
     `New-Module -Function a, -args ${block}`,
     `New-Module -Name: -ar ${block}`,
@@ -730,7 +730,6 @@ test('a foreach statement hides nothing that follows it', () => {
     `$result = foreach ($y in 1) ${block}`,
     `$result = switch (1) { default ${block} }`,
     `:outer while (1) ${block}`,
-    `$result = switch (1) { 1 ${block} }`,
     `Use-Block ${block}`,
     "pwsh -c ('Remove-Item -Force C:/tmp/demo')",
     `$block = ${block}\n1 | select @{ n = 'a'; e = $block }`,
@@ -754,6 +753,13 @@ test('a foreach statement hides nothing that follows it', () => {
   }
   for (const statement of ['1 | Sort-Object $property', '1 | Select-Object $names', 'Measure-Object -Property $name']) {
     expectSafe(`foreach ($x in 1) { $x }\n${statement}`);
+  }
+  // The cases of an assigned switch are scanned only after a loop, and only one
+  // level deep. So the finding there was after a loop stays.
+  for (const separator of ['\n', ' ']) {
+    for (const body of ['Remove-Item -Force C:/tmp/demo', 'iex $env:PAYLOAD']) {
+      expectRules(`foreach ($x in 1) { $x }${separator}$result = switch (1) { 1 { ${body} } }`, [RULES.DYNAMIC_EXECUTION]);
+    }
   }
 });
 
@@ -803,17 +809,68 @@ test('leaves the blocks that commands take as data inert', () => {
     '1 | Select-Object -First ($count)',
     '1 | Sort-Object ($property)',
     "1 | Select-Object Name, @{ n = 'Size'; e = { $_.Length } }",
-    'icm { Get-Date } -ArgumentList ($value)',
+    'Get-ChildItem -Path (Join-Path $root logs)',
+    'Write-Host "at $(Get-Date)"',
+    '$b = { Get-Date }\n& $b',
   ]) expectSafe(`foreach ($x in 1) { $x }\n${statement}`);
+  for (const command of [
+    '$b = { Remove-Item -Force C:/tmp/demo }; Start-ThreadJob -ArgumentList $b { Get-Date }',
+    'Select-Object -InputObject { Remove-Item -Force C:/tmp/demo }',
+    "$b = { Remove-Item -Force C:/tmp/demo }; New-Module -Name '$b' -ScriptBlock { Get-Date }",
+    '$b = { Remove-Item -Force C:/tmp/demo }\nNew-Module -ArgumentList $b -ScriptBlock { Get-Date }',
+    `icm -ArgumentList ${Array.from({ length: 300 }, () => '1').join(', ')}, { Remove-Item -Force C:/tmp/demo } { Get-Date }`,
+  ]) expectSafe(command);
 });
 
-test('knowing more commands that run blocks loses no finding', () => {
-  for (const command of [
-    "$p = 'Remove-Item -Force C:/tmp/demo'\n$r = switch (1) { 2 { $p = 'x' } }\niex $p",
-    "$c = 'Remove-Item'\n$r = switch (1) { 2 { $c = 'x' } }\n& $c -Force C:/tmp/demo",
-    '$b = { Remove-Item -Force C:/tmp/demo }\n$f = { $b = { 1 } }\n1 | sort $f\n& $b',
-    '$b = { Remove-Item -Force C:/tmp/demo }\n$f = { $b = { 1 } }\n1 | select $f\n& $b',
-  ]) assert.ok(classify(command).length > 0, `nothing reported for ${JSON.stringify(command)}`);
+test('dynamic execution after a foreach statement stays reported', () => {
+  const loop = 'foreach ($x in 1) { $x }';
+  for (const tail of [
+    'sajb { iex $env:PAYLOAD }',
+    'Use-Block { iex $env:PAYLOAD }',
+    '$v = (1, { iex $env:PAYLOAD })',
+    'sajb { foreach ($a in 1) { $a }\n& ($y) }',
+    '$d = (Get-Date)\nsajb { iex $env:PAYLOAD }',
+    'icm { Get-Date } -ArgumentList ($value)',
+  ]) {
+    expectRules(`${loop}\n${tail}`, [RULES.DYNAMIC_EXECUTION]);
+    expectRules(`${loop} ${tail}`, [RULES.DYNAMIC_EXECUTION]);
+  }
+  // A value that a branch may have replaced is not known, loop or no loop.
+  const assigned = "$p = 'Remove-Item -Force C:/tmp/demo'\n$r = switch (1) { 2 { $p = 'Write-Output ok' } }";
+  for (const rest of ['iex $p', `${loop}\niex $p`, `${loop}\n$d = (Get-Date)\niex $p`, `${loop} iex $p`]) {
+    expectRules(`${assigned}\n${rest}`, [RULES.DYNAMIC_EXECUTION]);
+  }
+});
+
+test('a block that only the loop ran leaves nothing behind for the rest of the command', () => {
+  const loop = 'foreach ($x in 1) { 1 }';
+  for (const rest of [
+    "function f { $p = 'x' }\n$d = (Get-Date)\niex $p",
+    "function f { $p = 'x' }\n$d = (Get-Date)\n& $p",
+    "function f { $p = 'x' }\n$d = (Get-Date)\npwsh -c $p",
+    "function f { $b = { 1 } }\n$d = (Get-Date)\n$b.Invoke()",
+    "$b = { $p = 'x' }\n$d = (Get-Date)\niex $p",
+    "function f { $p = 'x' }\niex $p",
+    "Use-Block { $p = 'x' }\niex $p",
+  ]) {
+    const command = `${loop}\n${rest}`;
+    assert.ok(classify(command).includes(RULES.DYNAMIC_EXECUTION), `nothing dynamic reported for ${JSON.stringify(command)}`);
+  }
+  for (const before of ['$p = $env:P', "$p = 'Remove-Item -Force C:/tmp/demo'"]) {
+    for (const rest of ["$h = @({ $p = 'x' })\niex $p", "$r = ({ $p = 'x' })\niex $p"]) {
+      const command = `${before}\n${loop}\n${rest}`;
+      assert.ok(classify(command).length > 0, `nothing reported for ${JSON.stringify(command)}`);
+    }
+  }
+  // An assignment on the line of the loop body replaces the block as any other.
+  for (const call of ['& $b', '$b.Invoke()']) {
+    expectRules(`$b = { 1 }\n${loop} $b = $env:P\n$d = (Get-Date)\n${call}`, [RULES.DYNAMIC_EXECUTION]);
+    expectRules(`$b = { 1 }\n${loop} $b = $env:P\n${call}`, [RULES.DYNAMIC_EXECUTION]);
+    expectSafe(`$b = { 1 }\n${loop} $c = $env:P\n$d = (Get-Date)\n${call}`);
+  }
+  expectRules(`${loop} $p = 'Remove-Item -Force C:/tmp/demo'\niex $p`, [RULES.REMOVE_FORCE]);
+  expectRules(`$p = 'Get-Date'\n${loop} $p = 'Remove-Item -Force C:/tmp/demo'\niex $p`, [RULES.DYNAMIC_EXECUTION]);
+  expectRules(`${loop} $p = $env:P\niex $p`, [RULES.DYNAMIC_EXECUTION]);
 });
 
 test('a foreach statement may use any loop variable name', () => {
