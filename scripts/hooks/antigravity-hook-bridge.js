@@ -97,7 +97,6 @@ const STOP_SCRIPT_HOOKS = {
 const STOP_ADVISORY_HOOKS = new Set([
   'stop:desktop-notify',
   'stop:cost-tracker',
-  'stop:evaluate-session',
   'stop:session-end',
 ]);
 
@@ -624,6 +623,27 @@ function canvasStopResponse(childRes) {
     : { decision: 'allow' };
 }
 
+function formatStopContinue(reason) {
+  return { decision: 'continue', reason: String(reason).replace(/\r?\n/g, ' ').trim() };
+}
+
+function stopOutcomeResponse(hook, childRes) {
+  if (hook === 'stop:plan-canvas-pending' || hook === 'stop:evaluate-session') {
+    return canvasStopResponse(childRes);
+  }
+  const outcome = parsePreInvocationOutcome(childRes.stdout);
+  if (hook === 'stop:hookify-runtime') {
+    return outcome.blocked || childRes.exitCode !== 0
+      ? formatStopContinue(outcome.reason || childRes.stderr || 'ECC stop hook failed')
+      : { decision: 'allow' };
+  }
+  if (outcome.blocked) {
+    return formatStopContinue(outcome.reason || childRes.stderr || 'ECC stop hook blocked');
+  }
+  const message = childRes.stderr || (childRes.exitCode === 2 ? 'ECC stop hook failed' : '');
+  return message ? { decision: 'continue', reason: message.trim() } : { decision: 'allow' };
+}
+
 function handleStop(hook, eccJsonString, antigravityPayload, cwd) {
   if (hook === 'stop:observer-lease') {
     refreshAntigravityLease(antigravityPayload.conversationId || antigravityPayload.session_id, cwd);
@@ -651,28 +671,7 @@ function handleStop(hook, eccJsonString, antigravityPayload, cwd) {
     return;
   }
 
-  if (hook === 'stop:plan-canvas-pending') {
-    writeJson(canvasStopResponse(childRes));
-    return;
-  }
-
-  if (hook === 'stop:hookify-runtime') {
-    const outcome = parsePreInvocationOutcome(childRes.stdout);
-    if (outcome.blocked || childRes.exitCode !== 0) {
-      const reason = outcome.reason || childRes.stderr || 'ECC stop hook failed';
-      writeJson({ decision: 'continue', reason: String(reason).replace(/\r?\n/g, ' ').trim() });
-      return;
-    }
-    writeJson({ decision: 'allow' });
-    return;
-  }
-
-  const message = childRes.stderr || (childRes.exitCode === 2 ? 'ECC stop hook failed' : '');
-  if (message) {
-    writeJson({ decision: 'continue', reason: message.trim() });
-    return;
-  }
-  writeJson({ decision: 'allow' });
+  writeJson(stopOutcomeResponse(hook, childRes));
 }
 
 function isTurnDedupeEnabled(env = process.env) {
