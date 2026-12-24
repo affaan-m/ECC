@@ -141,6 +141,20 @@ function testDropsCompactionSummary() {
   });
 }
 
+// Claude Code also records copies of the messages it sends to the API, among them
+// notices that nobody typed.
+function testDropsApiRequestCopies() {
+  const copy = text => JSON.stringify({ type: 'api-request-blob', hash: '0', message: { role: 'user', content: [{ type: 'text', text }] } });
+  withTranscript('b10baaaa-bbbb-4ccc-8ddd-eeeeeeeeb10b', [
+    JSON.stringify({ type: 'user', message: { role: 'user', content: 'Fix the login redirect' } }),
+    copy('Fix the login redirect'),
+    copy('Two more tools are available now.'),
+  ], out => {
+    assert.ok(out.includes('### Tasks\n- Fix the login redirect\n\n'), `copies must not be tasks:\n${out}`);
+    assert.ok(out.includes('- Total user messages: 1'), `copies must not be counted:\n${out}`);
+  });
+}
+
 function testKeepsMessageQuotingCompactionText() {
   const userText = 'Why does my session start with "This session is being continued from a previous conversation"?';
   withTranscript('c0c0dddd-eeee-4fff-8aaa-bbbbbbbbc0c0', [JSON.stringify({ type: 'user', message: { role: 'user', content: userText } })], out => {
@@ -346,6 +360,7 @@ function runTranscriptTests() {
     test('records slash commands in older, argument-free and long forms', testRecordsSlashCommandVariants),
     test('records each slash command once when bodies repeat or interleave', testRecordsEachSlashCommandOnce),
     test('keeps local commands out and the prompts after them in', testKeepsPromptsAroundLocalCommands),
+    test('drops the copies of API requests that Claude Code records', testDropsApiRequestCopies),
     test('refreshes a legacy summary with closing heading hashes', testLegacySummaryHeading),
     test('preserves handoff sections and notes after a legacy summary', testLegacySummaryPreservesSections),
     test('loads summaries when a note quotes the template placeholder', testQuotedPlaceholder),

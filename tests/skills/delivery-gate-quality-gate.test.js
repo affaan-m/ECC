@@ -111,6 +111,16 @@ function runTests() {
       assert.ok(!result.stderr.includes('No project memory directory found'), result.stderr);
     })) passed++; else failed++;
 
+    if (test('does not count the copies of API requests that Claude Code records', () => {
+      const copied = path.join(ctx.root, 'copied.jsonl');
+      fs.writeFileSync(copied, [1, 2].flatMap(i => {
+        const message = { role: 'assistant', content: [{ type: 'tool_use', id: `toolu_${i}`, name: 'Edit', input: { file_path: `f${i}.js` } }] };
+        return [{ type: 'assistant', message }, { type: 'api-request-blob', hash: `${i}`, message }];
+      }).map(entry => JSON.stringify(entry)).join('\n'), 'utf8');
+      const result = runHook(ctx, { transcript_path: copied });
+      assert.strictEqual(result.status, 0, `two edits must not block, got ${result.status}: ${result.stderr}`);
+    })) passed++; else failed++;
+
     if (test('blocks on critical disk space when stop_hook_active is absent', () => {
       const result = runHook(ctx, {}, 1);
       assert.strictEqual(result.status, 2, `expected block, got ${result.status}: ${result.stderr}`);

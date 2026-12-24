@@ -236,6 +236,31 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('does not flag a finished Bash call that a copy of an API request repeats', () => {
+    const homeDir = createTempHome();
+
+    try {
+      const call = toolUse('2026-04-30T09:00:00.000Z', 'session-copy', 'toolu_bash_copied', 'Bash', {
+        command: 'npm test',
+      });
+      writeTranscript(homeDir, '-Users-affoon-project-copy', 'session-copy.jsonl', [
+        call,
+        toolResult('2026-04-30T09:01:00.000Z', 'session-copy', 'toolu_bash_copied', 'passed'),
+        { type: 'api-request-blob', hash: '0', message: call.message, sessionId: 'session-copy' },
+      ]);
+
+      const result = run(['--home', homeDir, '--now', NOW, '--json']);
+
+      assert.strictEqual(result.code, 0, result.stderr);
+      const [session] = parsePayload(result.stdout).sessions;
+      assert.strictEqual(session.state, 'ok');
+      assert.deepStrictEqual(session.pendingTools, []);
+      assert.strictEqual(session.eventCount, 2);
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
   if (test('does not flag ScheduleWakeup when later assistant progress exists', () => {
     const homeDir = createTempHome();
 
