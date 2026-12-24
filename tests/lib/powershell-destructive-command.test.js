@@ -982,18 +982,15 @@ test('reads each stop-parsing occurrence on its own', () => {
   expectSafe('cmd --% /c echo {\n$i = 5; $i --% 3');
 });
 
-test('fails closed past the bound on ambiguous stop-parsing tokens', () => {
-  const ambiguous = count => Array.from({ length: count }, () => '$i --% 3').join('\n');
-  expectSafe(ambiguous(1));
-  expectSafe(ambiguous(3));
+test('reads any number of --% in expressions as operators', () => {
+  const remove = 'Remove-Item -Force C:/tmp/demo';
   const startedAt = Date.now();
-  expectRules(ambiguous(4), [RULES.SCAN_DEPTH_EXCEEDED]);
-  expectRules(ambiguous(5000), [RULES.SCAN_DEPTH_EXCEEDED]);
-  assert.ok(Date.now() - startedAt < 4000, 'ambiguous tokens should remain below hook timeout');
-  // A native command decides the reading, so any number of these is fine.
-  expectSafe(Array.from({ length: 40 }, () => 'icacls "C:\\tmp\\a b" --% /grant Users:(F)').join('\n'));
-  expectSafe(Array.from({ length: 40 }, () => 'icacls $path --% /grant Users:(F)').join('\n'));
-  expectSafe(Array.from({ length: 40 }, () => 'icacls (Join-Path $root logs) --% /grant Users:(F)').join('\n'));
+  for (const count of [1, 4, 5000]) expectSafe('$i --% 3\n'.repeat(count));
+  expectRules(`${'$i --% 3\n'.repeat(5000)}$i --% $(${remove})`, [RULES.REMOVE_FORCE]);
+  assert.ok(Date.now() - startedAt < 4000, 'operators should remain below hook timeout');
+  for (const path of ['"C:\\tmp\\a b"', '$path', '(Join-Path $root logs)']) {
+    expectSafe(`icacls ${path} --% /grant Users:(F)\n`.repeat(40));
+  }
 });
 
 test('keeps text printed through a stop-parsing tail inert', () => {
@@ -1056,7 +1053,7 @@ test('finds the command in a stop-parsing tail whatever surrounds it', () => {
 test('reads a member name after a comment as no command for a stop-parsing token', () => {
   const remove = 'Remove-Item -Force C:/tmp/demo';
   for (const before of ['$x. # c', '$x. <# c #>', '$x.\n# c', "$h = '#'; $x.", '[int]:: # c']) {
-    const command = `$i --% {\n${before}\nfoo --% $(${remove})`;
+    const command = `& $tool --% {\n${before}\nfoo --% $(${remove})`;
     assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
   }
   // An earlier tail is no code: a quote or comment opener in it changes nothing.
@@ -1079,7 +1076,7 @@ test('reads a dot that ends a plain word or a comment as no member access', () =
   // A dot after a value goes on with a member name, also after another one.
   const remove = 'Remove-Item -Force C:/tmp/demo';
   for (const before of ['$x.', '(1).', '"a".', '1kb.', '$x.y.', '$x.\ny.', '$x.\ny.z.', '$x. <# c #> y.', '[int]::']) {
-    const command = `$i --% {\n${before}\nfoo --% $(${remove})`;
+    const command = `& $tool --% {\n${before}\nfoo --% $(${remove})`;
     assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
   }
 });
@@ -1089,9 +1086,11 @@ test('reads --% at the end of a plain word as part of the word', () => {
     expectSafe(`Write-Output ${word} "\nRemove-Item -Force C:/tmp/demo\n"`);
   }
   // It ends these arguments and is a token of its own.
-  for (const argument of ['$x.y', '"a"', '(1)', '$x[0]', '-Name:', '"a".`\ny', '$x.`\n  y.z']) {
+  for (const argument of ['$x.y', '"a"', '(1)', '$x[0]', '"a"\'b\'', '2>&1', '-a@(1)']) {
     expectRules(`cmd ${argument}--% {\nRemove-Item -Force C:/tmp/demo`, [RULES.REMOVE_FORCE]);
   }
+  // After `-Name:` it is the value.
+  expectRules('cmd -Name:--% ; Remove-Item -Force C:/tmp/demo', [RULES.REMOVE_FORCE]);
 });
 
 test('reads --%<# in a command as a word and not as the start of a comment', () => {
@@ -1146,6 +1145,77 @@ test('reads <# after a value as the start of a comment', () => {
   expectSafe('$x<# c #>; cmd $y<# c #>\n'.repeat(40));
 });
 
+test('reads # inside a word of a command as text', () => {
+  const remove = 'Remove-Item -Force C:/tmp/demo';
+  for (const before of [
+    'Write-Output C#', 'Write-Output a#b', 'git show HEAD#1', 'cmd a##', 'cmd a#<#', 'cmd a"b"#', 'cmd "a"b#', 'cmd $x#', 'cmd ${x}#',
+    'cmd 1#', 'cmd -a#', 'cmd https://a.b/c#d', 'cmd C:\\a#b', 'cmd a, b#', 'cmd > a#', 'foo#', '$a = b#', '$x | foo $y#',
+    '$x# note\ncmd a#', 'cmd --%#',
+  ]) expectRules(`${before}; ${remove}`, [RULES.REMOVE_FORCE]);
+  expectRules(`git show HEAD#1 && ${remove}`, [RULES.REMOVE_FORCE]);
+  expectRules(`"$(cmd a#; ${remove})"`, [RULES.REMOVE_FORCE]);
+  expectRules(`& { cmd a#; ${remove} }`, [RULES.REMOVE_FORCE]);
+  expectRules('cmd /c rd /s C:\\a#b', [RULES.CMD_RECURSIVE_DELETE]);
+});
+
+test('reads # after a value or a delimiter as the start of a comment', () => {
+  const comment = '# ; Remove-Item -Force C:/tmp/demo';
+  for (const before of [
+    '', 'cmd ', 'cmd;', 'cmd |', 'cmd a,', 'if ($x) {', 'if ($x) { cmd }', '$x', '$x.y', '1', '$x = 1', '$x = $y', '$x = "a"', '$x + $y',
+    '[int]$x', 'cmd "a b"', "cmd 'a'", 'cmd $x.y', 'cmd $x[0]', 'cmd (1)', 'cmd $(1)', 'cmd 2>&1', '& "a"', 'return $x', '$x.f()',
+    'cmd a `\n',
+  ]) expectSafe(`${before}${comment}\nGet-Item b`);
+  expectSafe("Write-Output C# # don't; Remove-Item -Force C:/tmp/demo\n".repeat(40));
+});
+
+test('reads # and <# after values that touch each other as PowerShell does', () => {
+  const remove = 'Remove-Item -Force C:/tmp/demo';
+  for (const opener of ['#', '<#']) {
+    // The last argument is a word, so the opener is part of it.
+    for (const before of [
+      'cmd $_$x[0]', 'cmd {1}${x}', 'cmd (1)${x}', "1'q'", '$i = 1"a b"', '1é', '. $x$x.y', 'cmd "a"$x', 'cmd $x.y$z', 'cmd $x[0]$y',
+      'cmd (1)..', 'cmd ]a', 'cmd a`\n', 'cmd :a', 'cmd :a.b', 'cmd :a:b', 'cmd :$(1)', 'cmd -a`\nb', 'cmd 2>&1a', 'cmd -a.b:', 'cmd $x..', 'cmd "a"-b', '1.a', '$x > $y', 'if ($a) { 1 } cmd b',
+      'foreach ($i in cmd a', 'function f { 1 } cmd b', '@{ a = cmd b',
+    ]) {
+      const close = { 'foreach ($i in cmd a': ') { 1 }', '@{ a = cmd b': ' }' }[before] || '';
+      const command = `${before}${opener}; ${remove}${close}`.replace('cmd a' + opener + ';', 'cmd a' + opener + ' |');
+      assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+    }
+    // The last argument is a complete value, so a comment follows it.
+    for (const [before, after] of [
+      ['cmd "a b"\'q\'', ''], ["foo (1)'q'", ''], ['. $x.y$x.y', ''], ['. {1}$x.y', ''], ['. {1}$x[0]', ''], [". 'q'$(1)", ''],
+      ['cmd $x@(1)', ''], ['cmd *@(1)', ''], ['cmd ..@(1)', ''], ['cmd -a@(1)', ''], ['cmd -a$(1)', ''], ['cmd a2>&1', ''],
+      ['cmd :a$(1)', ''], ['cmd $x.y:a$(1)', ''], ['cmd -a`\n', ''], ['cmd :a`\n', ''],
+      ['cmd $x.`\ny', ''], ['cmd (1)2>&1', ''], ['cmd ${x}2>&1', ''], ['cmd 2>&1$x.y', ''], ['$x 2>&1', ''], ['1-2', ''], ['1kb.a', ''], ['.5', ''],
+      ['if ($a) { 1 } $x', ''], ['while ($a) { 1 } $x', ''], ['function f { 1 } $x', ''], ['break a', ''],
+      ['@{ a = $x', '\n}'], ['@{ a = 1; b', ' = 2 }'], ['enum E { A', '\n}'], ['class C { hidden [int]$x', '\n}'],
+      ['[P(a = $x', '\n)]$y'],
+    ]) {
+      const comment = opener === '#' ? `# ; ${remove}\n` : `<# ; ${remove}\n#>`;
+      expectSafe(`${before}${comment}${after}`);
+    }
+  }
+});
+
+test('reports no text of a stop-parsing tail or a list next to a comment opener', () => {
+  const remove = 'Remove-Item -Force C:/tmp/demo';
+  for (const command of [
+    `foo --%<#a, \n\n${remove}`, `& 'q'--% -a<# ; ${remove}`, `foo -n: --%<# --% ; ${remove}`,
+    `foo a--%<# --% ; ${remove}`, `foo a# --% ; ${remove}`,
+  ]) expectSafe(command);
+  // The list ends with its last value.
+  expectRules(`foo a#,\nb\n${remove}`, [RULES.REMOVE_FORCE]);
+  // A subexpression in a word runs.
+  expectRules(`foo a--%<#"$(\n${remove})"`, [RULES.REMOVE_FORCE]);
+});
+
+test('reads --% after a call that follows a background command', () => {
+  const remove = 'Remove-Item -Force C:/tmp/demo';
+  for (const before of ['foo a &\n', 'foo a & ', 'foo -n`\n', 'foo a && ']) {
+    expectRules(`${before}& git --% <#\n${remove}`, [RULES.REMOVE_FORCE]);
+  }
+});
+
 test('splits a stop-parsing tail for a child PowerShell as Windows does', () => {
   const remove = 'Remove-Item -Force C:/tmp/demo';
   for (const tail of [
@@ -1192,7 +1262,9 @@ test('ignores comment syntax without letting it poison following parser state', 
   expectRules('<# ( #>\nRemove-Item -Force C:/tmp/demo', [RULES.REMOVE_FORCE]);
   expectRules('<# ignored <# #> Remove-Item -Force C:/tmp/demo', [RULES.REMOVE_FORCE]);
   expectSafe('Write-Output safe # ; Remove-Item -Force C:/tmp/demo');
-  expectSafe('Write-Output safe# | Remove-Item -Force C:/tmp/demo');
+  expectSafe('Write-Output safe # | Remove-Item -Force C:/tmp/demo');
+  // Without a blank `safe#` is one word, and the pipeline goes on.
+  expectRules('Write-Output safe# | Remove-Item -Force C:/tmp/demo', [RULES.REMOVE_FORCE]);
   expectSafe("# [IO.File]::Delete('C:/tmp/demo')");
   expectRules('# @"\nRemove-Item -Force C:/tmp/demo\n"@', [RULES.REMOVE_FORCE]);
   expectRules('${a#b}=1; Remove-Item -Force C:/tmp/demo', [RULES.REMOVE_FORCE]);
