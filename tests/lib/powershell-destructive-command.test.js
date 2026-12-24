@@ -1070,6 +1070,30 @@ test('reads a member name after a comment as no command for a stop-parsing token
   expectSafe(Array.from({ length: 40 }, () => '$x.\nfoo; icacls $path --% /grant Users:(F)').join('\n'));
 });
 
+test('reads a dot that ends a plain word or a comment as no member access', () => {
+  const grant = 'icacls $path --% /grant Users:(F)';
+  for (const before of [
+    'cd ..', 'git add .', 'Write-Output done.', 'Write-Output . # note', 'Write-Output done. # note',
+    '# Grant access.', 'cmd C:\\tmp\\.', 'cmd a::', '$x = a.', '$x.\ny; cd ..',
+  ]) expectSafe(Array.from({ length: 40 }, () => `${before}\n${grant}`).join('\n'));
+  // A dot after a value goes on with a member name, also after another one.
+  const remove = 'Remove-Item -Force C:/tmp/demo';
+  for (const before of ['$x.', '(1).', '"a".', '1kb.', '$x.y.', '$x.\ny.', '$x.\ny.z.', '$x. <# c #> y.', '[int]::']) {
+    const command = `$i --% {\n${before}\nfoo --% $(${remove})`;
+    assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+  }
+});
+
+test('reads --% at the end of a plain word as part of the word', () => {
+  for (const word of ['a--%', 'a.b--%', '1--%', '/c--%', '-a--%', 'C:\\tmp--%']) {
+    expectSafe(`Write-Output ${word} "\nRemove-Item -Force C:/tmp/demo\n"`);
+  }
+  // It ends these arguments and is a token of its own.
+  for (const argument of ['$x.y', '"a"', '(1)', '$x[0]', '-Name:', '"a".`\ny', '$x.`\n  y.z']) {
+    expectRules(`cmd ${argument}--% {\nRemove-Item -Force C:/tmp/demo`, [RULES.REMOVE_FORCE]);
+  }
+});
+
 test('splits a stop-parsing tail for a child PowerShell as Windows does', () => {
   const remove = 'Remove-Item -Force C:/tmp/demo';
   for (const tail of [

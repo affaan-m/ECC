@@ -281,10 +281,20 @@ const NATIVE_COMMAND_HEAD = (() => {
 })();
 const NATIVE_COMMAND_HEAD_MAX_LENGTH = 1024;
 
-// What precedes the token does not rule it out: `$x.y--%` and `-Name:--%` end
-// the argument before it.
-function isStopParsingToken(input, index) {
+// Where the plain word that ends before `end` starts, or -1 when it is a member
+// name or a value such as `$x.y`, `"a"` or `(1)` is part of it.
+function plainWordStart(input, end, memberNameStart) {
+  let start = end;
+  while (start > 0 && /[\w.\\/:~-]/.test(input[start - 1])) start -= 1;
+  if (start === memberNameStart) return -1;
+  return start === 0 || /[ \t\r\n;|{(]/.test(input[start - 1]) ? start : -1;
+}
+
+// `$x.y--%` and `-Name:--%` end the argument before the token. At the end of a
+// plain word (`a--%`) it is part of that word.
+function isStopParsingToken(input, index, memberNameStart) {
   if (!input.startsWith('--%', index)) return false;
+  if (/\w/.test(input[index - 1] || '') && plainWordStart(input, index, memberNameStart) !== -1) return false;
   const after = input[index + 3];
   return after === undefined || (/[\s\u0085;,(){}|&]/.test(after) && after !== '\uFEFF');
 }
@@ -295,10 +305,20 @@ function isMemberTrivia(state, input, index) {
   return state.comment || /[\s\u0085]/.test(char) || (char === '`' && /[\r\n]/.test(input[index + 1] || ''));
 }
 
+// A dot or `::` that ends a plain word (`cd ..`, `done.`) is text. `1kb.` is a
+// value.
+function endsPlainWord(input, index, memberNameStart) {
+  const start = plainWordStart(input, index + 1, memberNameStart);
+  return start !== -1 && /^(?:[A-Za-z_]|\.{1,2}(?:[\\/]|$))/.test(input.slice(start, index + 1));
+}
+
 // Notes what the lexer meets at `index` other than blanks and comments: `live`
-// code, or quoted and escaped text. After `.` or `::` it is a member name.
+// code, or quoted and escaped text. After `.` or `::` and a gap it is the start of
+// a member name.
 function noteMemberAccess(member, input, index, live) {
-  if (member.pending) member.nameStart = index;
+  if (member.pending && index > member.lastLive + 1 && !endsPlainWord(input, member.lastLive, member.nameStart)) {
+    member.nameStart = index;
+  }
   const char = input[index];
   member.pending = live && (char === '.' || (char === ':' && member.lastLive === index - 1 && input[index - 1] === ':'));
   member.lastLive = live ? index : -1;
@@ -312,9 +332,9 @@ function followsNativeCommand(input, index, memberNameStart) {
   const boundary = Math.max(...[';', '|', '{', '(', '\n', '\r'].map(char => head.lastIndexOf(char)));
   if (boundary === -1 && from > 0) return false;
   // `$x.` goes on with a member name on the next line, past blanks and
-  // comments. The lexer says where that name starts; the text is asked too.
+  // comments. The lexer says where that name starts.
   const start = from + boundary + 1 + head.slice(boundary + 1).search(/\S|$/);
-  if (start === memberNameStart || /(?:\.|::)[\s`]*$/.test(head.slice(0, boundary + 1))) return false;
+  if (start === memberNameStart) return false;
   const after = input[index + 3];
   return (after === undefined || /[ \t\r\n]/.test(after)) && NATIVE_COMMAND_HEAD.test(head.slice(boundary + 1));
 }
@@ -352,7 +372,7 @@ function createStopParsingTailName(command) {
  * commands that run it look it up with `withStopParsingTail`.
  */
 function readStopParsingToken(input, index, stopParsing, memberNameStart) {
-  if (!stopParsing || !isStopParsingToken(input, index)) return null;
+  if (!stopParsing || !isStopParsingToken(input, index, memberNameStart)) return null;
   if (!followsNativeCommand(input, index, memberNameStart)) {
     const reading = stopParsing.readings[stopParsing.ambiguous];
     stopParsing.ambiguous += 1;
