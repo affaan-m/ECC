@@ -4386,7 +4386,15 @@ function runTests() {
         '@"\n" # $(Remove-Item -Force C:/tmp/demo)\n"@',
         '& ‘Remove-Item’ -Force C:/tmp/demo',
         'Invoke-Expression $runtimeValue',
-        'pwsh -Command "$payload"; $payload = "Write-Output ok"'
+        'pwsh -Command "$payload"; $payload = "Write-Output ok"',
+        'foreach ($x in 1) { $x }\nicm { Remove-Item -Force C:/tmp/demo }',
+        'foreach ($x in 1) { $x }\n$job = Start-Job { Remove-Item -Force C:/tmp/demo }',
+        'foreach ($x in 1) { $x }\nicm -ScriptBlock { Remove-Item -Force C:/tmp/demo }',
+        'foreach ($x in 1) { $x }\nicm -ArgumentList 1 { Remove-Item -Force C:/tmp/demo }',
+        'foreach ($x in 1) { $x }\nStart-ThreadJob { Remove-Item -Force C:/tmp/demo }',
+        'foreach ($x in 1) { $x }\nNew-Module -ArgumentList 1 { Remove-Item -Force C:/tmp/demo }',
+        'foreach ($x in 1) { $x }\n1 | Sort-Object { Remove-Item -Force C:/tmp/demo }',
+        'foreach (${file-name} in 1) { $null } Remove-Item -Force C:/tmp/demo'
       ];
 
       for (const command of commands) {
@@ -4418,7 +4426,13 @@ function runTests() {
       clearState();
       writeState({ checked: ['__bash_session__'], last_active: Date.now() });
 
-      for (const command of ['Get-ChildItem C:/tmp', 'Remove-Item C:/tmp/notes.txt']) {
+      for (const command of [
+        'Get-ChildItem C:/tmp',
+        'Remove-Item C:/tmp/notes.txt',
+        'icm -ArgumentList { Remove-Item -Force C:/tmp/demo } { Get-Date }',
+        'foreach ($x in 1) { $x }\nicm -ArgumentList { 1 } { Get-Date }',
+        'foreach (${file-name} in 1) { $null }\n$d = (Get-Date)'
+      ]) {
         const result = runPowerShellHook({
           tool_name: 'PowerShell',
           tool_input: { command }
