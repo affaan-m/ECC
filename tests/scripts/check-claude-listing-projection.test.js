@@ -89,10 +89,10 @@ test('a relative --claude path is fixed to the starting folder, a bare name stay
 
 // To the filesystem, `link/..` is the parent of the folder the link points to.
 test('a --claude path through a symlink still names the same file', t => sandbox(({ root }) => {
+  if (process.platform === 'win32') return t.skip('Windows drops `..` before it follows links');
   const claudeOf = value => check.parseArgs(['--claude', value]).claude;
   const absolute = [root, 'link', '..', 'claude'].join(path.sep);
   assert.equal(claudeOf(absolute), absolute);
-  if (process.platform === 'win32') return t.skip('Windows drops `..` before it follows links');
   fs.mkdirSync(path.join(root, 'tools', 'bin'), { recursive: true });
   fs.symlinkSync(path.join(root, 'tools', 'bin'), path.join(root, 'link'));
   fs.writeFileSync(path.join(root, 'tools', 'claude'), 'wanted');
@@ -100,6 +100,26 @@ test('a --claude path through a symlink still names the same file', t => sandbox
   const relative = [path.relative(process.cwd(), root), 'link', '..', 'claude'].join(path.sep);
   for (const value of [absolute, relative]) assert.equal(fs.readFileSync(claudeOf(value), 'utf8'), 'wanted', value);
 }));
+
+// On Windows a path can also be relative to a drive (`C:bin\claude.exe`) or to the current drive.
+test('a --claude path relative to a drive is fixed to the starting folder', t => {
+  if (process.platform !== 'win32') return t.skip('only Windows has paths relative to a drive');
+  const claudeOf = value => check.parseArgs(['--claude', value]).claude;
+  const cwd = process.cwd();
+  const drive = cwd.slice(0, 2);
+  const expected = {
+    [`${drive}bin\\claude.exe`]: path.join(cwd, 'bin', 'claude.exe'),
+    [`${drive}claude.exe`]: path.join(cwd, 'claude.exe'),
+    '\\bin\\claude.exe': `${drive}\\bin\\claude.exe`,
+    '/bin/claude.exe': `${drive}\\bin\\claude.exe`,
+    [`${cwd}\\link\\..\\claude.exe`]: path.join(cwd, 'claude.exe'),
+  };
+  for (const [value, fixed] of Object.entries(expected)) assert.equal(claudeOf(value), fixed);
+  // PowerShell opened from cmd.exe leaves `=C:` at the old folder when it moves on.
+  process.chdir(cwd);
+  t.mock.method(process, 'cwd', () => `${drive}\\moved`);
+  assert.equal(claudeOf(`${drive}bin\\claude.exe`), `${drive}\\moved\\bin\\claude.exe`);
+});
 
 test('without --run the script prints usage and does nothing', () => sandbox(({ homeDir, tmpDir }) => {
   const child = spawnSync(process.execPath, [SCRIPT, '--claude', path.join(homeDir, 'absent')], {
