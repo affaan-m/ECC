@@ -64,18 +64,23 @@ DOI_RE = re.compile(r"\b(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)\b")
 TRAILING_PUNCT = ".,;:)]}>\"'"
 
 
+def _strip_container_prefix(line: str) -> str:
+    """Strip leading Markdown blockquote markers and indentation before fence detection."""
+    s = re.sub(r"^(?:[ \t]*>[ \t]?)+", "", line)
+    return s.lstrip(" \t")
+
+
 def strip_fenced_blocks(text: str) -> str:
-    """Remove CommonMark fenced code blocks, matching fence character and length."""
+    """Remove Markdown fenced code blocks (including inside blockquotes/lists), matching char and length."""
     kept: list[str] = []
     fence_char = ""
     fence_len = 0
     tick_fence = chr(96) * 3
     tilde_fence = "~" * 3
     for line in text.splitlines():
-        stripped = line.lstrip(" ")
-        indent = len(line) - len(stripped)
+        stripped = _strip_container_prefix(line)
         if not fence_char:
-            if indent <= 3 and (stripped.startswith(tick_fence) or stripped.startswith(tilde_fence)):
+            if stripped.startswith(tick_fence) or stripped.startswith(tilde_fence):
                 ch = stripped[0]
                 run = len(stripped) - len(stripped.lstrip(ch))
                 rest = stripped[run:]
@@ -85,7 +90,7 @@ def strip_fenced_blocks(text: str) -> str:
                     continue
             kept.append(line)
         else:
-            if indent <= 3 and stripped.startswith(fence_char * fence_len):
+            if stripped.startswith(fence_char * fence_len):
                 run = len(stripped) - len(stripped.lstrip(fence_char))
                 if run >= fence_len and stripped[run:].strip() == "":
                     fence_char = ""
@@ -223,10 +228,12 @@ When auditing `.bib` files, compare both publication year and first-author famil
 
 ```python
 def author_surname_matches(claimed_surname: str, reg_author: str, source: str) -> bool:
+    if not claimed_surname.strip() or not reg_author.strip():
+        return True
     claimed_tokens = re.findall(r"[^\W_]+(?:-[^\W_]+)*", claimed_surname.lower())
     reg_tokens = re.findall(r"[^\W_]+(?:-[^\W_]+)*", reg_author.lower())
     if not claimed_tokens or not reg_tokens:
-        return True
+        return False
     if source == "openalex":
         return len(reg_tokens) >= len(claimed_tokens) and reg_tokens[-len(claimed_tokens):] == claimed_tokens
     return claimed_tokens == reg_tokens
