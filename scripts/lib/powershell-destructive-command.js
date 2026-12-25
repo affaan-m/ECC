@@ -1308,7 +1308,9 @@ function parseStatements(input) {
   return parser.statements;
 }
 
-function maskQuotedStrings(input) {
+// Outside quotes a backtick is dropped and the character after it kept. `dropped`
+// takes the length of the result at each one, for `unmaskedOffset`.
+function maskQuotedStrings(input, dropped = null) {
   let output = '';
   let quote = null;
 
@@ -1326,6 +1328,7 @@ function maskQuotedStrings(input) {
     }
     if (char === '`') {
       if (index + 1 < input.length) {
+        if (!quote && dropped) dropped.push(output.length);
         output += quote ? '  ' : input[index + 1];
         index += 1;
       } else {
@@ -1347,6 +1350,19 @@ function maskQuotedStrings(input) {
   }
 
   return output;
+}
+
+// Where the character at `index` of a masked text stands in the text it was made
+// from: one further for each backtick dropped up to there.
+function unmaskedOffset(dropped, index) {
+  let low = 0;
+  let high = dropped.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (dropped[middle] <= index) low = middle + 1;
+    else high = middle;
+  }
+  return index + low;
 }
 
 function decodeUtf16LeBase64(value) {
@@ -1450,12 +1466,14 @@ function registerDeferredFunction(state, definition) {
   }
 }
 
-function registerDeferredBindings(state, definitions, outer) {
+// Definitions carry offsets in the text they were read from. `outer` is that
+// text masked, which lost a character at each of `dropped`.
+function registerDeferredBindings(state, definitions, outer, dropped = []) {
   const events = definitions.map(definition => ({ type: 'definition', index: definition.index, definition }));
   const rootAssignment = /(?:^|[;\r\n])\s*(\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*)\s*=/g;
   let match;
   while ((match = rootAssignment.exec(outer)) !== null) {
-    events.push({ type: 'assignment', index: match.index, name: match[1].toLowerCase() });
+    events.push({ type: 'assignment', index: unmaskedOffset(dropped, match.index), name: match[1].toLowerCase() });
   }
   events.sort((left, right) => left.index - right.index);
   for (const event of events) {
@@ -2157,15 +2175,15 @@ function scanStaticDotNetCalls(unquoted, findings, state) {
   }
 }
 
-function recordInvokedBlockVariables(unquoted, state) {
+function recordInvokedBlockVariables(unquoted, state, dropped = []) {
   const invokedBlockVariable = /(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.(?!getnewclosure\b)[A-Za-z_][\w-]*)*)(?:\.getnewclosure\s*\(\s*\))+\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/gi;
   let invokedBlockMatch;
   while ((invokedBlockMatch = invokedBlockVariable.exec(unquoted)) !== null) {
-    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), invokedBlockMatch.index);
+    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), unmaskedOffset(dropped, invokedBlockMatch.index));
   }
   const invokedMember = /(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.[A-Za-z_][\w-]*)+)\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/gi;
   while ((invokedBlockMatch = invokedMember.exec(unquoted)) !== null) {
-    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), invokedBlockMatch.index);
+    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), unmaskedOffset(dropped, invokedBlockMatch.index));
   }
 }
 
@@ -2381,10 +2399,16 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
     collectStaticScalarAssignments(endLoopBodies(withoutComments, loopBodyEnds), state) && pastSharedBudget) {
     findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
   }
+  // Where a loop body ended, what follows it is ordered by offset against the
+  // definitions, so both are counted in the text before backticks were dropped.
+  const dropped = [];
+  const assignments = loopBodyEnds.length > 0
+    ? maskQuotedStrings(endLoopBodies(withoutComments, loopBodyEnds), dropped)
+    : unquoted;
   registerDeferredBindings(state, deferredFunctions.map(definition => ({
     ...definition, depth, blockDepth: blockDepth + 1
-  })), loopBodyEnds.length > 0 ? maskQuotedStrings(endLoopBodies(withoutComments, loopBodyEnds)) : unquoted);
-  recordInvokedBlockVariables(unquoted, state);
+  })), assignments, dropped);
+  recordInvokedBlockVariables(unquoted, state, dropped);
   for (const entry of bodies) {
     if (entry.isScriptBlock) {
       const blockOptions = { ...entry.options, blockDepth: blockDepth + 1 };

@@ -878,6 +878,19 @@ test('a block that only the loop ran leaves nothing behind for the rest of the c
       expectRules(`${before}\n$b = { Get-Date }\n${loop} $b = $env:P\n${call}`, [RULES.DYNAMIC_EXECUTION]);
     }
   }
+  // More backticks than there are characters between a block and what replaces it.
+  const remove = 'Remove-Item -Force C:/tmp/demo';
+  const many = `Write-Output ${'`a'.repeat(16)}`;
+  for (const call of ['& $b', '$b.Invoke()']) {
+    expectRules(`${many}\n${loop}\n$b = { Get-Date }\n$b = $env:P\n${call}`, [RULES.DYNAMIC_EXECUTION]);
+    expectRules(`${many}\n${loop} $b = { Get-Date }\n$b = $env:P\n${call}`, [RULES.DYNAMIC_EXECUTION]);
+    expectRules(`${many}\n$b = { Get-Date }\n${loop}\n$b = $env:P\n${call}`, [RULES.DYNAMIC_EXECUTION]);
+  }
+  for (const call of ['& $b', '$b.Invoke()']) {
+    const replaced = `$b = { ${remove} }\n${loop}\n$b = { Get-Date }\n${many}\n${call}`;
+    assert.deepStrictEqual(classify(replaced), [], `reported a block that was replaced in ${JSON.stringify(replaced)}`);
+    expectRules(`$b = { Get-Date }\n${loop}\n$b = { ${remove} }\n${many}\n${call}`, [RULES.REMOVE_FORCE]);
+  }
 });
 
 test('a foreach statement may use any loop variable name', () => {
