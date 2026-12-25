@@ -179,7 +179,7 @@ BEGIN
     SET normalized_email = LOWER(email)
     WHERE id IN (
       SELECT id FROM users
-      WHERE normalized_email IS NULL
+      WHERE normalized_email IS NULL AND email IS NOT NULL
       LIMIT batch_size
       FOR UPDATE SKIP LOCKED
     );
@@ -189,6 +189,10 @@ BEGIN
     COMMIT;
   END LOOP;
 END $$;
+
+-- SKIP LOCKED can leave rows that were locked. Rerun the backfill until this returns 0.
+SELECT count(*) AS rows_remaining FROM users
+WHERE normalized_email IS NULL AND email IS NOT NULL;
 ```
 
 ## Prisma (TypeScript/Node.js)
