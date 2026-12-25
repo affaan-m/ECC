@@ -1099,6 +1099,33 @@ test('reads a member name after a comment as no command for a stop-parsing token
       assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
     }
   }
+  // In an argument a comment right after the dot lets the name follow on a later
+  // line, so the command goes on and takes the token.
+  for (const argument of [
+    '$x.<#c#>\n"bar"', '$x.<#c\nd#> \n\n"bar"', '$x.<#c#>\n #d\n$y', '(1).<##>\r\n(1)', '"a".<#c#><#d#>\n\'bar\'',
+    '$x::<#c#>\n{ 1 }', '-a:$x.y.<#c#>\n@(1)', '$a[0].<#c#>\n"bar".<#d#>\n"baz"', '${x}.<#c#>\n"bar"(1)', '$(1).<#c#>\n1',
+  ]) {
+    for (const head of ['foo', '&']) {
+      const command = `cmd --% /c echo {\n${head} ${argument} --% {\n${remove}`;
+      assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+    }
+  }
+  // The name that was due ends like any member name: `#` after it starts a
+  // comment, and `--%` is the token.
+  for (const argument of ['$x.<#c#>bar#d {', '$x.<#c#>\n$y.<#e#>z#d {', '$x::<#c#> bar<#{#>', '$x.<#c#>bar--% {']) {
+    const command = `cmd --% /c echo {\nfoo ${argument}\n${remove}`;
+    assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+  }
+  // A quoted or variable name after `::`, or after a backtick line break.
+  for (const argument of ["$x::'bar'--% {", "$x.`\n'bar'#d {", '$x::`\n"bar" --% {', '$x[0]::$y.z#d {', '"a".`\n$y.z--% {']) {
+    const command = `cmd --% /c echo {\nfoo ${argument}\n${remove}`;
+    assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+  }
+  // Windows PowerShell has no `?.`: there `?` and what follows are text, and so is the `#`.
+  expectRules(`foo (1)?.b#; ${remove}`, [RULES.REMOVE_FORCE]);
+  expectRules(`foo (1)?[0]#; ${remove}`, [RULES.REMOVE_FORCE]);
+  expectRules(`foo (1)?#; ${remove}`, [RULES.REMOVE_FORCE]);
+  expectRules(`foo (1)?x#; ${remove}`, [RULES.REMOVE_FORCE]);
   // A member name is not a command, and the next statement is one again.
   expectSafe(Array.from({ length: 40 }, () => '$x.\nfoo; icacls $path --% /grant Users:(F)').join('\n'));
   expectSafe(Array.from({ length: 40 }, () => '$x. # c\nfoo.bar; icacls $path --% /grant Users:(F)').join('\n'));
@@ -1291,8 +1318,19 @@ test('reads a stop-parsing tail in each way it reaches a child PowerShell', () =
   assert.ok(reported(`-Command "$i = 5; $i --% $(${remove})"`));
   // A tab parts words for the child that splits the tail, not for PowerShell 7.3.
   assert.ok(reported(`-CustomPipeName a\t-e -Command ${remove}`));
+  // A child may hand its own tail on in another way than it got it, as after it
+  // sets $PSNativeCommandArgumentPassing. Where both tails read differently by the
+  // way, that is reported and not followed.
+  const mixed = `-Command Write-Output \\"" ; $PSNativeCommandArgumentPassing='Legacy'; pwsh --% -Command "${remove}" #\\"`;
+  expectRules(`cmd --% /c echo {\npwsh --% ${mixed}`, [RULES.SCAN_DEPTH_EXCEEDED]);
+  expectRules('pwsh --% -Command "pwsh --% -Command \\"Get-Date\\""', [RULES.SCAN_DEPTH_EXCEEDED]);
+  // A tail that reads the same in every way is followed inside another.
+  assert.ok(reported(`-Command "pwsh --% -NoProfile -Command ${remove}"`));
   // Ordinary tails stay quiet.
-  for (const tail of ['-File %USERPROFILE%\\x.ps1', '-Command "Get-Date -UFormat %Y%m%d"', '-Command "whoami --% /all"']) {
+  for (const tail of [
+    '-File %USERPROFILE%\\x.ps1', '-Command "Get-Date -UFormat %Y%m%d"', '-Command "whoami --% /all"',
+    '-Command "pwsh --% -Command Get-Date"', "-Command \"pwsh --% -Command 'Get-Date'\"",
+  ]) {
     expectSafe(`pwsh --% ${tail}`);
   }
 });

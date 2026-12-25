@@ -287,6 +287,11 @@ const BLOCK_KEYWORD = new RegExp(
 // The tokens of a command that end before a blank or delimiter does. What follows
 // them starts a new argument, unless it is a member of a value.
 const MEMBER_NAME = /(?:\.|::)(?:`\r?\n)*[\p{L}_][\p{L}\p{Nd}_]*/uy;
+// The `.` or `::` of a value before a member name that is quoted or a variable,
+// or before a block comment. After the comment the member name may follow past
+// blanks, line breaks and more comments.
+const MEMBER_ACCESS_BEFORE_NAME = /(?:\.|::)(?:`\r?\n)*(?=<#|["'$])/y;
+const DUE_MEMBER_NAME = /[\p{L}_][\p{L}\p{Nd}_]*/uy;
 const REDIRECTION = /[1-6*]>&[12]|([1-6*]?>>?|<)/y;
 const VALUE_BEFORE_MEMBER = /(?:\$\{(?:`[^]|[^`}])*\}(?=\.|\[)|[$@][\p{L}\p{Nd}_][\p{L}\p{Nd}_?]*(?::(?!:)[\p{L}\p{Nd}_?]*)*(?=\.|\[|::))/uy;
 const LONE_CHARACTER = /\$(?=\()|\.(?=["'$(])|@(?![\p{L}\p{Nd}_?$^:])|\]/uy;
@@ -302,7 +307,7 @@ function matchAt(pattern, input, index) {
 // Follows what PowerShell reads, per open group. `mode` says whether the
 // statement is a command or an expression (`value`), and `word` what the next
 // character continues: the `text` of an argument, a `value` that a member may
-// follow, the `last` word of a statement, or nothing. Up to `next` it is in a
+// follow, the `member` name that is due, the `last` word of a statement, or nothing. Up to `next` it is in a
 // token, and `after` that is the word. `open` is what has to follow: the `name` of
 // a command after `&`, or a `value`, as after a comma.
 function createWordLevel(close, isNames = false) {
@@ -351,8 +356,10 @@ function startsStatementAfter(level, input, index) {
   return !level.hasLabel && /^(?:break|continue|exit|return|throw)$/i.test(word);
 }
 
-// A blank ends a word, and a line break also a statement.
+// A blank ends a word, and a line break also a statement. Neither ends the wait
+// for a member name.
 function trackBlank(tracker, level, input, index) {
+  if (level.word === 'member') return;
   level.word = '';
   const isLineBreak = /[\r\n]/.test(input[index]);
   if (isLineBreak && continuesOnNextLine(tracker, level, input)) return;
@@ -454,10 +461,19 @@ function readArgumentStart(input, index) {
   return { length, after: ends ? '' : 'text' };
 }
 
+// The token that goes on with a value, or the member name that is due: its
+// length, and the word it leaves. Null when the argument starts another token.
+function readMemberToken(level, input, index) {
+  const name = (level.word === 'value' && matchAt(MEMBER_NAME, input, index)) ||
+    (level.word === 'member' && matchAt(DUE_MEMBER_NAME, input, index));
+  if (name) return { length: name[0].length, after: 'value' };
+  const access = level.word === 'value' && matchAt(MEMBER_ACCESS_BEFORE_NAME, input, index);
+  return access ? { length: access[0].length, after: 'member' } : null;
+}
+
 function trackArgument(level, input, index) {
   if (level.word === 'text') return;
-  const member = level.word === 'value' && matchAt(MEMBER_NAME, input, index);
-  const token = member ? { length: member[0].length, after: 'value' } : readArgumentStart(input, index);
+  const token = readMemberToken(level, input, index) || readArgumentStart(input, index);
   level.word = 'text';
   level.next = index + token.length;
   level.after = token.after;
@@ -549,12 +565,15 @@ function stopParsingTailEnd(input, start) {
 
 // What one scan knows about stop-parsing tokens and comment openers: whether it
 // read anything `main` does not, the tails it took out of the text, how a child
-// PowerShell is handed one (`split`), and whether one was (`childTail`). The words
+// PowerShell is handed one (`split`), whether one was (`childTail`), and how many
+// of those around the text being scanned read differently by it (`splitTails`). The words
 // that stand for the tails carry a digest of the command, so nothing the command
 // spells, plainly or encoded, can be taken for one of them.
 function createStopParsing(command, split = 0) {
   const digest = createHash('sha256').update(command).digest('hex').slice(0, 16);
-  return { tailName: `__ecc_stop_parsing_tail_${digest}_`, split, found: false, tails: [], childTail: false };
+  return {
+    tailName: `__ecc_stop_parsing_tail_${digest}_`, split, found: false, tails: [], childTail: false, splitTails: 0,
+  };
 }
 
 /**
@@ -643,16 +662,21 @@ function hasOtherTailSplits(stopParsing) {
   return stopParsing.childTail && stopParsing.tails.some(tail => STOP_PARSING_SPLITS_DIFFER.test(tail));
 }
 
-// Replaces each word that names a stop-parsing tail with the words of the tail,
-// marked as single-quoted: this PowerShell expands nothing in them.
-function withStopParsingTail(tokens, state, split) {
+// The tail that each token names, or null.
+function stopParsingTailsOf(tokens, state) {
   const { tails = [], tailName } = state?.stopParsing || {};
-  const words = tokens.map(token => {
+  return tokens.map(token => {
     const word = String(token);
     if (!tailName || !word.startsWith(tailName)) return null;
     const number = word.slice(tailName.length).match(/^(\d+)__$/);
-    return number && tails[Number(number[1])] !== undefined ? split(tails[Number(number[1])]) : null;
+    return (number && tails[Number(number[1])]) ?? null;
   });
+}
+
+// Replaces each word that names a stop-parsing tail with the words of the tail,
+// marked as single-quoted: this PowerShell expands nothing in them.
+function withStopParsingTail(tokens, state, split) {
+  const words = stopParsingTailsOf(tokens, state).map(tail => (tail === null ? null : split(tail)));
   if (words.every(entry => entry === null)) return tokens;
   const expand = (values, replace) => tokens.flatMap((_, index) => (
     words[index] === null ? [values?.[index]] : words[index].map(replace)
@@ -1923,7 +1947,23 @@ function scanNestedPowerShell(commandTokens, depth, findings, analysis, scanStat
   const scan = { depth, findings, analysis, scanState };
   const stopParsing = scanState?.stopParsing;
   const tokens = withStopParsingTail(commandTokens, scanState, STOP_PARSING_TAIL_SPLITS[stopParsing?.split ?? 0]);
-  if (tokens !== commandTokens) stopParsing.childTail = true;
+  if (tokens === commandTokens) {
+    scanPowerShellFlags(tokens, scan, upstreamTokens);
+    return;
+  }
+  stopParsing.childTail = true;
+  const tails = stopParsingTailsOf(commandTokens, scanState);
+  const splits = tails.some(tail => tail !== null && STOP_PARSING_SPLITS_DIFFER.test(tail)) ? 1 : 0;
+  // Each scan hands every tail on in one way. A child may hand its own on in
+  // another, as after it sets $PSNativeCommandArgumentPassing. Where that makes
+  // a difference for a tail and for one inside it, it is reported, not followed.
+  if (splits && stopParsing.splitTails > 0) findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+  stopParsing.splitTails += splits;
+  scanPowerShellFlags(tokens, scan, upstreamTokens);
+  stopParsing.splitTails -= splits;
+}
+
+function scanPowerShellFlags(tokens, scan, upstreamTokens) {
   for (let index = 1; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (isEncodedCommandFlag(token)) {
