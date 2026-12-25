@@ -394,7 +394,7 @@ Si combinaste métodos, limpia en este orden:
 /plugin list ecc@ecc
 ```
 
-**¡Listo!** Ahora tienes acceso a 72 agentes, 329 skills y 99 shims de comandos legados.
+**¡Listo!** Ahora tienes acceso a 72 agentes, 330 skills y 99 shims de comandos legados.
 
 ### Dashboard GUI
 
@@ -1195,7 +1195,7 @@ La configuración se detecta automáticamente desde `.opencode/opencode.json`.
 |----------------|---------------------|----------|--------|
 | Agentes | 72 agentes | 12 agentes | **Claude Code lidera** |
 | Comandos | 99 comandos | 35 comandos | **Claude Code lidera** |
-| Skills | 329 skills | 37 skills | **Claude Code lidera** |
+| Skills | 330 skills | 37 skills | **Claude Code lidera** |
 | Hooks | 8 tipos de eventos | 11 eventos | **¡OpenCode tiene más!** |
 | Reglas | 29 reglas | 13 instrucciones | **Claude Code lidera** |
 | Servidores MCP | 14 servidores | Completo | **Paridad completa** |
@@ -1239,7 +1239,7 @@ ECC es el **primer plugin que maximiza todas las principales herramientas de cod
 |----------------|-----------------------|------------|-----------|----------|----------------|
 | **Agentes** | 72                    | Compartidos (AGENTS.md) | Compartidos (AGENTS.md) | 12 | N/A |
 | **Comandos** | 99                    | Compartidos | Basados en instrucciones | 35 | 5 prompts |
-| **Skills** | 329                   | Compartidas | 10 (formato nativo) | 37 | Mediante instrucciones |
+| **Skills** | 330                   | Compartidas | 10 (formato nativo) | 37 | Mediante instrucciones |
 | **Eventos de Hook** | 8 tipos               | 15 tipos | Ninguno aún | 11 tipos | Ninguno |
 | **Scripts de Hook** | 20+ scripts           | 16 scripts (adaptador DRY) | N/A | Hooks de plugin | N/A |
 | **Reglas** | 34 (común + lenguaje) | 34 (frontmatter YAML) | Basadas en instrucciones | 13 instrucciones | 1 archivo siempre activo |
