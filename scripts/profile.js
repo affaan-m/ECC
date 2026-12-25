@@ -53,7 +53,8 @@ Resolve returns context only with --load; suggest and --dry-run never return ski
 Use resolve --state-root <directory> to honor the saved base, mode and exclusions.
 Routing-index writes the metadata index read by the opt-in prompt suggestion hook; rebuild it after set, mode or rollback.
 Neighbors lists the provider home's other installed skills (names and descriptions; ECC's own copies excluded) as a
-snapshot. For claude it also reads the project's .claude/skills (the current directory, or --project). Pass it with --neighbors (or ECC_CONTEXT_NEIGHBORS for the suggestion hook) to list the ones that also match
+snapshot. For claude it also reads account-synced skills and plugins, and the project's .claude/skills and settings (the
+current directory, or --project); skills turned off there or hidden from the model are left out. Pass it with --neighbors (or ECC_CONTEXT_NEIGHBORS for the suggestion hook) to list the ones that also match
 the task as companions next to ECC's own selection, which stays unchanged. It is not available with --native-root.
 Run with --native-root to use a verified isolated Codex or Claude generation. Existing sessions are unchanged.
 `;
