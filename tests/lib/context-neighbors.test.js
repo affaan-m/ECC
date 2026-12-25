@@ -503,10 +503,21 @@ test('turning account sync off hides that kind, except from shared project setti
 }));
 
 test('disable-model-invocation accepts the spellings Claude Code accepts', () => withClaudeHome(({ config, discover }) => {
-  const flags = { hidden: ['true', '"true"', 'True', '" TRUE "', 'yes', 'on', '1'], shown: ['false', '"false"', 'no', '0', '', 'maybe'] };
+  const flags = { hidden: ['true', '"true"', 'True', '" TRUE "', 'yes', 'on', '1'],
+    shown: ['false', '"false"', 'no', '0', '', 'maybe', '[true]', '["yes"]', '[[on]]', '{on: true}'] };
   Object.values(flags).flat().forEach((flag, index) => write(config, `skills/flag-${index}/SKILL.md`,
     `---\nname: flag-${index}\ndescription: Flag number ${index}.\ndisable-model-invocation: ${flag}\n---\n`));
   assert.deepEqual(listed(discover()), flags.shown.map((flag, index) => `claude:user/flag-${flags.hidden.length + index}`).sort());
+}));
+
+test('a flag value built from nested YAML aliases is never written out', () => withClaudeHome(({ config, discover }) => {
+  // Ten references per level: written out as text, this short header has 10^30 items.
+  const levels = Array.from({ length: 30 }, (_, level) => `l${level}: &l${level} [${Array(10).fill(level ? `*l${level - 1}` : '1').join(',')}]`);
+  write(config, 'skills/nested/SKILL.md',
+    `---\nname: nested\ndescription: A nested header.\n${levels.join('\n')}\ndisable-model-invocation: *l29\n---\n`);
+  const snapshot = discover();
+  assert.deepEqual(listed(snapshot), ['claude:user/nested']);
+  assert.equal(snapshot.skipped, 0);
 }));
 
 test('ECC\'s own synced plugin and synced copies of ECC skills are excluded', () => withClaudeHome(({ repoRoot, config, discover }) => {
