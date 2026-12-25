@@ -6,6 +6,7 @@ const https = require('https');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
+const { sameFileIdentity } = require('./path-safety');
 
 const REGISTRY_ORIGIN = 'https://registry.nasiko.dev';
 const REPOSITORY = 'nasiko/nasiko';
@@ -227,13 +228,24 @@ function readBoundedRegularFile(filePath, maximumBytes) {
     if (!stats.isFile() || stats.size <= 0 || stats.size > maximumBytes) return null;
     if (!noFollow) {
       const pathStats = fs.lstatSync(filePath);
-      if (pathStats.isSymbolicLink()
-        || pathStats.dev !== stats.dev
-        || pathStats.ino !== stats.ino
-        || pathStats.birthtimeMs !== stats.birthtimeMs) {
-        const error = new Error('Nasiko managed files must not be symbolic links or reparse points.');
+      const reject = message => {
+        const error = new Error(message);
         error.code = 'ELOOP';
         throw error;
+      };
+      if (pathStats.isSymbolicLink()
+        || !sameFileIdentity(pathStats, stats)
+        || pathStats.size !== stats.size
+        || pathStats.mtimeMs !== stats.mtimeMs
+        || pathStats.ctimeMs !== stats.ctimeMs
+        || pathStats.birthtimeMs !== stats.birthtimeMs) {
+        reject('Nasiko managed files must not be symbolic links or reparse points.');
+      }
+      // On Windows runtimes where lstat() or fstat() omits the volume serial
+      // (dev === 0), fail closed instead of reopening the pathname (which
+      // would introduce a file-system race).
+      if (process.platform === 'win32' && (!pathStats.dev || !stats.dev)) {
+        reject('Nasiko managed file volume identity could not be verified.');
       }
     }
     const bytes = Buffer.allocUnsafe(stats.size);
@@ -243,7 +255,14 @@ function readBoundedRegularFile(filePath, maximumBytes) {
       if (count === 0) return null;
       total += count;
     }
-    if (fs.fstatSync(descriptor).size !== stats.size) return null;
+    const after = fs.fstatSync(descriptor);
+    if (after.size !== stats.size
+      || !sameFileIdentity(after, stats)
+      || after.mtimeMs !== stats.mtimeMs
+      || after.ctimeMs !== stats.ctimeMs
+      || after.birthtimeMs !== stats.birthtimeMs) {
+      return null;
+    }
     return bytes;
   } finally { fs.closeSync(descriptor); }
 }
@@ -262,7 +281,10 @@ function inspectInstalledNasiko(executable, resolveRelease = getQualifiedRelease
   try { binary = readBoundedRegularFile(executable, MAX_BINARY_BYTES); }
   catch (error) {
     if (error.code === 'ENOENT') return { installed: false, qualified: false, version: null, executable };
-    if (error.code === 'ELOOP') throw new Error('Nasiko executable must be a regular file, not a symlink.');
+    if (error.code === 'ELOOP') {
+      if (/volume identity/i.test(error.message)) throw new Error(error.message);
+      throw new Error('Nasiko executable must be a regular file, not a symlink.');
+    }
     throw error;
   }
   if (!binary) return { installed: true, qualified: false, version: null, executable, binaryDigest: null, metadataPath: metadataPathFor(executable) };
@@ -282,10 +304,6 @@ function inspectInstalledNasiko(executable, resolveRelease = getQualifiedRelease
 
 function writeMetadataExclusive(metadataPath, metadata) {
   fs.writeFileSync(metadataPath, `${JSON.stringify(metadata, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
-}
-
-function sameFileIdentity(left, right) {
-  return left.dev === right.dev && left.ino === right.ino;
 }
 
 function processIsAlive(pid) {
