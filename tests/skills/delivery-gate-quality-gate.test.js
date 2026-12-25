@@ -111,6 +111,13 @@ function runTests() {
       assert.ok(!result.stderr.includes('No project memory directory found'), result.stderr);
     })) passed++; else failed++;
 
+    if (test('counts a tool call with a line break before its name', () => {
+      const wrapped = path.join(ctx.root, 'wrapped.txt');
+      fs.writeFileSync(wrapped, fs.readFileSync(ctx.transcript, 'utf8').replaceAll('"name":', '"name":\n'), 'utf8');
+      const result = runHook(ctx, { transcript_path: wrapped });
+      assert.strictEqual(result.status, 2, `three edits must block, got ${result.status}: ${result.stderr}`);
+    })) passed++; else failed++;
+
     if (test('does not count the copies of API requests that Claude Code records', () => {
       const copied = path.join(ctx.root, 'copied.jsonl');
       fs.writeFileSync(copied, [1, 2].flatMap(i => {
