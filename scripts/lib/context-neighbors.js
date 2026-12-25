@@ -369,7 +369,9 @@ function readSkillSummary(directory, eccCopies, { modelInvocable = false } = {})
   let meta;
   try {
     meta = frontmatter(file);
-    if (modelInvocable && meta && FLAG_ON.has(String(meta['disable-model-invocation']).trim().toLowerCase())) return { kind: 'hidden' };
+    const flag = modelInvocable && meta ? meta['disable-model-invocation'] : undefined;
+    // A list or map never sets the flag, and text built from nested YAML aliases can exhaust memory.
+    if (typeof flag !== 'object' && FLAG_ON.has(String(flag).trim().toLowerCase())) return { kind: 'hidden' };
   } catch (error) {
     if (error.code === 'ENOENT') return { kind: 'missing' };
     meta = null;
