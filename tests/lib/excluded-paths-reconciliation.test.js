@@ -30,10 +30,14 @@ function sha256(content) {
   return crypto.createHash('sha256').update(content).digest('hex');
 }
 
+function createTempHome(prefix) {
+  return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+}
+
 console.log('\n=== Testing excluded-paths-reconciliation.js ===\n');
 
 test('removes an unchanged excluded file and prunes empty parent directories', () => {
-  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-excluded-clean-'));
+  const homeDir = createTempHome('ecc-excluded-clean-');
   const targetRoot = path.join(homeDir, '.claude');
   const destinationPath = path.join(targetRoot, '.agents', 'rules', 'legacy.md');
   const content = 'managed-content\n';
@@ -50,7 +54,7 @@ test('removes an unchanged excluded file and prunes empty parent directories', (
       },
       { targetRoot }
     );
-    assert.deepStrictEqual(result.removedPaths, [fs.realpathSync(targetRoot) + path.sep + path.join('.agents', 'rules', 'legacy.md')]);
+    assert.deepStrictEqual(result.removedPaths, [destinationPath]);
     assert.deepStrictEqual(result.warnings, []);
     assert.strictEqual(fs.existsSync(destinationPath), false);
     assert.strictEqual(fs.existsSync(path.join(targetRoot, '.agents')), false);
@@ -60,7 +64,7 @@ test('removes an unchanged excluded file and prunes empty parent directories', (
 });
 
 test('restores an excluded file edited in place before quarantine verification', () => {
-  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-excluded-edit-'));
+  const homeDir = createTempHome('ecc-excluded-edit-');
   const targetRoot = path.join(homeDir, '.claude');
   const destinationPath = path.join(targetRoot, '.agents', 'legacy.md');
   const originalContent = 'managed-old\n';
@@ -115,7 +119,7 @@ test('restores an excluded file edited in place before quarantine verification',
 });
 
 test('never overwrites a replacement file created during quarantine recovery', () => {
-  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-excluded-no-clobber-'));
+  const homeDir = createTempHome('ecc-excluded-no-clobber-');
   const targetRoot = path.join(homeDir, '.claude');
   const destinationPath = path.join(targetRoot, '.agents', 'managed.md');
   let quarantinePath = null;
@@ -201,7 +205,7 @@ test('never overwrites a replacement file created during quarantine recovery', (
 });
 
 test('completeExcludedPathsReconciliation warns and preserves modified files', () => {
-  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-excluded-warn-'));
+  const homeDir = createTempHome('ecc-excluded-warn-');
   const targetRoot = path.join(homeDir, '.claude');
   const destinationPath = path.join(targetRoot, '.agents', 'legacy.md');
   try {
@@ -227,7 +231,7 @@ test('completeExcludedPathsReconciliation warns and preserves modified files', (
 });
 
 test('creates quarantine dir beside destination and rejects a replacement symlink without deleting its target', () => {
-  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-excluded-symlink-'));
+  const homeDir = createTempHome('ecc-excluded-symlink-');
   const targetRoot = path.join(homeDir, '.claude');
   const destinationDir = path.join(targetRoot, '.agents', 'rules');
   const destinationPath = path.join(destinationDir, 'legacy.md');
@@ -270,16 +274,84 @@ test('creates quarantine dir beside destination and rejects a replacement symlin
       ),
       error => error.code === 'ESTALE'
     );
-    assert.strictEqual(observedQuarantineParent, fs.realpathSync(destinationDir));
+    assert.strictEqual(observedQuarantineParent, destinationDir);
     assert.strictEqual(fs.readFileSync(movedTarget, 'utf8'), content);
     assert.ok(fs.lstatSync(destinationPath).isSymbolicLink());
+    assert.strictEqual(fs.readlinkSync(destinationPath), movedTarget);
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test('retains a quarantined symlink without overwriting a replacement created during recovery', () => {
+  const homeDir = createTempHome('ecc-excluded-symlink-no-clobber-');
+  const targetRoot = path.join(homeDir, '.claude');
+  const destinationDir = path.join(targetRoot, '.agents', 'rules');
+  const destinationPath = path.join(destinationDir, 'legacy.md');
+  const movedTarget = path.join(targetRoot, 'relocated.md');
+  const content = 'keep-me\n';
+  let quarantinePath = null;
+  let injected = false;
+  try {
+    fs.mkdirSync(destinationDir, { recursive: true });
+    fs.writeFileSync(movedTarget, content);
+    const originalStat = fs.lstatSync(movedTarget, { bigint: true });
+    try {
+      fs.symlinkSync(movedTarget, destinationPath);
+    } catch (error) {
+      if (process.platform === 'win32' && error.code === 'EPERM') {
+        console.log('    (symlink unsupported on this platform; skipping)');
+        return;
+      }
+      throw error;
+    }
+
+    const fileSystem = new Proxy(fs, {
+      get(target, property) {
+        if (property === 'renameSync') {
+          return (sourcePath, targetPath) => {
+            fs.renameSync(sourcePath, targetPath);
+            quarantinePath = targetPath;
+          };
+        }
+        if (property === 'lstatSync') {
+          return (filePath, options) => {
+            if (!injected && quarantinePath && filePath === quarantinePath) {
+              injected = true;
+              fs.writeFileSync(destinationPath, 'user-new\n');
+            }
+            return fs.lstatSync(filePath, options);
+          };
+        }
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+
+    assert.throws(
+      () => removeVerifiedExcludedFile(
+        destinationPath,
+        { digest: sha256(content), stat: originalStat },
+        targetRoot,
+        fileSystem
+      ),
+      error => {
+        assert.strictEqual(error.code, 'EEXIST');
+        assert.strictEqual(error.retainedPath, quarantinePath);
+        return true;
+      }
+    );
+    assert.strictEqual(fs.readFileSync(destinationPath, 'utf8'), 'user-new\n');
+    assert.strictEqual(fs.readFileSync(movedTarget, 'utf8'), content);
+    assert.ok(fs.lstatSync(quarantinePath).isSymbolicLink());
+    assert.strictEqual(fs.readlinkSync(quarantinePath), movedTarget);
   } finally {
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
 });
 
 test('reports committed removal separately when quarantine directory cleanup fails', () => {
-  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-excluded-rmdir-'));
+  const homeDir = createTempHome('ecc-excluded-rmdir-');
   const targetRoot = path.join(homeDir, '.claude');
   const destinationPath = path.join(targetRoot, '.agents', 'legacy.md');
   const content = 'managed\n';
@@ -325,7 +397,7 @@ test('reports committed removal separately when quarantine directory cleanup fai
 });
 
 test('attaches retainedPath and preserves cause when recovery quarantine probe fails', () => {
-  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-excluded-probe-'));
+  const homeDir = createTempHome('ecc-excluded-probe-');
   const targetRoot = path.join(homeDir, '.claude');
   const destinationPath = path.join(targetRoot, '.agents', 'legacy.md');
   const content = 'managed\n';

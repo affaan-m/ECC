@@ -148,7 +148,21 @@ function hashFileNoFollow(filePath, fileSystem = fs) {
 
 function restoreQuarantinedFileNoClobber(quarantinePath, safePath, fileSystem) {
   try {
-    fileSystem.linkSync(quarantinePath, safePath);
+    const quarantinedStat = fileSystem.lstatSync(quarantinePath, { bigint: true });
+    if (quarantinedStat.isSymbolicLink()) {
+      // linkSync follows symlinks on macOS/BSD; recreate the link with
+      // symlinkSync so link semantics are preserved and EEXIST refuses clobber.
+      const linkTarget = fileSystem.readlinkSync(quarantinePath);
+      fileSystem.symlinkSync(linkTarget, safePath);
+    } else if (quarantinedStat.isFile()) {
+      fileSystem.linkSync(quarantinePath, safePath);
+    } else {
+      const error = new Error(
+        `Refusing to restore non-regular entry at ${safePath}; quarantined copy retained at ${quarantinePath}`
+      );
+      error.code = 'ESTALE';
+      throw error;
+    }
   } catch (error) {
     error.retainedPath = quarantinePath;
     throw error;
