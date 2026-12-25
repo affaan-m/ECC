@@ -115,13 +115,21 @@ function createReplayer(tools, options = {}) {
   if (!store) {
     throw new ReplayError('replay.no_store', 'a FixtureStore is required');
   }
+  const declaredTools = new Map();
   for (const [name, tool] of Object.entries(tools)) {
-    if (!envelope.EFFECT_CLASSES.includes(tool.effect_class)) {
+    const effectClass = tool && typeof tool === 'object' ? tool.effect_class : undefined;
+    if (!envelope.EFFECT_CLASSES.includes(effectClass)) {
       throw new ReplayError('replay.bad_declaration', `tool ${name} must declare an effect_class`);
     }
     if (!['deterministic', 'nondeterministic'].includes(tool.determinism)) {
       throw new ReplayError('replay.bad_declaration', `tool ${name} must declare determinism`);
     }
+    declaredTools.set(name, {
+      tool,
+      impl: tool.impl,
+      effectClass,
+      rank: envelope.effectRank(effectClass),
+    });
   }
 
   const calls = [];
@@ -136,19 +144,19 @@ function createReplayer(tools, options = {}) {
     mode,
     calls,
     call(name, args = {}) {
-      const tool = tools[name];
-      if (!tool) {
-        throw new ReplayError('tool.unknown', `tool ${name} is not declared`);
+      const entry = typeof name === 'string' ? declaredTools.get(name) : undefined;
+      if (!entry) {
+        throw new ReplayError('tool.unknown', `tool ${typeof name === 'string' ? name : typeof name} is not declared`);
       }
-      const rank = envelope.effectRank(tool.effect_class);
+      const { tool, impl, effectClass, rank } = entry;
       if (rank > maxRank) {
         emit({ tool: name, mode, status: 'refused', code: 'tool.effect_forbidden' });
-        throw new ReplayError('tool.effect_forbidden', `tool ${name} is ${tool.effect_class}, above the allowed ${options.maxEffectClass || 'SE2'}`, { tool: name });
+        throw new ReplayError('tool.effect_forbidden', `tool ${name} is ${effectClass}, above the allowed ${options.maxEffectClass || 'SE2'}`, { tool: name });
       }
       if (mode === 'replay') {
         if (rank >= envelope.effectRank('SE3')) {
           emit({ tool: name, mode, status: 'refused', code: 'tool.effect_forbidden' });
-          throw new ReplayError('tool.effect_forbidden', `tool ${name} (${tool.effect_class}) can never be replayed`, { tool: name });
+          throw new ReplayError('tool.effect_forbidden', `tool ${name} (${effectClass}) can never be replayed`, { tool: name });
         }
         const record = store.get(name, args);
         emit({ tool: name, mode, status: 'replayed', fixture_key: record.key, args_hash: record.args_hash, response_hash: record.response_hash });
@@ -157,7 +165,7 @@ function createReplayer(tools, options = {}) {
       // Keep fixture identity at invocation time, even if the caller or the
       // implementation changes a nested argument before an async result settles.
       const invocationArgs = JSON.parse(canonicalJson(args));
-      const response = tool.impl(args);
+      const response = Reflect.apply(impl, tool, [args]);
       const recordResponse = (resolved) => {
         const record = store.put(name, invocationArgs, resolved);
         emit({ tool: name, mode, status: 'recorded', fixture_key: record.key, args_hash: record.args_hash, response_hash: record.response_hash });
