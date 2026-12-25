@@ -126,11 +126,11 @@ def count_edits(text: str) -> int:
     Matches structured tool-call JSON patterns to avoid false-positives
     from ordinary English prose. Scans entire transcript, except for Claude
     Code's copies of the messages it sent to the API, which repeat the calls."""
-    return sum(
-        len(re.findall(r'"name":\s*"(?:Edit|Write)"', line))
-        for line in text.split('\n')
+    calls = '\n'.join(
+        line for line in text.split('\n')
         if not re.search(r'"type":\s*"api-request-blob"', line)
     )
+    return len(re.findall(r'"name":\s*"(?:Edit|Write)"', calls))
 
 
 def main() -> None:
