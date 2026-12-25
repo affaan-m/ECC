@@ -12,7 +12,7 @@
 const path = require('path');
 const fs = require('fs');
 const { getSessionsDir, getDateString, getTimeString, getSessionIdShort, sanitizeSessionId, getProjectName, getRepoIdentity, ensureDir, readFile, writeFile, runCommand, stripAnsi, log } = require('../lib/utils');
-const { generateSessionSummary, getContextRemainingPct, getContextThreshold, isClassifierNotice } = require('../lib/llm-summary');
+const { generateSessionSummary, getContextRemainingPct, getContextThreshold, isApiRequestCopy, isClassifierNotice } = require('../lib/llm-summary');
 
 const SUMMARY_START_MARKER = '<!-- ECC:SUMMARY:START -->';
 const SUMMARY_END_MARKER = '<!-- ECC:SUMMARY:END -->';
@@ -60,6 +60,8 @@ function recordToolUse(toolName, filePath, tally) {
  * Fold one transcript entry into the running tally.
  */
 function collectEntry(entry, tally) {
+  if (isApiRequestCopy(entry)) return;
+
   // Collect user messages (first 200 chars each)
   const text = userMessageText(entry);
   if (text) tally.userMessages.push(text.slice(0, 200));
