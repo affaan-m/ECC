@@ -613,17 +613,18 @@
       "kind": "skills",
       "description": "Research and API integration skills for deep investigations and model integrations.",
       "paths": [
+        "skills/citation-verification",
         "skills/deep-research",
+        "skills/documentation-lookup",
         "skills/exa-search",
-        "skills/research-ops",
         "skills/osint-investigation",
+        "skills/research-ops",
         "skills/scientific-db-openalex-database",
         "skills/scientific-db-pubmed-database",
         "skills/scientific-db-uspto-database",
         "skills/scientific-pkg-gget",
         "skills/scientific-thinking-literature-review",
-        "skills/scientific-thinking-scholar-evaluation",
-        "skills/documentation-lookup"
+        "skills/scientific-thinking-scholar-evaluation"
       ],
       "targets": [
         "claude",
@@ -799,7 +800,7 @@
     {
       "id": "ito-compute",
       "kind": "skills",
-      "description": "Authenticated It\u00f4 GPU inventory, RFQ, status, device revocation, and explicitly gated node-qualification workflows through the separately installed canonical CLI.",
+      "description": "Authenticated Itô GPU inventory, RFQ, status, device revocation, and explicitly gated node-qualification workflows through the separately installed canonical CLI.",
       "paths": [
         "skills/ito-compute",
         "skills/ito-inference",

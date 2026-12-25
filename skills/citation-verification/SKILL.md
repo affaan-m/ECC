@@ -66,7 +66,7 @@ TRAILING_PUNCT = ".,;:)]}>\"'"
 
 def extract_dois(text: str) -> list[str]:
     """Extract unique normalized DOIs, ignoring fenced Markdown code blocks."""
-    cleaned = re.sub(r"```.*?```", "", text, flags=re.DOTALL)
+    cleaned = re.sub(r"(?:```|~~~)[\s\S]*?(?:```|~~~)", "", text)
     seen: set[str] = set()
     dois: list[str] = []
     for match in DOI_RE.finditer(cleaned):
@@ -113,7 +113,7 @@ def verify_doi(doi: str) -> dict:
 
     if cr_code == 404 and oa_code == 404:
         return {"doi": doi, "status": "NOT_FOUND"}
-    if cr_code not in (200, 404) and oa_code not in (200, 404):
+    if cr_code != 200 and oa_code != 200:
         return {"doi": doi, "status": "NETWORK_ERROR"}
 
     retracted = False
@@ -165,7 +165,7 @@ def main() -> int:
         dois = extract_dois(fh.read())
     results = [verify_doi(doi) for doi in dois]
     print(json.dumps(results, indent=2))
-    has_failure = any(r["status"] in ("NOT_FOUND", "RETRACTED") for r in results)
+    has_failure = any(r["status"] in ("NOT_FOUND", "RETRACTED", "NETWORK_ERROR") for r in results)
     return 1 if has_failure else 0
 
 
@@ -185,7 +185,7 @@ def check_bibtex_drift(bib_year: int | None, bib_first_author: str, record: dict
         issues.append(f"year drift: bib={bib_year}, registry={reg_year}")
     reg_author = (record.get("first_author") or "").strip().lower()
     claimed = bib_first_author.strip().lower()
-    if claimed and reg_author and claimed not in reg_author and reg_author not in claimed:
+    if claimed and reg_author and claimed != reg_author:
         issues.append(f"first-author drift: bib={bib_first_author}, registry={record.get('first_author')}")
     return issues
 ```
