@@ -1324,6 +1324,19 @@ test('reads a stop-parsing tail in each way it reaches a child PowerShell', () =
   const mixed = `-Command Write-Output \\"" ; $PSNativeCommandArgumentPassing='Legacy'; pwsh --% -Command "${remove}" #\\"`;
   expectRules(`cmd --% /c echo {\npwsh --% ${mixed}`, [RULES.SCAN_DEPTH_EXCEEDED]);
   expectRules('pwsh --% -Command "pwsh --% -Command \\"Get-Date\\""', [RULES.SCAN_DEPTH_EXCEEDED]);
+  // So is one in a function or filter that the outer tail defines. Its own tail
+  // ends at the pipe, which the quotes of the outer tail hold.
+  expectRules('pwsh --% -Command "function f { pwsh --% -Command \\"Get-Date\\" | Out-Null }; f"', [RULES.SCAN_DEPTH_EXCEEDED]);
+  expectRules('pwsh --% -Command "filter f { pwsh --% -Command \\"Get-Date\\" | Out-Null }; 1 | f"', [RULES.SCAN_DEPTH_EXCEEDED]);
+  expectRules('pwsh --% -Command "function f { function g { pwsh --% -Command \\"Get-Date\\" | Out-Null }; g }; f"', [RULES.SCAN_DEPTH_EXCEEDED]);
+  // A child that is handed a file is reported too. In another way of passing, what
+  // it gets can be a command: Windows PowerShell knows no `-Login` and no `-File:`,
+  // `-File -` reads standard input, and the path may come from a variable.
+  for (const inner of [
+    '-File \\"C:/tmp/safe.ps1\\"', '-l -File x ; Get-Date \\"\\"', '-File:x ; Get-Date \\"\\"', '-File - \\"a\\"', '-File %X% \\"a\\"',
+  ]) {
+    expectRules(`pwsh --% -Command "powershell --% ${inner}"`, [RULES.SCAN_DEPTH_EXCEEDED]);
+  }
   // A tail that reads the same in every way is followed inside another.
   assert.ok(reported(`-Command "pwsh --% -NoProfile -Command ${remove}"`));
   // Ordinary tails stay quiet.
