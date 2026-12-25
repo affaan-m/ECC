@@ -126,6 +126,7 @@ function createReplayer(tools, options = {}) {
     }
     declaredTools.set(name, {
       tool,
+      impl: tool.impl,
       effectClass,
       rank: envelope.effectRank(effectClass),
     });
@@ -145,9 +146,9 @@ function createReplayer(tools, options = {}) {
     call(name, args = {}) {
       const entry = typeof name === 'string' ? declaredTools.get(name) : undefined;
       if (!entry) {
-        throw new ReplayError('tool.unknown', `tool ${String(name)} is not declared`);
+        throw new ReplayError('tool.unknown', `tool ${typeof name === 'string' ? name : typeof name} is not declared`);
       }
-      const { tool, effectClass, rank } = entry;
+      const { tool, impl, effectClass, rank } = entry;
       if (rank > maxRank) {
         emit({ tool: name, mode, status: 'refused', code: 'tool.effect_forbidden' });
         throw new ReplayError('tool.effect_forbidden', `tool ${name} is ${effectClass}, above the allowed ${options.maxEffectClass || 'SE2'}`, { tool: name });
@@ -164,7 +165,7 @@ function createReplayer(tools, options = {}) {
       // Keep fixture identity at invocation time, even if the caller or the
       // implementation changes a nested argument before an async result settles.
       const invocationArgs = JSON.parse(canonicalJson(args));
-      const response = tool.impl(args);
+      const response = Reflect.apply(impl, tool, [args]);
       const recordResponse = (resolved) => {
         const record = store.put(name, invocationArgs, resolved);
         emit({ tool: name, mode, status: 'recorded', fixture_key: record.key, args_hash: record.args_hash, response_hash: record.response_hash });
