@@ -122,6 +122,10 @@ BEGIN
     COMMIT;
   END LOOP;
 END $$;
+
+-- SKIP LOCKED, kilitli satırları atlayabilir. Bu sorgu 0 döndürene kadar backfill'i yeniden çalıştırın.
+SELECT count(*) AS rows_remaining FROM users
+WHERE normalized_email IS NULL AND email IS NOT NULL;
 ```
 
 ## Prisma (TypeScript/Node.js)
