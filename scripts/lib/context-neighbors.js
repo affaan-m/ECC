@@ -361,6 +361,11 @@ function claudeSkillRoots(configDir, settings, eccPluginName, accountFolder) {
 
 const comparable = text => String(text || '').trim().replace(/\s+/g, ' ');
 
+// A skill without a name is listed by its folder's. When that is blank too, its
+// frontmatter is unusable (null): one blank name would get the whole list rejected.
+const withVisibleName = (meta, directory) =>
+  ((typeof meta?.name === 'string' && meta.name.trim()) || path.basename(directory).trim() ? meta : null);
+
 // One skill directory: a neighbor summary, an installed ECC copy, a skipped
 // (unreadable or incomplete) skill, or no SKILL.md at all. With modelInvocable,
 // also a hidden skill: one its author reserves for the user.
@@ -372,6 +377,7 @@ function readSkillSummary(directory, eccCopies, { modelInvocable = false } = {})
     const flag = modelInvocable && meta ? meta['disable-model-invocation'] : undefined;
     // A list or map never sets the flag, and text built from nested YAML aliases can exhaust memory.
     if (typeof flag !== 'object' && FLAG_ON.has(String(flag).trim().toLowerCase())) return { kind: 'hidden' };
+    meta = withVisibleName(meta, directory);
   } catch (error) {
     if (error.code === 'ENOENT') return { kind: 'missing' };
     meta = null;

@@ -520,6 +520,25 @@ test('a flag value built from nested YAML aliases is never written out', () => w
   assert.equal(snapshot.skipped, 0);
 }));
 
+test('a skill with only a blank folder name is skipped, and the others are still found', () => withClaudeHome(({ home, config, discover }) => {
+  const blank = '\u00a0';
+  const projectDir = path.join(home, 'service');
+  const unnamed = '---\ndescription: Listed by its folder name.\n---\n';
+  write(config, 'skills/runbook/SKILL.md', unnamed);
+  write(config, `skills/${blank}/SKILL.md`, unnamed);
+  write(projectDir, `.claude/skills/${blank}/SKILL.md`, unnamed);
+  syncSkills(config, ['pdf', blank]);
+  syncPlugins(config, [{ entry: { name: 'legal' }, skills: ['triage-nda', blank] }]);
+  skill(config, 'skills/\u2003', 'my-notes', 'A blank folder is fine when the skill names itself.');
+  const claude = discover({ projectDir });
+  assert.deepEqual(listed(claude), ['claude:anthropic-skills/pdf', 'claude:plugin:legal@synced/triage-nda',
+    'claude:user/my-notes', 'claude:user/runbook']);
+  assert.equal(claude.skipped, 4);
+  const codex = discover({ target: 'codex', env: { CODEX_HOME: config } });
+  assert.deepEqual(listed(codex), ['codex:user/my-notes', 'codex:user/runbook']);
+  assert.equal(codex.skipped, 1);
+}));
+
 test('ECC\'s own synced plugin and synced copies of ECC skills are excluded', () => withClaudeHome(({ repoRoot, config, discover }) => {
   write(repoRoot, '.claude-plugin/plugin.json', JSON.stringify({ name: 'ecc' }));
   syncPlugins(config, [{ entry: { name: 'ecc' }, skills: ['old-ecc-skill'] }]);
