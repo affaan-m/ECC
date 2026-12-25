@@ -130,6 +130,14 @@
       },
       "description": "YouTube transcript search and monitoring for your AI: exact quotes, full transcripts and speakers. Needs an Arcmira API key, or drop the headers block on hosts that sign in with MCP OAuth."
     },
+    "wikivectors": {
+      "type": "http",
+      "url": "https://wikivectors.com/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_WIKIVECTORS_KEY_HERE"
+      },
+      "description": "Optional. Hourly-fresh English Wikipedia search, cited answers, full pages, infobox facts, tables, and page-change feed (CC BY-SA 4.0 revision permalinks). Not enabled by default. Keyed use gives 1,000 free calls/month, then $1/1,000 prepaid (set your key from wikivectors.com); for OAuth sign-in instead, drop headers and use https://wikivectors.com/mcp/connect. Lookups send only your search query or page title. Docs: https://wikivectors.com/docs/mcp"
+    },
     "context7": {
       "command": "npx",
       "args": ["-y", "@upstash/context7-mcp@latest"],
