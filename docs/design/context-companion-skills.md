@@ -97,11 +97,44 @@ writes nothing. It returns a snapshot of the current provider home:
   `true`, plus the project's own `.claude/skills/*/SKILL.md` (source
   `claude:project`), where teams keep skills for their own codebase. The project
   is the current directory or `--project <directory>`; a snapshot therefore
-  belongs to one project.
+  belongs to one project. Skills and plugins synced from the user's account are
+  read too:
+  - `skills/synced/<account>/<skill>/SKILL.md`, source
+    `claude:anthropic-skills` (the prefix Claude Code lists them under).
+  - `plugins/synced/<account>/<folder>/skills/*/SKILL.md`, source
+    `claude:plugin:<name>@synced`, with the name from `plugin.json`. They are on
+    unless `enabledPlugins` says `false`, or `plugin.json` says
+    `defaultEnabled: false` and settings do not say otherwise.
+  - Only folders named by the `manifest.json` beside them are read, and only for
+    the signed-in account: folders of other accounts can stay behind. Claude Code
+    names the account folder `<organization>_<account>`, so discovery takes those
+    two ids from `oauthAccount` in `~/.claude.json` (or
+    `$CLAUDE_CONFIG_DIR/.claude.json`, up to 16 MB) and puts neither in the
+    snapshot; `CLAUDE_CODE_ORGANIZATION_UUID` overrides the organization. When
+    an id is missing, no synced folder is read and each account folder name is
+    counted as skipped.
+  - `syncClaudeAiSkills: false` or `syncClaudeAiPlugins: false` in user or
+    project-local settings leaves that kind out. Like Claude Code, discovery
+    ignores these keys in the shared project settings.
 - **Codex:** `$CODEX_HOME` (default `~/.codex`) `skills/*/SKILL.md`.
 
-Only frontmatter `name` and `description` are read (YAML core schema, bounded
-file size). ECC's own plugin (matched by its `.claude-plugin/plugin.json` name)
+For Claude, `enabledPlugins` and `skillOverrides` are merged key by key from the
+user's `settings.json`, then the project's `.claude/settings.json` and
+`.claude/settings.local.json`; the later file wins. Like a Claude Code session,
+this reads the project directory itself, not its parents or the Git root. Synced
+skills and plugins are on by default, so when one of these files exists but
+cannot be used (malformed, not UTF-8 or over 1 MB) none is read and each account
+folder name is counted as skipped. The settings in the other files still apply,
+but a user or project skill that only the unusable file hides may be listed.
+
+Skills the model cannot use are left out and not counted: those marked
+`disable-model-invocation: true` (or `yes`, `on` or `1`), and user, project and
+synced skills whose folder name has the override `off` or `user-invocable-only`.
+For a synced skill an override of its full name, `anthropic-skills:<folder>`,
+comes first.
+
+Only frontmatter `name`, `description` and that flag are read (YAML core schema,
+bounded file size). ECC's own plugin (matched by its `.claude-plugin/plugin.json` name)
 and installed copies of ECC skills (same name and description as the registry)
 are excluded and counted. Unreadable or incomplete skills are skipped and
 counted.
@@ -119,7 +152,10 @@ Use the snapshot with `ecc profile resolve|run --neighbors <file>`, or set
   routes them itself. This change covers ECC's resolver, launches and
   suggestions.
 - Discovering project-scope plugins or host-specific skill folders beyond the
-  ones listed above.
+  ones listed above, or skills that are not files in the provider home (built
+  into Claude Code or served by MCP servers).
+- Changing which skills Claude Code lists. Discovery reads settings and never
+  writes them.
 
 ## Known limitations
 
@@ -143,8 +179,24 @@ Use the snapshot with `ecc profile resolve|run --neighbors <file>`, or set
   built once and shared. ECC's suggestions are budget-checked
   before companions, so a slow companion pass drops only the companions. Raise
   `ECC_CONTEXT_SUGGEST_BUDGET_MS` if they are dropped often.
+- **The synced layout is undocumented.** It was observed on Claude Code 2.1.357
+  and 2.1.358 (2026-12-24), where the result matched a terminal session's skill
+  list. If it changes, synced skills are missed again. A session signed in by an
+  environment token, or an older `.config.json`, can use another account than
+  the one in `.claude.json`. With plugin sync off, Claude Code can list skills it
+  otherwise syncs as plugins under `anthropic-skills`; they are missed until it has
+  synced them again. Not checked against a live session: a second account,
+  `CLAUDE_CODE_ORGANIZATION_UUID`, organization-required plugins,
+  `defaultEnabled: false`, overrides of user skills, an installed plugin the user
+  turned off and the project turned on, a skill folder its manifest does not list,
+  and desktop-app sessions.
+- **Managed settings are not read.** A plugin or skill turned off by an
+  organization's managed settings or by a session's flags may still be listed,
+  and a plugin an organization requires is left out when other settings say
+  `false`.
 - **Discovery is conservative.** Project-scope plugins, nested `.claude/skills`
-  folders below the project root, Codex project skills, plugin-declared custom
+  folders below the project root, project skills in folders above it, plugin
+  `commands/*.md`, Codex project skills, plugin-declared custom
   skill paths, skills synced into other app folders and older
   `installed_plugins.json` shapes are not read. A hand-written snapshot can
   list them.

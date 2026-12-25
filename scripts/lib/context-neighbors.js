@@ -28,7 +28,15 @@ const DISCOVERED_DESCRIPTION_CHARS = 1024;
 const MAX_SNAPSHOT_BYTES = 4 * 1024 * 1024;
 const MAX_SKILL_FILE_BYTES = 256 * 1024;
 const MAX_FRONTMATTER_CHARS = 16 * 1024;
+// Claude Code lists account-synced skills under this prefix.
+const SYNCED_PREFIX = 'anthropic-skills:';
+// Claude Code skillOverrides values that keep a skill away from the model.
+const HIDDEN_OVERRIDES = new Set(['off', 'user-invocable-only']);
+// Values Claude Code reads as a set frontmatter flag, quoted or not.
+const FLAG_ON = new Set(['1', 'true', 'yes', 'on']);
 const MAX_JSON_BYTES = 1024 * 1024;
+// Claude Code's global config also holds history, so it can grow much larger.
+const MAX_GLOBAL_CONFIG_BYTES = 16 * 1024 * 1024;
 const NEIGHBOR_KEYS = new Set(['source', 'name', 'description']);
 const SNAPSHOT_KEYS = new Set(['schemaVersion', 'target', 'neighbors', 'neighborsDigest', 'excludedEccCopies',
   'excludedEccPlugins', 'skipped']);
@@ -195,9 +203,9 @@ function rankCompanions(index, query, neighbors, { minBm25, minTerms, minAnchorT
       ...(top && matchedTerms.some(term => topAnchors.has(term)) ? { sameTopicAs: top.id } : {}) }));
 }
 
-function readBoundedJson(file) {
+function readBoundedJson(file, maxBytes = MAX_JSON_BYTES) {
   try {
-    return JSON.parse(readBoundedText(file, MAX_JSON_BYTES));
+    return JSON.parse(readBoundedText(file, maxBytes));
   } catch {
     return null;
   }
@@ -224,12 +232,113 @@ function skillDirectories(root) {
   }
 }
 
-function claudeSkillRoots(configDir, eccPluginName) {
-  const roots = [{ source: 'claude:user', root: configDir }];
+const isRecord = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+// A settings file: empty when missing or blank, null when it cannot be used.
+function readSettings(file) {
+  try {
+    const text = readBoundedText(file, MAX_JSON_BYTES);
+    if (!text.trim()) return {};
+    const value = JSON.parse(text);
+    return isRecord(value) ? value : null;
+  } catch (error) {
+    return ['ENOENT', 'ENOTDIR'].includes(error.code) ? {} : null;
+  }
+}
+
+// Claude Code reads project settings from the folder a session starts in, not
+// from its parents or the Git root. Each key of a later file wins. Settings an
+// organization manages or a session gets as flags are not read.
+function claudeSettings(configDir, projectRoot) {
+  const user = readSettings(path.join(configDir, 'settings.json'));
+  const shared = projectRoot ? readSettings(path.join(projectRoot, 'settings.json')) : {};
+  const local = projectRoot ? readSettings(path.join(projectRoot, 'settings.local.json')) : {};
+  const values = [user, shared, local];
+  const merged = key => values.map(value => value && value[key]).filter(isRecord)
+    .reduce((all, value) => ({ ...all, ...value }), {});
+  // Only false counts, and Claude Code ignores these keys in shared project settings.
+  const syncOff = key => [user, local].some(value => value !== null && value[key] === false);
+  return { enabledPlugins: merged('enabledPlugins'), skillOverrides: merged('skillOverrides'),
+    syncOff: { skills: syncOff('syncClaudeAiSkills'), plugins: syncOff('syncClaudeAiPlugins') },
+    complete: !values.includes(null) };
+}
+
+// The folder name Claude Code gives the signed-in account in its synced trees,
+// or null when that account is not known. Only the two ids are used.
+function claudeAccountFolder(env, home) {
+  const config = readBoundedJson(path.join(env.CLAUDE_CONFIG_DIR || home, '.claude.json'), MAX_GLOBAL_CONFIG_BYTES);
+  const account = isRecord(config) && isRecord(config.oauthAccount) ? config.oauthAccount : {};
+  const ids = [env.CLAUDE_CODE_ORGANIZATION_UUID ?? account.organizationUuid, account.accountUuid];
+  return ids.every(id => typeof id === 'string' && id) ? ids.join('_').toLowerCase() : null;
+}
+
+function visibleDirectories(root) {
+  try {
+    return fs.readdirSync(root, { withFileTypes: true })
+      .filter(entry => entry.isDirectory() && !entry.name.startsWith('.')).map(entry => entry.name);
+  } catch {
+    return [];
+  }
+}
+
+// The live folders of one synced tree, from the manifest beside them. Manifest
+// names are only compared with real directory entries, never joined into a path
+// themselves. A list or entry that cannot be used is counted as skipped.
+function syncedFolders(accountRoot, listKey) {
+  const manifest = readBoundedJson(path.join(accountRoot, 'manifest.json'));
+  if (!isRecord(manifest) || !Array.isArray(manifest[listKey])) return { folders: [], skipped: 1 };
+  const present = new Set(visibleDirectories(accountRoot));
+  const wanted = manifest[listKey].map(entry => {
+    if (!isRecord(entry) || typeof entry.name !== 'string') return null;
+    if (entry.generation === undefined) return entry.name;
+    return Number.isSafeInteger(entry.generation) && entry.generation > 0 ? `${entry.name}~g${entry.generation}` : null;
+  });
+  const folders = [...new Set(wanted.filter(name => present.has(name)))].sort();
+  return { folders: folders.map(name => path.join(accountRoot, name)), skipped: wanted.filter(name => !present.has(name)).length };
+}
+
+// Skills and plugins Claude Code syncs from the user's account. Folders of other
+// accounts can stay behind, and one account's skills must not appear in
+// another's snapshot, so only the signed-in account's folder is read. Without
+// one (null), nothing is read and each account folder counts as skipped.
+function claudeSyncedRoots(configDir, { enabledPlugins, syncOff }, eccPluginName, accountFolder) {
+  const found = { roots: [], excludedEccPlugins: 0, skipped: 0 };
+  const trees = { skills: path.join(configDir, 'skills', 'synced'), plugins: path.join(configDir, 'plugins', 'synced') };
+  const accounts = { skills: syncOff.skills ? [] : visibleDirectories(trees.skills),
+    plugins: syncOff.plugins ? [] : visibleDirectories(trees.plugins) };
+  if (accountFolder === null) return { ...found, skipped: new Set([...accounts.skills, ...accounts.plugins]).size };
+  for (const account of accounts.skills.filter(name => name === accountFolder)) {
+    const { folders, skipped } = syncedFolders(path.join(trees.skills, account), 'skills');
+    // An override of the full name, as Claude Code's skills menu saves it, comes first.
+    found.roots.push({ source: 'claude:anthropic-skills', directories: folders, overridePrefixes: [SYNCED_PREFIX, ''] });
+    found.skipped += skipped;
+  }
+  for (const account of accounts.plugins.filter(name => name === accountFolder)) {
+    const { folders, skipped } = syncedFolders(path.join(trees.plugins, account), 'plugins');
+    found.skipped += skipped;
+    for (const root of folders) {
+      const plugin = readBoundedJson(path.join(root, '.claude-plugin', 'plugin.json'));
+      const name = plugin && typeof plugin.name === 'string' ? plugin.name : '';
+      const source = `claude:plugin:${name}@synced`;
+      if (!name || Buffer.byteLength(source) > MAX_SOURCE_BYTES || CONTROL.test(source)) {
+        found.skipped += 1;
+        continue;
+      }
+      // Unlike installed plugins, synced ones are on without a settings entry.
+      const setting = enabledPlugins[`${name}@synced`];
+      if (setting === undefined ? plugin.defaultEnabled === false : setting === false) continue;
+      if (eccPluginName && name === eccPluginName) found.excludedEccPlugins += 1;
+      else found.roots.push({ source, root });
+    }
+  }
+  return found;
+}
+
+function claudeSkillRoots(configDir, settings, eccPluginName, accountFolder) {
+  const enabled = settings.enabledPlugins;
+  const roots = [{ source: 'claude:user', root: configDir, overridePrefixes: [''] }];
   let excludedEccPlugins = 0;
   const installed = readBoundedJson(path.join(configDir, 'plugins', 'installed_plugins.json'));
-  const settings = readBoundedJson(path.join(configDir, 'settings.json'));
-  const enabled = settings && typeof settings.enabledPlugins === 'object' && settings.enabledPlugins ? settings.enabledPlugins : {};
   const plugins = installed && typeof installed.plugins === 'object' && installed.plugins ? installed.plugins : {};
   for (const key of Object.keys(plugins).sort()) {
     if (enabled[key] !== true || !Array.isArray(plugins[key])) continue;
@@ -246,17 +355,30 @@ function claudeSkillRoots(configDir, eccPluginName) {
     if (Buffer.byteLength(source) > MAX_SOURCE_BYTES || CONTROL.test(source)) continue;
     roots.push({ source, root: record.installPath });
   }
-  return { roots, excludedEccPlugins };
+  const synced = claudeSyncedRoots(configDir, settings, eccPluginName, accountFolder);
+  return { roots: [...roots, ...synced.roots], excludedEccPlugins: excludedEccPlugins + synced.excludedEccPlugins, skipped: synced.skipped };
 }
 
 const comparable = text => String(text || '').trim().replace(/\s+/g, ' ');
 
+// A skill without a name is listed by its folder's. When that is blank too, its
+// frontmatter is unusable (null): one blank name would get the whole list rejected.
+const withVisibleName = (meta, directory) =>
+  ((typeof meta?.name === 'string' && meta.name.trim()) || path.basename(directory).trim() ? meta : null);
+
 // One skill directory: a neighbor summary, an installed ECC copy, a skipped
-// (unreadable or incomplete) skill, or no SKILL.md at all.
-function readSkillSummary(directory, eccCopies) {
+// (unreadable or incomplete) skill, or no SKILL.md at all. With modelInvocable,
+// also a hidden skill: one its author reserves for the user.
+function readSkillSummary(directory, eccCopies, { modelInvocable = false } = {}) {
   const file = path.join(directory, 'SKILL.md');
   let meta;
-  try { meta = frontmatter(file); } catch (error) {
+  try {
+    meta = frontmatter(file);
+    const flag = modelInvocable && meta ? meta['disable-model-invocation'] : undefined;
+    // A list or map never sets the flag, and text built from nested YAML aliases can exhaust memory.
+    if (typeof flag !== 'object' && FLAG_ON.has(String(flag).trim().toLowerCase())) return { kind: 'hidden' };
+    meta = withVisibleName(meta, directory);
+  } catch (error) {
     if (error.code === 'ENOENT') return { kind: 'missing' };
     meta = null;
   }
@@ -284,24 +406,41 @@ function sameSkillsDirectory(left, right) {
 // Skill roots to read for one target, in source order.
 function discoveryRoots({ target, env, home, projectDir, eccPluginName }) {
   if (target !== 'claude') {
-    return { roots: [{ source: 'codex:user', root: env.CODEX_HOME || path.join(home, '.codex') }], excludedEccPlugins: 0 };
+    return { roots: [{ source: 'codex:user', root: env.CODEX_HOME || path.join(home, '.codex') }],
+      excludedEccPlugins: 0, skipped: 0, skillOverrides: {} };
   }
   const configDir = env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
-  const discovery = claudeSkillRoots(configDir, eccPluginName);
   const projectRoot = projectDir && path.join(projectDir, '.claude');
+  const settings = claudeSettings(configDir, projectRoot);
+  // Synced skills and plugins are on by default, and a settings file that cannot
+  // be used may turn some off, so then none is read.
+  const accountFolder = settings.complete ? claudeAccountFolder(env, home) : null;
+  const discovery = { ...claudeSkillRoots(configDir, settings, eccPluginName, accountFolder), skillOverrides: settings.skillOverrides };
   // Run from the home directory, the project folder is the user folder: read it once.
   if (projectRoot && !sameSkillsDirectory(projectRoot, configDir)) {
-    return { ...discovery, roots: [...discovery.roots, { source: 'claude:project', root: projectRoot }] };
+    return { ...discovery, roots: [...discovery.roots, { source: 'claude:project', root: projectRoot, overridePrefixes: [''] }] };
   }
   return discovery;
 }
 
+// The skill directories of one root, without those an override hides. Claude Code
+// matches overrides by folder name and ignores them for plugins.
+function listedDirectories({ root, directories = skillDirectories(root), overridePrefixes = [] }, skillOverrides) {
+  return directories.filter(directory => {
+    const key = overridePrefixes.map(prefix => prefix + path.basename(directory)).find(name => Object.hasOwn(skillOverrides, name));
+    return key === undefined || !HIDDEN_OVERRIDES.has(skillOverrides[key]);
+  });
+}
+
 /** Read-only discovery of the skills a provider home exposes besides ECC.
- * Claude: user skills, skills of enabled user-scope plugins, and, with
- * projectDir, the project's own `.claude/skills` (where teams keep skills
- * specific to their codebase). Codex: the Codex home's skills. ECC's own
- * plugin and installed copies of ECC skills (same name and description as the
- * registry) are excluded. */
+ * Claude: user skills, skills of enabled user-scope plugins, skills and plugins
+ * synced from the signed-in account, and, with projectDir, the project's own
+ * `.claude/skills` (where teams keep skills specific to their codebase). The
+ * project's settings then also decide which plugins and skills are on, and
+ * skills hidden from the model are left out; settings managed by an
+ * organization are not read. Codex: the Codex home's skills.
+ * ECC's own plugin and installed copies of ECC skills (same name and
+ * description as the registry) are excluded. */
 function discoverNeighborSkills({ repoRoot = DEFAULT_REPO_ROOT, target = 'codex', env = process.env,
   home = os.homedir(), projectDir = null } = {}) {
   if (!TARGETS.includes(target)) throw new Error(`Unsupported neighbor target: ${target}`);
@@ -314,15 +453,15 @@ function discoverNeighborSkills({ repoRoot = DEFAULT_REPO_ROOT, target = 'codex'
   const eccPlugin = readBoundedJson(path.join(repoRoot, '.claude-plugin', 'plugin.json'));
   const discovery = discoveryRoots({ target, env, home, projectDir, eccPluginName: eccPlugin && eccPlugin.name });
   const neighbors = [];
-  const counts = { missing: 0, skipped: 0, ecc: 0 };
-  for (const { source, root } of discovery.roots) {
-    for (const directory of skillDirectories(root)) {
-      const found = readSkillSummary(directory, eccCopies);
+  const counts = { missing: 0, skipped: discovery.skipped, ecc: 0, hidden: 0 };
+  for (const root of discovery.roots) {
+    for (const directory of listedDirectories(root, discovery.skillOverrides)) {
+      const found = readSkillSummary(directory, eccCopies, { modelInvocable: target === 'claude' });
       if (found.kind !== 'neighbor') {
         counts[found.kind] += 1;
         continue;
       }
-      neighbors.push({ source, ...found.skill });
+      neighbors.push({ source: root.source, ...found.skill });
       if (neighbors.length > MAX_NEIGHBORS) throw new Error(`Discovered more than ${MAX_NEIGHBORS} neighbor skills`);
     }
   }
