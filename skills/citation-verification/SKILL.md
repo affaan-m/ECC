@@ -64,9 +64,38 @@ DOI_RE = re.compile(r"\b(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)\b")
 TRAILING_PUNCT = ".,;:)]}>\"'"
 
 
+def strip_fenced_blocks(text: str) -> str:
+    """Remove CommonMark fenced code blocks, matching fence character and length."""
+    kept: list[str] = []
+    fence_char = ""
+    fence_len = 0
+    tick_fence = chr(96) * 3
+    tilde_fence = "~" * 3
+    for line in text.splitlines():
+        stripped = line.lstrip(" ")
+        indent = len(line) - len(stripped)
+        if not fence_char:
+            if indent <= 3 and (stripped.startswith(tick_fence) or stripped.startswith(tilde_fence)):
+                ch = stripped[0]
+                run = len(stripped) - len(stripped.lstrip(ch))
+                rest = stripped[run:]
+                if ch == "~" or chr(96) not in rest:
+                    fence_char = ch
+                    fence_len = run
+                    continue
+            kept.append(line)
+        else:
+            if indent <= 3 and stripped.startswith(fence_char * fence_len):
+                run = len(stripped) - len(stripped.lstrip(fence_char))
+                if run >= fence_len and stripped[run:].strip() == "":
+                    fence_char = ""
+                    fence_len = 0
+    return "\n".join(kept)
+
+
 def extract_dois(text: str) -> list[str]:
     """Extract unique normalized DOIs, ignoring fenced Markdown code blocks."""
-    cleaned = re.sub(r"(?:```|~~~)[\s\S]*?(?:```|~~~)", "", text)
+    cleaned = strip_fenced_blocks(text)
     seen: set[str] = set()
     dois: list[str] = []
     for match in DOI_RE.finditer(cleaned):
@@ -111,17 +140,21 @@ def verify_doi(doi: str) -> dict:
     cr_code, cr_data = fetch_json(f"https://api.crossref.org/works/{encoded}")
     oa_code, oa_data = fetch_json(f"https://api.openalex.org/works/https://doi.org/{encoded}")
 
+    cr_ok = cr_code == 200 and bool(cr_data)
+    oa_ok = oa_code == 200 and bool(oa_data)
+    cr_err = cr_code not in (200, 404)
+    oa_err = oa_code not in (200, 404)
+
     if cr_code == 404 and oa_code == 404:
         return {"doi": doi, "status": "NOT_FOUND"}
-    if cr_code != 200 and oa_code != 200:
-        return {"doi": doi, "status": "NETWORK_ERROR"}
 
     retracted = False
     title = ""
     year = None
     first_author = ""
+    first_author_source = ""
 
-    if cr_code == 200 and cr_data:
+    if cr_ok and cr_data:
         msg = cr_data.get("message", {})
         retracted = retracted or is_crossref_retracted(msg)
         titles = msg.get("title") or []
@@ -133,9 +166,11 @@ def verify_doi(doi: str) -> dict:
                 break
         authors = msg.get("author") or []
         if authors:
-            first_author = authors[0].get("family", "")
+            first_author = (authors[0].get("family") or "").strip()
+            if first_author:
+                first_author_source = "crossref"
 
-    if oa_code == 200 and oa_data:
+    if oa_ok and oa_data:
         retracted = retracted or bool(oa_data.get("is_retracted"))
         if not title:
             title = oa_data.get("title") or ""
@@ -144,15 +179,24 @@ def verify_doi(doi: str) -> dict:
         if not first_author:
             authorships = oa_data.get("authorships") or []
             if authorships:
-                name = (authorships[0].get("author") or {}).get("display_name", "")
-                first_author = name.split()[-1] if name else ""
+                name = ((authorships[0].get("author") or {}).get("display_name") or "").strip()
+                if name:
+                    first_author = name
+                    first_author_source = "openalex"
 
-    status = "RETRACTED" if retracted else "VERIFIED"
+    if retracted:
+        status = "RETRACTED"
+    elif cr_err or oa_err or (not cr_ok and not oa_ok):
+        status = "NETWORK_ERROR"
+    else:
+        status = "VERIFIED"
+
     return {
         "doi": doi,
         "status": status,
         "year": year,
         "first_author": first_author,
+        "first_author_source": first_author_source,
         "title": title,
     }
 
@@ -178,15 +222,25 @@ if __name__ == "__main__":
 When auditing `.bib` files, compare both publication year and first-author family name against the verified registry record:
 
 ```python
+def author_surname_matches(claimed_surname: str, reg_author: str, source: str) -> bool:
+    claimed_tokens = re.findall(r"[^\W_]+(?:-[^\W_]+)*", claimed_surname.lower())
+    reg_tokens = re.findall(r"[^\W_]+(?:-[^\W_]+)*", reg_author.lower())
+    if not claimed_tokens or not reg_tokens:
+        return True
+    if source == "openalex":
+        return len(reg_tokens) >= len(claimed_tokens) and reg_tokens[-len(claimed_tokens):] == claimed_tokens
+    return claimed_tokens == reg_tokens
+
+
 def check_bibtex_drift(bib_year: int | None, bib_first_author: str, record: dict) -> list[str]:
     issues: list[str] = []
     reg_year = record.get("year")
     if bib_year and reg_year and abs(bib_year - reg_year) > 1:
         issues.append(f"year drift: bib={bib_year}, registry={reg_year}")
-    reg_author = (record.get("first_author") or "").strip().lower()
-    claimed = bib_first_author.strip().lower()
-    if claimed and reg_author and claimed != reg_author:
-        issues.append(f"first-author drift: bib={bib_first_author}, registry={record.get('first_author')}")
+    reg_author = (record.get("first_author") or "").strip()
+    source = record.get("first_author_source") or "crossref"
+    if bib_first_author.strip() and reg_author and not author_surname_matches(bib_first_author, reg_author, source):
+        issues.append(f"first-author drift: bib={bib_first_author}, registry={reg_author}")
     return issues
 ```
 
