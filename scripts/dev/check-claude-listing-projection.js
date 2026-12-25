@@ -53,9 +53,11 @@ function parseArgs(argv) {
       const value = argv[index += 1];
       if (!value || value.startsWith('-')) throw new Error('Missing value for --claude');
       // The sessions run in a temporary project, so a relative path must not follow them there.
-      // Joined as written: path.resolve() would drop `link/..`, which can name another file.
-      const asGiven = path.basename(value) === value || path.isAbsolute(value);
-      options.claude = asGiven ? value : `${process.cwd()}${path.sep}${value}`;
+      // path.resolve() drops `link/..`. Windows does that itself; elsewhere it can name another file.
+      // process.cwd() is passed because Node would look up `C:bin` in the `=C:` variable, which can be stale.
+      if (path.basename(value) === value) options.claude = value;
+      else if (process.platform === 'win32') options.claude = path.resolve(process.cwd(), value);
+      else options.claude = path.isAbsolute(value) ? value : `${process.cwd()}/${value}`;
     } else throw new Error(`Unknown argument: ${arg}`);
   }
   return options;
