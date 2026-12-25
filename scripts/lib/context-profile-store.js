@@ -294,4 +294,4 @@ function recoverStore(options) {
   });
 }
 
-module.exports = { applyStore, getStoreStatus, previewStore, recoverStore, rollbackStore };
+module.exports = { applyStore, getStoreStatus, ownership, previewStore, recoverStore, rollbackStore };

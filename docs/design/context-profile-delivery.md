@@ -34,6 +34,9 @@ ecc profile prepare-native --state-root /absolute/dedicated/profile-store --nati
 ecc profile native-status --state-root /absolute/dedicated/profile-store --native-root /absolute/dedicated/native-store --json
 ecc profile run --state-root /absolute/dedicated/profile-store --native-root /absolute/dedicated/native-store --task-input task.json --dry-run --json
 ecc profile start --state-root /absolute/dedicated/profile-store --native-root /absolute/dedicated/native-store
+ecc profile listing --state-root /absolute/dedicated/profile-store --project . --dry-run --json
+ecc profile listing --state-root /absolute/dedicated/profile-store --project . --json
+ecc profile listing --state-root /absolute/dedicated/profile-store --project . --remove --json
 ```
 
 `set` materializes a verified generation and records the configured choice. `generationRoot` identifies the provider-shaped payload. A configured generation does not claim a running provider loaded it. Provider-owned skills can remain visible alongside ECC skills.
@@ -84,6 +87,49 @@ The hook is inert unless `ECC_CONTEXT_STATE_ROOT` names the store, and it is not
 
 Both hooks honor `ECC_HOOKS_ENABLED`, `ECC_HOOK_PROFILE` and `ECC_DISABLED_HOOKS` through `run-with-flags`.
 
+## Claude listing projection (skills-folder installs)
+
+Claude Code lists the name and description of every installed skill in each session. `ecc profile listing` carries the stored Claude profile into that listing for ECC skills copied into a skills folder: the skills the profile routes or excludes are listed by name only, and stay installed and invocable. It writes `"name-only"` entries under `skillOverrides` in the project's `.claude/settings.local.json`. The profile store remains the only authority; the command compiles the stored selection from current sources and keeps no list of its own.
+
+Applying changes nothing in these cases:
+
+- The store holds no Claude profile, needs recovery, or no longer matches the canonical sources. `--dry-run` still reports a stale store, with `stale: true`.
+- No ECC skill copy is found in the user or project skills folder. The message separates the two causes: skills with ECC names whose text differs (edited, or from another ECC version), and none at all. Claude Code ignores `skillOverrides` for plugin skills, so a plugin install cannot be narrowed this way.
+- The settings file or `.claude` is a symlink or resolves outside the project.
+- The user, project or local settings file does not parse, or holds a `skillOverrides` value that is not an object.
+- The stored profile changes or is caught mid-update, or another ECC process holds the settings lock, while it runs.
+
+`--remove` needs only the receipt and the local settings file. It is stopped by a symlink, a held lock, a damaged receipt, or a local settings file it cannot read, but not by the state of the profile, the skill copies or the other settings files.
+
+An override applies to a name, so a key is written only when every same-named skill in those two folders is an ECC copy: folder name, frontmatter name and description all match the registry. The result counts what was left alone as `conflict` (an ECC copy and another skill share the name), `descriptionDiffers` (skills of that name exist, but none is an ECC copy: edited, from another version, in a renamed folder, or unreadable) and `absent`. Skills outside ECC are never written. Skills folders above or below the project folder are not checked.
+
+Claude Code merges `skillOverrides` from the user, project and local settings key by key, and the local file wins. A skill that the user or project `settings.json` already sets is therefore left to that setting and reported under `kept`; otherwise a skill turned off there would be listed again. This is checked when the command runs, and again under the settings lock, together with the installed skill copies. After setting an ECC skill there, apply again, because until then the earlier `name-only` key still wins.
+
+A receipt in the profile store, one per project settings file, records the keys ECC wrote. Applying again adds and removes only the difference. A key that was already in the local file, or whose value the user changed, belongs to the user from then on and is reported under `kept`. `--remove` takes back the keys that still hold ECC's value. If apply created the settings file and nothing else is left in it, the file is deleted, even when the user has since replaced it. Remove restores content, not the original formatting: an empty `skillOverrides` that was there before stays. An empty `.claude` folder goes too if apply created it. The receipt is written before the settings and narrowed after them, so an interrupted run is completed by running the command again. Until an interrupted or failed run is repeated, and whenever the file is rewritten by hand, a key named on the receipt is treated as ECC's if its value is `name-only`.
+
+The receipt belongs to one settings path and one profile store. Run `--remove` before moving or renaming a project; afterwards, or with another `--state-root`, the command cannot tell whose the remaining keys are. It then changes nothing, returns `no-receipt` and lists the name-only keys under `kept`, to be deleted by hand.
+
+Measured with Claude Code 2.1.321 on Windows 11, Haiku, one run each, with all 329 ECC skills in a project skills folder and `lean@1`:
+
+| | No overrides | 326 skills name-only |
+| --- | --- | --- |
+| Skill listing | 29,987 characters | 15,742 characters |
+| Cache-creation tokens at session start | 20,888 | 16,187 |
+| ECC skills listed with a description | 50, chosen by Claude Code | 3, the profile's selection |
+
+These are descriptive single runs, not a benchmark. The trade-off is in the last row: without the projection Claude Code described the first skills in alphabetical order that fit its listing budget, and none of Lean's three selected skills was among those 50. With it, the profile decides, and every other ECC skill is a bare name that the model must recognize or the user must name. Task quality under that trade-off has not been measured.
+
+Uninstalling ECC does not take the keys back. Run `--remove` in each project first, while the profile store still exists.
+
+Claude Code reads the change when a new session starts. `node scripts/dev/check-claude-listing-projection.js --run` checks the effect against an installed, signed-in Claude Code, including that a name-only skill still loads when invoked; it starts three short sessions and is not part of the test suite or the package. With `--user-skill` it briefly places one skill in the real user skills folder. On Windows 11, one run each:
+
+| Skill copies in | Claude Code | Result |
+| --- | --- | --- |
+| Project skills folder | 2.1.321, 2.1.355, 2.1.357 | pass |
+| User skills folder | 2.1.321, 2.1.357 | pass |
+
+Other versions and platforms have not been checked live.
+
 ## Isolated native Codex generations
 
 `prepare-native` registers the managed carrier in a fresh ECC-owned home, verifies exact discovery through the allowlisted Codex 0.154.0 or 0.155.1 binary, and only then selects that native generation. It writes a bounded `AGENTS.md` bootstrap bound to the installed CLI source, managed roots, carrier, executable and receipt. It copies no credentials or user configuration and never rewrites the user's provider home. `native-status` checks the recorded generation, executable fingerprint, bootstrap source identity and managed-store binding. A launch pins that verified binary instead of resolving a different executable from PATH. Explicit preparation can refresh a changed executable or installed-source binding while preserving the prior generation and receipts.
@@ -119,6 +165,8 @@ These are attributed adaptations of concepts; contributor commits have not been 
 The store recovers actual process exits at five durable boundaries: prepared journal, file publication, generation publication, receipt publication and state publication. An interruption before the initial ownership marker is published, or a corrupted partial kernel write, is preserved for inspection. These cases do not receive an automatic recovery claim.
 
 Small authenticated Claude pilots now provide task and token observations, but they are descriptive and the evaluation gate remains `review-required`. Adequately powered task-quality canaries and whole-context measurements need additional evidence. The opt-in interactive bootstrap has local source, discovery and terminal-start evidence, but authenticated task behavior and native skill invocation remain unobserved. Isolated Codex registration, switching, refresh and rollback have local native evidence; changing a live user installation still requires its own ownership and recovery contract. Fresh-install default changes, existing-user migration, other-provider activation, hook plans, ECC Tools compatibility, hosted rollout and package publication remain outside this local preview.
+
+The Claude listing projection changes one project's local settings and no user-level file. Its receipt, reconcile and remove rules are proposed as the ownership and recovery contract for that one file; they do not cover a wider live installation. It relies on Claude Code honoring `skillOverrides` for skills-folder skills, which is host behavior ECC cannot enforce, so the live check must be repeated when that behavior changes. Plugin installs, user-level settings and skills outside ECC are outside its contract.
 
 The optional routing index binds its advisory metadata, including its trigger snapshot, to the current managed receipt. Trigger content is not part of the carrier generation itself, so rebuilding can use newly curated triggers without changing that generation. No skill body or permission is admitted by the index; the resolver re-verifies canonical sources. Suggestions also require an exact name or the fallback's absolute evidence floor, plus the routing policy's name/trigger anchor, so weak ranking matches remain silent.
 

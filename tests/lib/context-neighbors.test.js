@@ -738,3 +738,25 @@ test('a Claude project alias of the user skills directory is discovered once', t
   const projectOnly = discoverNeighborSkills({ ...options, projectDir, home: path.join(repoRoot, 'absent') });
   assert.deepEqual(projectOnly.neighbors.map(item => item.source), ['claude:project']);
 }));
+
+test('classifying one skill directory exposes its folder and declared name for every kind', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-classify-'));
+  try {
+    const { classifySkillDirectory, eccCopyKeys } = require('../../scripts/lib/context-neighbors');
+    const eccCopies = eccCopyKeys({ entries: [{ name: 'feature', description: 'Help with feature.' }] });
+    const classify = (folder, content) => {
+      if (content === undefined) fs.mkdirSync(path.join(root, folder), { recursive: true });
+      else write(root, `${folder}/SKILL.md`, content);
+      return classifySkillDirectory(path.join(root, folder), eccCopies);
+    };
+    assert.deepEqual(classify('renamed', '---\nname: feature\ndescription: Help with   feature.\n---\n'),
+      { kind: 'ecc', folder: 'renamed', declaredName: 'feature' });
+    assert.deepEqual(classify('mine', '---\nname: other\ndescription: Mine.\n---\n'),
+      { kind: 'neighbor', folder: 'mine', declaredName: 'other', skill: { name: 'other', description: 'Mine.' } });
+    assert.deepEqual(classify('unnamed', '---\ndescription: Mine.\n---\n'),
+      { kind: 'neighbor', folder: 'unnamed', declaredName: null, skill: { name: 'unnamed', description: 'Mine.' } });
+    assert.deepEqual(classify('bare', '---\nname: feature\n---\n'), { kind: 'skipped', folder: 'bare', declaredName: 'feature' });
+    assert.deepEqual(classify('broken', '---\nname: [\n---\n'), { kind: 'skipped', folder: 'broken', declaredName: null });
+    assert.deepEqual(classify('empty'), { kind: 'missing', folder: 'empty', declaredName: null });
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
