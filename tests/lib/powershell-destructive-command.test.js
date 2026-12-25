@@ -891,6 +891,18 @@ test('a block that only the loop ran leaves nothing behind for the rest of the c
     assert.deepStrictEqual(classify(replaced), [], `reported a block that was replaced in ${JSON.stringify(replaced)}`);
     expectRules(`$b = { Get-Date }\n${loop}\n$b = { ${remove} }\n${many}\n${call}`, [RULES.REMOVE_FORCE]);
   }
+  // A call through a member, an index or a closure is ordered by its offset too.
+  // With more backticks than the block is long it still comes after the block.
+  const more = `Write-Output ${'`a'.repeat(80)}`;
+  for (const [define, call] of [
+    [`$h = @{}; $h.a = { ${remove} }`, '$h.a.Invoke()'],
+    [`$h = @{}; $h[0] = { ${remove} }`, '$h[0].Invoke()'],
+    [`$b = { ${remove} }`, '$b.GetNewClosure().Invoke()'],
+  ]) {
+    for (const command of [`${more}; ${loop}; ${define}; ${call}`, `${more}; ${define}; ${loop}; ${call}`]) {
+      assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the block that ${call} runs in ${JSON.stringify(command)}`);
+    }
+  }
 });
 
 test('a foreach statement may use any loop variable name', () => {
