@@ -183,7 +183,7 @@ BEGIN
     SET normalized_email = LOWER(email)
     WHERE id IN (
       SELECT id FROM users
-      WHERE normalized_email IS NULL
+      WHERE normalized_email IS NULL AND email IS NOT NULL
       LIMIT batch_size
       FOR UPDATE SKIP LOCKED
     );
