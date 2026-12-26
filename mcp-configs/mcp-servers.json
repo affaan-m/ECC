@@ -148,6 +148,11 @@
       "url": "https://npmscan.com/api/mcp",
       "description": "Optional. npm supply-chain checks before install: known malware and vulnerabilities per version, maintainer and publisher changes, publish provenance against the source repo, and install-script analysis; also audits package.json and lockfiles. Free and read-only, no API key. Lookups send package names and versions; the audit tools also receive any package.json, lockfile, SBOM, or npm audit JSON report text, and any repository URL, you pass them."
     },
+    "safecli": {
+      "type": "http",
+      "url": "https://safecli.org/mcp",
+      "description": "Optional. After a deploy, use check_website to send one public hostname you manage to SafeCLI. Review DNS, HTTPS and the visitor path, including the observation time and any unverified steps. Public checks need no key and may be cached. Private monitoring requires a paid plan, DNS verification and scoped OAuth."
+    },
     "magic": {
       "command": "npx",
       "args": ["-y", "@magicuidesign/mcp@latest"],
