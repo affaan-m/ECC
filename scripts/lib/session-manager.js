@@ -526,17 +526,18 @@ function parseSessionMetadata(content) {
     metadata.date = dateMatch[1];
   }
 
-  // Preserve approximate and 12-hour times from /save-session (e.g. ~2pm).
-  const startedMatch = content.match(/\*\*Started:\*\*[\t\p{Zs}]*(~?[\d:]+(?:[\t\p{Zs}]*[aApP][mM]\b)?)/u);
-  if (startedMatch) {
-    metadata.started = startedMatch[1];
+  // Session times precede the separator, body sections and fenced examples.
+  const [header] = content.split(/^ {0,3}(?:---[ \t]*$|#{2,6}(?:[ \t]|$)|`{3,}|~{3,})/m, 1);
+  const headerLines = header.split(/\r\n|[\r\n\u2028\u2029]/);
+  function readTime(label) {
+    // Keep an empty first field empty even if the label occurs again.
+    const line = headerLines.find(text => text.trimStart().startsWith(label));
+    if (!line) return null;
+    const value = line.trimStart().slice(label.length).trimStart();
+    return value.match(/^(~?[\d:]+(?:[\t\p{Zs}]*[aApP][mM]\b)?)/u)?.[1] ?? null;
   }
-
-  // Extract last updated
-  const updatedMatch = content.match(/\*\*Last Updated:\*\*[\t\p{Zs}]*(~?[\d:]+(?:[\t\p{Zs}]*[aApP][mM]\b)?)/u);
-  if (updatedMatch) {
-    metadata.lastUpdated = updatedMatch[1];
-  }
+  metadata.started = readTime('**Started:**');
+  metadata.lastUpdated = readTime('**Last Updated:**');
 
   // Extract control-plane metadata
   const projectMatch = content.match(/\*\*Project:\*\*\s*(.+)$/m);

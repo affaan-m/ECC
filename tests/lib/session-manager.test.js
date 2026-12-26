@@ -2536,6 +2536,34 @@ file.ts
     }
   })) passed++; else failed++;
 
+  if (test('does not fill empty or missing time fields from fenced examples', () => {
+    for (const fence of ['```', '~~~']) {
+      const example = [fence + 'markdown', '**Started:** ~2pm', '**Last Updated:** 5:30pm', fence];
+      for (const headers of [[], ['**Started:**', '**Last Updated:** ']]) {
+        const content = ['# Session', ...headers, '### Notes for Next Session', ...example].join('\n');
+        const meta = sessionManager.parseSessionMetadata(content);
+        assert.strictEqual(meta.started, null);
+        assert.strictEqual(meta.lastUpdated, null);
+      }
+    }
+  })) passed++; else failed++;
+
+  if (test('does not read time fields after the session header', () => {
+    for (const boundary of ['---', '## Current State', '### Notes', '```markdown', '~~~']) {
+      const content = ['# Session', boundary, '**Started:** ~2pm', '**Last Updated:** 5:30pm'].join('\r\n');
+      const meta = sessionManager.parseSessionMetadata(content);
+      assert.strictEqual(meta.started, null);
+      assert.strictEqual(meta.lastUpdated, null);
+    }
+  })) passed++; else failed++;
+
+  if (test('keeps the first empty time fields instead of reading later duplicates', () => {
+    const content = '**Started:**\r\n**Last Updated:**\r\n**Started:** ~2pm\r\n**Last Updated:** 5:30pm';
+    const meta = sessionManager.parseSessionMetadata(content);
+    assert.strictEqual(meta.started, null);
+    assert.strictEqual(meta.lastUpdated, null);
+  })) passed++; else failed++;
+
   if (test('parseSessionMetadata extracts Started and Last Updated times from markdown', () => {
     // Standard format
     const standard = '# Session\n\n**Date:** 2026-01-15\n**Started:** 14:30\n**Last Updated:** 16:45';
