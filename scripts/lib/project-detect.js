@@ -374,6 +374,13 @@ function readTomlDependencyArray(content) {
   return [];
 }
 
+// PEP 508 allows whitespace before the name and versions in parentheses
+// immediately after it, e.g. "Django(>=4.2,<5.0)".
+function pythonRequirementName(requirement) {
+  const separator = /[\s>=<!~@[;]|\((?=[ \t]*(?:[<>]|[=~!]=|\)))/;
+  return requirement.trimStart().split(separator, 1)[0].toLowerCase();
+}
+
 /**
  * Read requirements.txt or pyproject.toml for Python package names
  * @param {string} projectDir - Project root directory
@@ -390,10 +397,7 @@ function getPythonDeps(projectDir) {
       content.split('\n').forEach(line => {
         const trimmed = line.trim();
         if (trimmed && !trimmed.startsWith('#') && !trimmed.startsWith('-')) {
-          const name = trimmed
-            .split(/[\s>=<!~@[;]/)[0]
-            .trim()
-            .toLowerCase();
+          const name = pythonRequirementName(trimmed);
           // Bare VCS/URL requirement lines (e.g. `git+https://...#egg=pkg`)
           // carry no leading package name; skip them instead of recording
           // the URL fragment as a dependency name.
@@ -411,10 +415,7 @@ function getPythonDeps(projectDir) {
     if (fs.existsSync(tomlPath)) {
       const content = fs.readFileSync(tomlPath, 'utf8');
       for (const dependency of readTomlDependencyArray(content)) {
-        const name = dependency
-          .split(/[\s>=<!~@[;]/)[0]
-          .trim()
-          .toLowerCase();
+        const name = pythonRequirementName(dependency);
         if (name) deps.push(name);
       }
     }
