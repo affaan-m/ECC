@@ -284,23 +284,17 @@ function renderVersionTimelinePanel(skillsById, options = {}) {
     }
 
     const amendmentLog = versioning.getEvolutionLog(skill.skill_dir, 'amendments');
-    const reasonByVersion = new Map();
-    const createdAtByVersion = new Map();
-    for (const entry of amendmentLog) {
-      // A checkout can reset file mtimes. Only snapshot events record creation.
-      if (entry.event === 'snapshot') {
-        // Removing the highest version lets its number be reused.
-        createdAtByVersion.delete(entry.version);
-        reasonByVersion.delete(entry.version);
+    // The last snapshot wins even if a reused version has no reason or valid date.
+    const reasonByVersion = new Map(amendmentLog
+      .filter(entry => entry.version && (entry.event === 'snapshot' || entry.reason))
+      .map(entry => [entry.version, entry.reason || null]));
+    // A checkout can reset file mtimes. Only snapshot events record creation.
+    const createdAtByVersion = new Map(amendmentLog
+      .filter(entry => entry.event === 'snapshot')
+      .map(entry => {
         const timestamp = typeof entry.created_at === 'string' ? Date.parse(entry.created_at) : NaN;
-        if (Number.isFinite(timestamp)) {
-          createdAtByVersion.set(entry.version, new Date(timestamp).toISOString());
-        }
-      }
-      if (entry.version && entry.reason) {
-        reasonByVersion.set(entry.version, entry.reason);
-      }
-    }
+        return [entry.version, Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null];
+      }));
 
     skillVersions.push({
       skill_id: skillId,
