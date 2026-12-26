@@ -526,14 +526,14 @@ function parseSessionMetadata(content) {
     metadata.date = dateMatch[1];
   }
 
-  // Extract started time
-  const startedMatch = content.match(/\*\*Started:\*\*\s*([\d:]+)/);
+  // Preserve approximate and 12-hour times from /save-session (e.g. ~2pm).
+  const startedMatch = content.match(/\*\*Started:\*\*[ \t]*(~?[\d:]+(?:[ \t]*[aApP][mM]\b)?)/);
   if (startedMatch) {
     metadata.started = startedMatch[1];
   }
 
   // Extract last updated
-  const updatedMatch = content.match(/\*\*Last Updated:\*\*\s*([\d:]+)/);
+  const updatedMatch = content.match(/\*\*Last Updated:\*\*[ \t]*(~?[\d:]+(?:[ \t]*[aApP][mM]\b)?)/);
   if (updatedMatch) {
     metadata.lastUpdated = updatedMatch[1];
   }

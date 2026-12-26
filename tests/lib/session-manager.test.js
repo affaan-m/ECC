@@ -2509,6 +2509,21 @@ file.ts
 
   // ── Round 121: parseSessionMetadata Started/Last Updated time extraction ──
   console.log('\nRound 121: parseSessionMetadata (Started/Last Updated time extraction):');
+  if (test('preserves the approximate and 12-hour times in the save-session example', () => {
+    const content = '**Started:** ~2pm\n**Last Updated:** 5:30pm';
+    const meta = sessionManager.parseSessionMetadata(content);
+    assert.strictEqual(meta.started, '~2pm');
+    assert.strictEqual(meta.lastUpdated, '5:30pm');
+  })) passed++; else failed++;
+
+  if (test('keeps AM and PM on the same line as their session times', () => {
+    const content = '**Started:** 9:15 AM\r\n**Last Updated:** 1:45 PM\r\n';
+    const meta = sessionManager.parseSessionMetadata(content);
+    assert.strictEqual(meta.started, '9:15 AM');
+    assert.strictEqual(meta.lastUpdated, '1:45 PM');
+    assert.strictEqual(sessionManager.parseSessionMetadata('**Started:** 10:30\nPM').started, '10:30');
+  })) passed++; else failed++;
+
   if (test('parseSessionMetadata extracts Started and Last Updated times from markdown', () => {
     // Standard format
     const standard = '# Session\n\n**Date:** 2026-01-15\n**Started:** 14:30\n**Last Updated:** 16:45';
