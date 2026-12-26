@@ -49,6 +49,25 @@ test('detects all root extensions with one directory enumeration', root => {
   assert.strictEqual(reads, 1);
 });
 
+for (const [file, language] of [
+  ['main.cjs', 'javascript'],
+  ['main.mts', 'typescript'],
+  ['main.cts', 'typescript']
+]) {
+  test(`detects ${language} from ${file} without a manifest`, root => {
+    fs.writeFileSync(path.join(root, file), '');
+    const result = detectProjectType(root);
+    assert.deepStrictEqual(result.languages, [language]);
+    assert.strictEqual(result.primary, language);
+  });
+}
+
+test('prefers TypeScript modules over the JavaScript package marker', root => {
+  fs.writeFileSync(path.join(root, 'package.json'), '{}');
+  fs.writeFileSync(path.join(root, 'main.mts'), '');
+  assert.deepStrictEqual(detectProjectType(root).languages, ['typescript']);
+});
+
 test('does not infer languages from directory names or nested files', root => {
   fs.mkdirSync(path.join(root, 'archive.py'));
   fs.mkdirSync(path.join(root, 'src'));
