@@ -173,6 +173,7 @@ ALTER TABLE orders DROP COLUMN legacy_status;
 UPDATE users SET normalized_email = LOWER(email);
 
 -- GOOD: Batch update with progress
+-- Start once every write sets normalized_email and all older transactions have finished.
 DO $$
 DECLARE
   batch_size INT := 10000;
@@ -194,7 +195,7 @@ BEGIN
   END LOOP;
 END $$;
 
--- SKIP LOCKED can leave rows that were locked. Rerun the backfill until this returns 0.
+-- SKIP LOCKED can leave rows that were locked. Rerun the backfill until rows_remaining is 0.
 SELECT count(*) AS rows_remaining FROM users
 WHERE normalized_email IS NULL AND email IS NOT NULL;
 ```
