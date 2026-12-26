@@ -2573,6 +2573,21 @@ file.ts
     }
   })) passed++; else failed++;
 
+  if (test('ignores list-marked time fields inside a list item code fence', () => {
+    for (const fence of ['```', '~~~']) {
+      for (const marker of ['-', '*', '+', '1.', '10)']) {
+        const indent = ' '.repeat(marker.length + 1);
+        const content = [
+          '# Session', marker + ' ' + fence + 'markdown',
+          indent + '- **Started:** ~2pm', indent + '- **Last Updated:** ~5pm', indent + fence
+        ].join('\n');
+        const meta = sessionManager.parseSessionMetadata(content);
+        assert.strictEqual(meta.started, null);
+        assert.strictEqual(meta.lastUpdated, null);
+      }
+    }
+  })) passed++; else failed++;
+
   if (test('does not read time fields after the session header', () => {
     for (const boundary of ['---', '## Current State', '### Notes', '```markdown', '~~~']) {
       const content = ['# Session', boundary, '**Started:** ~2pm', '**Last Updated:** 5:30pm'].join('\r\n');

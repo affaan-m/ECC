@@ -529,9 +529,12 @@ function parseSessionMetadata(content) {
   // A leading YAML block may precede the session header in hand-edited files.
   const session = content.replace(/^\uFEFF?---[ \t]*\r?\n(?:[^\r\n]*\r?\n)*?---[ \t]*(?:\r?\n|$)/, '');
   // Session times precede the separator, body sections and fenced examples.
-  const [header] = session.split(/^ {0,3}(?:---[ \t]*$|#{2,6}(?:[ \t]|$)|`{3,}|~{3,})/m, 1);
-  const headerLines = header.split(/\r\n|[\r\n\u2028\u2029]/)
-    .map(line => line.trimStart().replace(/^[-+*][ \t]+/, ''));
+  const headerLines = [];
+  for (const [line] of session.matchAll(/[^\r\n\u2028\u2029]+/g)) {
+    const text = line.trimStart().replace(/^(?:[-+*]|\d{1,9}[.)])[ \t]+/, '');
+    if (/^(?:---[ \t]*$|#{2,6}(?:[ \t]|$))/.test(text) || updateFenceState(null, text)) break;
+    headerLines.push(text);
+  }
   function readTime(label) {
     // Keep an empty first field empty even if the label occurs again.
     const line = headerLines.find(text => text.startsWith(label));
