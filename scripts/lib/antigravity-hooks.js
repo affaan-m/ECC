@@ -92,15 +92,15 @@ function buildAntigravityHooksConfig(options = {}) {
     return handler;
   };
 
-  const guardEditHooks = [
-    cmd('pre-tool-use', 'pre:edit-write:gateguard-fact-force', 10),
-    cmd('pre-tool-use', 'pre:config-protection', 5),
-  ];
-
   const guardPreToolUse = [
     { matcher: 'run_command', hooks: [cmd('pre-tool-use', 'pre:bash:dispatcher', 15)] },
-    { matcher: IDE_WRITE_EDIT_MATCHER, hooks: guardEditHooks },
-    { matcher: CLI_WRITE_EDIT_MATCHER, hooks: guardEditHooks },
+    {
+      matcher: WRITE_EDIT_MATCHER,
+      hooks: [
+        cmd('pre-tool-use', 'pre:edit-write:gateguard-fact-force', 10),
+        cmd('pre-tool-use', 'pre:config-protection', 5),
+      ],
+    },
     { matcher: WRITE_ONLY_MATCHER, hooks: [cmd('pre-tool-use', 'pre:write:doc-file-warning', 5)] },
   ];
 
