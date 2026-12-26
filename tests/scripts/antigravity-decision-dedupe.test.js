@@ -72,3 +72,8 @@ test('session-start dedupe keys distinguish event source, hookName, and turn mar
     key({ conversationId: 'session', source: 'foo', hookName: 'bar' })
   );
 });
+
+test('post-tool event with numeric call ID 0 is still deduplicated', () => {
+  const payload = { conversationId: 'session', stepIdx: 1, toolCall: { id: 0, name: 'write_to_file' } };
+  assert.ok(resolveTurnDedupeKey('post-tool-use', 'post:observe', payload, {}));
+});

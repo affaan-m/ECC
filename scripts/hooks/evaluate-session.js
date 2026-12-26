@@ -26,6 +26,7 @@ const {
   resolveProjectContext,
   getAliasContexts,
   listSessionLeases,
+  isAntigravityLeaseForSession,
   getHomunculusDir,
   resolveSessionId
 } = require('../lib/observer-sessions');
@@ -238,8 +239,7 @@ function hasRegisteredSessionLease(input, sessionId) {
     return contexts.some(ctx =>
       listSessionLeases(ctx).some(file => {
         const name = path.basename(file);
-        return name === `${sessionId}.json`
-          || (name.startsWith(`${sessionId}.`) && /^\d+\.antigravity\.json$/.test(name.slice(sessionId.length + 1)));
+        return name === `${sessionId}.json` || isAntigravityLeaseForSession(name, sessionId);
       })
     );
   } catch (err) {
