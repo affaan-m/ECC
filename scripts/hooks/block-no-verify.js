@@ -636,15 +636,9 @@ function skipSedAddress(script, i, budget) {
     }
     const delimChar = c === '/' ? '/' : (c === '\\' ? script[i + 1] : null);
     if (delimChar) {
-      let j = c === '/' ? i + 1 : i + 2;
-      while (j < n) {
-        budget.spend();
-        if (script[j] === '\\') { j += 2; continue; }
-        if (script[j] === delimChar) return j + 1;
-        if (script[j] === '\n') return -1;
-        j++;
-      }
-      return -1;
+      const start = c === '/' ? i + 1 : i + 2;
+      const end = readSedDelimited(script, start, delimChar, budget, true);
+      return end === -1 ? -1 : end + 1;
     }
     return -1;
   }
@@ -661,15 +655,42 @@ function skipSedAddress(script, i, budget) {
 }
 
 // Read one delimiter-bounded sed section (pattern, replacement or
-// transliteration set) starting at script[start]. Returns the index of the
-// closing delimiter, or -1 when the section cannot be confidently read.
-function readSedDelimited(script, start, delim, budget) {
+// transliteration set) starting at script[start]. When `regex` is true, track
+// POSIX bracket expressions `[...]` so delimiters inside a character class do
+// not prematurely end the regex. Returns the index of the closing delimiter,
+// or -1 when the section cannot be confidently read.
+function readSedDelimited(script, start, delim, budget, regex = false) {
   let j = start;
+  let inClass = false;
+  let classStart = -1;
   while (j < script.length) {
     budget.spend();
-    if (script[j] === '\\') { j += 2; continue; }
-    if (script[j] === delim) return j;
-    if (script[j] === '\n') return -1;
+    const ch = script[j];
+    if (inClass) {
+      if (ch === '\n') return -1;
+      // POSIX collating/character classes (`[:alpha:]`, `[.ch.]`, `[=a=]`)
+      // contain their own closing `]` which does not end the outer `[...]`.
+      if (ch === '[' && (script[j + 1] === ':' || script[j + 1] === '.' || script[j + 1] === '=')) {
+        const marker = script[j + 1];
+        const close = script.indexOf(`${marker}]`, j + 2);
+        if (close === -1 || script.slice(j + 2, close).includes('\n')) return -1;
+        j = close + 2;
+        continue;
+      }
+      if (ch === ']' && j > classStart) { inClass = false; j++; continue; }
+      j++;
+      continue;
+    }
+    if (ch === '\\') { j += 2; continue; }
+    if (ch === delim) return j;
+    if (regex && ch === '[') {
+      inClass = true;
+      classStart = j + 1;
+      if (script[classStart] === '^') classStart++;
+      j++;
+      continue;
+    }
+    if (ch === '\n') return -1;
     j++;
   }
   return -1;
@@ -681,17 +702,18 @@ function readSedDelimited(script, start, delim, budget) {
 function parseSedSubstitution(script, i, budget, transliterate = false) {
   const delim = script[i + 1];
   if (delim === undefined || /[a-zA-Z0-9\\\s]/.test(delim)) return null;
-  const patternEnd = readSedDelimited(script, i + 2, delim, budget);
+  const patternEnd = readSedDelimited(script, i + 2, delim, budget, !transliterate);
   if (patternEnd === -1) return null;
   const replacementEnd = readSedDelimited(script, patternEnd + 1, delim, budget);
   if (replacementEnd === -1) return null;
   const replacement = script.slice(patternEnd + 1, replacementEnd);
   let j = replacementEnd + 1;
   if (transliterate) return { end: j, replacement: '', exec: false };
-  // GNU flag letters. `e` executes; `E` only selects extended regex and must
-  // not be treated as execution. `w file` appends a filename operand (data).
+  // GNU flag letters (horizontal whitespace allowed before/between flags). `e`
+  // executes; `E` only selects extended regex and must not be treated as
+  // execution. `w file` appends a filename operand (data).
   let exec = false;
-  while (j < script.length && /[0-9gGpPiImMe]/.test(script[j])) {
+  while (j < script.length && /[0-9gGpPiImMe \t]/.test(script[j])) {
     budget.spend();
     if (script[j] === 'e') exec = true;
     j++;
@@ -736,14 +758,21 @@ function readSedLineOperand(script, i, budget) {
   return { end, parts: [], stdinExec: false };
 }
 
-// Branch and label commands (b, t, T, :) take a label that ends at `;` or
-// newline, verified against GNU sed 4.9: ':a;e cmd' and 'ba;e cmd' both
-// parse the label up to `;` and still run the following `e`. Commands after
-// the label therefore continue to be scanned, so return the label end and
-// let the caller resume command parsing there.
+// Branch and label commands (b, t, T, :) take a label operand that ends at
+// `;`, `}`, or newline, verified against GNU sed 4.9: ':a;e cmd' and 'ba;e cmd'
+// both stop at `;` and still run the following `e`.
 function readSedLabel(script, i, budget) {
   let end = i + 1;
-  while (end < script.length && script[end] !== ';' && script[end] !== '\n') { budget.spend(); end++; }
+  while (end < script.length && script[end] !== ';' && script[end] !== '\n' && script[end] !== '}') { budget.spend(); end++; }
+  return { end, parts: [], stdinExec: false };
+}
+
+// Quit commands (q, Q) take an optional exit code ending at `;`, `}`, newline,
+// or `#` (comment start), so `2q;e cmd` scans `e cmd` while `2q # a; e cmd`
+// hands `#` to the comment skipper in the outer loop.
+function readSedQuit(script, i, budget) {
+  let end = i + 1;
+  while (end < script.length && !';\n}#'.includes(script[end])) { budget.spend(); end++; }
   return { end, parts: [], stdinExec: false };
 }
 
@@ -764,7 +793,8 @@ function readSedCommand(script, i, budget) {
   }
   if (letter === 'e') return readSedExecute(script, i, budget);
   if ('btT:'.includes(letter)) return readSedLabel(script, i, budget);
-  if ('acirwWqQ'.includes(letter)) return readSedLineOperand(script, i, budget);
+  if ('qQ'.includes(letter)) return readSedQuit(script, i, budget);
+  if ('acirwW'.includes(letter)) return readSedLineOperand(script, i, budget);
   if ('dDgGhHlnNpPxFzv='.includes(letter)) return { end: i + 1, parts: [], stdinExec: false };
   return null; // unmodeled command letter: keep the opaque default
 }
