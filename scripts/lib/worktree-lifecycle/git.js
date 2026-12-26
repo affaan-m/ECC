@@ -147,9 +147,11 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
     },
 
     // Uncommitted changes in a worktree (status --porcelain over its own path).
+    // When git cannot read an existing worktree, count it as dirty: a cleanup plan
+    // must not call it safe to remove.
     isDirty(worktreePath) {
       const result = runImpl(['status', '--porcelain', '--untracked-files=normal'], { cwd: worktreePath });
-      return result.status === 0 ? (result.stdout || '').trim().length > 0 : false;
+      return result.status === 0 ? (result.stdout || '').trim().length > 0 : isDirectory(worktreePath);
     },
 
     // Commits a branch is ahead of / behind its base. Returns null if either
