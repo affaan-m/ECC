@@ -526,14 +526,17 @@ function parseSessionMetadata(content) {
     metadata.date = dateMatch[1];
   }
 
+  // A leading YAML block may precede the session header in hand-edited files.
+  const session = content.replace(/^\uFEFF?---[ \t]*\r?\n(?:[^\r\n]*\r?\n)*?---[ \t]*(?:\r?\n|$)/, '');
   // Session times precede the separator, body sections and fenced examples.
-  const [header] = content.split(/^ {0,3}(?:---[ \t]*$|#{2,6}(?:[ \t]|$)|`{3,}|~{3,})/m, 1);
-  const headerLines = header.split(/\r\n|[\r\n\u2028\u2029]/);
+  const [header] = session.split(/^ {0,3}(?:---[ \t]*$|#{2,6}(?:[ \t]|$)|`{3,}|~{3,})/m, 1);
+  const headerLines = header.split(/\r\n|[\r\n\u2028\u2029]/)
+    .map(line => line.trimStart().replace(/^[-+*][ \t]+/, ''));
   function readTime(label) {
     // Keep an empty first field empty even if the label occurs again.
-    const line = headerLines.find(text => text.trimStart().startsWith(label));
+    const line = headerLines.find(text => text.startsWith(label));
     if (!line) return null;
-    const value = line.trimStart().slice(label.length).trimStart();
+    const value = line.slice(label.length).trimStart();
     return value.match(/^(~?[\d:]+(?:[\t\p{Zs}]*[aApP][mM]\b)?)/u)?.[1] ?? null;
   }
   metadata.started = readTime('**Started:**');
