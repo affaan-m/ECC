@@ -375,7 +375,7 @@ function readTomlDependencyArray(content) {
 }
 
 /**
- * Read requirements.txt or pyproject.toml for Python package names
+ * Read requirements.txt, Pipfile or pyproject.toml for Python package names
  * @param {string} projectDir - Project root directory
  * @returns {string[]} Array of dependency names (lowercase)
  */
@@ -400,6 +400,29 @@ function getPythonDeps(projectDir) {
           if (name && !name.startsWith('git+') && !name.includes('://')) deps.push(name);
         }
       });
+    }
+  } catch {
+    /* ignore */
+  }
+
+  // Pipenv keeps runtime requirements in [packages]. Values may contain
+  // nested keys (e.g. extras or git), and [dev-packages] is a separate table.
+  try {
+    const pipfile = path.join(projectDir, 'Pipfile');
+    if (fs.existsSync(pipfile)) {
+      const content = fs.readFileSync(pipfile, 'utf8');
+      let inPackages = false;
+      for (const { index, depth } of tomlKeyStarts(content)) {
+        if (depth !== 0) continue;
+        if (content[index] === '[') {
+          inPackages = content[tomlKeyEnd(content, index + 1, 'packages')] === ']';
+        } else if (inPackages) {
+          const key = /^([\w-]+)|^"([\w.-]+)"|^'([\w.-]+)'/.exec(content.slice(index));
+          if (key && content[skipTomlSpaces(content, index + key[0].length)] === '=') {
+            deps.push((key[1] || key[2] || key[3]).toLowerCase());
+          }
+        }
+      }
     }
   } catch {
     /* ignore */
