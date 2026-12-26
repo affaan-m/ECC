@@ -353,10 +353,11 @@ function flushWord(scan) {
   scan.word = null;
 }
 
-function flushCommand(scan, pipe = false, background = false) {
+function flushCommand(scan, pipe = false, background = false, pipeStderr = false) {
   flushWord(scan);
   const previous = scan.current;
   previous.pipeTo = pipe;
+  previous.pipeStderr = pipeStderr;
   previous.background = background;
   if (previous.closedScope && (pipe || background)) {
     previous.closedScope.isolated = true;
@@ -468,16 +469,17 @@ function closeScope(scan) {
 }
 
 function scanOperator(scan, c, braceKeyword) {
+  const pipeStderr = c === '|' && scan.input[scan.i + 1] === '&';
   const doubled = (c === '&' || c === '|') && scan.input[scan.i + 1] === c;
-  const pipe = c === '|' && !doubled;
+  const pipe = (c === '|' && !doubled) || pipeStderr;
   const background = c === '&' && !doubled;
   if (doubled) scan.scope.conditional = true;
   const incomingPipe = Boolean(scan.current.pipeFrom);
   if (c === '(') markFunctionDefinition(scan);
-  flushCommand(scan, pipe, background);
+  flushCommand(scan, pipe, background, pipeStderr);
   if (c === '(' || (braceKeyword && c === '{')) openScope(scan, c, incomingPipe);
   else if ((c === ')' || (braceKeyword && c === '}')) && scan.scope.parent) closeScope(scan);
-  scan.i += doubled ? 2 : 1;
+  scan.i += (doubled || pipeStderr) ? 2 : 1;
   if (c === '\n') consumeHeredocs(scan);
 }
 
@@ -500,6 +502,7 @@ function queueHeredoc(scan, delimiter) {
 }
 
 function redirectOperator(input, i, c) {
+  if (c === '&') return input[i + 2] === '>' ? '&>>' : '&>';
   let operator = c;
   if (input[i + 1] === c) operator += c;
   if (operator === '<<' && input[i + 2] === '<') operator = '<<<';
@@ -514,7 +517,7 @@ function scanRedirect(scan, c) {
     const delimiter = heredocDelimiter(input, scan.i, scan.budget);
     if (delimiter) { queueHeredoc(scan, delimiter); return; }
   }
-  const descriptor = dropDescriptorWord(scan);
+  const descriptor = c === '&' ? null : dropDescriptorWord(scan);
   flushWord(scan);
   scan.pendingDescriptor = descriptor;
   scan.pendingRedirect = redirectOperator(input, scan.i, c);
@@ -536,6 +539,7 @@ function scanShell(input, budget) {
     if (openQuote(scan, c)) continue;
     if (c === '#' && !scan.word) { scan.i = skipComment(input, scan.i, budget); continue; }
     const braceKeyword = isBraceKeyword(scan, c);
+    if (c === '&' && input[scan.i + 1] === '>') { scanRedirect(scan, c); continue; }
     if (braceKeyword || '\n;&|()'.includes(c)) { scanOperator(scan, c, braceKeyword); continue; }
     if (c === '<' || c === '>') { scanRedirect(scan, c); continue; }
     if (/\s/.test(c)) { flushWord(scan); scan.i++; continue; }

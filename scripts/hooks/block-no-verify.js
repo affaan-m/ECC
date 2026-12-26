@@ -928,13 +928,15 @@ function copyDescriptor(fds, fd, source, move) {
 
 function applyRedirect(fds, redirect) {
   const { operator, word } = redirect;
+  const bothStreams = operator === '&>' || operator === '&>>';
   const copies = operator === '>&' || (operator === '<&' && redirect.fd !== null);
-  if (operator !== '>' && operator !== '>>' && !copies) return;
+  if (operator !== '>' && operator !== '>>' && !bothStreams && !copies) return;
   const fd = redirect.fd ?? '1';
   const target = word?.value ?? '';
   const copied = copies ? /^(\d+)(-?)$/.exec(target) : null;
   if (!word || word.dynamic) {
     fds.set(fd, 'unknown');
+    if (bothStreams) fds.set('2', 'unknown');
   } else if (copies && target === '-') {
     fds.set(fd, 'away');
   } else if (copied) {
@@ -945,8 +947,8 @@ function applyRedirect(fds, redirect) {
   } else {
     const file = fileTarget(target, fds);
     fds.set(fd, file);
-    // `>&file` sends stdout and stderr there, like `&>file`.
-    if (operator === '>&' && redirect.fd === null) fds.set('2', file);
+    // `>&file` sends stdout and stderr there, like `&>file` and `&>>file`.
+    if (bothStreams || (operator === '>&' && redirect.fd === null)) fds.set('2', file);
   }
 }
 
@@ -1100,7 +1102,9 @@ function pipelineSources(command, budget, fds = TO_READER) {
   // Whether what is written into the current stage's stdin gets to the shell.
   let downstream = true;
   for (let current = command; current; current = current.pipeFrom) {
-    const stageFds = redirectedFds(current === command ? fds : new Map([...fds, ['1', 'next']]), current.redirects, budget);
+    const baseFds = new Map(current === command ? fds : [...fds, ['1', 'next']]);
+    if (current.pipeStderr) baseFds.set('2', baseFds.get('1'));
+    const stageFds = redirectedFds(baseFds, current.redirects, budget);
     const stage = stageSources(current, budget, stageFds, downstream);
     sources.push(...stage.sources);
     downstream = stage.downstream;
