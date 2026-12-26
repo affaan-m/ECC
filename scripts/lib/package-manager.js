@@ -71,12 +71,17 @@ function getConfigPath() {
   return path.join(getClaudeDir(), 'package-manager.json');
 }
 
+// Windows editors may prefix UTF-8 JSON with a BOM, which JSON.parse rejects.
+function readJsonText(filePath) {
+  return readFile(filePath)?.replace(/^\uFEFF/, '');
+}
+
 /**
  * Load saved package manager configuration
  */
 function loadConfig() {
   const configPath = getConfigPath();
-  const content = readFile(configPath);
+  const content = readJsonText(configPath);
 
   if (content) {
     try {
@@ -116,7 +121,7 @@ function detectFromLockFile(projectDir = process.cwd()) {
  */
 function detectFromPackageJson(projectDir = process.cwd()) {
   const packageJsonPath = path.join(projectDir, 'package.json');
-  const content = readFile(packageJsonPath);
+  const content = readJsonText(packageJsonPath);
 
   if (content) {
     try {
@@ -185,7 +190,7 @@ function getPackageManager(options = {}) {
 
   // 2. Check project-specific config
   const projectConfigPath = path.join(projectDir, '.claude', 'package-manager.json');
-  const projectConfig = readFile(projectConfigPath);
+  const projectConfig = readJsonText(projectConfigPath);
   if (projectConfig) {
     try {
       const config = JSON.parse(projectConfig);

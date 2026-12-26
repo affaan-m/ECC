@@ -307,6 +307,31 @@ function runTests() {
   })) passed++;
   else failed++;
 
+  for (const [source, file, spec] of [
+    ['global-config', '.claude/package-manager.json', 'pnpm'],
+    ['project-config', 'project/.claude/package-manager.json', 'pnpm'],
+    ['package.json', 'project/package.json', 'pnpm@9.0.0']
+  ]) {
+    if (test('reads a UTF-8 BOM in ' + source, () => withIsolatedHome(home => {
+      const originalEnv = process.env.CLAUDE_PACKAGE_MANAGER;
+      const projectDir = path.join(home, 'project');
+      const configPath = path.join(home, file);
+      try {
+        delete process.env.CLAUDE_PACKAGE_MANAGER;
+        fs.mkdirSync(projectDir);
+        fs.mkdirSync(path.dirname(configPath), { recursive: true });
+        fs.writeFileSync(configPath, '\uFEFF' + JSON.stringify({ packageManager: spec }));
+        if (source !== 'global-config') fs.writeFileSync(path.join(projectDir, 'yarn.lock'), '');
+        const result = pm.getPackageManager({ projectDir });
+        assert.strictEqual(result.name, 'pnpm');
+        assert.strictEqual(result.source, source);
+      } finally {
+        if (originalEnv !== undefined) process.env.CLAUDE_PACKAGE_MANAGER = originalEnv;
+      }
+    }))) passed++;
+    else failed++;
+  }
+
   if (test('shrinkwrap overrides global preference but not an explicit packageManager', () => withIsolatedHome(isolatedHome => {
     const originalEnv = process.env.CLAUDE_PACKAGE_MANAGER;
     const projectDir = path.join(isolatedHome, 'project');
