@@ -2761,6 +2761,24 @@ if (test('blocks bypass when unquoted expansion in mixed quotes introduces flag 
   assert.match(r.stderr, /BLOCKED: --no-verify flag is not allowed with git commit/);
 })) passed++; else failed++;
 
+const combinedRedirectAndPipeCases = [
+  ['&> redirect before --no-verify stays in the same git command', 'git push &>/dev/null --no-verify', 2],
+  ['&> redirect before -n on git commit is blocked', 'git commit &>/dev/null -n -m "msg"', 2],
+  ['&>> append redirect before --no-verify is blocked', 'git commit &>>out.log --no-verify -m "msg"', 2],
+  ['&> redirect between git and subcommand is blocked', 'git &>/dev/null push --no-verify', 2],
+  ['|& pipes stdout into sh without breaking the pipeline', "echo 'git push --no-verify' |& sh", 2],
+  ['|& pipes stderr into sh like 2>&1 |', "echo 'git push --no-verify' >&2 |& sh", 2],
+  ['&>/dev/null silences stdout and stderr before a pipe', "echo 'git push --no-verify' &>/dev/null | sh", 0],
+  ['&>/dev/null silences both streams before |&', "echo 'git push --no-verify' &>/dev/null |& sh", 0],
+];
+for (const [name, command, expected] of combinedRedirectAndPipeCases) {
+  if (test(`combined redirect/pipe: ${name}`, () => {
+    const result = runHook({ tool_input: { command } });
+    assert.strictEqual(result.code, expected, `expected exit ${expected}, got ${result.code}: ${result.stderr}`);
+    if (expected === 2) assert.match(result.stderr, /BLOCKED/);
+  })) passed++; else failed++;
+}
+
 console.log('─'.repeat(50));
 console.log(`Passed: ${passed}  Failed: ${failed}`);
 
