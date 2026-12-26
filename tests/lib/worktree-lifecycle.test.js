@@ -479,6 +479,35 @@ test('real git: primary worktree on a non-base branch stays protected and confli
   }
 });
 
+test('real git: a worktree whose status cannot be read is not offered for removal', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-wl-unreadable-'));
+  try {
+    let dirs;
+    try {
+      dirs = createRealWorktreeFixture(base);
+    } catch (error) {
+      if (!gitUnavailable(error)) {
+        throw error;
+      }
+      console.log('  (skipped real-git fixture: git unavailable)');
+      return;
+    }
+    const cleanupPlan = () => planCleanup(JSON.parse(execFileSync(process.execPath, [
+      path.join(__dirname, '..', '..', 'scripts', 'worktree-lifecycle.js'), '--repo', dirs.mainDir, '--json'
+    ], { env: dirs.env, encoding: 'utf8' })));
+    const lists = (entries, branch) => entries.some(entry => entry.branch === branch);
+    assert.ok(lists(cleanupPlan().remove, 'feat-merged'), 'a readable merged worktree is removable');
+
+    fs.writeFileSync(path.join(dirs.mergedDir, 'new.txt'), 'uncommitted\n');
+    fs.writeFileSync(path.join(dirs.mainDir, '.git', 'worktrees', path.basename(dirs.mergedDir), 'index'), 'damaged');
+    const plan = cleanupPlan();
+    assert.ok(!lists(plan.remove, 'feat-merged'), 'an unreadable worktree is not removable');
+    assert.ok(lists(plan.keep, 'feat-merged'), 'an unreadable worktree is kept');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test('real git: a missing linked worktree directory never reports a conflicting branch as merge-ready', () => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-wl-missing-dir-'));
   try {
