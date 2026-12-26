@@ -409,6 +409,16 @@ Skills and agents can use **MCP (Model Context Protocol)** tools to pull in up-t
 - When contributing **agents** that answer docs/API questions, include the Context7 MCP tool names (e.g. `mcp__context7__resolve-library-id`, `mcp__context7__query-docs`) in the agent's tools and document the resolve → query workflow.
 - **mcp-configs/mcp-servers.json** includes a Context7 entry; users enable it in their harness (e.g. Claude Code, Cursor) to use the documentation-lookup skill (in `skills/documentation-lookup/`) and the `/docs` command.
 
+### MCP installation safety
+
+MCP servers can run third-party code and expose tools and data. For guides that install or configure an MCP server:
+
+- Link to the official source and verify the publisher and package identity before recommending it.
+- Pin an exact version and verify integrity where the installation method supports it; avoid unpinned examples.
+- Describe requested tools and access, and review and allowlist only the tools needed before enabling the server.
+- Use least-privilege credentials and isolation where feasible, and document how to disable or remove the server.
+- Cite dated evidence for package availability and ownership; avoid unsupported claims that a package or scope is official.
+
 ---
 
 ## Cross-Harness and Translations
