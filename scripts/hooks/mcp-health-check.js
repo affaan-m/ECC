@@ -617,6 +617,10 @@ function resolveServerConfig(serverName) {
   return null;
 }
 
+function resolveTargetConfig(target) {
+  return target.resolvedConfig || resolveServerConfig(target.server);
+}
+
 // Aliases are local names: two projects can both call different servers "db".
 // Hash configuration values (which can contain credentials) rather than storing
 // another copy in the cache. Cwd matters for relative commands and arguments.
@@ -624,7 +628,8 @@ function serverCacheIdentity(resolvedConfig) {
   return crypto.createHash('sha256').update(JSON.stringify([
     process.cwd(),
     resolvedConfig?.source || null,
-    resolvedConfig?.config || null
+    resolvedConfig?.config || null,
+    ...(resolvedConfig?.executablePath === undefined ? [] : [resolvedConfig.executablePath])
   ])).digest('hex');
 }
 
@@ -724,7 +729,7 @@ function requestHttp(urlString, headers, timeoutMs) {
   });
 }
 
-function probeCommandServer(serverName, config, timeoutMs, deadline) {
+function probeCommandServer(serverName, config, timeoutMs, deadline, executablePath) {
   return new Promise(resolve => {
     const command = config.command;
     const args = Array.isArray(config.args) ? config.args.map(arg => String(arg)) : [];
@@ -744,6 +749,12 @@ function probeCommandServer(serverName, config, timeoutMs, deadline) {
       ...process.env,
       ...safeConfigEnv
     };
+    if (executablePath !== undefined) {
+      for (const key of Object.keys(mergedEnv)) {
+        if (key.toUpperCase() === 'PATH') delete mergedEnv[key];
+      }
+      mergedEnv.PATH = executablePath;
+    }
 
     let done = false;
 
@@ -827,7 +838,7 @@ function probeCommandServer(serverName, config, timeoutMs, deadline) {
       // Node 18.20+/20.12+ refuse to spawn .cmd/.bat directly on Windows
       // after the CVE-2024-27980 mitigation. Only those extension candidates
       // go through cmd.exe, after the command string is shell-character clean.
-      const useShell = process.platform === 'win32'
+      const useShell = executablePath === undefined && process.platform === 'win32'
         && typeof tryCommand === 'string'
         && /\.(cmd|bat)$/i.test(tryCommand)
         && !UNSAFE_SHELL_CHARS.test(tryCommand);
@@ -965,7 +976,7 @@ function probeCommandServer(serverName, config, timeoutMs, deadline) {
 // A probe ends at its own timeout or at the hook deadline, whichever comes
 // first. Returns null when the deadline cut it short, which is no verdict. An
 // HTTP timeout of 0 has always meant no probe timeout of its own.
-async function probeBeforeDeadline(serverName, config, isHttp, deadline) {
+async function probeBeforeDeadline(serverName, config, isHttp, deadline, executablePath) {
   const configuredMs = envNumber('ECC_MCP_HEALTH_TIMEOUT_MS', DEFAULT_TIMEOUT_MS);
   const limitMs = isHttp && configuredMs === 0 ? Infinity : configuredMs;
   const remainingMs = deadline - Date.now();
@@ -977,7 +988,7 @@ async function probeBeforeDeadline(serverName, config, isHttp, deadline) {
   const timeoutMs = Math.min(limitMs, probeBudgetMs);
   const result = isHttp
     ? await requestHttp(config.url, config.headers || {}, timeoutMs)
-    : await probeCommandServer(serverName, config, timeoutMs, deadline);
+    : await probeCommandServer(serverName, config, timeoutMs, deadline, executablePath);
   return result.timedOut && timeoutMs < limitMs ? null : result;
 }
 
@@ -1001,7 +1012,7 @@ async function probeServer(serverName, resolvedConfig, deadline) {
 
   const isHttp = Boolean(config.type === 'http' || config.url);
   if (isHttp || config.command) {
-    const result = await probeBeforeDeadline(serverName, config, isHttp, deadline);
+    const result = await probeBeforeDeadline(serverName, config, isHttp, deadline, resolvedConfig.executablePath);
     if (!result) {
       throw new HookBudgetExhausted(BUDGET_EXHAUSTED_REASON);
     }
@@ -1138,10 +1149,14 @@ function shouldFailOpen() {
   return /^(1|true|yes)$/i.test(String(process.env.ECC_MCP_HEALTH_FAIL_OPEN || ''));
 }
 
+function shouldReconnectAfterProbe(target, probe, previous) {
+  return !target.resolvedConfig && (probe.failureCode || previous.status === 'unhealthy');
+}
+
 async function handlePreToolUse(rawInput, input, target, statePathValue, now, deadline) {
   const logs = [];
   const state = loadState(statePathValue);
-  let resolvedConfig = resolveServerConfig(target.server);
+  let resolvedConfig = resolveTargetConfig(target);
   let cacheIdentity = serverCacheIdentity(resolvedConfig);
   const previous = matchingServerState(state, target.server, cacheIdentity);
 
@@ -1186,7 +1201,7 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
   const completedFailureIdentity = cacheIdentity;
   let failure = probe;
   let reconnect = { attempted: false, success: false, reason: 'probe failed' };
-  if (probe.failureCode || previous.status === 'unhealthy') {
+  if (shouldReconnectAfterProbe(target, probe, previous)) {
     reconnect = attemptReconnect(target.server, deadline);
     if (reconnect.success) {
       resolvedConfig = resolveServerConfig(target.server);
@@ -1257,10 +1272,10 @@ async function handlePreToolUse(rawInput, input, target, statePathValue, now, de
   saveState(statePathValue, state, target.server);
 
   const reconnectSuffix = reconnect.attempted
-    ? ` Reconnect attempt: ${reconnect.success ? 'ok' : reconnect.reason}.`
+    ? ` Reconnect attempt: ${reconnect.success ? 'ok' : redactFailureSummary(reconnect.reason)}.`
     : '';
   logs.push(
-    `[MCPHealthCheck] ${target.server} is unavailable (${failure.reason}). Blocking ${target.tool || 'tool'} so Claude can fall back to non-MCP tools.${reconnectSuffix}`
+    `[MCPHealthCheck] ${target.server} is unavailable (${redactFailureSummary(failure.reason)}). Blocking ${target.tool || 'tool'} so Claude can fall back to non-MCP tools.${reconnectSuffix}`
   );
 
   return { rawInput, exitCode: shouldFailOpen() ? 0 : 2, logs };
@@ -1277,9 +1292,11 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
   }
 
   const state = loadState(statePathValue);
-  const cacheIdentity = serverCacheIdentity(resolveServerConfig(target.server));
+  const cacheIdentity = serverCacheIdentity(resolveTargetConfig(target));
   markUnhealthy(state, target.server, now, failureCode, summary.slice(0, 500), cacheIdentity);
   saveState(statePathValue, state, target.server);
+
+  if (target.resolvedConfig) return { rawInput, exitCode: 0, logs };
 
   logs.push(`[MCPHealthCheck] ${target.server} reported ${failureCode}; marking server unhealthy and attempting reconnect`);
 
@@ -1290,7 +1307,7 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
   }
 
   if (!reconnect.success) {
-    logs.push(`[MCPHealthCheck] ${target.server} reconnect failed: ${reconnect.reason}`);
+    logs.push(`[MCPHealthCheck] ${target.server} reconnect failed: ${redactFailureSummary(reconnect.reason)}`);
     return { rawInput, exitCode: 0, logs };
   }
 
@@ -1317,7 +1334,7 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
     return { rawInput, exitCode: 0, logs };
   }
   if (!reprobe.ok) {
-    logs.push(`[MCPHealthCheck] ${target.server} reconnect command ran, but health probe still failed: ${reprobe.reason}`);
+    logs.push(`[MCPHealthCheck] ${target.server} reconnect command ran, but health probe still failed: ${redactFailureSummary(reprobe.reason)}`);
     return { rawInput, exitCode: 0, logs };
   }
 
@@ -1332,12 +1349,41 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
   return { rawInput, exitCode: 0, logs };
 }
 
+function resolveEagerTarget(input, truncated) {
+  if (truncated) return null;
+  // Only the Antigravity carrier loads this module. Legacy health-hook
+  // installations keep their existing self-contained entry point.
+  const { resolveAntigravityEagerTarget } = require('../lib/antigravity-mcp-identity');
+  const home = os.homedir();
+  const workspacePaths = Array.isArray(input.workspace_paths)
+    ? input.workspace_paths : [process.cwd()];
+  const target = resolveAntigravityEagerTarget(input.tool_name, {
+    home, workspacePaths, launchDirectory: process.cwd(),
+  });
+  // A trusted command should not resolve relative paths from the workspace.
+  if (target) process.chdir(home);
+  return target;
+}
+
 // Evaluate one payload for the CLI adapter and focused tests. The lifecycle
 // wrapper keeps this hook in its deadline-isolated child: synchronous config
 // and state I/O cannot be interrupted by a timer on the same JavaScript thread.
 async function checkHealth(rawInput, context = {}) {
   const input = safeParse(rawInput);
-  const target = extractMcpTarget(input) || (context.truncated ? extractMcpTargetFromRaw(rawInput) : null);
+  const eager = Boolean(context.eager);
+  const eventName = getHookEventName(input, rawInput) || 'PreToolUse';
+  const target = eager
+    ? resolveEagerTarget(input || {}, Boolean(context.truncated) || eventName === 'PostToolUse')
+    : (extractMcpTarget(input) || (context.truncated ? extractMcpTargetFromRaw(rawInput) : null));
+
+  if (eager && context.truncated && !target) {
+    const allow = eventName !== 'PreToolUse' || shouldFailOpen();
+    return {
+      stdout: rawInput,
+      stderr: `[MCPHealthCheck] Truncated eager MCP input; ${allow ? 'allowing' : 'blocking'} tool call`,
+      exitCode: allow ? 0 : 2,
+    };
+  }
 
   if (!target) {
     return { stdout: rawInput, stderr: '', exitCode: 0 };
@@ -1353,7 +1399,6 @@ async function checkHealth(rawInput, context = {}) {
     return { stdout: rawInput, stderr: logs.join('\n'), exitCode: shouldFailOpen() ? 0 : 2 };
   }
 
-  const eventName = getHookEventName(input, rawInput) || 'PreToolUse';
   const now = Date.now();
   const deadline = hookDeadline(now);
   if (deadline <= now && eventName !== 'PostToolUseFailure') {
@@ -1379,6 +1424,7 @@ async function main() {
   const { raw, truncated } = await readRawStdin();
   const result = await checkHealth(raw, {
     truncated,
+    eager: process.argv.includes('--antigravity-eager'),
     maxStdin: Number(process.env.ECC_HOOK_INPUT_MAX_BYTES) || MAX_STDIN
   });
   // Natural exit drains both output pipes and waits for owned child cleanup.

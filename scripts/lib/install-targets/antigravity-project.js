@@ -9,10 +9,9 @@ const {
   normalizeRelativePath,
   withAntigravityRuleTrigger,
 } = require('./helpers');
-const { buildAntigravityHooksConfig } = require('../antigravity-hooks');
+const { buildAntigravityHooksConfig, resolveAntigravityHookInstallPolicy } = require('../antigravity-hooks');
 const { buildAntigravityMcpConfig, planAntigravityMemoryRuntime } = require('../antigravity-mcp');
 const { buildAntigravityPluginManifest } = require('../antigravity-plugin');
-const { getHookProfile } = require('../hook-flags');
 
 const SUPPORTED_SOURCE_PREFIXES = [
   'rules',
@@ -49,6 +48,99 @@ function isTddSkillSourcePath(sourceRelativePath) {
     || sourceRelativePath === 'skills/tdd-workflow/SKILL.md';
 }
 
+function planProjectPlatformConfigs(moduleId, repoRoot, targetRoot) {
+  const antigravityMcp = buildAntigravityMcpConfig({
+    memoryScript: path.join(targetRoot, 'scripts', 'memory-mcp.mjs'),
+  });
+  const operations = [
+    createManagedOperation({
+      kind: 'merge-json',
+      moduleId,
+      sourceRelativePath: '.mcp.json',
+      destinationPath: path.join(targetRoot, 'mcp_config.json'),
+      strategy: 'merge-json',
+      ownership: 'managed',
+      scaffoldOnly: false,
+      mergePayload: antigravityMcp,
+    }),
+    createManagedOperation({
+      kind: 'merge-json',
+      moduleId,
+      sourceRelativePath: 'plugin.json',
+      destinationPath: path.join(targetRoot, 'plugins', 'ecc', 'plugin.json'),
+      strategy: 'merge-json',
+      ownership: 'managed',
+      scaffoldOnly: false,
+      mergePayload: buildAntigravityPluginManifest(),
+    }),
+  ];
+  if (repoRoot && fs.existsSync(path.join(repoRoot, 'scripts', 'memory-mcp.mjs'))) {
+    operations.push(...planAntigravityMemoryRuntime(moduleId, repoRoot, targetRoot));
+  }
+  return operations;
+}
+
+function planProjectSourcePath({ adapter, module, sourceRelativePath, repoRoot, targetRoot, planningInput, env }) {
+  const normalizedSourcePath = normalizeRelativePath(sourceRelativePath);
+  if (DETECTOR_SOURCE_PATHS.has(normalizedSourcePath)) {
+    return [createManagedScaffoldOperation(
+      module.id, normalizedSourcePath, path.join(targetRoot, 'ecc', normalizedSourcePath), 'preserve-relative-path'
+    )];
+  }
+  if (/^rules(?:\/|$)/.test(normalizedSourcePath)) {
+    return createFlatRuleOperations({
+      moduleId: module.id, repoRoot, sourceRelativePath: normalizedSourcePath,
+      destinationDir: path.join(targetRoot, 'rules'),
+    }).map(withAntigravityRuleTrigger);
+  }
+  if (normalizedSourcePath === 'commands' || normalizedSourcePath.startsWith('commands/')) {
+    const commandRelativePath = normalizedSourcePath === 'commands' ? '' : normalizedSourcePath.slice('commands/'.length);
+    return [createManagedScaffoldOperation(
+      module.id, normalizedSourcePath, path.join(targetRoot, 'workflows', commandRelativePath), 'preserve-relative-path'
+    )];
+  }
+  if (normalizedSourcePath === 'agents' || normalizedSourcePath.startsWith('agents/')) {
+    const agentRelativePath = normalizedSourcePath === 'agents' ? '' : normalizedSourcePath.slice('agents/'.length);
+    return [createManagedOperation({
+      moduleId: module.id, sourceRelativePath: normalizedSourcePath,
+      destinationPath: path.join(targetRoot, 'agents', agentRelativePath),
+      strategy: 'preserve-relative-path', contentTransform: 'antigravity-agent-frontmatter',
+    })];
+  }
+  if (normalizedSourcePath === 'skills' || normalizedSourcePath.startsWith('skills/')) {
+    const skillRelativePath = normalizedSourcePath === 'skills' ? '' : normalizedSourcePath.slice('skills/'.length);
+    return [createManagedScaffoldOperation(
+      module.id, normalizedSourcePath, path.join(targetRoot, 'skills', skillRelativePath), 'preserve-relative-path'
+    )];
+  }
+  if (module.id === 'hooks-runtime' && normalizedSourcePath === 'hooks') {
+    const policy = resolveAntigravityHookInstallPolicy(targetRoot, env);
+    return [
+      createManagedScaffoldOperation(module.id, 'package.json', path.join(targetRoot, 'package.json'), 'preserve-relative-path'),
+      createManagedOperation({
+        kind: 'merge-json', moduleId: module.id, sourceRelativePath: 'hooks/hooks.json',
+        destinationPath: path.join(targetRoot, 'hooks.json'), strategy: 'merge-json',
+        ownership: 'managed', scaffoldOnly: false,
+        mergePayload: buildAntigravityHooksConfig({
+          ...policy, bridgeScript: path.join(targetRoot, 'scripts', 'hooks', 'antigravity-hook-bridge.js'),
+        }),
+      }),
+      createManagedOperation({
+        kind: 'merge-json', moduleId: module.id, sourceRelativePath: 'hooks/hooks.json',
+        destinationPath: path.join(targetRoot, 'ecc', 'setup.json'), strategy: 'merge-json',
+        ownership: 'managed', scaffoldOnly: false, mergePayload: { hooks: policy.setupHooks },
+      }),
+    ];
+  }
+  if (module.id === 'platform-configs' && (normalizedSourcePath === 'mcp-configs' || normalizedSourcePath === '.mcp.json')) {
+    return planProjectPlatformConfigs(module.id, repoRoot, targetRoot);
+  }
+  if (normalizedSourcePath === 'scripts/hooks' || normalizedSourcePath === 'scripts/lib') {
+    return [adapter.createScaffoldOperation(module.id, normalizedSourcePath, planningInput)];
+  }
+  return [];
+}
+
 module.exports = createInstallTargetAdapter({
   id: 'antigravity-project',
   target: 'antigravity',
@@ -80,159 +172,9 @@ module.exports = createInstallTargetAdapter({
       const paths = Array.isArray(module.paths) ? module.paths : [];
       const operations = paths
         .filter(supportsAntigravitySourcePath)
-        .flatMap(sourceRelativePath => {
-          const normalizedSourcePath = normalizeRelativePath(sourceRelativePath);
-
-          if (DETECTOR_SOURCE_PATHS.has(normalizedSourcePath)) {
-            return [createManagedScaffoldOperation(
-              module.id,
-              normalizedSourcePath,
-              path.join(targetRoot, 'ecc', normalizedSourcePath),
-              'preserve-relative-path'
-            )];
-          }
-
-          if (
-            normalizedSourcePath === 'rules'
-            || normalizedSourcePath.startsWith('rules/')
-          ) {
-            return createFlatRuleOperations({
-              moduleId: module.id,
-              repoRoot,
-              sourceRelativePath: normalizedSourcePath,
-              destinationDir: path.join(targetRoot, 'rules'),
-            }).map(withAntigravityRuleTrigger);
-          }
-
-          if (
-            normalizedSourcePath === 'commands'
-            || normalizedSourcePath.startsWith('commands/')
-          ) {
-            const commandRelativePath = normalizedSourcePath === 'commands'
-              ? ''
-              : normalizedSourcePath.slice('commands/'.length);
-            return [
-              createManagedScaffoldOperation(
-                module.id,
-                normalizedSourcePath,
-                path.join(targetRoot, 'workflows', commandRelativePath),
-                'preserve-relative-path'
-              ),
-            ];
-          }
-
-          if (
-            normalizedSourcePath === 'agents'
-            || normalizedSourcePath.startsWith('agents/')
-          ) {
-            const agentRelativePath = normalizedSourcePath === 'agents'
-              ? ''
-              : normalizedSourcePath.slice('agents/'.length);
-            return [
-              createManagedOperation({
-                moduleId: module.id,
-                sourceRelativePath: normalizedSourcePath,
-                destinationPath: path.join(targetRoot, 'agents', agentRelativePath),
-                strategy: 'preserve-relative-path',
-                contentTransform: 'antigravity-agent-frontmatter',
-              }),
-            ];
-          }
-
-          if (
-            normalizedSourcePath === 'skills'
-            || normalizedSourcePath.startsWith('skills/')
-          ) {
-            const skillRelativePath = normalizedSourcePath === 'skills'
-              ? ''
-              : normalizedSourcePath.slice('skills/'.length);
-            return [
-              createManagedScaffoldOperation(
-                module.id,
-                normalizedSourcePath,
-                path.join(targetRoot, 'skills', skillRelativePath),
-                'preserve-relative-path'
-              ),
-            ];
-          }
-
-          if (
-            module.id === 'hooks-runtime'
-            && normalizedSourcePath === 'hooks'
-          ) {
-            const profile = getHookProfile(input.env);
-            return [
-              createManagedScaffoldOperation(module.id, 'package.json', path.join(targetRoot, 'package.json'), 'preserve-relative-path'),
-              createManagedOperation({
-                kind: 'merge-json',
-                moduleId: module.id,
-                sourceRelativePath: 'hooks/hooks.json',
-                destinationPath: path.join(targetRoot, 'hooks.json'),
-                strategy: 'merge-json',
-                ownership: 'managed',
-                scaffoldOnly: false,
-                mergePayload: buildAntigravityHooksConfig({
-                  profile,
-                  bridgeScript: path.join(targetRoot, 'scripts', 'hooks', 'antigravity-hook-bridge.js'),
-                }),
-              }),
-              createManagedOperation({
-                kind: 'merge-json',
-                moduleId: module.id,
-                sourceRelativePath: 'hooks/hooks.json',
-                destinationPath: path.join(targetRoot, 'ecc', 'setup.json'),
-                strategy: 'merge-json',
-                ownership: 'managed',
-                scaffoldOnly: false,
-                mergePayload: { hooks: { enabled: true, profile } },
-              }),
-            ];
-          }
-
-          if (
-            module.id === 'platform-configs'
-            && (normalizedSourcePath === 'mcp-configs' || normalizedSourcePath === '.mcp.json')
-          ) {
-            const antigravityMcp = buildAntigravityMcpConfig({
-              memoryScript: path.join(targetRoot, 'scripts', 'memory-mcp.mjs'),
-            });
-
-            const operations = [
-              createManagedOperation({
-                kind: 'merge-json',
-                moduleId: module.id,
-                sourceRelativePath: '.mcp.json',
-                destinationPath: path.join(targetRoot, 'mcp_config.json'),
-                strategy: 'merge-json',
-                ownership: 'managed',
-                scaffoldOnly: false,
-                mergePayload: antigravityMcp,
-              }),
-              createManagedOperation({
-                kind: 'merge-json',
-                moduleId: module.id,
-                sourceRelativePath: 'plugin.json',
-                destinationPath: path.join(targetRoot, 'plugins', 'ecc', 'plugin.json'),
-                strategy: 'merge-json',
-                ownership: 'managed',
-                scaffoldOnly: false,
-                mergePayload: buildAntigravityPluginManifest(),
-              }),
-            ];
-
-            if (repoRoot && fs.existsSync(path.join(repoRoot, 'scripts', 'memory-mcp.mjs'))) {
-              operations.push(...planAntigravityMemoryRuntime(module.id, repoRoot, targetRoot));
-            }
-
-            return operations;
-          }
-
-          if (normalizedSourcePath === 'scripts/hooks' || normalizedSourcePath === 'scripts/lib') {
-            return [adapter.createScaffoldOperation(module.id, normalizedSourcePath, planningInput)];
-          }
-
-          return [];
-        });
+        .flatMap(sourceRelativePath => planProjectSourcePath({
+          adapter, module, sourceRelativePath, repoRoot, targetRoot, planningInput, env: input.env,
+        }));
       return module.id === 'hooks-runtime' ? [...operations,
         createManagedScaffoldOperation(module.id, 'scripts/antigravity/hook-bridge.js',
           path.join(targetRoot, 'scripts', 'antigravity', 'hook-bridge.js'), 'preserve-relative-path'),

@@ -26,6 +26,7 @@ const {
   resolveProjectContext,
   getAliasContexts,
   listSessionLeases,
+  isAntigravityLeaseForSession,
   getHomunculusDir,
   resolveSessionId
 } = require('../lib/observer-sessions');
@@ -236,7 +237,10 @@ function hasRegisteredSessionLease(input, sessionId) {
     const context = resolveProjectContext(cwd);
     const contexts = [context, ...getAliasContexts(context)];
     return contexts.some(ctx =>
-      listSessionLeases(ctx).some(file => path.basename(file) === `${sessionId}.json`)
+      listSessionLeases(ctx).some(file => {
+        const name = path.basename(file);
+        return name === `${sessionId}.json` || isAntigravityLeaseForSession(name, sessionId);
+      })
     );
   } catch (err) {
     log(`[ContinuousLearning] Session lease check failed: ${err.message}`);
