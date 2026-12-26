@@ -75,3 +75,21 @@ test('stop format-typecheck echoed Stop payload without a block returns allow', 
   );
   assert.deepEqual(result, { decision: 'allow' });
 });
+
+test('stop internal truncation and error stderr notices on exit 0 return allow', async () => {
+  const truncation = await invokeStop(
+    { status: 0, stdout: '', stderr: '[Hook] stop-format-typecheck: stdin exceeded 1MB; suppressing pass-through (fail-open)' },
+    'stop:format-typecheck'
+  );
+  assert.deepEqual(truncation, { decision: 'allow' });
+  const internalError = await invokeStop(
+    { status: 0, stdout: '', stderr: '[Hook] check-console-log error: ENOENT' },
+    'stop:check-console-log'
+  );
+  assert.deepEqual(internalError, { decision: 'allow' });
+  const warning = await invokeStop(
+    { status: 0, stdout: '', stderr: '[Hook] WARNING: console.log found in app.js' },
+    'stop:check-console-log'
+  );
+  assert.deepEqual(warning, { decision: 'continue', reason: '[Hook] WARNING: console.log found in app.js' });
+});

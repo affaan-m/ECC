@@ -263,11 +263,16 @@ function writeAntigravityLease(leaseFile, payload) {
   }
 }
 
+function isAntigravityLeaseForSession(fileName, sessionId) {
+  return Boolean(sessionId)
+    && fileName.startsWith(`${sessionId}.`)
+    && /^\d+\.antigravity\.json$/.test(fileName.slice(sessionId.length + 1));
+}
+
 function renewLeaseInContext(context, sessionId, minute) {
   const leaseDir = getSessionLeaseDir(context);
   const candidates = fs.readdirSync(leaseDir, { withFileTypes: true })
-    .filter(entry => entry.isFile() && entry.name.split('.')[0] === sessionId
-      && /^\d+\.antigravity\.json$/.test(entry.name.slice(sessionId.length + 1)));
+    .filter(entry => entry.isFile() && isAntigravityLeaseForSession(entry.name, sessionId));
   const older = candidates.filter(entry => Number(entry.name.split('.')[1]) < minute);
   if (older.length === 0) return;
   // Publish a new immutable lease before releasing older records. An expiry
@@ -369,6 +374,7 @@ module.exports = {
   removeSessionLease,
   removeSessionLeaseEverywhere,
   listSessionLeases,
+  isAntigravityLeaseForSession,
   stopObserverForContext,
   resolveSessionId
 };

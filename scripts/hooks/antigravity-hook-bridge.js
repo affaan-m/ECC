@@ -94,12 +94,8 @@ const STOP_SCRIPT_HOOKS = {
 };
 
 // Advisory Stop hooks emit logs/telemetry and must never force an extra turn via decision:'continue'.
-const STOP_ADVISORY_HOOKS = new Set([
-  'stop:desktop-notify',
-  'stop:cost-tracker',
-  'stop:session-end',
-]);
-
+const STOP_ADVISORY_HOOKS = new Set(['stop:desktop-notify', 'stop:cost-tracker', 'stop:session-end']);
+const STOP_INTERNAL_STDERR = /^\[Hook\]\s+(?:stop-format-typecheck|check-console-log)\b[^\r\n]*(?:stdin exceeded|error:)[^\r\n]*$/i;
 
 function runChildHook(entry, eccJsonString, cwd, extraEnv = {}) {
   // The bridge has already applied the Antigravity profile and group policy.
@@ -640,7 +636,8 @@ function stopOutcomeResponse(hook, childRes) {
   if (outcome.blocked) {
     return formatStopContinue(outcome.reason || childRes.stderr || 'ECC stop hook blocked');
   }
-  const message = childRes.stderr || (childRes.exitCode === 2 ? 'ECC stop hook failed' : '');
+  const isInternalNotice = childRes.exitCode === 0 && STOP_INTERNAL_STDERR.test(String(childRes.stderr || '').trim());
+  const message = isInternalNotice ? '' : (childRes.stderr || (childRes.exitCode === 2 ? 'ECC stop hook failed' : ''));
   return message ? { decision: 'continue', reason: message.trim() } : { decision: 'allow' };
 }
 
@@ -688,7 +685,7 @@ function extractTurnMarker(mode, payload) {
   const callId = payload?.toolCall?.id ?? payload?.toolCallId;
   // A step can contain several calls to the same tool. Without a call ID,
   // there is no safe way to distinguish a duplicate from a separate action.
-  return callId ? String(callId) : '';
+  return callId === undefined || callId === null || callId === '' ? '' : String(callId);
 }
 
 function resolveTurnDedupeKey(mode, hook, antigravityPayload, env = process.env) {
