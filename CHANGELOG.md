@@ -8,6 +8,7 @@
 
 ### Changed
 
+- Add opt-in `GATEGUARD_ALLOW_COMMAND_PROBES`: PowerShell commands of the bounded shape `$var = (Get-Command exe).Source; & $var --version` no longer count as `powershell.dynamic-execution` while the variable is set, so version probes that resolve the executable through `Get-Command` stop being interrupted. Opt-in because `Get-Command` can resolve a shadowed command; any other finding in the same command (for example `Remove-Item`) is still denied (#4551).
 - Rename the `claude-devfleet` skill to `devfleet` so its frontmatter name complies with Claude's reserved-word rule; the `/devfleet` entrypoint and external DevFleet integration are unchanged (#3783).
 - GateGuard first-touch denials ask questions that fit the target: by class (instruction, test, prose, config, code) on its project-relative path, and for code by what the change touches. An edit that changes no public declaration asks for the in-module call sites instead of importers and public API, and the data-schema question is dropped when the change handles no data. Changes the hook cannot read with confidence keep the original four questions word for word.
 - GateGuard's external-contract question ("name what outside this repository decides the format, units, timezone or protocol semantics") is opt-in through `GATEGUARD_EXTERNAL_CONTRACT_QUESTION`. Hidden-intent trials did not show it helps, so by default a code change that handles data asks only the data-schema question, and an unreadable change gets the original four questions and condensed hint.
