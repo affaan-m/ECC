@@ -527,13 +527,13 @@ function parseSessionMetadata(content) {
   }
 
   // Preserve approximate and 12-hour times from /save-session (e.g. ~2pm).
-  const startedMatch = content.match(/\*\*Started:\*\*[ \t]*(~?[\d:]+(?:[ \t]*[aApP][mM]\b)?)/);
+  const startedMatch = content.match(/\*\*Started:\*\*[\t\p{Zs}]*(~?[\d:]+(?:[\t\p{Zs}]*[aApP][mM]\b)?)/u);
   if (startedMatch) {
     metadata.started = startedMatch[1];
   }
 
   // Extract last updated
-  const updatedMatch = content.match(/\*\*Last Updated:\*\*[ \t]*(~?[\d:]+(?:[ \t]*[aApP][mM]\b)?)/);
+  const updatedMatch = content.match(/\*\*Last Updated:\*\*[\t\p{Zs}]*(~?[\d:]+(?:[\t\p{Zs}]*[aApP][mM]\b)?)/u);
   if (updatedMatch) {
     metadata.lastUpdated = updatedMatch[1];
   }

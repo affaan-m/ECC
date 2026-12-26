@@ -2516,12 +2516,24 @@ file.ts
     assert.strictEqual(meta.lastUpdated, '5:30pm');
   })) passed++; else failed++;
 
+  if (test('accepts non-breaking spaces around session times', () => {
+    const content = '**Started:**\u00a009:15\u202fAM\n**Last Updated:**\u00a05:30\u202fpm';
+    const meta = sessionManager.parseSessionMetadata(content);
+    assert.strictEqual(meta.started, '09:15\u202fAM');
+    assert.strictEqual(meta.lastUpdated, '5:30\u202fpm');
+  })) passed++; else failed++;
+
   if (test('keeps AM and PM on the same line as their session times', () => {
     const content = '**Started:** 9:15 AM\r\n**Last Updated:** 1:45 PM\r\n';
     const meta = sessionManager.parseSessionMetadata(content);
     assert.strictEqual(meta.started, '9:15 AM');
     assert.strictEqual(meta.lastUpdated, '1:45 PM');
-    assert.strictEqual(sessionManager.parseSessionMetadata('**Started:** 10:30\nPM').started, '10:30');
+    for (const newline of ['\n', '\r', '\r\n', '\u2028', '\u2029']) {
+      const separated = '**Started:** 10:30' + newline + 'PM\n**Last Updated:**' + newline + '11:45';
+      const fields = sessionManager.parseSessionMetadata(separated);
+      assert.strictEqual(fields.started, '10:30');
+      assert.strictEqual(fields.lastUpdated, null);
+    }
   })) passed++; else failed++;
 
   if (test('parseSessionMetadata extracts Started and Last Updated times from markdown', () => {
