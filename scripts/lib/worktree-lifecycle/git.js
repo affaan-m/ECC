@@ -42,6 +42,17 @@ function isDirectory(targetPath) {
   }
 }
 
+// Only a path that is confirmed gone counts as missing; one that cannot be
+// checked (a parent folder without access, for example) may still hold work.
+function isMissing(targetPath) {
+  try {
+    fs.lstatSync(targetPath);
+    return false;
+  } catch (error) {
+    return error.code === 'ENOENT' || error.code === 'ENOTDIR';
+  }
+}
+
 // `git merge-tree --write-tree --name-only -z` writes the tree OID, then each
 // conflicted path, then an empty record before its messages. Records are kept
 // verbatim: a path is a filename, not a pattern, so 40- and 64-character hex
@@ -147,11 +158,11 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
     },
 
     // Uncommitted changes in a worktree (status --porcelain over its own path).
-    // When git cannot read an existing worktree, count it as dirty: a cleanup plan
-    // must not call it safe to remove.
+    // When git cannot read a worktree, count it as dirty unless it is gone: a
+    // cleanup plan must not call it safe to remove.
     isDirty(worktreePath) {
       const result = runImpl(['status', '--porcelain', '--untracked-files=normal'], { cwd: worktreePath });
-      return result.status === 0 ? (result.stdout || '').trim().length > 0 : isDirectory(worktreePath);
+      return result.status === 0 ? (result.stdout || '').trim().length > 0 : !isMissing(worktreePath);
     },
 
     // Commits a branch is ahead of / behind its base. Returns null if either
