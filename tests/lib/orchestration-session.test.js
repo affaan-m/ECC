@@ -14,6 +14,7 @@ const {
   parseWorkerTask,
   resolveSnapshotTarget
 } = require('../../scripts/lib/orchestration-session');
+const { buildOrchestrationPlan } = require('../../scripts/lib/tmux-worktree-orchestrator');
 
 console.log('=== Testing orchestration-session.js ===\n');
 
@@ -251,6 +252,27 @@ test('resolveSnapshotTarget handles plan files and direct session names', () => 
     const fromSession = resolveSnapshotTarget('workflow-visual-proof', repoRoot);
     assert.strictEqual(fromSession.targetType, 'session');
     assert.ok(fromSession.coordinationDir.endsWith(path.join('.claude', 'orchestration', 'workflow-visual-proof')));
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('resolveSnapshotTarget finds the session the orchestrator creates from the same plan', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-orch-name-'));
+  const repoRoot = path.join(tempRoot, 'My Repo');
+  fs.mkdirSync(repoRoot, { recursive: true });
+  const planPath = path.join(repoRoot, 'plan.json');
+  const workers = [{ name: 'Docs', task: 'Update the docs' }];
+
+  try {
+    for (const sessionName of ['Workflow Audit', undefined]) {
+      const config = { sessionName, repoRoot, launcherCommand: 'echo run', workers };
+      fs.writeFileSync(planPath, JSON.stringify(config));
+      const created = buildOrchestrationPlan(config);
+      const target = resolveSnapshotTarget(planPath, repoRoot);
+      assert.strictEqual(target.sessionName, created.sessionName);
+      assert.strictEqual(target.coordinationDir, created.coordinationDir);
+    }
   } finally {
     fs.rmSync(tempRoot, { recursive: true, force: true });
   }

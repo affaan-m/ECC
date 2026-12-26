@@ -4,6 +4,8 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
+const { slugify } = require('./tmux-worktree-orchestrator');
+
 function stripCodeTicks(value) {
   if (typeof value !== 'string') {
     return value;
@@ -254,9 +256,12 @@ function resolveSnapshotTarget(targetPath, cwd = process.cwd()) {
       config.coordinationRoot || path.join(repoRoot, '.orchestration')
     );
 
+    // Same name the orchestrator gives the tmux session and its folder.
+    const sessionName = slugify(config.sessionName || path.basename(repoRoot), 'session');
+
     return {
-      sessionName: config.sessionName,
-      coordinationDir: path.join(coordinationRoot, config.sessionName),
+      sessionName,
+      coordinationDir: path.join(coordinationRoot, sessionName),
       repoRoot,
       targetType: 'plan'
     };
