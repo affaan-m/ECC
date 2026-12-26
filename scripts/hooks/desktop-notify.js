@@ -97,13 +97,15 @@ function notifyWindows(pwshPath, title, body) {
 /**
  * Extract a short summary from the last assistant message.
  * Takes the first non-empty line and truncates to MAX_BODY_LENGTH chars.
+ * XML-style tags are stripped first, so a reply wrapped in markup such as
+ * "<summary>\n...\n</summary>" yields its text instead of the bare tag.
  */
 function extractSummary(message) {
   if (!message || typeof message !== 'string') return 'Done';
 
   const firstLine = message
     .split('\n')
-    .map(l => l.trim())
+    .map(l => l.replace(/<\/?[a-zA-Z][\w:-]*>/g, '').trim())
     .find(l => l.length > 0);
 
   if (!firstLine) return 'Done';
@@ -238,7 +240,7 @@ function run(raw) {
   return raw;
 }
 
-module.exports = { run, quotePowerShellString };
+module.exports = { run, quotePowerShellString, extractSummary };
 
 // Legacy stdin path (when invoked directly rather than via run-with-flags)
 if (require.main === module) {
