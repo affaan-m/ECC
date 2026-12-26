@@ -142,6 +142,27 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('detects runtime frameworks from Pipfile without mixing in other tables', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'Pipfile', [
+        '[[source]]',
+        'name = "flask"',
+        '[packages] # runtime',
+        'FastAPI = {version = "*", extras = ["standard"]}',
+        '"zope.interface" = "*"',
+        "'requests' = '*'",
+        '# django = "*"',
+        '[dev-packages]',
+        'flask = "*"'
+      ].join('\n'));
+      assert.deepStrictEqual(getPythonDeps(dir), ['fastapi', 'zope.interface', 'requests']);
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['fastapi']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   if (test('detects django framework from manage.py', () => {
     const dir = createTempDir();
     try {
