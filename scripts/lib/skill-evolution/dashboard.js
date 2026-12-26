@@ -288,8 +288,10 @@ function renderVersionTimelinePanel(skillsById, options = {}) {
     const createdAtByVersion = new Map();
     for (const entry of amendmentLog) {
       // A checkout can reset file mtimes. Only snapshot events record creation.
-      if (entry.event === 'snapshot' && typeof entry.created_at === 'string') {
-        const timestamp = Date.parse(entry.created_at);
+      if (entry.event === 'snapshot') {
+        // Removing the highest version lets its number be reused.
+        createdAtByVersion.delete(entry.version);
+        const timestamp = typeof entry.created_at === 'string' ? Date.parse(entry.created_at) : NaN;
         if (Number.isFinite(timestamp)) {
           createdAtByVersion.set(entry.version, new Date(timestamp).toISOString());
         }

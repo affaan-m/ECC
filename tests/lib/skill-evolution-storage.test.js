@@ -32,6 +32,31 @@ function test(name, fn) {
   }
 }
 
+test('a failed snapshot log append leaves no replacement under an old version number', fixture => {
+  const { skillDir } = fixture;
+  const previous = versioning.createVersion(skillDir);
+  const logPath = versioning.getEvolutionLogPath(skillDir, 'amendments');
+  const priorLog = fs.readFileSync(logPath, 'utf8');
+  fs.unlinkSync(previous.path);
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '# Updated\n');
+  const appendFileSync = fs.appendFileSync;
+  const failure = new Error('Injected amendment log failure');
+  fs.appendFileSync = (file, ...args) => {
+    if (file === logPath) throw failure;
+    return appendFileSync(file, ...args);
+  };
+  try {
+    assert.throws(() => versioning.createVersion(skillDir), error => error === failure);
+  } finally {
+    fs.appendFileSync = appendFileSync;
+  }
+  assert.equal(fs.existsSync(previous.path), false);
+  assert.equal(fs.readFileSync(logPath, 'utf8'), priorLog);
+  const retry = versioning.createVersion(skillDir);
+  assert.equal(retry.version, previous.version);
+  assert.equal(fs.readFileSync(retry.path, 'utf8'), '# Updated\n');
+});
+
 test('snapshot creation preserves occupied directories and links plus earlier snapshots', fixture => {
   const { root, skillDir, versionsDir } = fixture;
   versioning.createVersion(skillDir);

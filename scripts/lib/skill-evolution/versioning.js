@@ -343,7 +343,12 @@ function recordSnapshot(skillPath, snapshot, options) {
 function createVersion(skillPath, options = {}) {
   const skillFilePath = ensureSkillExists(skillPath);
   const skillContent = fs.readFileSync(skillFilePath, 'utf8');
-  return recordSnapshot(skillPath, publishVersion(skillPath, skillContent, options), options);
+  const snapshot = publishVersion(skillPath, skillContent, options);
+  try {
+    return recordSnapshot(skillPath, snapshot, options);
+  } catch (error) {
+    failSnapshotAttempt(snapshot, error);
+  }
 }
 
 function rollbackTo(skillPath, targetVersion, options = {}) {
