@@ -393,6 +393,7 @@ function writeRegularSnapshot(filePath, contents) {
   try {
     fd = fs.openSync(filePath, fs.constants.O_WRONLY | fs.constants.O_CREAT | (fs.constants.O_NONBLOCK || 0), 0o600);
     if (!fs.fstatSync(fd).isFile()) return false;
+    fs.ftruncateSync(fd, 0);
     fs.writeFileSync(fd, contents);
     return true;
   } catch {
