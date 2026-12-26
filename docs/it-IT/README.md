@@ -35,7 +35,8 @@
   <a href="../uk-UA/README.md">Українська</a> |
   <a href="../pl/README.md">Polski</a> |
   <a href="../bn/README.md">বাংলা</a> |
-  <strong>Italiano</strong>
+  <strong>Italiano</strong> |
+  <a href="../fa/README.md">فارسی</a>
 </p>
 
 <p align="center">
