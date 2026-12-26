@@ -4,7 +4,7 @@
 const assert = require('assert');
 const { spawnSync } = require('child_process');
 
-const { quotePowerShellString } = require('../../scripts/hooks/desktop-notify');
+const { quotePowerShellString, extractSummary } = require('../../scripts/hooks/desktop-notify');
 
 function test(name, fn) {
   try {
@@ -49,6 +49,20 @@ function runTests() {
       quotePowerShellString('\u2018\u2019\u201A\u201B'),
       "'\u2018\u2018\u2019\u2019\u201A\u201A\u201B\u201B'"
     );
+  }) ? passed++ : failed++);
+
+  (test('extractSummary skips lines that are only markup tags', () => {
+    assert.strictEqual(extractSummary('<summary>\nBuilt the feature.\n</summary>'), 'Built the feature.');
+    assert.strictEqual(extractSummary('<summary>Inline text.</summary>'), 'Inline text.');
+    assert.strictEqual(extractSummary('<summary>\n</summary>'), 'Done');
+  }) ? passed++ : failed++);
+
+  (test('extractSummary leaves ordinary text and comparisons unchanged', () => {
+    assert.strictEqual(extractSummary('\n  Plain line  \nSecond'), 'Plain line');
+    assert.strictEqual(extractSummary('Fixed: a < b && c > d'), 'Fixed: a < b && c > d');
+    assert.strictEqual(extractSummary(''), 'Done');
+    assert.strictEqual(extractSummary(undefined), 'Done');
+    assert.strictEqual(extractSummary('x'.repeat(150)), `${'x'.repeat(100)}...`);
   }) ? passed++ : failed++);
 
   const ps = findPowerShell();
