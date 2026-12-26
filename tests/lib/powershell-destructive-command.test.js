@@ -38,8 +38,8 @@ function test(name, fn) {
   }
 }
 
-function classify(command) {
-  const findings = classifyPowerShellDestructiveCommand(command);
+function classify(command, options) {
+  const findings = classifyPowerShellDestructiveCommand(command, options);
   assert.ok(Array.isArray(findings), 'classifier must return an array');
   assert.ok(
     findings.every(ruleId => typeof ruleId === 'string' && ruleId.length > 0),
@@ -1010,6 +1010,44 @@ test('handles empty and non-string commands', () => {
 test('handles a trailing backtick without throwing or inventing a finding', () => {
   assert.doesNotThrow(() => classify('Write-Output safe`'));
   expectSafe('Write-Output safe`');
+});
+
+test('flags bounded Get-Command version probes as dynamic execution by default (#4551)', () => {
+  assert.deepStrictEqual(
+    classify('$p = (Get-Command python).Source; & $p --version'),
+    [RULES.DYNAMIC_EXECUTION],
+  );
+  assert.deepStrictEqual(
+    classify('$exe = (Get-Command node).Source; & $exe --version'),
+    [RULES.DYNAMIC_EXECUTION],
+  );
+});
+
+test('clears bounded Get-Command probes under GATEGUARD_ALLOW_COMMAND_PROBES (#4551)', () => {
+  const env = { GATEGUARD_ALLOW_COMMAND_PROBES: '1' };
+  const classifyProbes = command => classify(command, { env });
+
+  assert.deepStrictEqual(
+    classifyProbes('$p = (Get-Command python).Source; & $p --version'),
+    [],
+  );
+  assert.deepStrictEqual(
+    classifyProbes('$exe = (Get-Command node).Source; & $exe --version'),
+    [],
+  );
+  // The allowance keeps every control flagged, including both Remove-Item findings.
+  assert.deepStrictEqual(
+    classifyProbes('$p = Get-Content cmd.txt; & $p --version'),
+    [RULES.DYNAMIC_EXECUTION],
+  );
+  assert.deepStrictEqual(
+    classifyProbes('$p = (Get-Command python).Source; & $other --version'),
+    [RULES.DYNAMIC_EXECUTION],
+  );
+  assert.deepStrictEqual(
+    classifyProbes('$p = (Get-Command python).Source; & $p --version; Remove-Item -Recurse -Force data'),
+    [RULES.DYNAMIC_EXECUTION, RULES.REMOVE_RECURSE, RULES.REMOVE_FORCE],
+  );
 });
 
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);

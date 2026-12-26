@@ -9,6 +9,8 @@
  * decision without retaining raw command text.
  */
 
+const { parseBoolean } = require('./hook-flags');
+
 const RULE_IDS = Object.freeze({
   REMOVE_RECURSE: 'powershell.remove-item.recurse',
   REMOVE_FORCE: 'powershell.remove-item.force',
@@ -2320,7 +2322,21 @@ function flagUnresolvedVariableInvocations(findings, state) {
   }
 }
 
-function classifyPowerShellDestructiveCommand(command) {
+/**
+ * Bounded command-resolution probes:
+ *   $p = (Get-Command python).Source; & $p --version
+ * The same variable is invoked immediately after the lookup with a single
+ * fixed argument, so Get-Command can only decide where the call resolves,
+ * not what runs. Get-Command can still resolve a shadowed command, so the
+ * allowance is opt-in via GATEGUARD_ALLOW_COMMAND_PROBES.
+ */
+const COMMAND_PROBE_PATTERN = /^[ \t]*\$([a-z_]\w*)[ \t]*=[ \t]*\([ \t]*Get-Command[ \t]+[a-z0-9_.-]+[ \t]*\)\.Source[ \t]*;[ \t]*&[ \t]+\$\1[ \t]+-[^\s;]+[ \t]*$/i;
+
+function commandResolutionProbesAllowed(env) {
+  return parseBoolean((env || process.env).GATEGUARD_ALLOW_COMMAND_PROBES, false);
+}
+
+function classifyPowerShellDestructiveCommand(command, options = {}) {
   if (typeof command !== 'string' || !command.trim()) return [];
 
   const findings = new Set();
@@ -2328,6 +2344,14 @@ function classifyPowerShellDestructiveCommand(command) {
   scanPowerShell(command, 0, findings, null, {}, state);
   resolveDeferredFunctions(findings, null, state);
   flagUnresolvedVariableInvocations(findings, state);
+  if (
+    findings.size === 1 &&
+    findings.has(RULE_IDS.DYNAMIC_EXECUTION) &&
+    commandResolutionProbesAllowed(options.env) &&
+    COMMAND_PROBE_PATTERN.test(command)
+  ) {
+    return [];
+  }
   return [...findings];
 }
 
