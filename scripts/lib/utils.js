@@ -518,9 +518,49 @@ function runCommand(cmd, options = {}) {
 
   // Reject shell metacharacters. $() and backticks are evaluated inside
   // double quotes, so block $ and ` anywhere in cmd. Other operators
-  // (;|&) are literal inside quotes, so only check unquoted portions.
-  const unquoted = cmd.replace(/"[^"]*"/g, '').replace(/'[^']*'/g, '');
-  if (/[;|&\n]/.test(unquoted) || /[`$]/.test(cmd)) {
+  // (;|&) are literal inside quotes, so scan quote state in a single pass
+  // (avoiding naive regex quote-stripping desync on nested or escaped quotes).
+  // On Windows, cmd.exe does not treat single quotes as quoting delimiters,
+  // so & and | remain active even inside single-quoted segments.
+  if (/[`$\r\n]/.test(cmd)) {
+    return { success: false, output: 'runCommand blocked: shell metacharacters not allowed' };
+  }
+
+  let unquoted = '';
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (inSingle) {
+      if (ch === "'") {
+        inSingle = false;
+      } else if (process.platform === 'win32' && (ch === '&' || ch === '|')) {
+        return { success: false, output: 'runCommand blocked: shell metacharacters not allowed' };
+      }
+      continue;
+    }
+    if (inDouble) {
+      if (ch === '\\' && i + 1 < cmd.length) {
+        i++;
+      } else if (ch === '"') {
+        inDouble = false;
+      }
+      continue;
+    }
+    if (ch === '\\' && process.platform !== 'win32' && i + 1 < cmd.length) {
+      i++;
+      continue;
+    }
+    if (ch === "'") {
+      inSingle = true;
+    } else if (ch === '"') {
+      inDouble = true;
+    } else {
+      unquoted += ch;
+    }
+  }
+
+  if (inSingle || inDouble || /[;|&]/.test(unquoted)) {
     return { success: false, output: 'runCommand blocked: shell metacharacters not allowed' };
   }
 
