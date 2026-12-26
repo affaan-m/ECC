@@ -1487,6 +1487,36 @@ function runTests() {
     assert.ok(!result.output.includes('secret_password_123'), 'Should not leak command contents');
   })) passed++; else failed++;
 
+  if (test('runCommand blocks quote-nesting desync injection (double quote inside single quotes)', () => {
+    const result = utils.runCommand("node --version '\"' ; echo INJECTED # '\"'");
+    assert.strictEqual(result.success, false);
+    assert.ok(result.output.includes('metacharacters not allowed'));
+  })) passed++; else failed++;
+
+  if (test('runCommand blocks escaped double-quote desync injection', () => {
+    const result = utils.runCommand('node --version "\\"" ; echo INJECTED # "');
+    assert.strictEqual(result.success, false);
+    assert.ok(result.output.includes('metacharacters not allowed'));
+  })) passed++; else failed++;
+
+  if (test('runCommand blocks unclosed quote', () => {
+    const result = utils.runCommand('node --version "unclosed');
+    assert.strictEqual(result.success, false);
+    assert.ok(result.output.includes('metacharacters not allowed'));
+  })) passed++; else failed++;
+
+  if (test('runCommand blocks single-quoted & and | on Windows cmd.exe', () => {
+    if (process.platform === 'win32') {
+      const ampResult = utils.runCommand("node --version 'x & echo INJECTED'");
+      assert.strictEqual(ampResult.success, false);
+      assert.ok(ampResult.output.includes('metacharacters not allowed'));
+
+      const pipeResult = utils.runCommand("node --version 'x | echo INJECTED'");
+      assert.strictEqual(pipeResult.success, false);
+      assert.ok(pipeResult.output.includes('metacharacters not allowed'));
+    }
+  })) passed++; else failed++;
+
   // ── Round 31: getGitModifiedFiles with empty patterns ──
   console.log('\ngetGitModifiedFiles empty patterns (Round 31):');
 
