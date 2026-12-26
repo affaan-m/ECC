@@ -162,13 +162,18 @@ function parseTurns(history) {
   const safe = text.length > 5_000_000 ? text.slice(0, 5_000_000) : text;
   // A reply can contain its own `---` line, so a separator ends a turn only
   // before the next turn header; the last turn ends at the last separator.
-  const chunks = safe.split(/\n---\n(?=\s*### \[[^\]\n]+\] [^\n]+\n)/);
-  const last = chunks.pop();
-  const end = last.lastIndexOf('\n---\n');
-  if (end >= 0) chunks.push(last.slice(0, end));
-  for (const chunk of chunks) {
-    const match = chunk.match(/### \[([^\]\n]+)\] ([^\n]+)\n([\s\S]*)$/);
-    if (match) turns.push({ timestamp: match[1], role: match[2], content: match[3] });
+  const header = /### \[([^\]\n]+)\] ([^\n]+)\n/g;
+  const separator = /\n---\n(?=\s*### \[[^\]\n]+\] [^\n]+\n)/g;
+  let match;
+  while ((match = header.exec(safe)) !== null) {
+    const start = header.lastIndex;
+    separator.lastIndex = start;
+    const next = separator.exec(safe);
+    const end = next ? next.index : safe.lastIndexOf('\n---\n');
+    if (end < start) break;
+    turns.push({ timestamp: match[1], role: match[2], content: safe.slice(start, end) });
+    if (!next) break;
+    header.lastIndex = end;
   }
   return turns;
 }
