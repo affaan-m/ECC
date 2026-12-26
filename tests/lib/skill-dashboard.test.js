@@ -172,11 +172,14 @@ function runTests() {
     const alphaSkillDir = createSkill(skillsRoot, 'alpha', '# Alpha\n');
     const betaSkillDir = createSkill(learnedRoot, 'beta', '# Beta\n');
 
-    versioning.createVersion(alphaSkillDir, {
+    const firstVersion = versioning.createVersion(alphaSkillDir, {
       timestamp: '2026-03-14T11:00:00.000Z',
       author: 'observer',
       reason: 'bootstrap',
     });
+    // A checkout can change the snapshot's mtime without changing its creation date.
+    const checkoutTime = new Date('2026-03-15T10:00:00.000Z');
+    fs.utimesSync(firstVersion.path, checkoutTime, checkoutTime);
 
     fs.writeFileSync(path.join(alphaSkillDir, 'SKILL.md'), '# Alpha v2\n');
     versioning.createVersion(alphaSkillDir, {
@@ -318,6 +321,8 @@ function runTests() {
       const alphaVersions = result.data.skills.find(s => s.skill_id === 'alpha');
       assert.ok(alphaVersions);
       assert.ok(alphaVersions.versions.length >= 2);
+      assert.strictEqual(alphaVersions.versions[0].created_at, firstVersion.created_at);
+      assert.ok(result.text.split('\n').find(line => line.includes('v1')).includes('2026-03-14'));
     })) passed++; else failed++;
 
     console.log('\nFull dashboard:');
@@ -853,9 +858,13 @@ function runTests() {
       const originalGetEvolutionLog = versioning.getEvolutionLog;
       versioning.listVersions = () => [
         { version: 9, created_at: null },
+        { version: 10, created_at: now },
+        { version: 11, created_at: now },
       ];
       versioning.getEvolutionLog = () => [
         { version: 9, reason: '' },
+        { event: 'snapshot', version: 10, created_at: 'invalid' },
+        { event: 'proposal', version: 11, created_at: '2026-03-10T00:00:00Z' },
       ];
 
       try {
@@ -865,6 +874,8 @@ function runTests() {
 
         assert.strictEqual(result.data.skills.length, 1);
         assert.strictEqual(result.data.skills[0].versions[0].reason, null);
+        assert.strictEqual(result.data.skills[0].versions[1].created_at, now);
+        assert.strictEqual(result.data.skills[0].versions[2].created_at, now);
         assert.ok(result.text.includes('v9'));
         assert.ok(result.text.includes(' - '));
       } finally {

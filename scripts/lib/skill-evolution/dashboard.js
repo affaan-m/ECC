@@ -285,7 +285,15 @@ function renderVersionTimelinePanel(skillsById, options = {}) {
 
     const amendmentLog = versioning.getEvolutionLog(skill.skill_dir, 'amendments');
     const reasonByVersion = new Map();
+    const createdAtByVersion = new Map();
     for (const entry of amendmentLog) {
+      // A checkout can reset file mtimes. Only snapshot events record creation.
+      if (entry.event === 'snapshot' && typeof entry.created_at === 'string') {
+        const timestamp = Date.parse(entry.created_at);
+        if (Number.isFinite(timestamp)) {
+          createdAtByVersion.set(entry.version, new Date(timestamp).toISOString());
+        }
+      }
       if (entry.version && entry.reason) {
         reasonByVersion.set(entry.version, entry.reason);
       }
@@ -295,7 +303,7 @@ function renderVersionTimelinePanel(skillsById, options = {}) {
       skill_id: skillId,
       versions: versions.map(v => ({
         version: v.version,
-        created_at: v.created_at,
+        created_at: createdAtByVersion.get(v.version) ?? v.created_at,
         reason: reasonByVersion.get(v.version) || null,
       })),
     });
