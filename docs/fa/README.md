@@ -37,6 +37,7 @@
   <a href="../bn/README.md">বাংলা</a> |
   <a href="../it-IT/README.md">Italiano</a> |
   <a href="../fr-FR/README.md">Français</a> |
+  <a href="../ur/README.md">اردو</a> |
   <strong>فارسی</strong>
 </p>
 
@@ -71,7 +72,7 @@
 
 > [!WARNING]
 > **فقط منابع رسمی.** ECC را فقط از کانال‌های تأییدشده نصب کنید: مخزن GitHub یعنی [github.com/affaan-m/ECC](https://github.com/affaan-m/ECC)، بسته‌های npm به نام [`ecc-universal`](https://www.npmjs.com/package/ecc-universal) و [`ecc-agentshield`](https://www.npmjs.com/package/ecc-agentshield)، [GitHub App](https://github.com/apps/ecc-tools)، شناسهٔ افزونه `ecc@ecc`، و وب‌سایت پروژه [ecc.tools](https://ecc.tools). بارگذاری‌های مجدد شخص ثالث و آینه‌های غیررسمی را پروژه نگهداری یا بررسی نمی‌کند و ممکن است بدافزار داشته باشند.
-
+>
 > **یادداشت ترجمه:** این سند برگردان فارسی [README انگلیسی](../../README.md) است که مرجع اصلی محسوب می‌شود. اگر اختلافی باشد، نسخه انگلیسی معتبر است. نام دستورها، skillها، agentها و مسیر فایل‌ها به‌عنوان شناسه به انگلیسی می‌مانند.
 
 ## نصب با Claude Code
@@ -185,7 +186,7 @@ npx ecc-universal@2.2.3 setup
 
 #### راهنمای گام‌به‌گام اولین بار در Windows
 
-اگر با ابزارهای خط فرمان تازه‌کارید، این مسیر کپی‌و‌پیست را دنبال کنید:
+اگر با ابزارهای خط فرمان تازه‌کارید، این مسیر کپی و پیست را دنبال کنید:
 
 1. Node.js 18 یا جدیدتر، Git و Claude Code را نصب کنید.
 2. **PowerShell** را از منوی Start ویندوز باز کنید.
@@ -319,7 +320,7 @@ cp -R rules/common ~/.claude/rules/ecc/
 cp -R rules/typescript ~/.claude/rules/ecc/  # replace with your stack
 ```
 
-با `../../rules/common` به‌علاوهٔ یک بستهٔ زبان یا فریم‌ورک که واقعاً استفاده می‌کنید شروع کنید. اگر افزونه را نصب کردید، بعدش `./install.sh --profile full` را اجرا نکنید.
+با `rules/common` به‌علاوهٔ یک بستهٔ زبان یا فریم‌ورک که واقعاً استفاده می‌کنید شروع کنید. اگر افزونه را نصب کردید، بعدش `./install.sh --profile full` را اجرا نکنید.
 
 <details>
 <summary><strong>settings.json را ترجیح می‌دهید؟ مارکت‌پلیس را به‌صورت اعلانی اضافه کنید</strong></summary>
@@ -423,7 +424,7 @@ Qoder یک راه‌اندازی اولیهٔ بازبینی‌شده و چند�
 
 ### Devin
 
-ECC یک افزونهٔ بومی آزمایشی Devin را به‌صورت بستهٔ تولیدشده در `../../plugins/devin/` عرضه می‌کند: مهارت‌های گزینش‌شدهٔ چندهارنسی، هر ایجنت با فهرست مجاز ابزار Devin، `AGENTS.md` و `.mcp.json`، بدون هوک‌های Claude Code. آن را با پسوند `#plugins/devin` نصب کنید:
+ECC یک افزونهٔ بومی آزمایشی Devin را به‌صورت بستهٔ تولیدشده در `plugins/devin/` عرضه می‌کند: مهارت‌های گزینش‌شدهٔ چندهارنسی، هر ایجنت با فهرست مجاز ابزار Devin، `AGENTS.md` و `.mcp.json`، بدون هوک‌های Claude Code. آن را با پسوند `#plugins/devin` نصب کنید:
 
 ```bash
 devin plugins install affaan-m/ECC#plugins/devin
@@ -1657,7 +1658,6 @@ ECC سه پیکربندی نقش نمونه عرضه می‌کند:
 | `docs_researcher` | راستی‌آزمایی مستندات و API پیش از تغییرات انتشار/مستندات |
 
 </details>
-
 
 <details>
 <summary><strong>پشتیبانی Zed</strong></summary>
