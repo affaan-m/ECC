@@ -291,6 +291,7 @@ function renderVersionTimelinePanel(skillsById, options = {}) {
       if (entry.event === 'snapshot') {
         // Removing the highest version lets its number be reused.
         createdAtByVersion.delete(entry.version);
+        reasonByVersion.delete(entry.version);
         const timestamp = typeof entry.created_at === 'string' ? Date.parse(entry.created_at) : NaN;
         if (Number.isFinite(timestamp)) {
           createdAtByVersion.set(entry.version, new Date(timestamp).toISOString());
