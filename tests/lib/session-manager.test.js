@@ -2509,6 +2509,31 @@ file.ts
 
   // ── Round 121: parseSessionMetadata Started/Last Updated time extraction ──
   console.log('\nRound 121: parseSessionMetadata (Started/Last Updated time extraction):');
+  if (test('reads session times after YAML front matter and stops at the body separator', () => {
+    for (const newline of ['\n', '\r\n']) {
+      const header = ['---', 'project: example', '---', '# Session', '**Started:** 10:30'];
+      const content = [...header, '**Last Updated:** 14:45', '---', '**Started:** 18:00'].join(newline);
+      const meta = sessionManager.parseSessionMetadata(content);
+      assert.strictEqual(meta.started, '10:30');
+      assert.strictEqual(meta.lastUpdated, '14:45');
+      const missing = [...header, '---', '**Last Updated:** 18:00'].join(newline);
+      assert.strictEqual(sessionManager.parseSessionMetadata(missing).lastUpdated, null);
+    }
+  })) passed++; else failed++;
+
+  if (test('reads unordered list time fields and preserves an empty first field', () => {
+    for (const marker of ['-', '*', '+']) {
+      const content = [
+        '  ' + marker + ' **Started:** 10:30',
+        marker + '\t**Last Updated:**\u00a05:30\u202fpm'
+      ].join('\n');
+      const meta = sessionManager.parseSessionMetadata(content);
+      assert.strictEqual(meta.started, '10:30');
+      assert.strictEqual(meta.lastUpdated, '5:30\u202fpm');
+      assert.strictEqual(sessionManager.parseSessionMetadata('- **Started:**\n' + content).started, null);
+    }
+  })) passed++; else failed++;
+
   if (test('preserves the approximate and 12-hour times in the save-session example', () => {
     const content = '**Started:** ~2pm\n**Last Updated:** 5:30pm';
     const meta = sessionManager.parseSessionMetadata(content);
