@@ -403,6 +403,37 @@ function writeRegularSnapshot(filePath, contents) {
   }
 }
 
+function publishBackupSnapshot(filePath, contents) {
+  let tempPath;
+  let fd;
+  try {
+    try {
+      if (!fs.lstatSync(filePath).isFile()) return false;
+    } catch (error) {
+      if (error.code !== 'ENOENT') return false;
+    }
+    const dir = path.dirname(filePath);
+    const base = path.basename(filePath);
+    tempPath = path.join(dir, `.${base}.${process.pid}.${Date.now()}.tmp`);
+    fd = fs.openSync(tempPath, 'wx', 0o600);
+    fs.writeFileSync(fd, contents);
+    fs.closeSync(fd);
+    fd = undefined;
+    fs.renameSync(tempPath, filePath);
+    tempPath = undefined;
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+    if (tempPath !== undefined) {
+      try { fs.rmSync(tempPath, { force: true }); } catch { /* ignore */ }
+    }
+  }
+}
+
 function withStateLock(filePath, operation) {
   const lockPath = `${filePath}.lock`;
   try {
@@ -489,7 +520,7 @@ function saveState(filePath, state, serverName) {
     if (!fs.fstatSync(fd).isFile()) return;
     fs.ftruncateSync(fd, 0);
     fs.writeFileSync(fd, serialized);
-    writeRegularSnapshot(`${filePath}.backup`, serialized);
+    publishBackupSnapshot(`${filePath}.backup`, serialized);
   } catch {
     if (previous !== undefined) {
       try { writeRegularSnapshot(filePath, previous); } catch { /* best effort rollback */ }
