@@ -138,9 +138,24 @@ function getCurrentVersion(skillPath) {
   return versions[versions.length - 1].version;
 }
 
+function amendmentNeedsSeparator(logPath) {
+  const fd = fs.openSync(logPath, 'r');
+  try {
+    const { size } = fs.fstatSync(fd);
+    if (!size) return false;
+    const tail = Buffer.alloc(1);
+    return fs.readSync(fd, tail, 0, 1, size - 1) === 1 && tail[0] !== 0x0a;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function appendEvolutionRecord(skillPath, logType, record) {
   ensureSkillVersioning(skillPath);
-  appendFile(getEvolutionLogPath(skillPath, logType), `${JSON.stringify(record)}\n`);
+  const logPath = getEvolutionLogPath(skillPath, logType);
+  // Keep any partial row intact and append the separator with the next record.
+  const separator = logType === 'amendments' && amendmentNeedsSeparator(logPath) ? '\n' : '';
+  appendFile(logPath, `${separator}${JSON.stringify(record)}\n`);
   return { ...record };
 }
 

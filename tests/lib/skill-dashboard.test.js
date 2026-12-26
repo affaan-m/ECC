@@ -867,6 +867,7 @@ function runTests() {
         { event: 'snapshot', version: 10, created_at: '2026-03-10T00:00:00Z' },
         { event: 'snapshot', version: 10, created_at: 'invalid' },
         { event: 'proposal', version: 11, created_at: '2026-03-10T00:00:00Z' },
+        { event: 'snapshot', version: 12, reason: 'old draft', created_at: '2026-03-10T00:00:00Z' },
         { event: 'snapshot', version: 12, created_at: '2026-03-15T01:00:00+05:30' },
       ];
 
@@ -880,6 +881,8 @@ function runTests() {
         assert.strictEqual(result.data.skills[0].versions[1].created_at, now);
         assert.strictEqual(result.data.skills[0].versions[2].created_at, now);
         assert.strictEqual(result.data.skills[0].versions[3].created_at, '2026-03-14T19:30:00.000Z');
+        assert.strictEqual(result.data.skills[0].versions[3].reason, null);
+        assert.ok(!result.text.includes('old draft'));
         assert.ok(result.text.split('\n').find(line => line.includes('v12')).includes('2026-03-14'));
         assert.ok(result.text.includes('v9'));
         assert.ok(result.text.includes(' - '));
