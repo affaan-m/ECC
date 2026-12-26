@@ -709,10 +709,11 @@ function parseSedSubstitution(script, i, budget, transliterate = false) {
   const replacement = script.slice(patternEnd + 1, replacementEnd);
   let j = replacementEnd + 1;
   if (transliterate) return { end: j, replacement: '', exec: false };
-  // GNU flag letters. `e` executes; `E` only selects extended regex and must
-  // not be treated as execution. `w file` appends a filename operand (data).
+  // GNU flag letters (horizontal whitespace allowed before/between flags). `e`
+  // executes; `E` only selects extended regex and must not be treated as
+  // execution. `w file` appends a filename operand (data).
   let exec = false;
-  while (j < script.length && /[0-9gGpPiImMe]/.test(script[j])) {
+  while (j < script.length && /[0-9gGpPiImMe \t]/.test(script[j])) {
     budget.spend();
     if (script[j] === 'e') exec = true;
     j++;
@@ -757,14 +758,21 @@ function readSedLineOperand(script, i, budget) {
   return { end, parts: [], stdinExec: false };
 }
 
-// Branch, label, and quit commands (b, t, T, :, q, Q) take an operand that
-// ends at `;`, `}`, or newline, verified against GNU sed 4.9: ':a;e cmd',
-// 'ba;e cmd', and '2q;e cmd' all stop at `;` and still run the following `e`.
-// Commands after the operand therefore continue to be scanned, so return the
-// operand end and let the caller resume command parsing there.
+// Branch and label commands (b, t, T, :) take a label operand that ends at
+// `;`, `}`, or newline, verified against GNU sed 4.9: ':a;e cmd' and 'ba;e cmd'
+// both stop at `;` and still run the following `e`.
 function readSedLabel(script, i, budget) {
   let end = i + 1;
   while (end < script.length && script[end] !== ';' && script[end] !== '\n' && script[end] !== '}') { budget.spend(); end++; }
+  return { end, parts: [], stdinExec: false };
+}
+
+// Quit commands (q, Q) take an optional exit code ending at `;`, `}`, newline,
+// or `#` (comment start), so `2q;e cmd` scans `e cmd` while `2q # a; e cmd`
+// hands `#` to the comment skipper in the outer loop.
+function readSedQuit(script, i, budget) {
+  let end = i + 1;
+  while (end < script.length && !';\n}#'.includes(script[end])) { budget.spend(); end++; }
   return { end, parts: [], stdinExec: false };
 }
 
@@ -784,7 +792,8 @@ function readSedCommand(script, i, budget) {
     return sub ? { end: sub.end, parts: [], stdinExec: false } : null;
   }
   if (letter === 'e') return readSedExecute(script, i, budget);
-  if ('btT:qQ'.includes(letter)) return readSedLabel(script, i, budget);
+  if ('btT:'.includes(letter)) return readSedLabel(script, i, budget);
+  if ('qQ'.includes(letter)) return readSedQuit(script, i, budget);
   if ('acirwW'.includes(letter)) return readSedLineOperand(script, i, budget);
   if ('dDgGhHlnNpPxFzv='.includes(letter)) return { end: i + 1, parts: [], stdinExec: false };
   return null; // unmodeled command letter: keep the opaque default
