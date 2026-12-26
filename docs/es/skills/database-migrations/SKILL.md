@@ -102,6 +102,7 @@ ALTER TABLE orders DROP COLUMN legacy_status;
 UPDATE users SET normalized_email = LOWER(email);
 
 -- BIEN: Actualización en lotes con progreso
+-- Empieza cuando todas las escrituras rellenen normalized_email y hayan terminado las transacciones anteriores.
 DO $$
 DECLARE
   batch_size INT := 10000;
@@ -123,7 +124,7 @@ BEGIN
   END LOOP;
 END $$;
 
--- SKIP LOCKED puede dejar filas que estaban bloqueadas. Repite el backfill hasta que devuelva 0.
+-- SKIP LOCKED puede dejar filas que estaban bloqueadas. Repite el backfill hasta que rows_remaining sea 0.
 SELECT count(*) AS rows_remaining FROM users
 WHERE normalized_email IS NULL AND email IS NOT NULL;
 ```
