@@ -142,21 +142,23 @@ function* readRolloutLines(filePath) {
     let remaining = fs.fstatSync(fd).size;
     const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, remaining));
     const decoder = new StringDecoder('utf8');
-    const fragments = [];
+    let pending = '';
     while (remaining > 0) {
       const bytes = fs.readSync(fd, buffer, 0, Math.min(buffer.length, remaining), null);
       if (!bytes) break;
       remaining -= bytes;
-      const lines = decoder.write(buffer.subarray(0, bytes)).split('\n');
-      const tail = lines.pop();
-      if (lines.length && fragments.length) {
-        lines[0] = fragments.join('') + lines[0];
-        fragments.length = 0;
+      const chunk = decoder.write(buffer.subarray(0, bytes));
+      let start = 0;
+      let end = chunk.indexOf('\n');
+      while (end !== -1) {
+        yield pending + chunk.slice(start, end);
+        pending = '';
+        start = end + 1;
+        end = chunk.indexOf('\n', start);
       }
-      yield* lines;
-      if (tail) fragments.push(tail);
+      pending += chunk.slice(start);
     }
-    yield fragments.join('') + decoder.end();
+    yield pending + decoder.end();
   } finally {
     fs.closeSync(fd);
   }
