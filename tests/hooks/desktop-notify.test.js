@@ -4,7 +4,7 @@
 const assert = require('assert');
 const { spawnSync } = require('child_process');
 
-const { quotePowerShellString, extractSummary } = require('../../scripts/hooks/desktop-notify');
+const { extractSummary, quotePowerShellString } = require('../../scripts/hooks/desktop-notify');
 
 function test(name, fn) {
   try {
@@ -55,6 +55,16 @@ function runTests() {
     assert.strictEqual(extractSummary('<summary>\nBuilt the feature.\n</summary>'), 'Built the feature.');
     assert.strictEqual(extractSummary('<summary>Inline text.</summary>'), 'Inline text.');
     assert.strictEqual(extractSummary('<summary>\n</summary>'), 'Done');
+  }) ? passed++ : failed++);
+
+  (test('skips bare markup tags in background summarizer messages', () => {
+    assert.strictEqual(
+      extractSummary('<summary>\nBuilt JWT authentication ...\n</summary>'),
+      'Built JWT authentication ...'
+    );
+    assert.strictEqual(extractSummary('<summary>'), 'Done');
+    assert.strictEqual(extractSummary('</summary>\nActual result'), 'Actual result');
+    assert.strictEqual(extractSummary('Normal response'), 'Normal response');
   }) ? passed++ : failed++);
 
   (test('extractSummary leaves ordinary text and comparisons unchanged', () => {

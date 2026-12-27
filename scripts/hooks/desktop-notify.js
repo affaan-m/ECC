@@ -240,7 +240,7 @@ function run(raw) {
   return raw;
 }
 
-module.exports = { run, quotePowerShellString, extractSummary };
+module.exports = { run, extractSummary, quotePowerShellString };
 
 // Legacy stdin path (when invoked directly rather than via run-with-flags)
 if (require.main === module) {
