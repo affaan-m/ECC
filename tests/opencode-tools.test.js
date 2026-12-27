@@ -350,6 +350,34 @@ async function main() {
     }),
   ])
 
+  // Jest's default reporters and Vitest's write coverage-final.json, not coverage-summary.json
+  tests.push([
+    "check-coverage: reads line coverage from coverage-final.json",
+    async () => withTempProject(["coverage/coverage-final.json"], async (projectDir) => {
+      const at = line => ({ start: { line, column: 0 }, end: { line, column: 9 } })
+      fs.writeFileSync(path.join(projectDir, "coverage/coverage-final.json"), JSON.stringify({
+        "/app/a.js": { path: "/app/a.js", statementMap: { 0: at(1), 1: at(1), 2: at(2), 3: at(3) }, s: { 0: 0, 1: 4, 2: 1, 3: 1 } },
+        "/app/b.js": { path: "/app/b.js", statementMap: { 0: at(1), 1: at(2) }, s: { 0: 1, 1: 0 } },
+        "/app/types.js": { path: "/app/types.js", statementMap: {}, s: {} },
+      }))
+      const result = JSON.parse(await tools.checkcoverage.execute({ threshold: 75 }, createMockContext(projectDir)))
+      assert.strictEqual(result.coverageFile, "coverage/coverage-final.json")
+      assert.deepStrictEqual(result.total, { lines: 5, covered: 4, percentage: 80 })
+      assert.strictEqual(result.passed, true)
+      assert.deepStrictEqual(result.uncoveredFiles, [{ file: "/app/b.js", lines: 2, covered: 1, percentage: 50 }])
+    }),
+  ])
+
+  tests.push([
+    "check-coverage: does not report 0% for a file in an unknown format",
+    async () => withTempProject(["coverage/coverage-final.json"], async (projectDir) => {
+      fs.writeFileSync(path.join(projectDir, "coverage/coverage-final.json"), "{}")
+      const result = JSON.parse(await tools.checkcoverage.execute({}, createMockContext(projectDir)))
+      assert.strictEqual(result.success, false)
+      assert.strictEqual(result.error, "No coverage report found")
+    }),
+  ])
+
   tests.push([
     "run-tests: unknown frameworks keep positional patterns and watch mode",
     async () => withTempProject([], async (projectDir) => {
