@@ -143,6 +143,31 @@ function writeRollout(dir, name, lines) {
   return fp;
 }
 
+test('rollout snapshot keeps first metadata and objective across large records and a final unterminated line', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-large-'));
+  try {
+    const rolloutPath = path.join(dir, 'rollout-large.jsonl');
+    const meta = JSON.stringify({ type: 'session_meta', payload: { id: 'first' } });
+    const prefix = meta + '\r\n{"payload":{"type":"message","role":"user","content":"';
+    // Split the first UTF-8 code point of the objective across a 64 KiB boundary.
+    fs.writeFileSync(rolloutPath, prefix + ' '.repeat(65535 - prefix.length) + '한글"}}\r\n' + [
+      '{"type":"session_meta","payload":{"id":"later"}}',
+      JSON.stringify({ type: 'response_item', payload: { output: 'x'.repeat(200000) } }),
+      '{"incomplete":',
+      'null',
+      '{"type":"turn_context","payload":{"model":"latest"}}'
+    ].join('\n'));
+
+    const session = parseCodexRollout(rolloutPath);
+    assert.strictEqual(session.sessionId, 'first');
+    assert.strictEqual(session.objective, '한글');
+    assert.strictEqual(session.model, 'latest');
+    assert.strictEqual(session.recordCount, 6);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('parseCodexTarget handles non-string and unprefixed input', () => {
   assert.strictEqual(parseCodexTarget(null), null);
   assert.strictEqual(parseCodexTarget(42), null);
