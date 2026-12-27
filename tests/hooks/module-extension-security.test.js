@@ -67,7 +67,7 @@ for (const extension of extensions) {
       const file = path.join(root, `edited${character}module.${extension}`);
       for (const hook of ['post-edit-format', 'stop-format-typecheck']) {
         const calls = runHook(hook, file);
-        const formatter = calls.filter(call => call.args[0] !== 'tsc');
+        const formatter = calls.filter(call => !call.args.includes('tsc'));
         assert.deepStrictEqual(formatter.map(shimArgv), [['prettier.cmd', '--write', file]], `${hook} formats ${JSON.stringify(character)}`);
         const [{ bin, args, options }] = formatter;
         assert.strictEqual(options.shell, false, `${hook} must not add a second shell`);
@@ -75,7 +75,7 @@ for (const extension of extensions) {
         assert.ok([bin, ...args].every(part => !part.includes('module')), `${hook} keeps the path out of cmd.exe source`);
         const references = shimArgv(formatter[0]).map((_, index) => `"%ECC_LINTER_TOKEN_${index}%"`);
         assert.strictEqual(args[args.length - 1], `"${references.join(' ')}"`, `${hook} quotes every argument reference`);
-        for (const call of calls.filter(call => call.args[0] === 'tsc')) assert.deepStrictEqual(call.args, ['tsc', '--noEmit', '--pretty', 'false']);
+        for (const call of calls.filter(call => call.args.includes('tsc'))) assert.deepStrictEqual(call.args, ['--no-install', 'tsc', '--noEmit', '--pretty', 'false']);
       }
     }
   });
@@ -85,7 +85,7 @@ for (const extension of extensions) {
       ['\r', ['post-edit-format', 'stop-format-typecheck']], ['\n', ['post-edit-format']]]) {
       const file = path.join(root, `edited${character}module.${extension}`);
       for (const hook of hooks) {
-        const formatter = runHook(hook, file).filter(call => call.args[0] !== 'tsc');
+        const formatter = runHook(hook, file).filter(call => !call.args.includes('tsc'));
         assert.deepStrictEqual(formatter, [], `${hook} refuses ${JSON.stringify(character)}`);
       }
     }

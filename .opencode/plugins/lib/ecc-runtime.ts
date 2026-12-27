@@ -317,7 +317,7 @@ export async function createEccRuntime(input: {
         typeof input.args?.filePath === "string" &&
         /\.(?:[cm]?ts|tsx)$/.test(input.args.filePath)
       ) {
-        const result = await run("npx", ["tsc", "--noEmit"], { cwd: worktreePath }).catch(() => null)
+        const result = await run("npx", ["--no-install", "tsc", "--noEmit"], { cwd: worktreePath }).catch(() => null)
         if (result && result.code === 0) {
           log("info", "[ECC] TypeScript check passed")
         } else if (result) {

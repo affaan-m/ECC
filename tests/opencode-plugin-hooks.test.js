@@ -973,6 +973,7 @@ async function main() {
             resetSpawns()
             await hooks["tool.execute.after"]({ tool: "edit", args: { filePath: file } }, {})
             assert.ok(ran("tsc"), `${file} must be typechecked`)
+            assert.ok(ran("--no-install"), "npx must not download the npm package named `tsc`")
           }
           resetSpawns()
           await hooks["tool.execute.after"]({ tool: "edit", args: { filePath: "src/a.mjs" } }, {})
