@@ -94,6 +94,13 @@ function stashCodeSpans(text, stash) {
   return parts.join('');
 }
 
+// Split the escaped `url "title"` inside the parentheses of a link or image.
+function parseTarget(target) {
+  const match = target.trim().match(/^(\S+)\s+(&quot;|&#39;)(.*)\2$/s);
+  if (!match) return { url: target.trim(), title: '' };
+  return { url: match[1], title: ' title="' + match[3] + '"' };
+}
+
 function renderInline(rawText) {
   const tokens = [];
   const stash = (html) => {
@@ -106,18 +113,21 @@ function renderInline(rawText) {
   // Code spans first: contents stay escaped and opt out of all other rules.
   s = stashCodeSpans(s, stash);
 
-  s = s.replace(/!\[([^\]]*)\]\(([^)]*)\)/g, (_m, alt, src) => {
-    const kind = classifyUrl(src);
+  // A target may hold balanced parentheses, as in .../wiki/Set_(mathematics).
+  s = s.replace(/!\[([^\]]*)\]\(((?:[^()]|\([^()]*\))*)\)/g, (_m, alt, target) => {
+    const { url, title } = parseTarget(target);
+    const kind = classifyUrl(url);
     if (kind !== 'http' && kind !== 'relative') return alt;
-    return stash('<img src="' + src.trim() + '" alt="' + alt + '">');
+    return stash('<img src="' + url + '" alt="' + alt + '"' + title + '>');
   });
 
-  s = s.replace(/\[([^\]]+)\]\(([^)]*)\)/g, (_m, label, url) => {
+  s = s.replace(/\[([^\]]+)\]\(((?:[^()]|\([^()]*\))*)\)/g, (_m, label, target) => {
+    const { url, title } = parseTarget(target);
     const kind = classifyUrl(url);
     const text = applyEmphasis(label).replace(/ {2}\n/g, '<br>\n');
     if (kind === 'blocked') return text;
     const extra = kind === 'http' ? ' target="_blank" rel="noopener"' : '';
-    return stash('<a href="' + url.trim() + '"' + extra + '>' + text + '</a>');
+    return stash('<a href="' + url + '"' + title + extra + '>' + text + '</a>');
   });
 
   // Code, images and links are stashed so a break cannot alter their markup.

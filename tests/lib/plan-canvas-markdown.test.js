@@ -442,6 +442,19 @@ function runTests() {
     );
   })) passed++; else failed++;
 
+  if (test('link and image targets can have a title and parentheses', () => {
+    assert.strictEqual(
+      renderMarkdown('[Docs](https://example.com/a "The \'docs\'")'),
+      '<p><a href="https://example.com/a" title="The &#39;docs&#39;" target="_blank" rel="noopener">Docs</a></p>'
+    );
+    assert.strictEqual(renderMarkdown("![flow](flow.png 'Data flow')"), '<p><img src="flow.png" alt="flow" title="Data flow"></p>');
+    assert.strictEqual(
+      renderMarkdown('see [set](https://en.wikipedia.org/wiki/Set_(mathematics)).'),
+      '<p>see <a href="https://en.wikipedia.org/wiki/Set_(mathematics)" target="_blank" rel="noopener">set</a>.</p>'
+    );
+    assert.strictEqual(renderMarkdown('[x](javascript:alert(1) "t")'), '<p>x</p>');
+  })) passed++; else failed++;
+
   if (test('mailto link allowed without target/rel', () => {
     assert.strictEqual(
       renderMarkdown('[mail](mailto:team@example.com)'),
