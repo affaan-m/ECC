@@ -340,7 +340,7 @@ function splitShellSegments(command) {
 
     // Single & — but skip redirection patterns (&>, >&, <&, digit>&)
     if (ch === '&' && next !== '&') {
-      if (next === '>' || prev === '>' || prev === '<') {
+      if (next === '>' || ((prev === '>' || prev === '<') && !isEscaped(command, i - 1))) {
         current += ch;
         continue;
       }
