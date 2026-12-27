@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('fs');
+const { StringDecoder } = require('string_decoder');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
@@ -134,24 +135,31 @@ function resolveRolloutPath(target, cwd, options, context) {
   throw new Error(`Unsupported Codex session target: ${target}`);
 }
 
-function readJsonLines(filePath) {
-  const raw = fs.readFileSync(filePath, 'utf8');
-  const records = [];
-
-  for (const line of raw.split('\n')) {
-    const trimmed = line.trim();
-    if (trimmed.length === 0) {
-      continue;
+function* readRolloutLines(filePath) {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    // Bound the snapshot to the original size even while Codex appends records.
+    let remaining = fs.fstatSync(fd).size;
+    const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, remaining));
+    const decoder = new StringDecoder('utf8');
+    const fragments = [];
+    while (remaining > 0) {
+      const bytes = fs.readSync(fd, buffer, 0, Math.min(buffer.length, remaining), null);
+      if (!bytes) break;
+      remaining -= bytes;
+      const lines = decoder.write(buffer.subarray(0, bytes)).split('\n');
+      const tail = lines.pop();
+      if (lines.length && fragments.length) {
+        lines[0] = fragments.join('') + lines[0];
+        fragments.length = 0;
+      }
+      yield* lines;
+      if (tail) fragments.push(tail);
     }
-
-    try {
-      records.push(JSON.parse(trimmed));
-    } catch {
-      // Rollout logs are append-only; skip partial/corrupt trailing lines.
-    }
+    yield fragments.join('') + decoder.end();
+  } finally {
+    fs.closeSync(fd);
   }
-
-  return records;
 }
 
 function extractText(content) {
@@ -183,22 +191,14 @@ function isPreambleText(text) {
     || (text.startsWith('<cwd>') && text.endsWith('</cwd>'));
 }
 
-function deriveObjective(records) {
-  for (const record of records) {
-    const payload = record && record.payload;
-    if (!payload || payload.type !== 'message' || payload.role !== 'user') {
-      continue;
-    }
-
-    const text = stripLeadingMessageId(extractText(payload.content).trim());
-    if (text.length === 0 || isPreambleText(text)) {
-      continue;
-    }
-
-    return text.length > 280 ? `${text.slice(0, 277)}...` : text;
+function messageObjective(payload) {
+  if (!payload || payload.type !== 'message' || payload.role !== 'user') {
+    return '';
   }
 
-  return '';
+  const text = stripLeadingMessageId(extractText(payload.content).trim());
+  if (isPreambleText(text)) return '';
+  return text.length > 280 ? `${text.slice(0, 277)}...` : text;
 }
 
 function recordTimestampMs(record) {
@@ -211,14 +211,7 @@ function recordTimestampMs(record) {
   return Number.isNaN(ms) ? null : ms;
 }
 
-function deriveLastActivityMs(records, fallbackPath) {
-  for (let index = records.length - 1; index >= 0; index -= 1) {
-    const ms = recordTimestampMs(records[index]);
-    if (ms !== null) {
-      return ms;
-    }
-  }
-
+function fileModifiedMs(fallbackPath) {
   try {
     return fs.statSync(fallbackPath).mtimeMs;
   } catch {
@@ -226,16 +219,7 @@ function deriveLastActivityMs(records, fallbackPath) {
   }
 }
 
-function deriveModel(meta, records) {
-  for (let index = records.length - 1; index >= 0; index -= 1) {
-    const record = records[index];
-    if (record && record.type === 'turn_context' && record.payload) {
-      if (typeof record.payload.model === 'string' && record.payload.model.length > 0) {
-        return record.payload.model;
-      }
-    }
-  }
-
+function metadataModel(meta) {
   if (meta && typeof meta.model === 'string' && meta.model.length > 0) {
     return meta.model;
   }
@@ -275,13 +259,40 @@ function resolveGitBranch(cwd, resolveBranchImpl) {
   }
 }
 
-function parseCodexRollout(rolloutPath, options = {}) {
-  const records = readJsonLines(rolloutPath);
-  const metaRecord = records.find(record => record && record.type === 'session_meta');
-  const meta = (metaRecord && metaRecord.payload) || {};
+function readRolloutSummary(rolloutPath) {
+  let meta;
+  let objective = '';
+  let model = null;
+  let lastActivityMs = null;
+  let recordCount = 0;
 
+  for (const line of readRolloutLines(rolloutPath)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let record;
+    try {
+      record = JSON.parse(trimmed);
+    } catch {
+      // Rollout logs are append-only; skip partial or corrupt lines.
+      continue;
+    }
+    recordCount += 1;
+    if (!record) continue;
+    const { type, payload } = record;
+    if (!meta && type === 'session_meta') meta = payload || {};
+    if (!objective) objective = messageObjective(payload);
+    if (type === 'turn_context' && typeof payload?.model === 'string' && payload.model.length > 0) {
+      model = payload.model;
+    }
+    lastActivityMs = recordTimestampMs(record) ?? lastActivityMs;
+  }
+
+  return { meta: meta || {}, objective, model, recordCount, lastActivityMs: lastActivityMs ?? fileModifiedMs(rolloutPath) };
+}
+
+function parseCodexRollout(rolloutPath, options = {}) {
+  const { meta, objective, model, recordCount, lastActivityMs } = readRolloutSummary(rolloutPath);
   const cwd = typeof meta.cwd === 'string' && meta.cwd.length > 0 ? meta.cwd : null;
-  const lastActivityMs = deriveLastActivityMs(records, rolloutPath);
   const isRecent = lastActivityMs !== null && (Date.now() - lastActivityMs) <= RECENT_ACTIVITY_THRESHOLD_MS;
 
   return {
@@ -291,12 +302,12 @@ function parseCodexRollout(rolloutPath, options = {}) {
     sessionPath: rolloutPath,
     cwd,
     branch: resolveGitBranch(cwd, options.resolveBranchImpl),
-    objective: deriveObjective(records),
-    model: deriveModel(meta, records),
+    objective,
+    model: model || metadataModel(meta),
     originator: typeof meta.originator === 'string' ? meta.originator : null,
     cliVersion: typeof meta.cli_version === 'string' ? meta.cli_version : null,
     startedAt: typeof meta.timestamp === 'string' ? meta.timestamp : null,
-    recordCount: records.length,
+    recordCount,
     active: isRecent
   };
 }
