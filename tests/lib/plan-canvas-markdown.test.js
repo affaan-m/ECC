@@ -226,6 +226,18 @@ function runTests() {
     assert.strictEqual(renderMarkdown('* a\n* b'), '<ul>\n<li>a</li>\n<li>b</li>\n</ul>');
   })) passed++; else failed++;
 
+  if (test('a wrapped list item stays one item', () => {
+    assert.strictEqual(
+      renderMarkdown('1. Add the helper\n   and export it\n2. Test\n   - one\n     more  \n     line'),
+      '<ol>\n<li>Add the helper\nand export it</li>\n<li>Test\n<ul>\n<li>one\nmore<br>\nline</li>\n</ul>\n</li>\n</ol>'
+    );
+    assert.strictEqual(
+      renderMarkdown('- [ ] Backfill\n  old rows'),
+      '<ul>\n<li class="task"><input type="checkbox" disabled> Backfill\nold rows</li>\n</ul>'
+    );
+    assert.strictEqual(renderMarkdown('- a\n## Next'), '<ul>\n<li>a</li>\n</ul>\n<h2 id="next">Next</h2>');
+  })) passed++; else failed++;
+
   if (test('preserves items that outdent below the first item', () => {
     assert.strictEqual(
       renderMarkdown('  - alpha\n- beta\n- gamma'),
