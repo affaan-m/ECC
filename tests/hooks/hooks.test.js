@@ -3017,7 +3017,7 @@ async function runTests() {
       const hooks = readHooksConfig(path.join(__dirname, '..', '..', 'hooks', 'hooks.json'));
       const gateRoute = hooks.hooks.PreToolUse.find(entry => entry.id === 'pre:edit-write:gateguard-fact-force');
       assert.ok(gateRoute, 'edit-write GateGuard route should exist');
-      assert.deepStrictEqual(gateRoute.matcher.split('|').sort(), ['Edit', 'MultiEdit', 'NotebookEdit', 'Write']);
+      assert.deepStrictEqual(gateRoute.matcher.split('|').sort(), ['Edit', 'NotebookEdit', 'Write']);
       assert.strictEqual(gateRoute.hooks.length, 1, 'the GateGuard entry runs no other hook');
       assert.ok(gateRoute.hooks[0].command.includes('pre:edit-write:gateguard-fact-force'));
       const others = hooks.hooks.PreToolUse.filter(entry => entry !== gateRoute && entry.matcher !== '.*');
