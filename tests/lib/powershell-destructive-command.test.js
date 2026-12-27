@@ -1014,11 +1014,11 @@ test('handles a trailing backtick without throwing or inventing a finding', () =
 
 test('flags bounded Get-Command version probes as dynamic execution by default (#4551)', () => {
   assert.deepStrictEqual(
-    classify('$p = (Get-Command python).Source; & $p --version'),
+    classify('$p = (Get-Command python).Source; & $p --version', { env: {} }),
     [RULES.DYNAMIC_EXECUTION],
   );
   assert.deepStrictEqual(
-    classify('$exe = (Get-Command node).Source; & $exe --version'),
+    classify('$exe = (Get-Command node).Source; & $exe --version', { env: {} }),
     [RULES.DYNAMIC_EXECUTION],
   );
 });
@@ -1047,6 +1047,28 @@ test('clears bounded Get-Command probes under GATEGUARD_ALLOW_COMMAND_PROBES (#4
   assert.deepStrictEqual(
     classifyProbes('$p = (Get-Command python).Source; & $p --version; Remove-Item -Recurse -Force data'),
     [RULES.DYNAMIC_EXECUTION, RULES.REMOVE_RECURSE, RULES.REMOVE_FORCE],
+  );
+  // Only a literal version or help flag: shell syntax in the argument keeps it flagged.
+  for (const command of [
+    '$p = (Get-Command python).Source; & $p --version>victim',
+    '$p = (Get-Command python).Source; & $p --version|&$other',
+    '$p = (Get-Command python).Source; & $p -c"open(\'victim\',\'w\').close()"',
+    '$p = (Get-Command python).Source; & $p --version --help',
+    '$p = (Get-Command python).Source; & $p "$flag"',
+  ]) {
+    assert.deepStrictEqual(
+      classifyProbes(command),
+      [RULES.DYNAMIC_EXECUTION],
+      `probe allowance must not clear ${command}`,
+    );
+  }
+  assert.deepStrictEqual(
+    classifyProbes('$p = (Get-Command python).Source; & $p -v'),
+    [],
+  );
+  assert.deepStrictEqual(
+    classifyProbes('$p = (Get-Command python).Source; & $p --help'),
+    [],
   );
 });
 

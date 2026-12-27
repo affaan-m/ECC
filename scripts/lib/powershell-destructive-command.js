@@ -2325,12 +2325,13 @@ function flagUnresolvedVariableInvocations(findings, state) {
 /**
  * Bounded command-resolution probes:
  *   $p = (Get-Command python).Source; & $p --version
- * The same variable is invoked immediately after the lookup with a single
- * fixed argument, so Get-Command can only decide where the call resolves,
- * not what runs. Get-Command can still resolve a shadowed command, so the
- * allowance is opt-in via GATEGUARD_ALLOW_COMMAND_PROBES.
+ * The same variable is invoked immediately after the lookup with one literal
+ * version or help flag (--version, -v, -V, --help, -h), no quoting, pipe,
+ * redirection or second command, so Get-Command can only decide where the
+ * call resolves, not what runs. Get-Command can still resolve a shadowed
+ * command, so the allowance is opt-in via GATEGUARD_ALLOW_COMMAND_PROBES.
  */
-const COMMAND_PROBE_PATTERN = /^[ \t]*\$([a-z_]\w*)[ \t]*=[ \t]*\([ \t]*Get-Command[ \t]+[a-z0-9_.-]+[ \t]*\)\.Source[ \t]*;[ \t]*&[ \t]+\$\1[ \t]+-[^\s;]+[ \t]*$/i;
+const COMMAND_PROBE_PATTERN = /^[ \t]*\$([a-z_]\w*)[ \t]*=[ \t]*\([ \t]*Get-Command[ \t]+[a-z0-9_.-]+[ \t]*\)\.Source[ \t]*;[ \t]*&[ \t]+\$\1[ \t]+(--version|-v|-V|--help|-h)[ \t]*$/i;
 
 function commandResolutionProbesAllowed(env) {
   return parseBoolean((env || process.env).GATEGUARD_ALLOW_COMMAND_PROBES, false);
