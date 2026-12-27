@@ -135,33 +135,26 @@ function resolveRolloutPath(target, cwd, options, context) {
   throw new Error(`Unsupported Codex session target: ${target}`);
 }
 
-function* readRolloutLines(filePath) {
-  const fd = fs.openSync(filePath, 'r');
-  try {
-    // Bound the snapshot to the original size even while Codex appends records.
-    let remaining = fs.fstatSync(fd).size;
-    const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, remaining));
-    const decoder = new StringDecoder('utf8');
-    let pending = '';
-    while (remaining > 0) {
-      const bytes = fs.readSync(fd, buffer, 0, Math.min(buffer.length, remaining), null);
-      if (!bytes) break;
-      remaining -= bytes;
-      const chunk = decoder.write(buffer.subarray(0, bytes));
-      let start = 0;
-      let end = chunk.indexOf('\n');
-      while (end !== -1) {
-        yield pending + chunk.slice(start, end);
-        pending = '';
-        start = end + 1;
-        end = chunk.indexOf('\n', start);
-      }
-      pending += chunk.slice(start);
+function* readRolloutLines(fd, remaining) {
+  const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, remaining));
+  const decoder = new StringDecoder('utf8');
+  let pending = '';
+  while (remaining > 0) {
+    const bytes = fs.readSync(fd, buffer, 0, Math.min(buffer.length, remaining), null);
+    if (!bytes) break;
+    remaining -= bytes;
+    const chunk = decoder.write(buffer.subarray(0, bytes));
+    let start = 0;
+    let end = chunk.indexOf('\n');
+    while (end !== -1) {
+      yield pending + chunk.slice(start, end);
+      pending = '';
+      start = end + 1;
+      end = chunk.indexOf('\n', start);
     }
-    yield pending + decoder.end();
-  } finally {
-    fs.closeSync(fd);
+    pending += chunk.slice(start);
   }
+  yield pending + decoder.end();
 }
 
 function extractText(content) {
@@ -213,14 +206,6 @@ function recordTimestampMs(record) {
   return Number.isNaN(ms) ? null : ms;
 }
 
-function fileModifiedMs(fallbackPath) {
-  try {
-    return fs.statSync(fallbackPath).mtimeMs;
-  } catch {
-    return null;
-  }
-}
-
 function metadataModel(meta) {
   if (meta && typeof meta.model === 'string' && meta.model.length > 0) {
     return meta.model;
@@ -262,13 +247,24 @@ function resolveGitBranch(cwd, resolveBranchImpl) {
 }
 
 function readRolloutSummary(rolloutPath) {
+  const fd = fs.openSync(rolloutPath, 'r');
+  try {
+    // Keep the read boundary and fallback timestamp consistent even while Codex appends records.
+    const { size, mtimeMs } = fs.fstatSync(fd);
+    return summarizeRollout(readRolloutLines(fd, size), mtimeMs);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function summarizeRollout(lines, fallbackTimeMs) {
   let meta;
   let objective = '';
   let model = null;
-  let lastActivityMs = null;
+  let lastActivityMs = fallbackTimeMs;
   let recordCount = 0;
 
-  for (const line of readRolloutLines(rolloutPath)) {
+  for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     let record;
@@ -289,7 +285,7 @@ function readRolloutSummary(rolloutPath) {
     lastActivityMs = recordTimestampMs(record) ?? lastActivityMs;
   }
 
-  return { meta: meta || {}, objective, model, recordCount, lastActivityMs: lastActivityMs ?? fileModifiedMs(rolloutPath) };
+  return { meta: meta || {}, objective, model, recordCount, lastActivityMs };
 }
 
 function parseCodexRollout(rolloutPath, options = {}) {
