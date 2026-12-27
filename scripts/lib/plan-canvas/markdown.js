@@ -16,7 +16,7 @@ const TOKEN_CLOSE = '\uE001';
 const TOKEN_RE = new RegExp(TOKEN_OPEN + '(\\d+)' + TOKEN_CLOSE, 'g');
 const STRIP_RE = new RegExp('[' + TOKEN_OPEN + TOKEN_CLOSE + ']', 'g');
 
-const LIST_ITEM_RE = /^(\s*)([-*]|\d{1,9}\.)\s+(.*)$/;
+const LIST_ITEM_RE = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const FENCE_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
 
 function fenceOpening(line) {
