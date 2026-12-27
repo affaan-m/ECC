@@ -1,6 +1,6 @@
 ---
 name: biq-second-look
-description: Check a crypto token's price, supply and market cap against a second independent source before an agent quotes, stores, charts or acts on it. Use when a figure came from one API, from memory or from a web page, when a market cap looks wrong, or before a token amount is used in code.
+description: Check a crypto token's price and supply against a second independent source, and its market cap for plausibility, before an agent quotes, stores, charts or acts on it. Use when a figure came from one API, from memory or from a web page, when a market cap looks wrong, or before a token amount is used in code.
 metadata:
   origin: community
 ---
@@ -22,16 +22,18 @@ Do not use it to decide whether to buy or sell. It checks that a number is right
 
 ## How It Works
 
-1. **Name the asset by its contract, not its ticker.** Tickers are not unique. Get the contract address from the project's own site or a block explorer, then confirm that the contract's `symbol()` matches.
+1. **Name the asset by its contract, not its ticker.** Tickers are not unique. Get the contract address from the project's own site or a block explorer, then confirm that the price source lists that same contract. A matching `symbol()` proves nothing: anyone can copy it.
 2. **Take the price from two independent sources.** Two sites that resell the same feed count as one source. An exchange's last trade and an aggregated price count as two.
 3. **Check the time on both.** A matching price from yesterday is still wrong.
 4. **Read supply and decimals from the contract at one block.** Never assume 18 decimals: USDC has 6.
-5. **Test the market cap.** Market cap divided by price is the supply behind it. That cannot exceed the coins that exist.
+5. **Test the market cap for plausibility.** Market cap divided by price is the supply behind it. That cannot exceed the coins that exist. This catches an impossible cap, not a slightly wrong one: compare with a second market cap before you quote it.
 6. **Stop on a mismatch.** Report both numbers and the gap. Do not average them, and do not pick the one that looks better.
 
 ## Script
 
 `scripts/second-look.mjs` runs the routine for ERC-20 tokens on Ethereum and Base that trade against USD on Coinbase Exchange. It needs Node 18 or later, no key and no wallet, and it only reads.
+
+Run it from the folder that holds this file:
 
 ```bash
 node scripts/second-look.mjs LINK-USD ethereum 0x514910771AF9Ca656af840dff83E8264EcF986CA
@@ -41,9 +43,11 @@ It prints JSON and exits 0 when the figures agree, 1 when they do not or a sourc
 
 | Result | Meaning | What to do |
 |--------|---------|------------|
-| `AGREES` | Prices are within 1%, both are under 5 minutes old, the symbol matches and the supply is possible | Use the figure and cite both sources with their times |
+| `AGREES` | Prices are within 1%, both are under 5 minutes old, the exchange lists this contract and the supply is possible | Use the figure and cite both sources with their times |
 | `prices differ` | Wrong asset, stale feed or a thin market | Report both. Add a third source |
-| `the contract says it is ...` | Wrong contract address | Find the right address before anything else |
+| `prices a different contract` | Wrong contract address, or another token with the same ticker | Find the right address before anything else |
+| `cannot be confirmed` | The exchange does not publish a contract for this chain | Confirm the address another way, or check on another chain |
+| `a source failed` | A source or the node did not answer | Try again later. Do not fall back to one source |
 | `needs more coins than exist on this chain` | The token lives mainly on another chain, or the market cap is wrong | Check the token's home chain first |
 
 ## Examples
