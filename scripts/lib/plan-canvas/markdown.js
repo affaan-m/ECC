@@ -61,11 +61,12 @@ function classifyUrl(rawUrl) {
   return 'blocked';
 }
 
+// An opening asterisk before a space is a multiplication or a literal one.
 function applyEmphasis(s) {
   return s
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*\*(?!\s)([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/~~([^~]+)~~/g, '<del>$1</del>')
-    .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+    .replace(/\*(?!\s)([^*]+)\*/g, '<em>$1</em>')
     .replace(/(^|[^\w])_([^_]+)_(?!\w)/g, '$1<em>$2</em>');
 }
 

@@ -167,6 +167,12 @@ function runTests() {
     assert.ok(!out.includes('<em>'), `No <em> expected, got ${out}`);
   })) passed++; else failed++;
 
+  if (test('asterisks with a space after them are not emphasis', () => {
+    assert.strictEqual(renderMarkdown('total = rate * qty * price'), '<p>total = rate * qty * price</p>');
+    assert.strictEqual(renderMarkdown('2 ** 10 or 3 ** 2'), '<p>2 ** 10 or 3 ** 2</p>');
+    assert.strictEqual(renderMarkdown('a * b, *not* **c**'), '<p>a * b, <em>not</em> <strong>c</strong></p>');
+  })) passed++; else failed++;
+
   if (test('inline code contents are not parsed further', () => {
     assert.strictEqual(renderMarkdown('`**x**`'), '<p><code>**x**</code></p>');
   })) passed++; else failed++;
