@@ -168,6 +168,48 @@ test('rollout snapshot keeps first metadata and objective across large records a
   }
 });
 
+test('rollout snapshot defers records appended during a read until the next snapshot', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-append-'));
+  const read = fs.readSync;
+  try {
+    const file = path.join(dir, 'rollout.jsonl');
+    fs.writeFileSync(file, JSON.stringify({ output: 'x'.repeat(70000) }) + '\n');
+    fs.readSync = (...args) => {
+      fs.readSync = read;
+      fs.appendFileSync(file, '{"type":"turn_context","payload":{"model":"later"}}\n');
+      return read(...args);
+    };
+
+    assert.strictEqual(parseCodexRollout(file).recordCount, 1);
+    const next = parseCodexRollout(file);
+    assert.strictEqual(next.recordCount, 2);
+    assert.strictEqual(next.model, 'later');
+  } finally {
+    fs.readSync = read;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rollout snapshot closes the file when a read fails', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-error-'));
+  const read = fs.readSync;
+  let descriptor;
+  try {
+    const file = path.join(dir, 'rollout.jsonl');
+    fs.writeFileSync(file, '{}\n');
+    fs.readSync = fd => {
+      descriptor = fd;
+      throw new Error('forced rollout read failure');
+    };
+
+    assert.throws(() => parseCodexRollout(file), /forced rollout read failure/);
+    assert.throws(() => fs.fstatSync(descriptor), { code: 'EBADF' });
+  } finally {
+    fs.readSync = read;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('parseCodexTarget handles non-string and unprefixed input', () => {
   assert.strictEqual(parseCodexTarget(null), null);
   assert.strictEqual(parseCodexTarget(42), null);
