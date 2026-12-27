@@ -174,16 +174,20 @@ test('rollout snapshot defers records appended during a read until the next snap
   try {
     const file = path.join(dir, 'rollout.jsonl');
     fs.writeFileSync(file, JSON.stringify({ output: 'x'.repeat(70000) }) + '\n');
+    fs.utimesSync(file, 1, 1);
     fs.readSync = (...args) => {
       fs.readSync = read;
       fs.appendFileSync(file, '{"type":"turn_context","payload":{"model":"later"}}\n');
       return read(...args);
     };
 
-    assert.strictEqual(parseCodexRollout(file).recordCount, 1);
+    const first = parseCodexRollout(file);
+    assert.strictEqual(first.recordCount, 1);
+    assert.strictEqual(first.active, false);
     const next = parseCodexRollout(file);
     assert.strictEqual(next.recordCount, 2);
     assert.strictEqual(next.model, 'later');
+    assert.strictEqual(next.active, true);
   } finally {
     fs.readSync = read;
     fs.rmSync(dir, { recursive: true, force: true });
