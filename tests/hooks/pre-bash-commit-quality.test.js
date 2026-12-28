@@ -125,6 +125,47 @@ if (test('evaluate blocks commits when staged snapshot contains debugger', () =>
   });
 })) passed++; else failed++;
 
+if (test('uses one batch and no per-file reads when Git supports NUL input', () => {
+  inTempRepo(repoDir => {
+    writeAndStage(repoDir, 'a.js', 'const a = 1;');
+    writeAndStage(repoDir, 'b.js', 'const b = 2;');
+    if (spawnSync('git', ['cat-file', '--batch', '-z'], { input: '' }).status !== 0) return;
+
+    const trace = path.join(repoDir, 'git-trace.jsonl');
+    const input = JSON.stringify({ tool_input: { command: 'git commit -m "fix: check staged files"' } });
+    withEnv({ GIT_TRACE2_EVENT: trace }, () => captureConsoleError(() => hook.evaluate(input)));
+    const reads = fs.readFileSync(trace, 'utf8').trim().split('\n')
+      .map(line => JSON.parse(line))
+      .filter(event => event.event === 'cmd_name' && ['cat-file', 'show'].includes(event.name));
+    assert.deepStrictEqual(reads.map(event => event.name), ['cat-file']);
+  });
+})) passed++; else failed++;
+
+if (test('keeps staged blob boundaries across empty files, UTF-8 and missing final newlines', () => {
+  inTempRepo(repoDir => {
+    writeAndStage(repoDir, 'a.js', '');
+    writeAndStage(repoDir, 'b café.js', '// 日本語\n// another line');
+    writeAndStage(repoDir, 'c.js', '// staged\ndebugger;');
+    fs.writeFileSync(path.join(repoDir, 'c.js'), '');
+    const input = JSON.stringify({ tool_input: { command: 'git commit -m "fix: check staged files"' } });
+    const { result, stderr } = captureConsoleError(() => hook.evaluate(input));
+    assert.strictEqual(result.exitCode, 2, stderr);
+    assert.ok(stderr.includes('[FILE] c.js\n  ERROR Line 2: debugger'), stderr);
+  });
+})) passed++; else failed++;
+
+if (test('still checks later files when combined Git output exceeds the child buffer', () => {
+  inTempRepo(repoDir => {
+    const padding = ('// ' + 'x'.repeat(1020) + '\n').repeat(520);
+    writeAndStage(repoDir, 'a.js', padding);
+    writeAndStage(repoDir, 'b.js', padding + 'debugger;');
+    const input = JSON.stringify({ tool_input: { command: 'git commit -m "fix: check large files"' } });
+    const { result, stderr } = captureConsoleError(() => hook.evaluate(input));
+    assert.strictEqual(result.exitCode, 2, stderr);
+    assert.ok(stderr.includes('[FILE] b.js\n  ERROR Line 521: debugger'), stderr);
+  });
+})) passed++; else failed++;
+
 if (test('evaluate inspects staged snapshot instead of newer working tree content', () => {
   inTempRepo(repoDir => {
     const filePath = path.join(repoDir, 'index.js');

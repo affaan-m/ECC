@@ -50,6 +50,31 @@ function getStagedFileContent(filePath) {
   return result.stdout;
 }
 
+// Read index blobs in request order. A failed or incomplete batch (including
+// older Git without -z or stdout over maxBuffer) falls back to git show.
+function readStagedBatch(files) {
+  if (files.length < 2) return null;
+  const { status, stdout, error } = spawnSync('git', ['cat-file', '--batch', '-z'], {
+    input: files.map(file => `:${file}\0`).join('')
+  });
+  if (error || status !== 0) return null;
+
+  const contents = [];
+  let offset = 0;
+  for (let i = 0; i < files.length; i++) {
+    const newline = stdout.indexOf(10, offset);
+    if (newline === -1) return null;
+    const header = /^[0-9a-f]+ blob (\d+)$/.exec(stdout.toString('utf8', offset, newline));
+    if (!header) return null;
+    // Git counts bytes, and file contents can themselves contain newlines.
+    const end = newline + 1 + Number(header[1]);
+    if (stdout[end] !== 10) return null;
+    contents.push(stdout.toString('utf8', newline + 1, end));
+    offset = end + 1;
+  }
+  return offset === stdout.length ? contents : null;
+}
+
 /**
  * Full paths for linters. Git lists staged files from the repository root,
  * and the session can run in a subdirectory of it.
@@ -104,13 +129,14 @@ function isPlaceholderSecret(value) {
 /**
  * Find issues in file content
  * @param {string} filePath
+ * @param {string} [stagedContent] Staged blob from a successful batch
  * @returns {object[]} Array of issues found
  */
-function findFileIssues(filePath) {
+function findFileIssues(filePath, stagedContent) {
   const issues = [];
   
   try {
-    const content = getStagedFileContent(filePath);
+    const content = stagedContent ?? getStagedFileContent(filePath);
     if (content === null || content === undefined) {
       return issues;
     }
@@ -601,8 +627,9 @@ function evaluate(rawInput) {
     let warningCount = 0;
     let infoCount = 0;
     
-    for (const file of filesToCheck) {
-      const fileIssues = findFileIssues(file);
+    const staged = readStagedBatch(filesToCheck);
+    for (const [index, file] of filesToCheck.entries()) {
+      const fileIssues = findFileIssues(file, staged?.[index]);
       if (fileIssues.length > 0) {
         console.error(`\n[FILE] ${file}`);
         for (const issue of fileIssues) {
