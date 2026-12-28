@@ -1,11 +1,31 @@
+/**
+ * Tests for scripts/lib/java-deps.js through project detection
+ *
+ * Run with: node tests/lib/project-detect-java-deps.test.js
+ */
+
 'use strict';
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { test } = require('node:test');
 const { detectProjectType, getJavaDeps } = require('../../scripts/lib/project-detect');
+
+let passed = 0;
+let failed = 0;
+
+function test(name, fn) {
+  try {
+    fn();
+    console.log(`  \u2713 ${name}`);
+    passed++;
+  } catch (error) {
+    console.log(`  \u2717 ${name}`);
+    console.log(`    Error: ${error.message}`);
+    failed++;
+  }
+}
 
 function withProject(files, check) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-java-deps-'));
@@ -100,7 +120,12 @@ for (const [name, file, contents] of [
   ['legacy apply plugin', 'build.gradle', "apply plugin: 'org.springframework.boot'\n"],
   ['string coordinates', 'build.gradle', "dependencies {\n  implementation 'org.springframework.boot:spring-boot-starter-web'\n}\n"],
   ['versioned coordinates', 'build.gradle.kts', 'dependencies {\n  implementation("org.springframework:spring-context:${springVersion}")\n}\n'],
-  ['map coordinates', 'build.gradle', "dependencies {\n  compile group: 'org.springframework', name: 'spring-core', version: '6.2.0'\n}\n"]
+  ['map coordinates', 'build.gradle', "dependencies {\n  compile group: 'org.springframework', name: 'spring-core', version: '6.2.0'\n}\n"],
+  ['reordered map coordinates', 'build.gradle', "dependencies {\n  implementation name: 'spring-context', version: '6.2.0', group: 'org.springframework'\n}\n"],
+  ['reordered Kotlin named coordinates', 'build.gradle.kts', 'dependencies {\n  implementation(name = "spring-core", version = "6.2.0", group = "org.springframework")\n}\n'],
+  ['platform inside a nested block', 'build.gradle', "subprojects {\n  dependencies {\n    implementation platform('org.springframework.boot:spring-boot-dependencies:3.4.0')\n  }\n}\n"],
+  ['imported BOM', 'build.gradle', "dependencyManagement {\n  imports {\n    mavenBom 'org.springframework.boot:spring-boot-dependencies:3.4.0'\n  }\n}\n"],
+  ['declaration after an excluded one', 'build.gradle', "dependencies {\n  implementation('a:b:1') { exclude group: 'c' }\n  implementation 'org.springframework:spring-core:6.2.0'\n}\n"]
 ]) {
   test(`detects Spring from a Gradle ${name}`, () => assertSpring({ [file]: contents }));
 }
@@ -121,6 +146,32 @@ dependencies {
 ` });
 });
 
+test('ignores declarations quoted in Gradle descriptions', () => {
+  for (const description of [
+    "'org.springframework:spring-core'",
+    '"apply plugin: \'org.springframework.boot\'"',
+    '\'\'\'\ndependencies { implementation "org.springframework:spring-core:6.2.0" }\n\'\'\''
+  ]) {
+    assertNoSpring({ 'build.gradle': `plugins { id 'java' }\ndescription = ${description}\n` });
+  }
+  assertNoSpring({
+    'build.gradle': "dependencies {\n  implementation('a:b:1') { because 'org.springframework:spring-core' }\n}\n"
+  });
+});
+
+test('honors nested Kotlin comments and flat Groovy comments', () => {
+  const plugin = 'plugins { id("org.springframework.boot") version "3.4.0" }';
+  const files = name => ({ [name]: `/* disabled\n/* note */\n${plugin}\n// */\n`, 'pom.xml': '<project/>' });
+  assertNoSpring(files('build.gradle.kts'));
+  assertSpring(files('build.gradle'));
+});
+
+test('reads Maven values across comments and CDATA', () => {
+  const pom = value => `<project><dependencies><dependency><groupId>${value}</groupId></dependency></dependencies></project>`;
+  assertSpring({ 'pom.xml': pom('<!-- framework -->org.springframework') });
+  assertSpring({ 'pom.xml': pom('<![CDATA[org.springframework]]>') });
+});
+
 test('reports a Spring backend with a React frontend as fullstack', () => {
   withProject({
     'build.gradle': "plugins { id 'org.springframework.boot' version '3.4.0' }\n",
@@ -135,10 +186,38 @@ test('returns no dependencies for missing, empty and unfinished build files', ()
   withProject({ 'pom.xml': '<project><!-- <dependency>' }, dir => assert.deepEqual(getJavaDeps(dir), []));
 });
 
-test('reads unfinished Gradle strings in linear time', () => {
-  withProject({ 'build.gradle': '\\"'.repeat(100000) }, dir => {
-    const started = process.hrtime.bigint();
-    assert.deepEqual(getJavaDeps(dir), []);
-    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 2000);
+test('reports a build file that cannot be read and keeps detecting', () => {
+  withProject({ 'build.gradle': "plugins { id 'org.springframework.boot' }" }, dir => {
+    fs.mkdirSync(path.join(dir, 'pom.xml'));
+    const write = process.stderr.write;
+    const messages = [];
+    process.stderr.write = message => messages.push(message);
+    try {
+      assert.deepEqual(getJavaDeps(dir), ['org.springframework.boot']);
+    } finally {
+      process.stderr.write = write;
+    }
+    assert.equal(messages.length, 1);
+    assert.match(messages[0], /Could not read pom\.xml/);
   });
 });
+
+test('reads malformed build files in linear time', () => {
+  for (const [file, contents] of [
+    ['build.gradle', '\\"'.repeat(100000)],
+    ['build.gradle', `"${"'".repeat(200000)}x"`],
+    ['build.gradle.kts', '/*'.repeat(100000)],
+    ['build.gradle', 'a{'.repeat(100000)],
+    ['pom.xml', '<a>'.repeat(100000)],
+    ['pom.xml', '<!--'.repeat(50000)]
+  ]) {
+    withProject({ [file]: contents }, dir => {
+      const started = process.hrtime.bigint();
+      assert.deepEqual(getJavaDeps(dir), []);
+      assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 2000);
+    });
+  }
+});
+
+console.log(`\nPassed: ${passed}\nFailed: ${failed}`);
+process.exit(failed > 0 ? 1 : 0);
