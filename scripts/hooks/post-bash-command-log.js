@@ -99,8 +99,16 @@ const CREDENTIAL_WORD = /secret|token(?!iz)|passw(?:or)?d|api[_-]?key|access[_-]
 // is a token count, not a credential. Only names that matched CREDENTIAL_WORD
 // get here, so once secret, API key and a single token are ruled out, as in
 // `MAX_TOKENS_BOT_TOKEN`, the name has a plural `tokens`.
-function isTokenCount(name, value) {
-  return /^\d+$/.test(value) && /max/i.test(name) && /tokens/i.test(name)
+const USAGE_TOKEN_NAMES = /^(?:(?:prompt|completion|total|input|output|cached|reasoning)[_-]?tokens|--tokens)$/i;
+function isTokenCount(name, value, assignment) {
+  const unquoted = value.length > 1
+    && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))
+    ? value.slice(1, -1)
+    : value;
+  if (!/^\d+$/.test(unquoted)) return false;
+  if (USAGE_TOKEN_NAMES.test(name)) return true;
+  if (/^tokens$/i.test(name)) return assignment.slice(name.length).trimStart().startsWith(':');
+  return /max/i.test(name) && /tokens/i.test(name)
     && !/secret|api[_-]?key|access[_-]?key|private[_-]?key|token(?!s)|passw(?:or)?d|authorization|credentials?|auth\b|auth[_-]?config/i.test(name);
 }
 // A whole name and its separator. A name starts only where a run of name
@@ -159,7 +167,7 @@ function dataValueEnd(text, start, bodyEnd = text.length) {
     if (quote === null) {
       if (text[i] === '\\' && text[i + 1] === '\n') { i += 2; continue; }
       if (text[i] === '\\' && text[i + 1] === '\r' && text[i + 2] === '\n') { i += 3; continue; }
-      if (text[i] === '\n' || text[i] === '\r') break;
+      if (text[i] === '\n') break;
       if (isQuoteStart(text, i)) {
         const ansi = text[i] === '$';
         quote = ansi ? "'" : text[i];
@@ -267,7 +275,7 @@ function skipHeredocDelim(line, start) {
   return i;
 }
 
-function scanHeredocHeaderLine(line, quote, pending) {
+function scanHeredocHeaderLine(line, quote, pending, arithmeticDepth) {
   let i = 0;
   let lineContinued = false;
   let wordStart = true;
@@ -291,6 +299,15 @@ function scanHeredocHeaderLine(line, quote, pending) {
       quote = line[i] === '$' ? "$'" : line[i];
       wordStart = false;
       i += quote.length;
+    } else if ((ch === '$' && line[i + 1] === '(' && line[i + 2] === '(')
+      || (ch === '(' && line[i + 1] === '(' && wordStart)) {
+      arithmeticDepth++;
+      wordStart = false;
+      i += ch === '$' ? 3 : 2;
+    } else if (arithmeticDepth > 0) {
+      if (ch === '(') arithmeticDepth++;
+      else if (ch === ')') arithmeticDepth--;
+      i++;
     } else if (ch === '<' && line[i + 1] === '<') {
       if (line[i + 2] === '<') { wordStart = true; i += 3; continue; }
       i += 2;
@@ -298,7 +315,14 @@ function scanHeredocHeaderLine(line, quote, pending) {
       if (stripTabs) i++;
       while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i++;
       const delimEnd = skipHeredocDelim(line, i);
-      if (delimEnd > i) pending.push({ stripTabs, delim: unquoteHeredocDelim(line.slice(i, delimEnd)) });
+      if (delimEnd > i) {
+        const rawDelim = line.slice(i, delimEnd);
+        pending.push({
+          stripTabs,
+          delim: unquoteHeredocDelim(rawDelim),
+          quoted: /['"\\]/.test(rawDelim),
+        });
+      }
       wordStart = delimEnd < line.length ? isShellWordBreak(line[delimEnd]) : false;
       i = delimEnd;
     } else {
@@ -306,7 +330,13 @@ function scanHeredocHeaderLine(line, quote, pending) {
       i++;
     }
   }
-  return { quote, lineContinued };
+  return { quote, lineContinued, arithmeticDepth };
+}
+
+function hasUnquotedLineContinuation(line) {
+  let backslashes = 0;
+  for (let i = line.length - 1; i >= 0 && line[i] === '\\'; i--) backslashes++;
+  return backslashes % 2 === 1;
 }
 
 function findHeredocRanges(text) {
@@ -316,23 +346,33 @@ function findHeredocRanges(text) {
   let active = null;
   let bodyStart = -1;
   let quote = null;
+  let continuedLine = '';
+  let arithmeticDepth = 0;
   while (pos <= text.length) {
     const nl = text.indexOf('\n', pos);
     const rawLine = text.slice(pos, nl < 0 ? text.length : nl);
     const line = active ? rawLine : rawLine.replace(/\r$/, '');
     if (active) {
-      const candidate = active.stripTabs ? line.replace(/^\t+/, '') : line;
-      if (candidate === active.delim) {
-        ranges.push([bodyStart, pos]);
-        active = pending.shift() || null;
-        bodyStart = active ? (nl < 0 ? text.length : nl + 1) : -1;
+      const segment = active.stripTabs ? line.replace(/^\t+/, '') : line;
+      if (!active.quoted && hasUnquotedLineContinuation(segment)) {
+        continuedLine = (continuedLine + segment.slice(0, -1)).slice(0, active.delim.length + 1);
+      } else {
+        const candidate = (continuedLine + segment).slice(0, active.delim.length + 1);
+        continuedLine = '';
+        if (candidate === active.delim) {
+          ranges.push([bodyStart, pos]);
+          active = pending.shift() || null;
+          bodyStart = active ? (nl < 0 ? text.length : nl + 1) : -1;
+        }
       }
     } else {
-      const scanned = scanHeredocHeaderLine(line, quote, pending);
+      const scanned = scanHeredocHeaderLine(line, quote, pending, arithmeticDepth);
       quote = scanned.quote;
+      arithmeticDepth = scanned.arithmeticDepth;
       if (pending.length > 0 && nl >= 0 && quote === null && !scanned.lineContinued) {
         active = pending.shift();
         bodyStart = nl + 1;
+        continuedLine = '';
       }
     }
     if (nl < 0) break;
@@ -515,7 +555,7 @@ function redactAssignments(text) {
     const end = effectiveOpen === null
       ? (heredocRange ? dataValueEnd(text, valueStart, heredocRange[1]) : wordEnd(text, valueStart))
       : enclosedEnd(text, valueStart, effectiveOpen);
-    if (end > valueStart && !isTokenCount(match[1], text.slice(valueStart, end))) {
+    if (end > valueStart && !isTokenCount(match[1], text.slice(valueStart, end), match[0])) {
       const prefix = match[1].toLowerCase() === 'authorization'
         ? `${text.slice(copied, match.index)}Authorization:`
         : match[1].toLowerCase() === '--token'
@@ -539,32 +579,72 @@ const URL_SCHEME_BOUNDARY = /[\s:"'()[\]{}=,;|&\\/]/;
 const URL_NAMED_CREDENTIAL = /^\d+;user(?:name)?=[^;]*;(?:passw(?:or)?d|secret|token|api[_-]?key)=/i;
 const URL_JSON_FIELD_BOUNDARY = /","[\w.-]+":"[^"]*$/;
 
-function findUrlPasswordEnd(text, start, enclosingQuote) {
+function findUrlPasswordEnd(text, start, enclosingQuote, enclosingJson) {
   let quote = enclosingQuote;
+  let closedEnclosingQuote = false;
   let end = -1;
   for (let i = start; i < text.length; i++) {
     const ch = text[i];
     if (ch === '\\' && quote !== "'") { i++; continue; }
-    if (ch === enclosingQuote) break;
+    if (quote !== null && ch === quote) {
+      if (ch === enclosingQuote) closedEnclosingQuote = true;
+      quote = null;
+      continue;
+    }
     if (quote === null && (ch === '"' || ch === "'")) { quote = ch; continue; }
-    if (enclosingQuote === null && ch === quote) { quote = null; continue; }
     if (ch === '@') end = i;
-    if (/[/?#]/.test(ch) || (quote === null && /\s/.test(ch))) break;
+    if (/[/?#]/.test(ch) || (quote === null && (
+      /\s/.test(ch) || (closedEnclosingQuote && (
+        /[;|&()<>]/.test(ch) || (enclosingJson && /[,}\]]/.test(ch))
+      ))
+    ))) break;
   }
   return end;
+}
+
+function getQuoteStates(text) {
+  const states = new Array(text.length);
+  let state = 0;
+  let inComment = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    states[i] = state;
+    if (ch === '\n') {
+      state = 0;
+      inComment = false;
+    } else if (inComment) {
+      states[i] = 0;
+    } else if (state === 0 && ch === '#' && (i === 0 || /[\s;|&()]/.test(text[i - 1]))) {
+      state = 0;
+      states[i] = 0;
+      inComment = true;
+    } else if (ch === '\\' && state !== 1) {
+      if (i + 1 < text.length) states[i + 1] = state;
+      i++;
+    } else if ((state === 1 && ch === "'") || (state >= 2 && ch === '"')) {
+      state = 0;
+    } else if (state === 0 && (ch === '"' || ch === "'")) {
+      let previous = i - 1;
+      while (previous >= 0 && /[ \t]/.test(text[previous])) previous--;
+      const json = ch === '"' && (text[previous] === ':' || text[previous] === '[' || text[previous] === '{');
+      state = ch === "'" ? 1 : json ? 3 : 2;
+    }
+  }
+  return states;
 }
 
 function redactUrlPasswords(text) {
   let output = '';
   let copied = 0;
+  const quoteStates = getQuoteStates(text);
   URL_PASSWORD_PREFIX.lastIndex = 0;
   for (let match = URL_PASSWORD_PREFIX.exec(text); match; match = URL_PASSWORD_PREFIX.exec(text)) {
     const passwordStart = match.index + match[0].length;
     let schemeStart = match.index;
     while (schemeStart > 0 && !URL_SCHEME_BOUNDARY.test(text[schemeStart - 1])) schemeStart--;
-    const beforeScheme = text[schemeStart - 1];
-    const enclosingQuote = beforeScheme === '"' || beforeScheme === "'" ? beforeScheme : null;
-    const end = findUrlPasswordEnd(text, passwordStart, enclosingQuote);
+    const quoteState = quoteStates[schemeStart] || 0;
+    const enclosingQuote = quoteState === 1 ? "'" : quoteState >= 2 ? '"' : null;
+    const end = findUrlPasswordEnd(text, passwordStart, enclosingQuote, quoteState === 3);
     if (end <= passwordStart) continue;
     const password = text.slice(passwordStart, end);
     if (URL_NAMED_CREDENTIAL.test(password) || URL_JSON_FIELD_BOUNDARY.test(password)) continue;

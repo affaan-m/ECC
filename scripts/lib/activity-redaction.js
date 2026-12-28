@@ -13,7 +13,11 @@ const EXPLICIT_CREDENTIAL_WORD = /secret|passw(?:or)?d|api[_-]?key|access[_-]?ke
 // or a bare `tokens:` count (e.g. `Unexpected tokens: 0`), is a count rather than a credential.
 const USAGE_TOKEN_NAMES = /^(?:(?:prompt|completion|total|input|output|cached|reasoning)[_-]?tokens|--tokens)$/i;
 function isTokenCount(name, value, separator) {
-  if (!/^\d+[,;]*$/.test(value)) return false;
+  const unquoted = value.length > 1
+    && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))
+    ? value.slice(1, -1)
+    : value;
+  if (!/^\d+[,;]*$/.test(unquoted)) return false;
   if (/^tokens$/i.test(name)) return separator === ':';
   if (USAGE_TOKEN_NAMES.test(name)) return true;
   return /max/i.test(name) && /tokens/i.test(name) && !EXPLICIT_CREDENTIAL_WORD.test(name);
@@ -26,7 +30,7 @@ const ASSIGNMENT_SOURCE = /(?<![\w.-])([\w.-]+)(["']?)\s*([:=]|\s)\s*/.source;
 // JSON key ends at the next field; any other (`NAME=a,b`, `secret: a,b`, or
 // concatenated segments like `TOKEN=abc"def ghi"jkl`) runs to the next space.
 const JSON_FIELD_VALUE_SOURCE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|[^ \t\r\n,;}\]"']+/.source;
-const TEXT_VALUE_SOURCE = /[{[].*|(?:\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^ \t\r\n"'\\])+(?:["'][^ \t\r\n]*)?|["'][^ \t\r\n]*/.source;
+const TEXT_VALUE_SOURCE = /[{[].*|[A-Za-z][A-Za-z0-9+.-]*:\/\/[^ \t\r\n]+|(?:\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^ \t\r\n"'\\;|&()<>])+(?:["'][^ \t\r\n;|&()<>]*)?|["'][^ \t\r\n;|&()<>]*/.source;
 const DIGEST_PARAMS_SOURCE = /(?:[A-Za-z_][\w-]*=(?:"(?:\\.|[^"\\])*"|[^\s,]+)(?:\s*,\s*|(?=\s*$)))+/.source;
 const KNOWN_AUTH_SCHEME = /^(?:bearer|basic|token|bot|negotiate|digest|ntlm)\s+/i;
 const AUTH_SCHEME_TOKEN = /^[A-Za-z][A-Za-z0-9!#$%&'*+\-.^_`|~]*\s+/;
@@ -126,32 +130,72 @@ const URL_SCHEME_BOUNDARY = /[\s:"'()[\]{}=,;|&\\/]/;
 const URL_NAMED_CREDENTIAL = /^\d+;user(?:name)?=[^;]*;(?:passw(?:or)?d|secret|token|api[_-]?key)=/i;
 const URL_JSON_FIELD_BOUNDARY = /","[\w.-]+":"[^"]*$/;
 
-function findUrlPasswordEnd(text, start, enclosingQuote) {
+function findUrlPasswordEnd(text, start, enclosingQuote, enclosingJson) {
   let quote = enclosingQuote;
+  let closedEnclosingQuote = false;
   let end = -1;
   for (let i = start; i < text.length; i++) {
     const ch = text[i];
     if (ch === '\\' && quote !== "'") { i++; continue; }
-    if (ch === enclosingQuote) break;
+    if (quote !== null && ch === quote) {
+      if (ch === enclosingQuote) closedEnclosingQuote = true;
+      quote = null;
+      continue;
+    }
     if (quote === null && (ch === '"' || ch === "'")) { quote = ch; continue; }
-    if (enclosingQuote === null && ch === quote) { quote = null; continue; }
     if (ch === '@') end = i;
-    if (/[/?#]/.test(ch) || (quote === null && /\s/.test(ch))) break;
+    if (/[/?#]/.test(ch) || (quote === null && (
+      /\s/.test(ch) || (closedEnclosingQuote && (
+        /[;|&()<>]/.test(ch) || (enclosingJson && /[,}\]]/.test(ch))
+      ))
+    ))) break;
   }
   return end;
+}
+
+function getQuoteStates(text) {
+  const states = new Array(text.length);
+  let state = 0;
+  let inComment = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    states[i] = state;
+    if (ch === '\n') {
+      state = 0;
+      inComment = false;
+    } else if (inComment) {
+      states[i] = 0;
+    } else if (state === 0 && ch === '#' && (i === 0 || /[\s;|&()]/.test(text[i - 1]))) {
+      state = 0;
+      states[i] = 0;
+      inComment = true;
+    } else if (ch === '\\' && state !== 1) {
+      if (i + 1 < text.length) states[i + 1] = state;
+      i++;
+    } else if ((state === 1 && ch === "'") || (state >= 2 && ch === '"')) {
+      state = 0;
+    } else if (state === 0 && (ch === '"' || ch === "'")) {
+      let previous = i - 1;
+      while (previous >= 0 && /[ \t]/.test(text[previous])) previous--;
+      const json = ch === '"' && (text[previous] === ':' || text[previous] === '[' || text[previous] === '{');
+      state = ch === "'" ? 1 : json ? 3 : 2;
+    }
+  }
+  return states;
 }
 
 function redactUrlPasswords(text) {
   let output = '';
   let copied = 0;
+  const quoteStates = getQuoteStates(text);
   URL_PASSWORD_PREFIX.lastIndex = 0;
   for (let match = URL_PASSWORD_PREFIX.exec(text); match; match = URL_PASSWORD_PREFIX.exec(text)) {
     const passwordStart = match.index + match[0].length;
     let schemeStart = match.index;
     while (schemeStart > 0 && !URL_SCHEME_BOUNDARY.test(text[schemeStart - 1])) schemeStart--;
-    const beforeScheme = text[schemeStart - 1];
-    const enclosingQuote = beforeScheme === '"' || beforeScheme === "'" ? beforeScheme : null;
-    const end = findUrlPasswordEnd(text, passwordStart, enclosingQuote);
+    const quoteState = quoteStates[schemeStart] || 0;
+    const enclosingQuote = quoteState === 1 ? "'" : quoteState >= 2 ? '"' : null;
+    const end = findUrlPasswordEnd(text, passwordStart, enclosingQuote, quoteState === 3);
     if (end <= passwordStart) continue;
     const password = text.slice(passwordStart, end);
     if (URL_NAMED_CREDENTIAL.test(password) || URL_JSON_FIELD_BOUNDARY.test(password)) continue;
@@ -235,14 +279,14 @@ function redactJwtsInChain(chain) {
 function redactSecrets(value) {
   // Strip ANSI escape codes before redaction so color codes cannot break
   // word boundaries or split keys like `sk-...`.
-  const masked = stripAnsi(String(value || ''))
+  const masked = redactUrlPasswords(stripAnsi(String(value || '')))
     .replace(LINE_BREAK, ' ')
     .replace(PRIVATE_KEY_BLOCK, '<REDACTED>')
     .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/\bsk-[A-Za-z0-9_-]{20,}/g, '<REDACTED>')
     .replace(/[A-Za-z0-9_.-]+/g, redactJwtsInChain);
-  const assigned = redactCredentialValues(redactUrlPasswords(masked))
+  const assigned = redactCredentialValues(masked)
     .replace(/\bgh[pousr]_[A-Za-z0-9_]+\b/g, '<REDACTED>')
     .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>');
   return redactUrlPasswords(assigned);

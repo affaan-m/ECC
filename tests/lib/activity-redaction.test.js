@@ -167,5 +167,60 @@ test('normalizes line breaks in containsSecrets and matches PRIVATE_KEY_BEGIN', 
   assert.strictEqual(PRIVATE_KEY_BEGIN.test('plain text'), false);
 });
 
+test('preserves wholly quoted numeric token counts', () => {
+  assert.strictEqual(redactSecrets('llm --max-tokens "4096"'), 'llm --max-tokens "4096"');
+  assert.strictEqual(redactSecrets("llm --max-tokens '4096'"), "llm --max-tokens '4096'");
+  assert.strictEqual(redactSecrets('{"prompt_tokens":"12","max_tokens":"4096"}'), '{"prompt_tokens":"12","max_tokens":"4096"}');
+  assert.strictEqual(redactSecrets('MAX_SECRET_TOKENS=123456'), 'MAX_SECRET_TOKENS=<REDACTED>');
+});
+
+test('redacts joined URL fragments without crossing argument boundaries', () => {
+  assert.strictEqual(
+    redactSecrets("psql 'postgres://app:alpha''beta@db.example/prod'"),
+    "psql 'postgres://app:<REDACTED>@db.example/prod'"
+  );
+  assert.strictEqual(
+    redactSecrets("curl 'http://localhost:3000' --password='alpha@canary-tail'"),
+    "curl 'http://localhost:3000' --password=<REDACTED>"
+  );
+  const jsonPassword = ['canary', 'value'].join('-');
+  assert.strictEqual(
+    redactSecrets(`{"url":"redis://app:${jsonPassword}@cache","email":"a@b"}`),
+    '{"url":"redis://app:<REDACTED>@cache","email":"a@b"}'
+  );
+  assert.strictEqual(
+    redactSecrets('echo "db https://user:alpha@host" --password=alpha@tail'),
+    'echo "db https://user:<REDACTED>@host" --password=<REDACTED>'
+  );
+  assert.strictEqual(
+    redactSecrets('echo "http://localhost:3000"; --password=alpha@tail client'),
+    'echo "http://localhost:3000"; --password=<REDACTED> client'
+  );
+});
+
+test('preserves joined commas and ignores earlier comment and heredoc quotes', () => {
+  assert.strictEqual(
+    redactSecrets("psql 'postgres://app:alpha',beta@db.example/prod"),
+    "psql 'postgres://app:<REDACTED>@db.example/prod"
+  );
+  for (const prefix of ["# don't\n", "cat <<EOF\ndon't\nEOF\n"]) {
+    assert.strictEqual(
+      redactSecrets(`${prefix}echo "db https://user:alpha@host" --password=alpha@tail`),
+      `${prefix.replace(/\n/g, ' ')}echo "db https://user:<REDACTED>@host" --password=<REDACTED>`
+    );
+  }
+});
+
+test('stops unquoted assignments at shell separators', () => {
+  assert.strictEqual(
+    redactSecrets('app --password=alpha; git status'),
+    'app --password=<REDACTED>; git status'
+  );
+  assert.strictEqual(
+    redactSecrets('app --password=alpha|git status'),
+    'app --password=<REDACTED>|git status'
+  );
+});
+
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
 process.exit(failed > 0 ? 1 : 0);
