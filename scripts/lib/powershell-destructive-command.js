@@ -2334,7 +2334,10 @@ function flagUnresolvedVariableInvocations(findings, state) {
 const COMMAND_PROBE_PATTERN = /^[ \t]*\$([a-z_]\w*)[ \t]*=[ \t]*\([ \t]*Get-Command[ \t]+[a-z0-9_.-]+[ \t]*\)\.Source[ \t]*;[ \t]*&[ \t]+\$\1[ \t]+(--version|-v|-V|--help|-h)[ \t]*$/i;
 
 function commandResolutionProbesAllowed(env) {
-  return parseBoolean((env || process.env).GATEGUARD_ALLOW_COMMAND_PROBES, false);
+  const value = env
+    ? env.GATEGUARD_ALLOW_COMMAND_PROBES
+    : process.env.GATEGUARD_ALLOW_COMMAND_PROBES;
+  return parseBoolean(value, false);
 }
 
 function classifyPowerShellDestructiveCommand(command, options = {}) {
