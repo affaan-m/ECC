@@ -312,12 +312,14 @@ function renderBlocks(text, ids) {
     if (LIST_ITEM_RE.test(line)) {
       const items = [];
       while (i < lines.length) {
+        if (lines[i].includes('|') && isAlignmentRow(lines[i + 1] || '')) break;
         const m = lines[i].match(LIST_ITEM_RE);
         if (m) {
           items.push({ indent: m[1].length, marker: m[2], text: m[3] });
         } else if (lines[i].trim() && !startsBlock(lines[i], lines[i + 1])) {
           // A plain line continues the item above it, as in a wrapped paragraph.
-          items.at(-1).text += '\n' + lines[i].trimStart();
+          const last = items.pop();
+          items.push({ ...last, text: last.text + '\n' + lines[i].trimStart() });
         } else {
           break;
         }

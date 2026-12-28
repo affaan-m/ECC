@@ -236,6 +236,7 @@ function runTests() {
       '<ul>\n<li class="task"><input type="checkbox" disabled> Backfill\nold rows</li>\n</ul>'
     );
     assert.strictEqual(renderMarkdown('- a\n## Next'), '<ul>\n<li>a</li>\n</ul>\n<h2 id="next">Next</h2>');
+    assert.match(renderMarkdown('- a\n  b\n1. Status | Owner\n---|---\nready | me'), /<li>a\nb<\/li>\n<\/ul>\n<table>/);
   })) passed++; else failed++;
 
   if (test('preserves items that outdent below the first item', () => {
