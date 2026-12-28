@@ -321,8 +321,13 @@ export async function createEccRuntime(input: {
         if (result && result.code === 0) {
           log("info", "[ECC] TypeScript check passed")
         } else if (result) {
-          log("warn", "[ECC] TypeScript errors detected:")
-          const out = (result.stdout || result.stderr || "").split("\n").slice(0, 5)
+          const output = [result.stdout, result.stderr].filter(Boolean).join("\n")
+          if (/\berror TS\d+:/.test(output)) {
+            log("warn", "[ECC] TypeScript errors detected:")
+          } else {
+            log("warn", "[ECC] TypeScript check could not complete; install TypeScript in this project to enable it.")
+          }
+          const out = output.split("\n").slice(0, 5)
           out.forEach((line) => line.trim() && log("warn", `  ${line}`))
         }
       }

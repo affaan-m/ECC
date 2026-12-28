@@ -51,6 +51,7 @@ function runBackgroundJobTests() {
     const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-auto-tmux-dev-'));
     try {
       fs.writeFileSync(path.join(binDir, 'tmux'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(binDir, 'which'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
       const result = spawnSync('node', [script], {
         encoding: 'utf8',
         env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}` },

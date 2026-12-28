@@ -308,6 +308,7 @@ async function main() {
               const result = inspectInstalledNasiko(executable, () => null);
               assert.strictEqual(result.installed, true);
               assert.strictEqual(result.qualified, false);
+              assert.strictEqual(result.binaryDigest, sha256Digest('placeholder binary'));
             }
             assert.strictEqual(opened.length, 1);
             assert.deepStrictEqual(closed, [...opened].reverse());

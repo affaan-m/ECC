@@ -196,7 +196,11 @@ function installSpawnSpy() {
       const behavior = spawnBehavior
       spawnBehavior = { code: 0 }
       if (behavior.emitError) child.emit("error", behavior.emitError)
-      else child.emit("close", behavior.code ?? 0)
+      else {
+        if (behavior.stdout) child.stdout.emit("data", Buffer.from(behavior.stdout))
+        if (behavior.stderr) child.stderr.emit("data", Buffer.from(behavior.stderr))
+        child.emit("close", behavior.code ?? 0)
+      }
     })
     return child
   }
@@ -981,7 +985,8 @@ async function main() {
         const previousProfile = process.env.ECC_HOOK_PROFILE
         process.env.ECC_HOOK_PROFILE = "strict"
         try {
-          const hooks = await ECCHooksPlugin({ client: createClient(), $: createFailingShell(), directory: projectDir })
+          const client = createClient()
+          const hooks = await ECCHooksPlugin({ client, $: createFailingShell(), directory: projectDir })
           // On Windows the arguments are quoted one by one inside the cmd.exe command string.
           const ran = (command) => spawnCalls.some((call) => call.args.join(" ").replaceAll('"', "").includes(command))
 
@@ -1000,6 +1005,16 @@ async function main() {
             assert.ok(ran("tsc"), `${file} must be typechecked`)
             assert.ok(ran("--no-install tsc"), "npx must not download the npm package named `tsc`")
           }
+          resetSpawns({ code: 1, stderr: "npm error could not determine executable to run" })
+          await hooks["tool.execute.after"]({ tool: "edit", args: { filePath: "src/a.mts" } }, {})
+          assert.ok(client.logs.some((entry) => entry.message.includes("TypeScript check could not complete")))
+          assert.ok(client.logs.some((entry) => entry.message.includes("install TypeScript")))
+          assert.ok(!client.logs.some((entry) => entry.message.includes("TypeScript errors detected")))
+          client.logs.length = 0
+          resetSpawns({ code: 2, stdout: "src/a.ts(1,1): error TS2322: Type error" })
+          await hooks["tool.execute.after"]({ tool: "edit", args: { filePath: "src/a.mts" } }, {})
+          assert.ok(client.logs.some((entry) => entry.message.includes("TypeScript errors detected")))
+          assert.ok(client.logs.some((entry) => entry.message.includes("TS2322")))
           resetSpawns()
           await hooks["tool.execute.after"]({ tool: "edit", args: { filePath: "src/a.mjs" } }, {})
           assert.ok(!ran("tsc"), "a JavaScript module must not be typechecked")
