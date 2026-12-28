@@ -149,6 +149,43 @@ test('ignores zero-token usage records', () => {
   assert.strictEqual(result.tokens, 999);
 });
 
+// Compaction rewrites the context: usage recorded before the boundary no
+// longer describes it, and the new size is unknown until the next API call.
+const COMPACTION_RECORDS = [
+  JSON.stringify({ type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted' }),
+  JSON.stringify({ type: 'user', isCompactSummary: true, message: { role: 'user', content: 'Summary of the earlier conversation' } })
+];
+
+test('returns null when no usage was recorded after the last compact boundary', () => {
+  const file = tracked(writeTranscript([usageRecord({ input: 920000 }), ...COMPACTION_RECORDS]));
+  assert.strictEqual(readLatestContextTokens(file), null);
+  assert.strictEqual(readLatestContextTokens(file, { ignoreSidechain: true, includePreviousUsage: true }), null);
+});
+
+test('reads usage recorded after the compact boundary and still compares it with the usage before', () => {
+  const file = tracked(writeTranscript([usageRecord({ input: 920000 }), ...COMPACTION_RECORDS, usageRecord({ input: 40000 })]));
+  assert.deepStrictEqual(readLatestContextTokens(file), { tokens: 40000, model: 'claude-sonnet-4-6' });
+  assert.deepStrictEqual(readLatestContextTokens(file, { includePreviousUsage: true }),
+    { tokens: 40000, model: 'claude-sonnet-4-6', previousTokens: 920000 });
+});
+
+test('a sidechain compaction does not hide the main-session usage', () => {
+  const file = tracked(writeTranscript([
+    usageRecord({ input: 920000 }),
+    JSON.stringify({ type: 'system', subtype: 'compact_boundary', isSidechain: true })
+  ]));
+  assert.strictEqual(readLatestContextTokens(file).tokens, 920000);
+  assert.strictEqual(readLatestContextTokens(file, { ignoreSidechain: true }).tokens, 920000);
+});
+
+test('text that mentions compact_boundary does not hide the latest usage', () => {
+  const file = tracked(writeTranscript([
+    usageRecord({ input: 920000 }),
+    JSON.stringify({ type: 'user', subtype: 'compact_boundary', message: { role: 'user', content: COMPACTION_RECORDS[0] } })
+  ]));
+  assert.strictEqual(readLatestContextTokens(file).tokens, 920000);
+});
+
 test('only scans the transcript tail (latest records win on large files)', () => {
   const filler = JSON.stringify({ type: 'system', note: 'x'.repeat(512) });
   const lines = [usageRecord({ input: 11 })];

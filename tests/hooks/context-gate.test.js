@@ -134,6 +134,23 @@ function runTests() {
   else failed++;
 
   if (
+    test('stays silent after a compaction until new usage is recorded', () => {
+      const t = writeTranscript(920000);
+      cleanup.push(t);
+      const append = record => fs.appendFileSync(t, JSON.stringify(record) + '\n');
+      append({ type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted' });
+      append({ type: 'user', isCompactSummary: true, message: { role: 'user', content: 'Summary of the earlier conversation' } });
+      assert.strictEqual(run(inputFor(t), { env }), '');
+
+      append({ type: 'assistant', message: { role: 'assistant', model: 'claude-fable-5', usage: { input_tokens: 920000 } } });
+      const out = JSON.parse(run(inputFor(t), { env }));
+      assert.ok(out.hookSpecificOutput.additionalContext.includes('CONTEXT GATE TRIPPED'));
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('at 97% of 1M escalates to EMERGENCY', () => {
       const t = writeTranscript(970000);
       cleanup.push(t);
