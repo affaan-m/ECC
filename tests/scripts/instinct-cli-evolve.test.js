@@ -154,6 +154,7 @@ test('triggers in other scripts cluster like English ones', () => {
     ['데이터베이스 마이그레이션 스크립트를', '데이터베이스 마이그레이션 스크립트를 작성할 때', '데이터베이스 마이그레이션 스크립트를 검토할 때'],
     // No spaces between words, and readable again in the cluster name.
     ['数据库迁移脚本', '编写数据库迁移脚本时', '审查数据库迁移脚本时'],
+    ['组件 单元测试', '为新组件编写单元测试时', '为修改过的组件运行单元测试时'],
     ['データベースの移行スクリプトを', 'データベースの移行スクリプトを書くとき', 'データベースの移行スクリプトをレビューするとき'],
   ];
   for (const [label, first, second] of cases) {

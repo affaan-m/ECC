@@ -1411,12 +1411,11 @@ def _cluster_by_keyword_overlap(instincts: list) -> dict:
 
         best_index, best_score, best_shared = -1, 0.0, 0
         for index, (cluster_keywords, _members) in enumerate(clusters):
-            shared_keywords = keywords & cluster_keywords
-            shared = len(shared_keywords)
-            smaller = min(len(keywords), len(cluster_keywords))
+            shared = _count_words(keywords & cluster_keywords)
+            smaller = min(_count_words(keywords), _count_words(cluster_keywords))
             score = shared / smaller if smaller else 0.0
             if score > best_score:
-                best_index, best_score, best_shared = index, score, _count_words(shared_keywords)
+                best_index, best_score, best_shared = index, score, shared
 
         if (best_index >= 0
                 and best_score >= TRIGGER_SIMILARITY_THRESHOLD
