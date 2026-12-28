@@ -57,7 +57,7 @@ function findMalformedFrontmatterLines(rawFrontmatter) {
       issues.push(`line ${lineNumber}: not a plain 'key: value' entry`);
       continue;
     }
-    if (/^[|>][+-]?\d*$/.test(kv[2].trim())) {
+    if (/^[|>](?:[+-]\d*|\d*[+-]?)(?:[ \t]+#.*)?$/.test(kv[2].trim())) {
       issues.push(`line ${lineNumber}: block scalar indicator for '${kv[1]}' (expected single-line scalar)`);
     }
   }
@@ -183,6 +183,14 @@ function main() {
       const issues = findMalformedFrontmatterLines(broken);
       assert.ok(issues.some(msg => msg.includes('blank line')), `expected blank line error, got: ${issues}`);
       assert.ok(issues.some(msg => msg.includes("not a plain 'key: value' entry")), `expected bare line error, got: ${issues}`);
+
+      for (const header of ['>', '|', '>-', '|2-', '|-2', '> # note', '|2- # note']) {
+        const blockIssues = findMalformedFrontmatterLines(`description: ${header}`);
+        assert.ok(
+          blockIssues.some(msg => msg.includes('block scalar indicator')),
+          `expected block scalar error for '${header}', got: ${blockIssues}`
+        );
+      }
     }],
 
     ['every canonical and locale agent frontmatter uses single-line key: value entries', () => {
