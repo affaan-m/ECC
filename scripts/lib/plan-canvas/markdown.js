@@ -183,7 +183,11 @@ function buildListBlock(items) {
       parts.push('</li>\n');
     } else {
       if (stack.length && !parts.at(-1).endsWith('\n')) parts.push('\n');
-      parts.push('<' + tag + '>\n');
+      // A blank line, code block or heading between steps starts another
+      // list, so each <ol> has to say which number it begins at.
+      const first = tag === 'ol' ? Number.parseInt(marker, 10) : 1;
+      const start = first === 1 ? '' : ' start="' + first + '"';
+      parts.push('<' + tag + start + '>\n');
       stack.push({ indent, tag });
     }
     parts.push(openListItem(text));

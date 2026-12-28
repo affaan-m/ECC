@@ -14,7 +14,8 @@ const SOURCE_FILES = ['scripts/profile.js', 'scripts/lib/context-profile-command
   'scripts/lib/context-profile-store.js', 'scripts/lib/context-profile-store-fs.js',
   'scripts/lib/context-selection.js', 'scripts/lib/context-retrieval.js',
   'manifests/context-packs/skill-triggers@1.json',
-  'scripts/lib/context-carriers.js', 'schemas/context-carrier.schema.json'];
+  'scripts/lib/context-carriers.js', 'scripts/lib/path-safety.js',
+  'schemas/context-carrier.schema.json'];
 
 function installedIdentity() {
   const root = fs.realpathSync(DEFAULT_REPO_ROOT);

@@ -189,6 +189,27 @@ function runTests() {
     );
   })) passed++; else failed++;
 
+  if (test('keeps step numbers when other content splits an ordered list', () => {
+    assert.strictEqual(
+      renderMarkdown('1. one\n\n2. two\n   ```sh\n   run\n   ```\n3. three\n4. four\n\n## Later\n5. five'),
+      '<ol>\n<li>one</li>\n</ol>\n<ol start="2">\n<li>two</li>\n</ol>\n' +
+      '<pre><code class="language-sh">run</code></pre>\n' +
+      '<ol start="3">\n<li>three</li>\n<li>four</li>\n</ol>\n' +
+      '<h2 id="later">Later</h2>\n<ol start="5">\n<li>five</li>\n</ol>'
+    );
+  })) passed++; else failed++;
+
+  if (test('takes the start number from the first item only', () => {
+    assert.strictEqual(renderMarkdown('0. zero\n5. one'), '<ol start="0">\n<li>zero</li>\n<li>one</li>\n</ol>');
+    assert.strictEqual(renderMarkdown('007. seven'), '<ol start="7">\n<li>seven</li>\n</ol>');
+    assert.strictEqual(renderMarkdown('01. one\n\n- bullet'), '<ol>\n<li>one</li>\n</ol>\n<ul>\n<li>bullet</li>\n</ul>');
+    assert.strictEqual(
+      renderMarkdown('- phase\n  1. one\n  - note\n  2. two'),
+      '<ul>\n<li>phase\n<ol>\n<li>one</li>\n</ol>\n<ul>\n<li>note</li>\n</ul>\n' +
+      '<ol start="2">\n<li>two</li>\n</ol>\n</li>\n</ul>'
+    );
+  })) passed++; else failed++;
+
   if (test('renders unordered list nested inside ordered list', () => {
     const out = renderMarkdown('1. step one\n   - detail\n2. step two');
     assert.ok(out.startsWith('<ol>'), 'Outer list should be <ol>');
@@ -229,7 +250,7 @@ function runTests() {
   if (test('switching back to bullets after a numbered run starts a third list', () => {
     assert.strictEqual(
       renderMarkdown('1. one\n- bullet\n2. two'),
-      '<ol>\n<li>one</li>\n</ol>\n<ul>\n<li>bullet</li>\n</ul>\n<ol>\n<li>two</li>\n</ol>'
+      '<ol>\n<li>one</li>\n</ol>\n<ul>\n<li>bullet</li>\n</ul>\n<ol start="2">\n<li>two</li>\n</ol>'
     );
   })) passed++; else failed++;
 
