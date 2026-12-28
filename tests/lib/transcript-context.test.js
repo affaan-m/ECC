@@ -424,7 +424,7 @@ test('COMPACT_CONTEXT_THRESHOLD=0 disables the signal', () => {
 });
 
 test('invalid COMPACT_CONTEXT_THRESHOLD falls back to the default', () => {
-  for (const bad of ['-5', 'abc', '99999999999']) {
+  for (const bad of ['-5', 'abc', '99999999999', '0.8', '160k', '1e5', '0oops']) {
     assert.strictEqual(resolveContextThreshold({ COMPACT_CONTEXT_THRESHOLD: bad }, STANDARD_CONTEXT_WINDOW_TOKENS), DEFAULT_CONTEXT_THRESHOLD_STANDARD, `Expected fallback for ${bad}`);
   }
 });
@@ -462,7 +462,7 @@ test('honours COMPACT_CONTEXT_INTERVAL override', () => {
 });
 
 test('invalid COMPACT_CONTEXT_INTERVAL falls back to the default', () => {
-  for (const bad of ['0', '-1', 'abc']) {
+  for (const bad of ['0', '-1', 'abc', '2.5', '5k', '1e4']) {
     assert.strictEqual(resolveContextInterval({ COMPACT_CONTEXT_INTERVAL: bad }), DEFAULT_CONTEXT_INTERVAL_TOKENS, `Expected fallback for ${bad}`);
   }
 });
