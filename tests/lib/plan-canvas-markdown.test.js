@@ -225,6 +225,10 @@ function runTests() {
   if (test('"+" bullets and "1)" numbers start list items', () => {
     assert.strictEqual(renderMarkdown('+ a\n+ b'), '<ul>\n<li>a</li>\n<li>b</li>\n</ul>');
     assert.strictEqual(renderMarkdown('3) a\n4) b'), '<ol start="3">\n<li>a</li>\n<li>b</li>\n</ol>');
+    assert.strictEqual(
+      renderMarkdown('1. first\n7) seventh\n8) eighth'),
+      '<ol>\n<li>first</li>\n</ol>\n<ol start="7">\n<li>seventh</li>\n<li>eighth</li>\n</ol>'
+    );
   })) passed++; else failed++;
 
   if (test('asterisk bullets work like hyphen bullets', () => {
