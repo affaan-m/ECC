@@ -198,21 +198,19 @@ function collectMatches(text, regex, kind) {
 
 function collectDangerousInvisibleMatches(text) {
   const matches = [];
-  let index = 0;
-
-  for (const char of text) {
-    const codePoint = char.codePointAt(0);
+  for (let index = 0; index < text.length; index++) {
+    const codePoint = text.codePointAt(index);
     if (isDangerousInvisibleCodePoint(codePoint)) {
       const { line, column } = lineAndColumn(text, index);
       matches.push({
         kind: 'dangerous-invisible',
-        char,
+        char: String.fromCodePoint(codePoint),
         codePoint: `U+${codePoint.toString(16).toUpperCase()}`,
         line,
         column,
       });
     }
-    index += char.length;
+    if (codePoint > 0xFFFF) index++;
   }
 
   return matches;

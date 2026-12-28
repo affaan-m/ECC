@@ -41,6 +41,20 @@ let passed = 0;
 let failed = 0;
 
 if (
+  test('reports UTF-16 columns across adjacent supplementary characters', () => {
+    const root = makeTempRoot('ecc-unicode-columns-');
+    const variationSelector = String.fromCodePoint(0xE0100);
+    fs.writeFileSync(path.join(root, 'sample.txt'), `header\nA${rocketEmoji}${variationSelector}${zeroWidthSpace}`);
+    const result = runCheck(root);
+    assert.strictEqual(result.status, 1);
+    assert.match(result.stderr, /sample\.txt:2:4 dangerous-invisible U\+E0100/);
+    assert.match(result.stderr, /sample\.txt:2:6 dangerous-invisible U\+200B/);
+  })
+)
+  passed++;
+else failed++;
+
+if (
   test('fails on invisible unicode and emoji before cleanup', () => {
     const root = makeTempRoot('ecc-unicode-check-');
     fs.mkdirSync(path.join(root, 'docs'), { recursive: true });
