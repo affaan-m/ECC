@@ -92,13 +92,24 @@ function* gradleTokens(content, isKotlin) {
 }
 
 /** Return the IDs one string declares, given the call and field it belongs to. */
-function gradleStringIds(value, { call, field, block }) {
+function gradleStringIds(value, { owner, call, field, block }) {
+  if (value === '') return [];
   if (call === 'apply') return field === null || field === 'plugin' ? [value] : [];
   if (call === 'id') return block?.inPlugins ? [value] : [];
-  if (!block?.inDependencies || GRADLE_IGNORED_CALLS.has(call)) return [];
+  const isHandlerCall = owner === 'dependencies' && call === 'add';
+  if (!(block?.inDependencies || isHandlerCall) || GRADLE_IGNORED_CALLS.has(call)) return [];
   if (field !== null) return field === 'group' || field === 'name' ? [value] : [];
   const coordinates = value.match(/^([\w.-]+):([\w.-]+)(?::.*)?$/);
   return coordinates ? coordinates.slice(1, 3) : [];
+}
+
+/** Return a nested block. Anything inside a dependency block stays in it. */
+function openGradleBlock(parent, opener) {
+  return {
+    parent,
+    inPlugins: opener === 'plugins',
+    inDependencies: Boolean(parent?.inDependencies) || GRADLE_DEPENDENCY_BLOCKS.has(opener)
+  };
 }
 
 /**
@@ -109,32 +120,33 @@ function gradleStringIds(value, { call, field, block }) {
  */
 function* gradleDeps(content, isKotlin) {
   let block = null;
+  let owner = null;
   let call = null;
   let field = null;
   let name = null;
+  let mark = null;
   for (const { type, value } of gradleTokens(content, isKotlin)) {
     if (type === 'string') {
       if (name !== null) call = name;
-      yield* gradleStringIds(value, { call, field, block });
-      field = null;
+      yield* gradleStringIds(value, { owner, call, field, block });
     } else if (type === 'name') {
+      // Two names in a row start a new call; a name after a dot keeps its owner.
       if (name !== null) call = name;
-      name = value;
-      continue;
-    } else if (value === ':' || value === '=') {
-      field = name;
+      if (mark !== '.') owner = null;
+    } else if (value === '.') {
+      owner = name;
     } else if (value === '{') {
-      block = {
-        parent: block,
-        inPlugins: name === 'plugins',
-        inDependencies: Boolean(block?.inDependencies) || GRADLE_DEPENDENCY_BLOCKS.has(name)
-      };
+      // A closure passed as `call({ ... })` belongs to the call around it.
+      block = openGradleBlock(block, mark === '(' ? call : name);
     } else if (value === '}') {
       block = block?.parent ?? null;
-    } else if (name !== null) {
+    } else if (value !== ':' && value !== '=' && name !== null) {
       call = name;
     }
-    name = null;
+    // A named field owns only the string that directly follows it.
+    field = value === ':' || value === '=' ? name : null;
+    name = type === 'name' ? value : null;
+    mark = type === 'mark' ? value : null;
   }
 }
 
