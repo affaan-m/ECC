@@ -715,6 +715,13 @@ test('dot invocation preserves child quoting and literal-block arguments', () =>
   expectRules('. { Get-Date } Clear-Disk; Remove-Item -Force C:/tmp/demo', [RULES.REMOVE_FORCE]);
 });
 
+test('distinguishes Start-ThreadJob script blocks from argument data', () => {
+  expectRules('Start-ThreadJob -ArgumentList 1 { Clear-Content C:/tmp/log.txt }', [RULES.CLEAR_CONTENT]);
+  expectRules('Start-ThreadJob { Remove-Item -Force C:/tmp/demo }', [RULES.REMOVE_FORCE]);
+  expectSafe('Start-ThreadJob -ScriptBlock { Get-Date } -ArgumentList { Remove-Item -Force C:/tmp/demo }');
+  expectSafe('Start-ThreadJob -ArgumentList { Remove-Item -Force C:/tmp/demo } -ScriptBlock { Get-Date }');
+});
+
 test('classifies assignments, hashtables, and multiline executable blocks', () => {
   const commands = [
     '$x = Remove-Item -Force C:/tmp/demo',

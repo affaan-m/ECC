@@ -846,7 +846,11 @@ function invokesContainerResult(prefix, options = {}) {
     /^foreach$/i.test(pipelineCommand);
   const compactDotAssignment = clause.match(/^(.+?)(?:\+=|-=|\*=|\/=|%=|=)\.\s*$/);
   const assignmentInvokesDot = compactDotAssignment && isAssignmentTarget(compactDotAssignment[1].trim());
-  return assignmentInvokesDot || /(?:^|\s)(?:&|\.)\s*$/.test(clause) ||
+  const lastParameter = pipelineCommand.match(/(?:^|\s)-([a-z][a-z-]*)(?::\s*)?$/i)?.[1].toLowerCase();
+  const dataArgument = lastParameter && ('argumentlist'.startsWith(lastParameter) || lastParameter === 'args');
+  const consumesLiteralBlock = !options.groupingExpression && !dataArgument &&
+    /^start-threadjob(?:\s|$)/i.test(pipelineCommand);
+  return consumesLiteralBlock || assignmentInvokesDot || /(?:^|\s)(?:&|\.)\s*$/.test(clause) ||
     /\.\s*(?:foreach|where)\s*$/i.test(clause) ||
     /-(?:action|begin|command|end|expression|filter|initializationscript|parallel|process|scriptblock)(?:\s*:\s*)?$/i.test(clause) ||
     (!isForeachLoopHeader &&
