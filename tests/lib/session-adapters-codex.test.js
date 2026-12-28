@@ -281,9 +281,9 @@ test('parseCodexRollout: objective truncation keeps surrogate pairs intact', () 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-objective-'));
   try {
     for (const [content, expected] of [
-      ['x'.repeat(276) + '😀hello', 'x'.repeat(276) + '...'],
-      ['x'.repeat(275) + '😀hello', 'x'.repeat(275) + '😀...'],
-      ['x'.repeat(278) + '😀', 'x'.repeat(278) + '😀']
+      ['x'.repeat(276) + '\u{1F600}hello', 'x'.repeat(276) + '...'],
+      ['x'.repeat(275) + '\u{1F600}hello', 'x'.repeat(275) + '\u{1F600}...'],
+      ['x'.repeat(278) + '\u{1F600}', 'x'.repeat(278) + '\u{1F600}']
     ]) {
       const fp = writeRollout(dir, 'rollout.jsonl', [
         { type: 'response_item', payload: { type: 'message', role: 'user', content } }
