@@ -177,7 +177,7 @@ function extractConversationText(transcriptPath) {
         // Skip unparseable lines
       }
       turns = [...entryTurns, ...turns];
-      if (turns.length >= MAX_TURNS) break;
+      if (turns.length >= MAX_TURNS && expandedBodies.size === 0) break;
     }
   } catch {
     return null;

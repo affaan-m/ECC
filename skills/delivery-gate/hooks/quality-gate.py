@@ -133,8 +133,16 @@ def count_edits(text: str) -> int:
         try:
             record, end = decoder.raw_decode(text, position)
         except json.JSONDecodeError:
-            calls.append(text[position:])
-            break
+            newline = text.find('\n', position)
+            if newline < 0:
+                line = text[position:]
+                position = len(text)
+            else:
+                line = text[position:newline]
+                position = newline + 1
+            if not re.search(r'"type"\s*:\s*"api-request-blob"', line):
+                calls.append(line)
+            continue
         if not (isinstance(record, dict) and record.get('type') == 'api-request-blob'):
             calls.append(json.dumps(record))
         position = end

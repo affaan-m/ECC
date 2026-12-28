@@ -133,6 +133,15 @@ function runTests() {
         const result = runHook(ctx, { transcript_path: copied });
         assert.strictEqual(result.status, 0, `${name}: two edits must not block, got ${result.status}: ${result.stderr}`);
       }
+      for (const [name, lines] of [
+        ['malformed-prefix', ['{broken', ...entries.map(entry => JSON.stringify(entry))]],
+        ['malformed-middle', [JSON.stringify(entries[0]), '{broken', ...entries.slice(1).map(entry => JSON.stringify(entry))]],
+      ]) {
+        const copied = path.join(ctx.root, `copied-${name}.jsonl`);
+        fs.writeFileSync(copied, lines.join('\n'), 'utf8');
+        const result = runHook(ctx, { transcript_path: copied });
+        assert.strictEqual(result.status, 0, `${name}: two edits must not block, got ${result.status}: ${result.stderr}`);
+      }
     })) passed++; else failed++;
 
     if (test('blocks on critical disk space when stop_hook_active is absent', () => {

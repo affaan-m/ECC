@@ -102,6 +102,12 @@ try {
     } });
     const { result } = extractWithParseCount(transcript([wrapper, body, genuineMeta]));
     assert.strictEqual(result, '**User:** /plan add rate limiting\n\n**User:** Channel prompt');
+
+    const later = Array.from({ length: 24 }, (_, index) => user(`later ${index}`));
+    const boundary = extractWithParseCount(transcript([wrapper, body, ...later]));
+    assert.strictEqual(boundary.result, ['**User:** /plan add rate limiting', ...Array.from({ length: 24 }, (_, index) =>
+      `**User:** later ${index}`)].join('\n\n'));
+    assert.ok(boundary.calls <= 30, `parsed ${boundary.calls} records across the command boundary`);
   });
 
   test('preserves chronological role order and the limit across a dual-role record', () => {
