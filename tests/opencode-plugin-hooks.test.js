@@ -1004,6 +1004,7 @@ async function main() {
             await hooks["tool.execute.after"]({ tool: "edit", args: { filePath: file } }, {})
             assert.ok(ran("tsc"), `${file} must be typechecked`)
             assert.ok(ran("--no-install tsc"), "npx must not download the npm package named `tsc`")
+            assert.ok(ran("--pretty false"), "TypeScript diagnostics must not contain ANSI color codes")
           }
           resetSpawns({ code: 1, stderr: "npm error could not determine executable to run" })
           await hooks["tool.execute.after"]({ tool: "edit", args: { filePath: "src/a.mts" } }, {})
