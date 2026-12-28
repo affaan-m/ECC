@@ -119,6 +119,39 @@ results.push(
   })
 );
 
+results.push(
+  test('hook does not let npx download `tsc` when TypeScript is missing, and says so', () => {
+    if (process.platform === 'win32') return SKIPPED; // see the previous test
+
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-post-edit-typecheck-'));
+    try {
+      const downloaded = path.join(projectDir, 'npx-downloaded-tsc');
+      const editedFile = path.join(projectDir, 'index.ts');
+      fs.writeFileSync(path.join(projectDir, 'tsconfig.json'), '{}');
+      fs.writeFileSync(editedFile, 'export const bad: number = "x";\n');
+      // What the real npx does without TypeScript: with --no-install it gives up,
+      // otherwise it downloads and runs the deprecated npm package named `tsc`.
+      fs.writeFileSync(
+        path.join(projectDir, 'npx'),
+        `#!/bin/sh\n[ "$1" = --no-install ] || touch ${JSON.stringify(downloaded)}\nexit 1\n`,
+        { mode: 0o755 }
+      );
+      const result = spawnSync(process.execPath, [SCRIPT], {
+        input: JSON.stringify({ tool_input: { file_path: editedFile } }),
+        env: { ...process.env, PATH: `${projectDir}${path.delimiter}${process.env.PATH || ''}` },
+        encoding: 'utf8',
+        timeout: 10000
+      });
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.ok(!fs.existsSync(downloaded), 'npx must not download a package');
+      assert.ok(result.stderr.includes('is TypeScript installed?'), result.stderr);
+    } finally {
+      fs.rmSync(projectDir, { recursive: true, force: true });
+    }
+    return undefined;
+  })
+);
+
 const passed = results.filter(result => result === 'passed').length;
 const failed = results.filter(result => result === 'failed').length;
 const skipped = results.filter(result => result === 'skipped').length;
