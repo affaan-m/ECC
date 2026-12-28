@@ -277,6 +277,24 @@ for (const objective of [
   });
 }
 
+test('parseCodexRollout: objective truncation keeps surrogate pairs intact', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-objective-'));
+  try {
+    for (const [content, expected] of [
+      ['x'.repeat(276) + '😀hello', 'x'.repeat(276) + '...'],
+      ['x'.repeat(275) + '😀hello', 'x'.repeat(275) + '😀...'],
+      ['x'.repeat(278) + '😀', 'x'.repeat(278) + '😀']
+    ]) {
+      const fp = writeRollout(dir, 'rollout.jsonl', [
+        { type: 'response_item', payload: { type: 'message', role: 'user', content } }
+      ]);
+      assert.strictEqual(parseCodexRollout(fp).objective, expected);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('parseCodexRollout: model fallbacks, objective truncation, corrupt-line skip, mtime fallback', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-parse-'));
   const longObjective = 'x'.repeat(400);
