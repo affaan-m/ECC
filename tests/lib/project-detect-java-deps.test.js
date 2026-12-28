@@ -1,0 +1,144 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { test } = require('node:test');
+const { detectProjectType, getJavaDeps } = require('../../scripts/lib/project-detect');
+
+function withProject(files, check) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-java-deps-'));
+  try {
+    for (const [name, contents] of Object.entries(files)) {
+      fs.writeFileSync(path.join(dir, name), contents);
+    }
+    check(dir);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function assertSpring(files) {
+  withProject(files, dir => {
+    const result = detectProjectType(dir);
+    assert.deepEqual(result.frameworks, ['spring']);
+    assert.equal(result.primary, 'spring');
+  });
+}
+
+function assertNoSpring(files) {
+  withProject(files, dir => {
+    const result = detectProjectType(dir);
+    assert.deepEqual(result.frameworks, []);
+    assert.ok(result.languages.includes('java'));
+  });
+}
+
+test('detects Spring Boot from a Maven parent', () => {
+  assertSpring({ 'pom.xml': `<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>3.4.0</version>
+    <relativePath/>
+  </parent>
+  <groupId>com.example</groupId>
+  <artifactId>demo</artifactId>
+</project>` });
+});
+
+test('detects Spring from a Maven dependency and keeps source order', () => {
+  const pom = `<project>
+  <groupId>com.example</groupId>
+  <artifactId>demo</artifactId>
+  <dependencies>
+    <dependency>
+      <groupId>org.slf4j</groupId>
+      <artifactId>slf4j-api</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>
+        org.springframework
+      </groupId>
+      <artifactId>spring-webmvc</artifactId>
+    </dependency>
+  </dependencies>
+</project>`;
+  withProject({ 'pom.xml': pom }, dir => {
+    assert.deepEqual(getJavaDeps(dir), [
+      'org.slf4j', 'slf4j-api', 'org.springframework', 'spring-webmvc'
+    ]);
+  });
+  assertSpring({ 'pom.xml': pom });
+});
+
+test('ignores Maven comments, exclusions and the project own coordinates', () => {
+  assertNoSpring({ 'pom.xml': `<project>
+  <groupId>org.springframework.samples</groupId>
+  <artifactId>spring-boot-lookalike</artifactId>
+  <!-- <dependency><groupId>org.springframework.boot</groupId></dependency> -->
+  <dependencies>
+    <dependency>
+      <groupId>com.example</groupId>
+      <artifactId>client</artifactId>
+      <exclusions>
+        <exclusion>
+          <groupId>org.springframework</groupId>
+          <artifactId>spring-web</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+  </dependencies>
+</project>` });
+});
+
+for (const [name, file, contents] of [
+  ['Groovy plugin id', 'build.gradle', "plugins {\n  id 'java'\n  id 'org.springframework.boot' version '3.4.0'\n}\n"],
+  ['Kotlin plugin id', 'build.gradle.kts', 'plugins {\n  id("org.springframework.boot") version "3.4.0"\n}\n'],
+  ['legacy apply plugin', 'build.gradle', "apply plugin: 'org.springframework.boot'\n"],
+  ['string coordinates', 'build.gradle', "dependencies {\n  implementation 'org.springframework.boot:spring-boot-starter-web'\n}\n"],
+  ['versioned coordinates', 'build.gradle.kts', 'dependencies {\n  implementation("org.springframework:spring-context:${springVersion}")\n}\n'],
+  ['map coordinates', 'build.gradle', "dependencies {\n  compile group: 'org.springframework', name: 'spring-core', version: '6.2.0'\n}\n"]
+]) {
+  test(`detects Spring from a Gradle ${name}`, () => assertSpring({ [file]: contents }));
+}
+
+test('ignores Gradle comments, exclusions and unrelated strings', () => {
+  assertNoSpring({ 'build.gradle': `plugins { id 'java' }
+group = 'org.springframework.samples'
+description = 'spring-boot alternative'
+// implementation 'org.springframework.boot:spring-boot-starter'
+/* id 'org.springframework.boot' */
+repositories { maven { url 'https://repo.example.com/releases' } } // apply plugin: 'org.springframework.boot'
+dependencies {
+  implementation('com.example:client:1.0') {
+    exclude group: 'org.springframework', module: 'spring-web'
+  }
+  implementation 'org.springdoc:springdoc-openapi:2.0.0'
+}
+` });
+});
+
+test('reports a Spring backend with a React frontend as fullstack', () => {
+  withProject({
+    'build.gradle': "plugins { id 'org.springframework.boot' version '3.4.0' }\n",
+    'package.json': '{"dependencies":{"react":"^19.0.0"}}'
+  }, dir => assert.equal(detectProjectType(dir).primary, 'fullstack'));
+});
+
+test('returns no dependencies for missing, empty and unfinished build files', () => {
+  withProject({}, dir => assert.deepEqual(getJavaDeps(dir), []));
+  withProject({ 'pom.xml': '', 'build.gradle': '' }, dir => assert.deepEqual(getJavaDeps(dir), []));
+  withProject({ 'pom.xml': '<project><dependency><groupId>com.example' }, dir => assert.deepEqual(getJavaDeps(dir), []));
+  withProject({ 'pom.xml': '<project><!-- <dependency>' }, dir => assert.deepEqual(getJavaDeps(dir), []));
+});
+
+test('reads unfinished Gradle strings in linear time', () => {
+  withProject({ 'build.gradle': '\\"'.repeat(100000) }, dir => {
+    const started = process.hrtime.bigint();
+    assert.deepEqual(getJavaDeps(dir), []);
+    assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 2000);
+  });
+});
