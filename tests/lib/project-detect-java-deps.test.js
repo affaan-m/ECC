@@ -213,6 +213,56 @@ test('reports a build file that cannot be read and keeps detecting', () => {
   });
 });
 
+test('keeps dependencies.add to its own arguments', () => {
+  assertNoSpring({ 'build.gradle': `dependencies.add('implementation', 'a:b:1')
+'org.springframework:spring-core:6.2.0'
+` });
+  for (const platform of ['platform', 'dependencies.platform']) {
+    assertSpring({ 'build.gradle.kts':
+      `dependencies.add("implementation", ${platform}("org.springframework.boot:spring-boot-dependencies:3.2.0"))` });
+  }
+});
+
+test('keeps a named field through parentheses', () => {
+  assertSpring({ 'build.gradle.kts': `dependencies {
+  implementation(group = ("org.springframework"), name = ("spring-core"))
+}` });
+  assertNoSpring({ 'build.gradle': `dependencies {
+  description = ('org.springframework:spring-core')
+}` });
+  assertSpring({ 'build.gradle': `dependencies {
+  description = ('Demo')
+  implementation('org.springframework:spring-core:6.2.0')
+}` });
+});
+
+test('does not read a string as punctuation', () => {
+  assertSpring({ 'build.gradle': `println '('
+println ')'
+println '}'
+dependencies {
+  println '}'
+  println ':'
+  implementation 'org.springframework:spring-core:6.2.0'
+}` });
+});
+
+test('decodes character references in Maven IDs once', () => {
+  const pom = groupId => ({ 'pom.xml': `<project><dependencies><dependency>
+<groupId>${groupId}</groupId><artifactId>demo</artifactId>
+</dependency></dependencies></project>` });
+  const groupOf = groupId => {
+    let deps;
+    withProject(pom(groupId), dir => { deps = getJavaDeps(dir); });
+    return deps[0];
+  };
+  assert.equal(groupOf('org.springframework&#46;boot'), 'org.springframework.boot');
+  assert.equal(groupOf('org.springframework&#x2E;boot'), 'org.springframework.boot');
+  assert.equal(groupOf('a&amp;#46;b'), 'a&#46;b');
+  assert.equal(groupOf('<![CDATA[a&#46;b]]>'), 'a&#46;b');
+  assert.equal(groupOf('a&#99999999;&unknown;b'), 'a&#99999999;&unknown;b');
+});
+
 test('reads malformed build files in linear time', () => {
   for (const [file, contents] of [
     ['build.gradle', '\\"'.repeat(100000)],
