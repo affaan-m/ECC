@@ -241,6 +241,9 @@ function extractSummary(body, maxSentences = 1) {
   for (const match of firstParagraph.matchAll(/[.!?]["'’”)\]]*(\*+|_+)?(?=\s|$)|[。！？]+[”’」』]*(\*+|_+)?/gu)) {
     while (span < spans.length && spans[span][1] < match.index) span++;
     if (span < spans.length && spans[span][0] < match.index) continue;
+    // Example and clarification markers introduce the rest of this sentence.
+    if (match[0] === '.' && /\b(?:e\.g|i\.e)$/i.test(firstParagraph.slice(Math.max(0, match.index - 4), match.index))
+      && match.index + 1 < firstParagraph.length) continue;
     let end = match.index + match[0].length;
     if (match[2] && !closers.has(end - match[2].length)) end -= match[2].length;
     if (match[1] && !closers.has(end - match[1].length)) continue;

@@ -162,6 +162,17 @@ function runTests() {
   else failed++;
 
   if (
+    test('extractSummary keeps examples and clarifications with their sentence', () => {
+      const first = 'Check manifests, e.g. package.json, i.e. the root file.';
+      assert.strictEqual(extractSummary(first + ' Then report.'), first);
+      assert.strictEqual(extractSummary('Review e.g. URLs. Next. Last.', 2), 'Review e.g. URLs. Next.');
+      assert.strictEqual(extractSummary('Use Vue.js. Next.'), 'Use Vue.js.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('extractSummary respects maxSentences', () => {
       const body = 'First sentence. Second sentence. Third sentence.';
       const one = extractSummary(body, 1);
