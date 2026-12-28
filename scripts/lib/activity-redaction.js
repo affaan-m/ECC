@@ -119,19 +119,47 @@ const PRIVATE_KEY_BLOCK =
   /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g;
 
 // The password in `scheme://user:PASSWORD@host`; scheme, user and host stay
-// readable. Quotes can be shell fragments inside the password. URL paths,
-// queries and fragments remain outside the match.
-const URL_PASSWORD = /(:\/\/[^\s:/?#"']*:)(?:[^\s/?#"'\\]|\\.|"(?:\\.|[^"\\])*"|'[^']*)+(?=@)/g;
+// readable. A deterministic scan supports shell quote fragments without
+// backtracking across a closing quote into a later argument.
+const URL_PASSWORD_PREFIX = /:\/\/[^\s:/?#"']*:/g;
+const URL_SCHEME_BOUNDARY = /[\s:"'()[\]{}=,;|&\\/]/;
 const URL_NAMED_CREDENTIAL = /^\d+;user(?:name)?=[^;]*;(?:passw(?:or)?d|secret|token|api[_-]?key)=/i;
 const URL_JSON_FIELD_BOUNDARY = /","[\w.-]+":"[^"]*$/;
 
+function findUrlPasswordEnd(text, start, enclosingQuote) {
+  let quote = enclosingQuote;
+  let end = -1;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\' && quote !== "'") { i++; continue; }
+    if (ch === enclosingQuote) break;
+    if (quote === null && (ch === '"' || ch === "'")) { quote = ch; continue; }
+    if (enclosingQuote === null && ch === quote) { quote = null; continue; }
+    if (ch === '@') end = i;
+    if (/[/?#]/.test(ch) || (quote === null && /\s/.test(ch))) break;
+  }
+  return end;
+}
+
 function redactUrlPasswords(text) {
-  return text.replace(URL_PASSWORD, (match, prefix) => {
-    const password = match.slice(prefix.length);
-    return URL_NAMED_CREDENTIAL.test(password) || URL_JSON_FIELD_BOUNDARY.test(password)
-      ? match
-      : `${prefix}<REDACTED>`;
-  });
+  let output = '';
+  let copied = 0;
+  URL_PASSWORD_PREFIX.lastIndex = 0;
+  for (let match = URL_PASSWORD_PREFIX.exec(text); match; match = URL_PASSWORD_PREFIX.exec(text)) {
+    const passwordStart = match.index + match[0].length;
+    let schemeStart = match.index;
+    while (schemeStart > 0 && !URL_SCHEME_BOUNDARY.test(text[schemeStart - 1])) schemeStart--;
+    const beforeScheme = text[schemeStart - 1];
+    const enclosingQuote = beforeScheme === '"' || beforeScheme === "'" ? beforeScheme : null;
+    const end = findUrlPasswordEnd(text, passwordStart, enclosingQuote);
+    if (end <= passwordStart) continue;
+    const password = text.slice(passwordStart, end);
+    if (URL_NAMED_CREDENTIAL.test(password) || URL_JSON_FIELD_BOUNDARY.test(password)) continue;
+    output += `${text.slice(copied, passwordStart)}<REDACTED>`;
+    copied = end;
+    URL_PASSWORD_PREFIX.lastIndex = end + 1;
+  }
+  return output + text.slice(copied);
 }
 
 // JWT header detection. A header is base64url JSON, so it starts with `ey`

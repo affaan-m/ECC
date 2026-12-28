@@ -428,6 +428,10 @@ function runTests() {
         nested: { api_key: 'gamma-delta' },
         max_tokens: 42,
         prompt_tokens: '12',
+        tokens: 500,
+        token_count: 10,
+        numeric_password: 123456,
+        api_key: true,
         auth_method: 'oidc',
       },
     }, {});
@@ -436,6 +440,10 @@ function runTests() {
       nested: { api_key: '<REDACTED>' },
       max_tokens: 42,
       prompt_tokens: '12',
+      tokens: 500,
+      token_count: 10,
+      numeric_password: '<REDACTED>',
+      api_key: '<REDACTED>',
       auth_method: 'oidc',
     });
   }) ? passed++ : failed++);

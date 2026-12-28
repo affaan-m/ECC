@@ -179,14 +179,51 @@ function dataValueEnd(text, start, bodyEnd = text.length) {
   return Math.min(i, limit);
 }
 
+function decodeAnsiCHeredocFragment(raw, start) {
+  const simple = { a: '\x07', b: '\b', e: '\x1b', E: '\x1b', f: '\f', n: '\n', r: '\r', t: '\t', v: '\v' };
+  let out = '';
+  let i = start + 2;
+  while (i < raw.length) {
+    if (raw[i] === "'") return { value: out, end: i };
+    if (raw[i] !== '\\') { out += raw[i++]; continue; }
+    const escape = raw[i + 1];
+    if (escape === undefined) { out += '\\'; i++; continue; }
+    const widths = { x: 2, u: 4, U: 8 };
+    if (widths[escape]) {
+      const digits = raw.slice(i + 2, i + 2 + widths[escape]);
+      const hex = (escape === 'x' ? /^[\da-f]{1,2}/i : new RegExp(`^[\\da-f]{${widths[escape]}}`, 'i')).exec(digits);
+      if (hex) {
+        const point = parseInt(hex[0], 16);
+        out += point <= 0x10ffff ? String.fromCodePoint(point) : raw.slice(i, i + 2 + hex[0].length);
+        i += 2 + hex[0].length;
+        continue;
+      }
+    }
+    if (/^[0-7]$/.test(escape)) {
+      const octal = /^[0-7]{1,3}/.exec(raw.slice(i + 1))[0];
+      out += String.fromCharCode(parseInt(octal, 8));
+      i += 1 + octal.length;
+      continue;
+    }
+    if (simple[escape] !== undefined) out += simple[escape];
+    else if (escape === '\\' || escape === "'" || escape === '"' || escape === '?') out += escape;
+    else out += `\\${escape}`;
+    i += 2;
+  }
+  return { value: out, end: raw.length };
+}
+
 // Unquote a bash heredoc delimiter, preserving literal backslashes inside
-// single quotes and only unescaping bash-special characters inside double quotes.
+// single quotes and decoding ANSI-C escapes only in $'...' fragments.
 function unquoteHeredocDelim(raw) {
   let out = '';
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i];
-    if (ch === '$' && raw[i + 1] === "'") continue;
-    if (ch === "'") {
+    if (ch === '$' && raw[i + 1] === "'") {
+      const fragment = decodeAnsiCHeredocFragment(raw, i);
+      out += fragment.value;
+      i = fragment.end;
+    } else if (ch === "'") {
       const end = raw.indexOf("'", i + 1);
       if (end < 0) {
         out += raw.slice(i + 1);
@@ -281,7 +318,8 @@ function findHeredocRanges(text) {
   let quote = null;
   while (pos <= text.length) {
     const nl = text.indexOf('\n', pos);
-    const line = text.slice(pos, nl < 0 ? text.length : nl).replace(/\r$/, '');
+    const rawLine = text.slice(pos, nl < 0 ? text.length : nl);
+    const line = active ? rawLine : rawLine.replace(/\r$/, '');
     if (active) {
       const candidate = active.stripTabs ? line.replace(/^\t+/, '') : line;
       if (candidate === active.delim) {
@@ -494,19 +532,47 @@ function redactAssignments(text) {
 }
 
 // The password in `scheme://user:PASSWORD@host`; scheme, user and host stay
-// readable. Quotes can be shell fragments inside the password. URL paths,
-// queries and fragments remain outside the match.
-const URL_PASSWORD = /(:\/\/[^\s:/?#"']*:)(?:[^\s/?#"'\\]|\\.|"(?:\\.|[^"\\])*"|'[^']*)+(?=@)/g;
+// readable. A deterministic scan supports shell quote fragments without
+// backtracking across a closing quote into a later argument.
+const URL_PASSWORD_PREFIX = /:\/\/[^\s:/?#"']*:/g;
+const URL_SCHEME_BOUNDARY = /[\s:"'()[\]{}=,;|&\\/]/;
 const URL_NAMED_CREDENTIAL = /^\d+;user(?:name)?=[^;]*;(?:passw(?:or)?d|secret|token|api[_-]?key)=/i;
 const URL_JSON_FIELD_BOUNDARY = /","[\w.-]+":"[^"]*$/;
 
+function findUrlPasswordEnd(text, start, enclosingQuote) {
+  let quote = enclosingQuote;
+  let end = -1;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '\\' && quote !== "'") { i++; continue; }
+    if (ch === enclosingQuote) break;
+    if (quote === null && (ch === '"' || ch === "'")) { quote = ch; continue; }
+    if (enclosingQuote === null && ch === quote) { quote = null; continue; }
+    if (ch === '@') end = i;
+    if (/[/?#]/.test(ch) || (quote === null && /\s/.test(ch))) break;
+  }
+  return end;
+}
+
 function redactUrlPasswords(text) {
-  return text.replace(URL_PASSWORD, (match, prefix) => {
-    const password = match.slice(prefix.length);
-    return URL_NAMED_CREDENTIAL.test(password) || URL_JSON_FIELD_BOUNDARY.test(password)
-      ? match
-      : `${prefix}<REDACTED>`;
-  });
+  let output = '';
+  let copied = 0;
+  URL_PASSWORD_PREFIX.lastIndex = 0;
+  for (let match = URL_PASSWORD_PREFIX.exec(text); match; match = URL_PASSWORD_PREFIX.exec(text)) {
+    const passwordStart = match.index + match[0].length;
+    let schemeStart = match.index;
+    while (schemeStart > 0 && !URL_SCHEME_BOUNDARY.test(text[schemeStart - 1])) schemeStart--;
+    const beforeScheme = text[schemeStart - 1];
+    const enclosingQuote = beforeScheme === '"' || beforeScheme === "'" ? beforeScheme : null;
+    const end = findUrlPasswordEnd(text, passwordStart, enclosingQuote);
+    if (end <= passwordStart) continue;
+    const password = text.slice(passwordStart, end);
+    if (URL_NAMED_CREDENTIAL.test(password) || URL_JSON_FIELD_BOUNDARY.test(password)) continue;
+    output += `${text.slice(copied, passwordStart)}<REDACTED>`;
+    copied = end;
+    URL_PASSWORD_PREFIX.lastIndex = end + 1;
+  }
+  return output + text.slice(copied);
 }
 
 function sanitizeCommand(command) {

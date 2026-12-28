@@ -146,6 +146,14 @@ function runTests() {
     ]) {
       assert.strictEqual(summarizeOutput(command), expected);
     }
+    assert.strictEqual(
+      summarizeOutput("curl 'http://localhost:3000' --password='canary-head@canary-tail'"),
+      "curl 'http://localhost:3000' --password=<REDACTED>"
+    );
+    const quoteHeavy = "curl 'http://localhost:3000' " + "'a' ".repeat(26);
+    const started = Date.now();
+    assert.strictEqual(summarizeOutput(quoteHeavy), quoteHeavy.trim());
+    assert.ok(Date.now() - started < 2000, 'Quote-heavy URL-like input must stay bounded');
   }) ? passed++ : failed++);
 
   (test('does not write URL passwords to the metrics file', () => {

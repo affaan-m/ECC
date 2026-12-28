@@ -397,6 +397,10 @@ if (
     for (const [command, expected] of cases) {
       assert.strictEqual(sanitizeCommand(command), expected);
     }
+    assert.strictEqual(
+      sanitizeCommand("curl 'http://localhost:3000' --password='canary-head@canary-tail'"),
+      "curl 'http://localhost:3000' --password=<REDACTED>"
+    );
   })
 )
   passed++;
@@ -429,7 +433,7 @@ else failed++;
 
 if (
   test('sanitizeCommand stays linear on long URL-like runs', () => {
-    for (const command of ['://a:'.repeat(40000), `://a:${'x'.repeat(200000)}`, '://'.repeat(60000), `://a:${'@x'.repeat(100000)}/`]) {
+    for (const command of ['://a:'.repeat(40000), `://a:${'x'.repeat(200000)}`, '://'.repeat(60000), `://a:${'@x'.repeat(100000)}/`, "curl 'http://localhost:3000' " + "'a' ".repeat(26)]) {
       const start = Date.now();
       sanitizeCommand(command);
       const elapsed = Date.now() - start;
@@ -807,6 +811,14 @@ if (
     assert.strictEqual(
       sanitizeCommand(`cat <<$'EOF'\nhello\nEOF\napp --password=${FAKE_VALUE}; git status`),
       "cat <<$'EOF' hello EOF app --password=<REDACTED>; git status"
+    );
+    assert.strictEqual(
+      sanitizeCommand(`cat <<$'E\\x4fF'\nhello\nEOF\napp --password=${FAKE_VALUE}; git status`),
+      "cat <<$'E\\x4fF' hello EOF app --password=<REDACTED>; git status"
+    );
+    assert.strictEqual(
+      sanitizeCommand("cat <<EOF\nhello\nEOF\r\nAPI_TOKEN= canary-cr-boundary\nEOF"),
+      "cat <<EOF hello EOF\r API_TOKEN= <REDACTED> EOF"
     );
     const continuedTail = ['second', 'canary'].join('-');
     assert.strictEqual(
