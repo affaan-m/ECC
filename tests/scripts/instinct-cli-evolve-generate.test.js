@@ -267,8 +267,9 @@ test('an instinct id without Latin letters still gives its command a name', () =
     assert.strictEqual(result.status, 0, result.stderr);
     const names = generatedCommands(root).filter(name => /^instinct-[0-9a-f]{8}\.md$/.test(name));
     assert.strictEqual(names.length, 2, generatedCommands(root).join(', '));
+    const preview = result.stdout.split(/\r?\n/).map(line => line.trim());
     for (const name of names) {
-      assert.ok(result.stdout.includes(`/${name.slice(0, -3)}\n`), `the preview does not show ${name}`);
+      assert.ok(preview.includes(`/${name.slice(0, -3)}`), `the preview does not show ${name}`);
     }
   } finally {
     cleanupDir(root);
