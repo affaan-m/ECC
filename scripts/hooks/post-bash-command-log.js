@@ -489,6 +489,13 @@ function redactAssignments(text) {
   return out + text.slice(copied);
 }
 
+// The password in `scheme://user:PASSWORD@host`; scheme, user and host stay
+// readable. A match cannot run past the next `/`, space or `"`, so `host:port/a@b` is
+// kept and no text is scanned from two `://` starts. Applied last: after a
+// port, a named credential whose value has an `@` would otherwise lose the
+// name the rules above look for.
+const URL_PASSWORD = /(:\/\/[^\s:/"]*:)[^\s/"]+(?=@)/g;
+
 function sanitizeCommand(command) {
   const masked = String(command || '')
     .replace(/-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g, '<REDACTED>')
@@ -499,6 +506,7 @@ function sanitizeCommand(command) {
     .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/gh[pousr]_[A-Za-z0-9_]+/g, '<REDACTED>')
     .replace(/github_pat_[A-Za-z0-9_]+/g, '<REDACTED>')
+    .replace(URL_PASSWORD, '$1<REDACTED>')
     .replace(/\n/g, ' ');
 }
 

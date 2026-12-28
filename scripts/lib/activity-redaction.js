@@ -116,6 +116,10 @@ const PRIVATE_KEY_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
 const PRIVATE_KEY_BLOCK =
   /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g;
 
+// The password in `scheme://user:PASSWORD@host`; scheme, user and host stay
+// readable. Stop at URL path and summary boundaries.
+const URL_PASSWORD = /(:\/\/[^\s:/"]*:)[^\s/"]+(?=@)/g;
+
 // JWT header detection. A header is base64url JSON, so it starts with `ey`
 // or `ew` when the opening brace is followed by a quote or whitespace.
 // Require a decoded object with an algorithm field to distinguish JWTs from
@@ -198,7 +202,8 @@ function redactSecrets(value) {
     .replace(/[A-Za-z0-9_.-]+/g, redactJwtsInChain);
   return redactCredentialValues(masked)
     .replace(/\bgh[pousr]_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>');
+    .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>')
+    .replace(URL_PASSWORD, '$1<REDACTED>');
 }
 
 // True when redactSecrets would hide any part of the text. Line breaks are
