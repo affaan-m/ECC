@@ -150,6 +150,9 @@ function extractConversationText(transcriptPath) {
               const bodySet = new Set(pending);
               turns = turns.filter(turn => !bodySet.has(turn));
               expandedBodies.delete(key);
+              for (const pendingKey of expandedBodies.keys()) {
+                if (pendingKey.endsWith(entry.uuid)) expandedBodies.delete(pendingKey);
+              }
             }
           } else if (cleaned && !isClassifierNotice(cleaned)
             && entry.isCompactSummary !== true && !entry.sourceToolUseID) {
@@ -177,6 +180,10 @@ function extractConversationText(transcriptPath) {
         // Skip unparseable lines
       }
       turns = [...entryTurns, ...turns];
+      if (turns.length > MAX_TURNS) turns = turns.slice(-MAX_TURNS);
+      for (const [key, pending] of expandedBodies) {
+        if (pending.every(turn => !turns.includes(turn))) expandedBodies.delete(key);
+      }
       if (turns.length >= MAX_TURNS && expandedBodies.size === 0) break;
     }
   } catch {
