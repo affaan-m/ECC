@@ -363,6 +363,7 @@ if (
       ['psql postgres://app:PASS@db.example.com/prod', 'foo"bar"'],
       ['psql postgres://app:PASS@db.example.com/prod', "foo'bar'"],
       ['psql postgres://app:PASS@db.example.com/prod', 'password=beta'],
+      ['psql postgres://app:PASS@db.example.com/prod', 'alpha;username=beta'],
       ['psql "postgres://app:PASS@db.example.com/prod"', 'fake\\$pass'],
       // So is everything after the first colon when the user name holds an @.
       ['psql postgres://app@srv:PASS@srv.example.com/db', FAKE_VALUE],
@@ -806,6 +807,11 @@ if (
     assert.strictEqual(
       sanitizeCommand(`cat <<$'EOF'\nhello\nEOF\napp --password=${FAKE_VALUE}; git status`),
       "cat <<$'EOF' hello EOF app --password=<REDACTED>; git status"
+    );
+    const continuedTail = ['second', 'canary'].join('-');
+    assert.strictEqual(
+      sanitizeCommand(`cat <<EOF\nAPI_TOKEN=first\\\n${continuedTail}\nEOF`),
+      'cat <<EOF API_TOKEN=<REDACTED> EOF'
     );
     assert.strictEqual(
       sanitizeCommand("cat <<EOF\ndon't\nEOF\npassword=supersecret\ngit status"),

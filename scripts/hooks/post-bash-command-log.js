@@ -157,6 +157,8 @@ function dataValueEnd(text, start, bodyEnd = text.length) {
   let escapes = false;
   while (i < limit) {
     if (quote === null) {
+      if (text[i] === '\\' && text[i + 1] === '\n') { i += 2; continue; }
+      if (text[i] === '\\' && text[i + 1] === '\r' && text[i + 2] === '\n') { i += 3; continue; }
       if (text[i] === '\n' || text[i] === '\r') break;
       if (isQuoteStart(text, i)) {
         const ansi = text[i] === '$';
@@ -495,7 +497,7 @@ function redactAssignments(text) {
 // readable. Quotes can be shell fragments inside the password. URL paths,
 // queries and fragments remain outside the match.
 const URL_PASSWORD = /(:\/\/[^\s:/?#"']*:)(?:[^\s/?#"'\\]|\\.|"(?:\\.|[^"\\])*"|'[^']*)+(?=@)/g;
-const URL_NAMED_CREDENTIAL = /;(?:user(?:name)?|passw(?:or)?d|secret|token|api[_-]?key)=/i;
+const URL_NAMED_CREDENTIAL = /^\d+;user(?:name)?=[^;]*;(?:passw(?:or)?d|secret|token|api[_-]?key)=/i;
 const URL_JSON_FIELD_BOUNDARY = /","[\w.-]+":"[^"]*$/;
 
 function redactUrlPasswords(text) {

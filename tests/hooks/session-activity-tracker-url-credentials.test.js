@@ -105,6 +105,7 @@ function runTests() {
       ['psql postgres://app:PASS@db.example.com/prod', 'foo"bar"'],
       ['psql postgres://app:PASS@db.example.com/prod', "foo'bar'"],
       ['psql postgres://app:PASS@db.example.com/prod', 'password=beta'],
+      ['psql postgres://app:PASS@db.example.com/prod', 'alpha;username=beta'],
       ['psql "postgres://app:PASS@db.example.com/prod"', 'fake\\$pass'],
       ['psql postgres://app@srv:PASS@srv.example.com/db', password],
       ['git clone https://john@corp.example:PASS@git.example.com/o/r.git', password],

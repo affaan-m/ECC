@@ -122,7 +122,7 @@ const PRIVATE_KEY_BLOCK =
 // readable. Quotes can be shell fragments inside the password. URL paths,
 // queries and fragments remain outside the match.
 const URL_PASSWORD = /(:\/\/[^\s:/?#"']*:)(?:[^\s/?#"'\\]|\\.|"(?:\\.|[^"\\])*"|'[^']*)+(?=@)/g;
-const URL_NAMED_CREDENTIAL = /;(?:user(?:name)?|passw(?:or)?d|secret|token|api[_-]?key)=/i;
+const URL_NAMED_CREDENTIAL = /^\d+;user(?:name)?=[^;]*;(?:passw(?:or)?d|secret|token|api[_-]?key)=/i;
 const URL_JSON_FIELD_BOUNDARY = /","[\w.-]+":"[^"]*$/;
 
 function redactUrlPasswords(text) {
