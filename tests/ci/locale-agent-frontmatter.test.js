@@ -57,7 +57,10 @@ function findMalformedFrontmatterLines(rawFrontmatter) {
       issues.push(`line ${lineNumber}: not a plain 'key: value' entry`);
       continue;
     }
-    if (/^[|>](?:[+-]\d*|\d*[+-]?)(?:[ \t]+#.*)?$/.test(kv[2].trim())) {
+    const valueWithoutProps = kv[2]
+      .trim()
+      .replace(/^(?:(?:&[^\s[\]{},]+|!(?:<[^>]*>|[^\s[\]{},]*))[ \t]+)+/, '');
+    if (/^[|>](?:[+-]\d*|\d*[+-]?)(?:[ \t]+#.*)?$/.test(valueWithoutProps)) {
       issues.push(`line ${lineNumber}: block scalar indicator for '${kv[1]}' (expected single-line scalar)`);
     }
   }
@@ -184,7 +187,7 @@ function main() {
       assert.ok(issues.some(msg => msg.includes('blank line')), `expected blank line error, got: ${issues}`);
       assert.ok(issues.some(msg => msg.includes("not a plain 'key: value' entry")), `expected bare line error, got: ${issues}`);
 
-      for (const header of ['>', '|', '>-', '|2-', '|-2', '> # note', '|2- # note']) {
+      for (const header of ['>', '|', '>-', '|2-', '|-2', '> # note', '|2- # note', '&desc >', '!!str |', '&desc !!str >-']) {
         const blockIssues = findMalformedFrontmatterLines(`description: ${header}`);
         assert.ok(
           blockIssues.some(msg => msg.includes('block scalar indicator')),
