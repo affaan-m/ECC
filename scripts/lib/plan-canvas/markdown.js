@@ -268,8 +268,9 @@ function buildListBlock(items) {
   const closeList = () => parts.push('</li>\n</' + stack.pop().tag + '>\n');
   for (const { indent, marker, content } of items) {
     const tag = listTag(marker);
+    const delimiter = tag === 'ol' ? marker.at(-1) : '';
     while (stack.length && stack.at(-1).indent > indent) closeList();
-    if (stack.at(-1)?.indent === indent && stack.at(-1).tag !== tag) closeList();
+    if (stack.at(-1)?.indent === indent && stack.at(-1).delimiter !== delimiter) closeList();
     if (stack.at(-1)?.indent === indent) {
       parts.push('</li>\n');
     } else {
@@ -279,7 +280,7 @@ function buildListBlock(items) {
       const first = tag === 'ol' ? Number.parseInt(marker, 10) : 1;
       const start = first === 1 ? '' : ' start="' + first + '"';
       parts.push('<' + tag + start + '>\n');
-      stack.push({ indent, tag });
+      stack.push({ indent, tag, delimiter });
     }
     parts.push(openListItem(content));
   }
