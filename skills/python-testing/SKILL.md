@@ -721,7 +721,7 @@ def test_create_user(client):
 ### Testing API Endpoints (FastAPI)
 
 ```python
-# test_api.py
+# tests/test_api.py
 def test_get_user(client):
     response = client.get("/api/users/1")
     assert response.status_code == 200
