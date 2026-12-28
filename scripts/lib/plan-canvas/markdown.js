@@ -101,9 +101,10 @@ function stashCodeSpans(text, stash) {
 // A title may hold any bracket, so TARGET looks for `address "title"` first.
 // `(?=\S)` ends the leading spaces, so a long gap is not split in every way.
 const LABEL = '\\[([^[\\]]*(?:\\[[^[\\]]*\\](?!\\()[^[\\]]*)*)\\]';
-const ADDRESS = '(?:&lt;(?:(?!&[lg]t;).)*&gt;|[^\\s()]*(?:\\([^\\s()]*\\)[^\\s()]*)*)';
+const ANGLE_ADDRESS = '&lt;(?:(?!&[lg]t;).)*&gt;';
+const ADDRESS = '(?:' + ANGLE_ADDRESS + '|[^\\s()]*(?:\\([^\\s()]*\\)[^\\s()]*)*)';
 const TITLE = '(?:&quot;(?:(?!&quot;)[^])*&quot;|&#39;(?:(?!&#39;)[^])*&#39;|\\([^()]*\\))';
-const TARGET = '\\((\\s*(?=\\S)' + ADDRESS + '\\s+' + TITLE + '\\s*|[^()]*(?:\\([^()]*\\)[^()]*)*)\\)';
+const TARGET = '\\((\\s*(?=\\S)' + ADDRESS + '\\s+' + TITLE + '\\s*|' + ANGLE_ADDRESS + '\\s*|[^()]*(?:\\([^()]*\\)[^()]*)*)\\)';
 const IMAGE_RE = new RegExp('!' + LABEL + TARGET, 'g');
 const LINK_RE = new RegExp('(?!\\[\\])' + LABEL + TARGET, 'g');
 const TITLE_RE = new RegExp('^' + TITLE + '$');

@@ -518,6 +518,17 @@ function runTests() {
     assert.strictEqual(renderMarkdown('[a](b(c'), '<p>[a](b(c</p>');
   })) passed++; else failed++;
 
+  if (test('angle-bracketed addresses keep unmatched closing parentheses', () => {
+    assert.strictEqual(
+      renderMarkdown('[spec](<docs/a)1.md>)'),
+      '<p><a href="docs/a)1.md">spec</a></p>'
+    );
+    assert.strictEqual(
+      renderMarkdown('![diagram](<assets/plan)1.png>)'),
+      '<p><img src="assets/plan)1.png" alt="diagram"></p>'
+    );
+  })) passed++; else failed++;
+
   if (test('a link title is not part of the address', () => {
     for (const title of ['"The docs"', "'The docs'", '(The docs)']) {
       assert.strictEqual(renderMarkdown(`[docs](a.md ${title})`), '<p><a href="a.md">docs</a></p>');
