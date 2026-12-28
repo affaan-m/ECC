@@ -16,16 +16,21 @@ const probe = inTempRepo(() => spawnSync('git', ['cat-file', '--batch', '-z'], {
 assert.ok(probe.status === 0 || probe.status === 129, probe.error || probe.stderr.toString());
 const supportsBatch = probe.status === 0;
 
-function evaluateStaged(repoDir) {
+function evaluateStaged(repoDir, expectedShows = []) {
   const evaluate = () => captureConsoleError(() => hook.evaluate(input));
-  if (!supportsBatch) return evaluate();
+  if (!supportsBatch && !expectedShows.length) return evaluate();
 
   const trace = path.join(repoDir, 'git-trace.jsonl');
   const evaluation = withEnv({ GIT_TRACE2_EVENT: trace }, evaluate);
+  // Git releases predating Trace2 still exercise the output assertions.
+  if (!supportsBatch && !fs.existsSync(trace)) return evaluation;
   const reads = fs.readFileSync(trace, 'utf8').trim().split('\n')
     .map(line => JSON.parse(line))
-    .filter(event => event.event === 'cmd_name' && ['cat-file', 'show'].includes(event.name));
-  assert.deepStrictEqual(reads.map(event => event.name), ['cat-file']);
+    .filter(event => event.event === 'cmd_name')
+    .map(event => event.name)
+    // Older Git may report the rejected cat-file attempt before falling back.
+    .filter(name => name === 'show' || (supportsBatch && name === 'cat-file'));
+  assert.deepStrictEqual(reads, supportsBatch ? ['cat-file', ...expectedShows] : expectedShows);
   return evaluation;
 }
 
@@ -81,8 +86,7 @@ if (test('still checks later files when combined Git output exceeds the child bu
     const padding = ('// ' + 'x'.repeat(1020) + '\n').repeat(520);
     writeAndStage(repoDir, 'a.js', padding);
     writeAndStage(repoDir, 'b.js', padding + 'debugger;');
-    const input = JSON.stringify({ tool_input: { command: 'git commit -m "fix: check large files"' } });
-    const { result, stderr } = captureConsoleError(() => hook.evaluate(input));
+    const { result, stderr } = evaluateStaged(repoDir, ['show', 'show']);
     assert.strictEqual(result.exitCode, 2, stderr);
     assert.ok(stderr.includes('[FILE] b.js\n  ERROR Line 521: debugger'), stderr);
   });
