@@ -156,6 +156,7 @@ test('triggers in other scripts cluster like English ones', () => {
     ['数据库迁移脚本', '编写数据库迁移脚本时', '审查数据库迁移脚本时'],
     ['组件 单元测试', '为新组件编写单元测试时', '为修改过的组件运行单元测试时'],
     ['データベースの移行スクリプトを', 'データベースの移行スクリプトを書くとき', 'データベースの移行スクリプトをレビューするとき'],
+    ['ファイルを読み込む', 'ファイルを読み込むとき', '古いファイルを読み込むとき'],
   ];
   for (const [label, first, second] of cases) {
     const root = createTempDir();

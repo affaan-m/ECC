@@ -1324,6 +1324,9 @@ def _assign_unique_slugs(items: list, slug_fn) -> list:
 UNSPACED_RUN = re.compile('[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]+')
 HAN_PAIR = re.compile('[\u3005\u3400-\u4dbf\u4e00-\u9fff]{2}')
 KATAKANA_PAIR = re.compile('[\u30a0-\u30ff]{2}')
+# A character with an ending, as in the verb 読む, but not with a particle: 本を.
+KANJI_STEM = re.compile('[\u3005\u3400-\u4dbf\u4e00-\u9fff](?![をのにはがとでへも])[\u3040-\u309f]')
+AFTER_WORD_START = re.compile('(?![をのにはがとでへも])[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]{2}')
 # "When", "before" and "after" around such a run, as in 审查代码时.
 UNSPACED_STOP = re.compile('^(?:每?[当當]|在)|(?:的?[时時]候?|[之以]?[前后後])$')
 
@@ -1365,7 +1368,7 @@ def _count_words(keywords: set) -> int:
 
     Overlapping pairs of characters can be one word: 数据库 (database) is two
     pairs. A chain of katakana pairs counts as one word, a chain of Chinese
-    characters as one word per two characters.
+    characters as one word per two characters. A verb such as 読み込む counts once.
     """
     han = {k for k in keywords if HAN_PAIR.fullmatch(k)}
     katakana = {k for k in keywords if KATAKANA_PAIR.fullmatch(k)}
@@ -1375,7 +1378,9 @@ def _count_words(keywords: set) -> int:
         return sum(pair[0] not in ends for pair in pairs) or bool(pairs)
 
     spaced = sum(not UNSPACED_RUN.match(k) for k in keywords)
-    return spaced + chains(katakana) + (len(han) + chains(han)) // 2
+    verbs = ({k[0] for k in keywords if KANJI_STEM.fullmatch(k)}
+             - {k[1] for k in keywords if AFTER_WORD_START.fullmatch(k)})
+    return spaced + chains(katakana) + (len(han) + chains(han)) // 2 + len(verbs)
 
 
 def _cluster_label(keywords: set, trigger: str) -> str:
@@ -1451,7 +1456,7 @@ def cmd_evolve(args) -> int:
 
     print(f"\n{'='*60}")
     print(f"  EVOLVE ANALYSIS - {len(instincts)} instincts")
-    print(f"  Project: {project['name']} ({project['id']})")
+    print(f"  Project: {_printable(project['name'])} ({project['id']})")
     print(f"  Project-scoped: {len(project_instincts)} | Global: {len(global_instincts)}")
     print(f"{'='*60}\n")
 
@@ -1547,7 +1552,7 @@ def cmd_evolve(args) -> int:
         if generated:
             print(f"\nGenerated {len(generated)} evolved structures:")
             for path in generated:
-                print(f"   {path}")
+                print(f"   {_printable(path)}")
         else:
             print("\nNo structures generated (need higher-confidence clusters).")
 
@@ -1616,8 +1621,8 @@ def _show_promotion_candidates(project: dict) -> None:
         print(f"  These instincts appear in {PROMOTE_MIN_PROJECTS}+ projects with high confidence:\n")
         for cand in candidates[:10]:
             proj_names = ', '.join(pname for _, pname in cand['projects'])
-            print(f"  * {cand['id']} (avg: {cand['avg_confidence']:.0%})")
-            print(f"    Found in: {proj_names}")
+            print(f"  * {_printable(cand['id'])} (avg: {cand['avg_confidence']:.0%})")
+            print(f"    Found in: {_printable(proj_names)}")
             print()
         print(f"  Run `instinct-cli.py promote` to promote these to global scope.\n")
 
