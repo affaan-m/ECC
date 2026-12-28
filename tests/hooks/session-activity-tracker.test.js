@@ -20,6 +20,7 @@ const {
   buildActivityRow,
   extractFileEvents,
   extractFilePaths,
+  summarizeInput,
   summarizeOutput,
   run,
 } = require(script);
@@ -730,6 +731,24 @@ function runTests() {
 
     fs.rmSync(tmpHome, { recursive: true, force: true });
     fs.rmSync(outsideDir, { recursive: true, force: true });
+  }) ? passed++ : failed++);
+
+  (test('redacts sk- keys, plural token env vars, and non-eyJ payload JWTs while preserving counts', () => {
+    const skKey = 'sk-proj-' + 'a1B2c3D4e5F6g7H8i9J0';
+    const skAntKey = 'sk-ant-api03-' + 'a1B2c3D4e5F6g7H8i9J0';
+    assert.strictEqual(summarizeInput('Bash', { command: `curl -H "x-key: ${skKey}"` }, []), 'curl -H "x-key: <REDACTED>"');
+    assert.strictEqual(summarizeOutput(`leaked ${skAntKey} done`), 'leaked <REDACTED> done');
+    assert.strictEqual(
+      summarizeInput('Bash', { command: 'ACCESS_TOKENS=my_super_secret_plural_token run' }, []),
+      'ACCESS_TOKENS=<REDACTED> run'
+    );
+    assert.strictEqual(
+      summarizeOutput('MAX_TOKENS=4096 MAX_THINKING_TOKENS=2048 100 tokens used'),
+      'MAX_TOKENS=4096 MAX_THINKING_TOKENS=2048 100 tokens used'
+    );
+    const nonEyjJwt = 'eyJhbGciOiJIUzI1NiJ9.ewogICJzdWIiOiAidXNlciJ9.signature12345';
+    assert.strictEqual(summarizeOutput(`auth ${nonEyjJwt} end`), 'auth <REDACTED> end');
+    assert.strictEqual(summarizeInput('Bash', { command: `echo ${nonEyjJwt}` }, []), 'echo <REDACTED>');
   }) ? passed++ : failed++);
 
   (test('passes empty stdin through without creating metrics', () => {
