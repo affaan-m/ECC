@@ -1869,8 +1869,14 @@ function registerDeferredBindings(state, definitions, unquoted, source) {
 }
 
 function recordDeferredFunctionInvocations(state, definitions, unquoted) {
-  const names = [...new Set(definitions.map(definition => definition.functionName)
-    .filter(name => !name.startsWith('__class__:')))].sort((left, right) => right.length - left.length);
+  const counts = new Map();
+  for (const definition of definitions) {
+    if (!definition.functionName.startsWith('__class__:')) {
+      counts.set(definition.functionName, (counts.get(definition.functionName) || 0) + 1);
+    }
+  }
+  const names = [...counts].filter(([, count]) => count > 1).map(([name]) => name)
+    .sort((left, right) => right.length - left.length);
   if (names.length === 0) return;
   const invocation = new RegExp(`(?:^|[;\\r\\n|])\\s*(?:[&\\.]\\s*)?(${names.join('|')})(?=\\s|[;\\r\\n|]|$)`, 'gi');
   let match;
