@@ -125,7 +125,11 @@ for (const [name, file, contents] of [
   ['reordered Kotlin named coordinates', 'build.gradle.kts', 'dependencies {\n  implementation(name = "spring-core", version = "6.2.0", group = "org.springframework")\n}\n'],
   ['platform inside a nested block', 'build.gradle', "subprojects {\n  dependencies {\n    implementation platform('org.springframework.boot:spring-boot-dependencies:3.4.0')\n  }\n}\n"],
   ['imported BOM', 'build.gradle', "dependencyManagement {\n  imports {\n    mavenBom 'org.springframework.boot:spring-boot-dependencies:3.4.0'\n  }\n}\n"],
-  ['declaration after an excluded one', 'build.gradle', "dependencies {\n  implementation('a:b:1') { exclude group: 'c' }\n  implementation 'org.springframework:spring-core:6.2.0'\n}\n"]
+  ['declaration after an excluded one', 'build.gradle', "dependencies {\n  implementation('a:b:1') { exclude group: 'c' }\n  implementation 'org.springframework:spring-core:6.2.0'\n}\n"],
+  ['declaration after a Groovy assignment', 'build.gradle', "sourceCompatibility = JavaVersion.VERSION_17\ndependencies {\n  implementation 'org.springframework:spring-core:6.2.0'\n}\n"],
+  ['declaration after a Kotlin assignment', 'build.gradle.kts', 'val enabled = true\ndependencies {\n  implementation("org.springframework:spring-core:6.2.0")\n}\n'],
+  ['dependency handler call', 'build.gradle', "project.dependencies.add('implementation', 'org.springframework:spring-core:6.2.0')\n"],
+  ['parenthesized dependencies closure', 'build.gradle', "dependencies({\n  implementation 'org.springframework:spring-core:6.2.0'\n})\n"]
 ]) {
   test(`detects Spring from a Gradle ${name}`, () => assertSpring({ [file]: contents }));
 }
@@ -159,6 +163,12 @@ test('ignores declarations quoted in Gradle descriptions', () => {
   });
 });
 
+test('ignores coordinates passed to unrelated Gradle calls', () => {
+  assertNoSpring({
+    'build.gradle': "notes.add('org.springframework:spring-core:6.2.0')\nnotes({ text 'org.springframework:spring-core:6.2.0' })\n"
+  });
+});
+
 test('honors nested Kotlin comments and flat Groovy comments', () => {
   const plugin = 'plugins { id("org.springframework.boot") version "3.4.0" }';
   const files = name => ({ [name]: `/* disabled\n/* note */\n${plugin}\n// */\n`, 'pom.xml': '<project/>' });
@@ -183,6 +193,7 @@ test('returns no dependencies for missing, empty and unfinished build files', ()
   withProject({}, dir => assert.deepEqual(getJavaDeps(dir), []));
   withProject({ 'pom.xml': '', 'build.gradle': '' }, dir => assert.deepEqual(getJavaDeps(dir), []));
   withProject({ 'pom.xml': '<project><dependency><groupId>com.example' }, dir => assert.deepEqual(getJavaDeps(dir), []));
+  withProject({ 'build.gradle': "plugins { id '' }\ndependencies { implementation group: '', name: \"\" }" }, dir => assert.deepEqual(getJavaDeps(dir), []));
   withProject({ 'pom.xml': '<project><!-- <dependency>' }, dir => assert.deepEqual(getJavaDeps(dir), []));
 });
 
