@@ -85,8 +85,16 @@ function runTests() {
   })) passed++; else failed++;
 
   if (test('normalizes a configured expanded IPv6 host', () => {
-    const set = buildAllowedHostnames('[0:0:0:0:0:0:0:1]');
-    assert.ok(set.has('[::1]'));
+    const set = buildAllowedHostnames('[2001:0db8:0:0:0:0:0:1]');
+    assert.ok(set.has('[2001:db8::1]'));
+  })) passed++; else failed++;
+
+  if (test('does not normalize malformed bracketed hosts', () => {
+    const fake = buildAllowedHostnames('[evil]@localhost');
+    assert.ok(fake.has('[evil]@localhost'));
+    const tabbed = buildAllowedHostnames('[2001:db8::1\t]');
+    assert.ok(tabbed.has('[2001:db8::1\t]'));
+    assert.strictEqual(tabbed.has('[2001:db8::1]'), false);
   })) passed++; else failed++;
 
   console.log('\nisAllowedHostHeader:');

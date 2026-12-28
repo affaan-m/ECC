@@ -1,5 +1,7 @@
 'use strict';
 
+const net = require('node:net');
+
 /**
  * Host/Origin gating for ECC's loopback HTTP servers (control pane, plan
  * canvas). DNS rebinding can point an attacker-controlled hostname at
@@ -15,6 +17,11 @@ const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 function normalizeHostname(hostname) {
   const lower = hostname.toLowerCase();
   if (!lower.startsWith('[')) return lower;
+  // Only normalize a complete, valid IPv6 literal. Malformed bracketed
+  // values (userinfo tricks, embedded tabs/control chars) are retained
+  // verbatim instead of being coerced into a valid hostname.
+  const inner = lower.endsWith(']') ? lower.slice(1, -1) : null;
+  if (inner === null || net.isIP(inner) !== 6) return lower;
   try {
     return new URL(`http://${lower}/`).hostname.toLowerCase();
   } catch {
