@@ -97,9 +97,14 @@ function runTests() {
       ['redis-cli -u redis://:PASS@cache.example.com:6379 ping', password],
       ["mongosh 'mongodb+srv://app:PASS@cluster0.example.net/prod'", password],
       ['psql "postgres://app:PASS@db.example.com/prod"', password],
+      ['curl "https://user:PASS@db.example.com?email=alice:other@query.example"', password],
+      ['curl "https://user:PASS@db.example.com#note:other@fragment.example"', password],
       ['pg_dump POSTGRES://app:PASS@a.example.com/x | psql postgres://app:PASS@b.example.com/x', password],
       ['psql postgres://app:PASS@db.example.com/prod', 'fake%40pass%2Fword'],
       ['psql postgres://app:PASS@db.example.com/prod', 'fake@pass'],
+      ['psql postgres://app:PASS@db.example.com/prod', 'foo"bar"'],
+      ['psql postgres://app:PASS@db.example.com/prod', "foo'bar'"],
+      ['psql postgres://app:PASS@db.example.com/prod', 'password=beta'],
       ['psql "postgres://app:PASS@db.example.com/prod"', 'fake\\$pass'],
       ['psql postgres://app@srv:PASS@srv.example.com/db', password],
       ['git clone https://john@corp.example:PASS@git.example.com/o/r.git', password],
@@ -123,6 +128,8 @@ function runTests() {
       'npm i pkg@1.2.3',
       'docker pull img:tag@sha256:abc',
       'echo file:///tmp/x :// done',
+      'curl https://example.com?email=alice:other@query.example',
+      'curl https://example.com#note:other@fragment.example',
     ]) {
       assert.deepStrictEqual(recorded(command), [command, command, command]);
     }

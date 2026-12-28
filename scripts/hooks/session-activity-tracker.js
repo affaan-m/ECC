@@ -63,7 +63,10 @@ function sanitizeParamValue(value, depth = 0) {
   if (typeof value === 'object') {
     const output = {};
     for (const [key, nested] of Object.entries(value).slice(0, 20)) {
-      output[key] = sanitizeParamValue(nested, depth + 1);
+      const namedCredential = typeof nested === 'string'
+        && containsSecrets(`${key}=synthetic-value`)
+        && containsSecrets(`${key}=${nested}`);
+      output[key] = namedCredential ? '<REDACTED>' : sanitizeParamValue(nested, depth + 1);
     }
     return output;
   }

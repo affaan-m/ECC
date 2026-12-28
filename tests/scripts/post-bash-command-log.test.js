@@ -83,6 +83,8 @@ if (
       assert.ok(sanitized.includes('<REDACTED>'), `no redaction marker: ${sanitized}`);
     }
     assert.strictEqual(sanitizeCommand(`echo ${FAKE_ANTHROPIC_KEY} > key.txt`), 'echo <REDACTED> > key.txt');
+    const ansiToken = `ghp_\x1b[32m${'A'.repeat(36)}\x1b[0m`;
+    assert.strictEqual(sanitizeCommand(`echo ${ansiToken}`), 'echo <REDACTED>');
   })
 )
   passed++;
@@ -351,11 +353,16 @@ if (
       ['redis-cli -u redis://:PASS@cache.example.com:6379 ping', FAKE_VALUE],
       ["mongosh 'mongodb+srv://app:PASS@cluster0.example.net/prod'", FAKE_VALUE],
       ['psql "postgres://app:PASS@db.example.com/prod"', FAKE_VALUE],
+      ['curl "https://user:PASS@db.example.com?email=alice:other@query.example"', FAKE_VALUE],
+      ['curl "https://user:PASS@db.example.com#note:other@fragment.example"', FAKE_VALUE],
       ['pg_dump POSTGRES://app:PASS@a.example.com/x | psql postgres://app:PASS@b.example.com/x', FAKE_VALUE],
       ['psql postgres://app:PASS@db.example.com/prod', 'fake%40pass%2Fword'],
       ['psql postgres://app:PASS@db.example.com/prod', '12345'],
       // An unescaped @ or an escaped shell character is still password text.
       ['psql postgres://app:PASS@db.example.com/prod', 'fake@pass'],
+      ['psql postgres://app:PASS@db.example.com/prod', 'foo"bar"'],
+      ['psql postgres://app:PASS@db.example.com/prod', "foo'bar'"],
+      ['psql postgres://app:PASS@db.example.com/prod', 'password=beta'],
       ['psql "postgres://app:PASS@db.example.com/prod"', 'fake\\$pass'],
       // So is everything after the first colon when the user name holds an @.
       ['psql postgres://app@srv:PASS@srv.example.com/db', FAKE_VALUE],
@@ -408,6 +415,8 @@ if (
       'npm i pkg@1.2.3',
       'docker pull img:tag@sha256:abc',
       'echo file:///tmp/x :// done',
+      'curl https://example.com?email=alice:other@query.example',
+      'curl https://example.com#note:other@fragment.example',
     ];
     for (const command of commands) {
       assert.strictEqual(sanitizeCommand(command), command);
@@ -746,6 +755,9 @@ if (
     assert.strictEqual(sanitizeCommand(`cat <<A <<B\nhello\nA\npassword= ${FAKE_VALUE}\nB`),
       'cat <<A <<B hello A password=<REDACTED> B');
     assert.strictEqual(sanitizeCommand('env PASSWORD= git status'), 'env PASSWORD= git status');
+    assert.strictEqual(sanitizeCommand('# API_TOKEN= opaque-canary'), '# API_TOKEN= <REDACTED>');
+    assert.strictEqual(sanitizeCommand('PASSWORD=\rcanary ./client'), 'password=<REDACTED> ./client');
+    assert.strictEqual(sanitizeCommand('app --password=first\rtail --next'), 'app --password=<REDACTED> --next');
     assert.strictEqual(sanitizeCommand('FOO=1 PASSWORD= git status'), 'FOO=1 PASSWORD= git status');
     assert.strictEqual(sanitizeCommand('(PASSWORD= cmd)'), '(PASSWORD= cmd)');
     assert.strictEqual(sanitizeCommand('echo $(PASSWORD= cmd)'), 'echo $(PASSWORD= cmd)');
@@ -790,6 +802,10 @@ if (
     assert.strictEqual(
       sanitizeCommand("cat <<EOF\nIt's fine\npassword=supersecret\nEOF\ngit status"),
       "cat <<EOF It's fine password=<REDACTED> EOF git status"
+    );
+    assert.strictEqual(
+      sanitizeCommand(`cat <<$'EOF'\nhello\nEOF\napp --password=${FAKE_VALUE}; git status`),
+      "cat <<$'EOF' hello EOF app --password=<REDACTED>; git status"
     );
     assert.strictEqual(
       sanitizeCommand("cat <<EOF\ndon't\nEOF\npassword=supersecret\ngit status"),

@@ -25,8 +25,8 @@ const ASSIGNMENT_SOURCE = /(?<![\w.-])([\w.-]+)(["']?)\s*([:=]|\s)\s*/.source;
 // that can hold spaces, so it is redacted to the end. A bare value after a quoted
 // JSON key ends at the next field; any other (`NAME=a,b`, `secret: a,b`, or
 // concatenated segments like `TOKEN=abc"def ghi"jkl`) runs to the next space.
-const JSON_FIELD_VALUE_SOURCE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|[^\s,;}\]"']+/.source;
-const TEXT_VALUE_SOURCE = /[{[].*|(?:\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"'\\])+(?:["']\S*)?|["']\S*/.source;
+const JSON_FIELD_VALUE_SOURCE = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[{[].*|[^ \t\r\n,;}\]"']+/.source;
+const TEXT_VALUE_SOURCE = /[{[].*|(?:\\.|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^ \t\r\n"'\\])+(?:["'][^ \t\r\n]*)?|["'][^ \t\r\n]*/.source;
 const DIGEST_PARAMS_SOURCE = /(?:[A-Za-z_][\w-]*=(?:"(?:\\.|[^"\\])*"|[^\s,]+)(?:\s*,\s*|(?=\s*$)))+/.source;
 const KNOWN_AUTH_SCHEME = /^(?:bearer|basic|token|bot|negotiate|digest|ntlm)\s+/i;
 const AUTH_SCHEME_TOKEN = /^[A-Za-z][A-Za-z0-9!#$%&'*+\-.^_`|~]*\s+/;
@@ -46,7 +46,8 @@ function matchAuthScheme(afterMatch, isAuthHeader, isAuth, separator) {
     if (nextAssign && isTokenCount(nextAssign[1], nextAssign[3], nextAssign[2])) return null;
     return tok;
   }
-  if (isAuthHeader || isAuth) return KNOWN_AUTH_SCHEME.exec(afterMatch);
+  if (isAuthHeader) return AUTH_SCHEME_TOKEN.exec(afterMatch);
+  if (isAuth) return KNOWN_AUTH_SCHEME.exec(afterMatch);
   return /^(?:bearer|basic|token|bot)\s+/i.exec(afterMatch);
 }
 
@@ -68,7 +69,8 @@ function redactCredentialValues(text) {
     const isAuth = /^auth$/i.test(match[1]);
     const afterMatch = text.slice(match.index + match[0].length);
     const isKnownScheme = /^(?:bearer|basic|token|bot|negotiate|digest|ntlm)\s+/i.test(afterMatch);
-    if (isAuthHeader && match[3] !== ':' && match[3] !== '=' && !isKnownScheme) continue;
+    const isSchemeDocumentation = /^scheme\s+documentation(?:\s|$)/i.test(afterMatch);
+    if (isAuthHeader && match[3] !== ':' && match[3] !== '=' && !isKnownScheme && isSchemeDocumentation) continue;
     const authScheme = (match[3] !== '=' || isAuthHeader || isAuth)
       ? matchAuthScheme(afterMatch, isAuthHeader, isAuth, match[3])
       : null;
@@ -117,8 +119,20 @@ const PRIVATE_KEY_BLOCK =
   /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g;
 
 // The password in `scheme://user:PASSWORD@host`; scheme, user and host stay
-// readable. Stop at URL path and summary boundaries.
-const URL_PASSWORD = /(:\/\/[^\s:/"]*:)[^\s/"]+(?=@)/g;
+// readable. Quotes can be shell fragments inside the password. URL paths,
+// queries and fragments remain outside the match.
+const URL_PASSWORD = /(:\/\/[^\s:/?#"']*:)(?:[^\s/?#"'\\]|\\.|"(?:\\.|[^"\\])*"|'[^']*)+(?=@)/g;
+const URL_NAMED_CREDENTIAL = /;(?:user(?:name)?|passw(?:or)?d|secret|token|api[_-]?key)=/i;
+const URL_JSON_FIELD_BOUNDARY = /","[\w.-]+":"[^"]*$/;
+
+function redactUrlPasswords(text) {
+  return text.replace(URL_PASSWORD, (match, prefix) => {
+    const password = match.slice(prefix.length);
+    return URL_NAMED_CREDENTIAL.test(password) || URL_JSON_FIELD_BOUNDARY.test(password)
+      ? match
+      : `${prefix}<REDACTED>`;
+  });
+}
 
 // JWT header detection. A header is base64url JSON, so it starts with `ey`
 // or `ew` when the opening brace is followed by a quote or whitespace.
@@ -200,10 +214,10 @@ function redactSecrets(value) {
     .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/\bsk-[A-Za-z0-9_-]{20,}/g, '<REDACTED>')
     .replace(/[A-Za-z0-9_.-]+/g, redactJwtsInChain);
-  return redactCredentialValues(masked)
+  const assigned = redactCredentialValues(redactUrlPasswords(masked))
     .replace(/\bgh[pousr]_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(URL_PASSWORD, '$1<REDACTED>');
+    .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>');
+  return redactUrlPasswords(assigned);
 }
 
 // True when redactSecrets would hide any part of the text. Line breaks are

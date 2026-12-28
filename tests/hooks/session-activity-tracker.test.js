@@ -419,6 +419,27 @@ function runTests() {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }) ? passed++ : failed++);
 
+  (test('redacts credential-named structured parameters at every depth', () => {
+    const row = buildActivityRow({
+      session_id: 'structured-secrets',
+      tool_name: 'CustomTool',
+      tool_input: {
+        password: 'alpha-beta',
+        nested: { api_key: 'gamma-delta' },
+        max_tokens: 42,
+        prompt_tokens: '12',
+        auth_method: 'oidc',
+      },
+    }, {});
+    assert.deepStrictEqual(JSON.parse(row.input_params_json), {
+      password: '<REDACTED>',
+      nested: { api_key: '<REDACTED>' },
+      max_tokens: 42,
+      prompt_tokens: '12',
+      auth_method: 'oidc',
+    });
+  }) ? passed++ : failed++);
+
   for (const [label, eccId, payloadId, legacyId, expectedId] of [
     ['harness payload keeps its identity despite an inherited ECC environment', 'ecc-native-owner', 'claude-conversation', 'stale-parent', 'claude-conversation'],
     ['standalone payload wins over a stale legacy environment', '', 'claude-standalone', 'stale-parent', 'claude-standalone'],

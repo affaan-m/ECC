@@ -106,9 +106,9 @@ function isTokenCount(name, value) {
 // A whole name and its separator. A name starts only where a run of name
 // characters starts, so each run is scanned once and long commands stay linear.
 // Shell word-splitting whitespace (POSIX blank + newline). Nonbreaking spaces
-// (`\u00a0`) are NOT shell separators in bash, so using `[ \t\r\n]` prevents
+// (`\u00a0`) are NOT shell separators in bash, so using `[ \t\n]` prevents
 // password tails after `\u00a0` from escaping redaction.
-const ASSIGNMENT_KEY = /(?<![\w.-])([\w.-]+)(?:[ \t\r\n]*[:=][ \t\r\n]*|[ \t\r\n]+)/g;
+const ASSIGNMENT_KEY = /(?<![\w.-])([\w.-]+)(?:[ \t\n]*[:=][ \t\n]*|[ \t\n]+)/g;
 
 function isQuoteStart(text, i) {
   return text[i] === '"' || text[i] === "'" || (text[i] === '$' && text[i + 1] === "'");
@@ -140,7 +140,7 @@ function wordEnd(text, start) {
     else if (text[i] === '(') { delimiters.push(')'); i++; }
     else if (text[i] === '{' && text[i - 1] === '$') { delimiters.push('}'); i++; }
     else if (delimiters.length > 0 && text[i] === delimiters[delimiters.length - 1]) { delimiters.pop(); i++; }
-    else if (delimiters.length === 0 && (/[ \t\r\n]/.test(text[i]) || /[;|&]/.test(text[i]))) break;
+    else if (delimiters.length === 0 && (/[ \t\n]/.test(text[i]) || /[;|&]/.test(text[i]))) break;
     else i++;
   }
   return Math.min(i, text.length);
@@ -183,6 +183,7 @@ function unquoteHeredocDelim(raw) {
   let out = '';
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i];
+    if (ch === '$' && raw[i + 1] === "'") continue;
     if (ch === "'") {
       const end = raw.indexOf("'", i + 1);
       if (end < 0) {
@@ -207,7 +208,7 @@ function unquoteHeredocDelim(raw) {
 }
 
 function isShellWordBreak(ch) {
-  return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n'
+  return ch === ' ' || ch === '\t' || ch === '\n'
     || ch === ';' || ch === '|' || ch === '&' || ch === '<'
     || ch === '>' || ch === '(' || ch === ')';
 }
@@ -311,7 +312,7 @@ function enclosedEnd(text, start, open) {
     // follows the quote instead, the quote state was misread; fall back to
     // redacting the whole word so nothing leaks.
     const next = text[start + 1];
-    return next === undefined || /[ \t\r\n]/.test(next) ? start : wordEnd(text, start);
+    return next === undefined || /[ \t\n]/.test(next) ? start : wordEnd(text, start);
   }
   let i = start;
   while (i < text.length && text[i] !== close) i += escapes && text[i] === '\\' ? 2 : 1;
@@ -366,7 +367,7 @@ function stepTrackerSub(text, s, ch) {
 }
 
 function stepTrackerPlain(text, s, index, ch) {
-  if (ch === ' ' || ch === '\t' || ch === '\r') { s.inAssignValue = false; s.wordStart = true; s.pos++; return; }
+  if (ch === ' ' || ch === '\t') { s.inAssignValue = false; s.wordStart = true; s.pos++; return; }
   if (ch === '\n' || ch === ';' || ch === '|' || ch === '&') {
     s.inAssignValue = false; s.prefixOk = true; s.wordStart = true; s.pos++; return;
   }
@@ -469,7 +470,8 @@ function redactAssignments(text) {
     if (effectiveOpen === null && !heredocRange
       && /^[A-Za-z_]\w*$/.test(match[1])
       && match[0].slice(match[1].length).startsWith('=')
-      && /=[ \t\r\n]+$/.test(match[0]) && startsShellCommandAt(match.index)) continue;
+      && /=[ \t\n]+$/.test(match[0]) && !quoteState.inComment
+      && startsShellCommandAt(match.index)) continue;
     const end = effectiveOpen === null
       ? (heredocRange ? dataValueEnd(text, valueStart, heredocRange[1]) : wordEnd(text, valueStart))
       : enclosedEnd(text, valueStart, effectiveOpen);
@@ -490,24 +492,35 @@ function redactAssignments(text) {
 }
 
 // The password in `scheme://user:PASSWORD@host`; scheme, user and host stay
-// readable. A match cannot run past the next `/`, space or `"`, so `host:port/a@b` is
-// kept and no text is scanned from two `://` starts. Applied last: after a
-// port, a named credential whose value has an `@` would otherwise lose the
-// name the rules above look for.
-const URL_PASSWORD = /(:\/\/[^\s:/"]*:)[^\s/"]+(?=@)/g;
+// readable. Quotes can be shell fragments inside the password. URL paths,
+// queries and fragments remain outside the match.
+const URL_PASSWORD = /(:\/\/[^\s:/?#"']*:)(?:[^\s/?#"'\\]|\\.|"(?:\\.|[^"\\])*"|'[^']*)+(?=@)/g;
+const URL_NAMED_CREDENTIAL = /;(?:user(?:name)?|passw(?:or)?d|secret|token|api[_-]?key)=/i;
+const URL_JSON_FIELD_BOUNDARY = /","[\w.-]+":"[^"]*$/;
+
+function redactUrlPasswords(text) {
+  return text.replace(URL_PASSWORD, (match, prefix) => {
+    const password = match.slice(prefix.length);
+    return URL_NAMED_CREDENTIAL.test(password) || URL_JSON_FIELD_BOUNDARY.test(password)
+      ? match
+      : `${prefix}<REDACTED>`;
+  });
+}
 
 function sanitizeCommand(command) {
   const masked = String(command || '')
+    // Keep this standalone hook consistent with scripts/lib/utils.js.
+    // eslint-disable-next-line no-control-regex
+    .replace(/\x1b(?:\[[0-9;?]*[A-Za-z]|\][^\x07\x1b]*(?:\x07|\x1b\\)|\([A-Z]|[A-Z])/g, '')
     .replace(/-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g, '<REDACTED>')
     .replace(/\bsk-[A-Za-z0-9_-]{20,}/g, '<REDACTED>')
     .replace(/[A-Za-z0-9_.-]+/g, redactJwtsInChain);
-  return redactAssignments(masked)
+  const assigned = redactAssignments(redactUrlPasswords(masked))
     .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/gh[pousr]_[A-Za-z0-9_]+/g, '<REDACTED>')
-    .replace(/github_pat_[A-Za-z0-9_]+/g, '<REDACTED>')
-    .replace(URL_PASSWORD, '$1<REDACTED>')
-    .replace(/\n/g, ' ');
+    .replace(/github_pat_[A-Za-z0-9_]+/g, '<REDACTED>');
+  return redactUrlPasswords(assigned).replace(/\n/g, ' ');
 }
 
 // The logs hold every Bash command, so they are owner-only and size-capped:

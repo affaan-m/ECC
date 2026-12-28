@@ -41,6 +41,7 @@ test('preserves numeric token limits and usage counts with prefixes or qualifier
 });
 
 test('redacts concatenated quoted and bare segments and unmatched quotes', () => {
+  assert.strictEqual(redactSecrets('password=abc\u00a0def-SECRETTAIL'), 'password=<REDACTED>');
   assert.strictEqual(redactSecrets('TOKEN=abc"def ghi"jkl next=1'), 'TOKEN=<REDACTED> next=1');
   assert.strictEqual(redactSecrets("TOKEN=abc'def ghi'jkl next=1"), 'TOKEN=<REDACTED> next=1');
   assert.strictEqual(redactSecrets("PASSWORD=abc'def123 next=1"), 'password=<REDACTED> next=1');
