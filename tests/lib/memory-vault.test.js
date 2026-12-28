@@ -522,11 +522,15 @@ test('rejects JWTs and credentials embedded in URLs as suspected secrets', () =>
   const fixture = createFixture();
   try {
     const jwt = `eyJ${'h'.repeat(20)}.${'p'.repeat(24)}.${'s'.repeat(24)}`;
-    assert.deepStrictEqual(findPotentialSecrets(`Bearer ${jwt}`), ['JSON Web Token']);
-    assert.throws(
-      () => saveMemory({ title: 'JWT', body: `Authorization: Bearer ${jwt}` }, fixedOptions(fixture.roots)),
-      /suspected secret/i
-    );
+    const shortClaimsJwt = `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.${'s'.repeat(43)}`;
+    const spacedHeaderJwt = `eyAiYWxnIjoiSFMyNTYiLCJ0eXAiOiJKV1QiIH0.eyJzdWIiOiIxMjM0NTY3ODkwIn0.${'s'.repeat(43)}`;
+    for (const candidate of [jwt, shortClaimsJwt, spacedHeaderJwt]) {
+      assert.deepStrictEqual(findPotentialSecrets(`Bearer ${candidate}`), ['JSON Web Token']);
+      assert.throws(
+        () => saveMemory({ title: 'JWT', body: `Authorization: Bearer ${candidate}` }, fixedOptions(fixture.roots)),
+        /suspected secret/i
+      );
+    }
     for (const url of [
       'https://deploy:fixture-pass@example.invalid/repo.git',
       'postgresql://fixture-token@db.example.invalid/app',
@@ -537,14 +541,25 @@ test('rejects JWTs and credentials embedded in URLs as suspected secrets', () =>
         /suspected secret/i
       );
     }
-    assert.deepStrictEqual(
-      findPotentialSecrets('https://example.invalid/@scope/package and https://example.invalid/docs'),
-      []
-    );
+    for (const url of [
+      'https://example.invalid/@scope/package',
+      'https://example.invalid/docs',
+      'https://example.invalid?email=dev@example.invalid',
+      'https://example.invalid#@anchor',
+    ]) {
+      assert.deepStrictEqual(findPotentialSecrets(url), [], url);
+    }
     assert.deepStrictEqual(findPotentialSecrets('The token rotation note is not a secret.'), []);
   } finally {
     fs.rmSync(fixture.root, { force: true, recursive: true });
   }
+});
+
+test('scans repeated token prefixes without quadratic backtracking', () => {
+  const started = Date.now();
+  assert.deepStrictEqual(findPotentialSecrets('eyJ-'.repeat(16000)), []);
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 500, `Secret scan took ${elapsed} ms`);
 });
 
 test('rejects GitHub user-to-server (ghu_) tokens as suspected secrets', () => {
