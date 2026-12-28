@@ -1319,14 +1319,13 @@ def _assign_unique_slugs(items: list, slug_fn) -> list:
     return assigned
 
 
-# Kana and Chinese characters: no spaces between words, so every pair of
-# neighbouring characters counts as a keyword.
+# Kana and Chinese characters: no spaces between words.
 UNSPACED_RUN = re.compile('[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]+')
-HAN_PAIR = re.compile('[\u3005\u3400-\u4dbf\u4e00-\u9fff]{2}')
-KATAKANA_PAIR = re.compile('[\u30a0-\u30ff]{2}')
-# A character with an ending, as in the verb 読む, but not with a particle: 本を.
-KANJI_STEM = re.compile('[\u3005\u3400-\u4dbf\u4e00-\u9fff](?![をのにはがとでへも])[\u3040-\u309f]')
-AFTER_WORD_START = re.compile('(?![をのにはがとでへも])[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]{2}')
+HAN = '[\u3005\u3400-\u4dbf\u4e00-\u9fff]'
+HAN_RUN = re.compile(HAN + '{2,}')
+# A character with its ending, as in the verb 読む, but not with a particle: 本を.
+STEM = HAN + '(?:(?![をのにはがとでへも])[\u3041-\u3096])+'
+JAPANESE_WORD = re.compile(f'[\u30a1-\u30fa\u30fc-\u30fe]{{2,}}|(?<!{HAN})(?:{STEM})+')
 # "When", "before" and "after" around such a run, as in 审查代码时.
 UNSPACED_STOP = re.compile('^(?:每?[当當]|在)|(?:的?[时時]候?|[之以]?[前后後])$')
 
@@ -1342,9 +1341,11 @@ def _other_script_keywords(run: str) -> set:
     keywords = set()
     for chars in UNSPACED_RUN.findall(run):
         chars = UNSPACED_STOP.sub('', chars)
-        pairs = {chars[i:i + 2] for i in range(len(chars) - 1)}
-        # Two hiragana are an ending or a particle, not a topic.
-        keywords |= {p for p in pairs if not re.match('[\u3040-\u309f]{2}', p)}
+        # Katakana words and verbs are whole words. Nothing shows where Chinese
+        # words end, so there every pair of neighbouring characters counts.
+        keywords.update(JAPANESE_WORD.findall(chars))
+        for han in HAN_RUN.findall(JAPANESE_WORD.sub(' ', chars)):
+            keywords.update(han[i:i + 2] for i in range(len(han) - 1))
     # Up to three letters are mostly particles and prepositions. A Korean
     # syllable counts as its two or three letters.
     keywords |= {w for w in UNSPACED_RUN.split(run) if len(unicodedata.normalize('NFD', w)) > 3}
@@ -1366,36 +1367,27 @@ def _trigger_keywords(trigger: str) -> set:
 def _count_words(keywords: set) -> int:
     """How many words a set of keywords stands for.
 
-    Overlapping pairs of characters can be one word: 数据库 (database) is two
-    pairs. A chain of katakana pairs counts as one word, a chain of Chinese
-    characters as one word per two characters. A verb such as 読み込む counts once.
+    Overlapping pairs of Chinese characters can be one word: 数据库 (database)
+    is two pairs. A chain of pairs counts as one word per two characters.
     """
-    han = {k for k in keywords if HAN_PAIR.fullmatch(k)}
-    katakana = {k for k in keywords if KATAKANA_PAIR.fullmatch(k)}
-
-    def chains(pairs):
-        ends = {pair[1] for pair in pairs}
-        return sum(pair[0] not in ends for pair in pairs) or bool(pairs)
-
-    spaced = sum(not UNSPACED_RUN.match(k) for k in keywords)
-    verbs = ({k[0] for k in keywords if KANJI_STEM.fullmatch(k)}
-             - {k[1] for k in keywords if AFTER_WORD_START.fullmatch(k)})
-    return spaced + chains(katakana) + (len(han) + chains(han)) // 2 + len(verbs)
+    pairs = {k for k in keywords if len(k) == 2 and HAN_RUN.match(k)}
+    ends = {pair[1] for pair in pairs}
+    chains = sum(pair[0] not in ends for pair in pairs) or bool(pairs)
+    return len(keywords - pairs) + (len(pairs) + chains) // 2
 
 
 def _cluster_label(keywords: set, trigger: str) -> str:
     """Name a cluster by up to four shared keywords, given one of its triggers.
 
-    Pairs of characters are joined again the way they stand in the trigger.
+    Keywords of scripts without spaces stand the way they do in the trigger.
     """
-    pairs = {k for k in keywords if UNSPACED_RUN.match(k)}
-    label = sorted(keywords - pairs)
-    if pairs:
+    unspaced = {k for k in keywords if UNSPACED_RUN.match(k)}
+    label = sorted(keywords - unspaced)
+    if unspaced:
         text = unicodedata.normalize('NFC', str(trigger or '').lower())
-        label += ''.join(
-            char if text[i:i + 2] in pairs or text[max(i - 1, 0):i + 1] in pairs else ' '
-            for i, char in enumerate(text)
-        ).split()
+        shown = {i + n for k in unspaced for i in range(len(text)) if text.startswith(k, i)
+                 for n in range(len(k))}
+        label += ''.join(c if i in shown else ' ' for i, c in enumerate(text)).split()
     return ' '.join(label[:4])
 
 

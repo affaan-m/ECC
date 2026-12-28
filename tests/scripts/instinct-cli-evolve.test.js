@@ -155,8 +155,8 @@ test('triggers in other scripts cluster like English ones', () => {
     // No spaces between words, and readable again in the cluster name.
     ['数据库迁移脚本', '编写数据库迁移脚本时', '审查数据库迁移脚本时'],
     ['组件 单元测试', '为新组件编写单元测试时', '为修改过的组件运行单元测试时'],
-    ['データベースの移行スクリプトを', 'データベースの移行スクリプトを書くとき', 'データベースの移行スクリプトをレビューするとき'],
-    ['ファイルを読み込む', 'ファイルを読み込むとき', '古いファイルを読み込むとき'],
+    ['データベース 移行スクリプト', 'データベースの移行スクリプトを書くとき', 'データベースの移行スクリプトをレビューするとき'],
+    ['ファイル 読み込む', 'ファイルを読み込むとき', '古いファイルを読み込むとき'],
   ];
   for (const [label, first, second] of cases) {
     const root = createTempDir();
@@ -183,6 +183,8 @@ test('one shared word or a preposition does not cluster triggers in other script
     writeInstinct(root, 'zh-commit', '提交代码时');
     writeInstinct(root, 'zh-query-database', '查询数据库时');
     writeInstinct(root, 'zh-backup-database', '当备份数据库的时候');
+    writeInstinct(root, 'ja-read', 'ファイルを読み込むとき');
+    writeInstinct(root, 'ja-write', 'ファイルを書き込むとき');
     writeInstinct(root, 'ja-test', 'テストするとき');
     writeInstinct(root, 'ja-deploy', 'デプロイするとき');
     writeInstinct(root, 'ja-check-database', 'データベースを確認するとき');
