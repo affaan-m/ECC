@@ -99,6 +99,7 @@ function runBackgroundJobTests() {
       'npm run build\nnpm run dev &',
       // An apostrophe in a comment does not hide the job that follows it.
       "# the app's server\nnpm run dev & sleep 5 && curl 'http://localhost:3000'",
+      'npm run dev -- --port "$(node -p "Number(3000)")" & echo "ready"',
     ]) {
       (test(`leaves a command with a job and a foreground part alone: ${JSON.stringify(command)}`, () => {
         assert.strictEqual(rewriteOnUnix(command), command);

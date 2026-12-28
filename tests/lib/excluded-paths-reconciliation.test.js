@@ -208,9 +208,9 @@ test('never overwrites a replacement file created during quarantine recovery', (
         return true;
       }
     );
-    const destinationStat = fs.lstatSync(destinationPath, { bigint: true });
+    const destinationStat = statFile(destinationPath);
     const userStat = fs.fstatSync(userDescriptor, { bigint: true });
-    const retainedStat = fs.lstatSync(quarantinePath, { bigint: true });
+    const retainedStat = statFile(quarantinePath);
     const managedStat = fs.fstatSync(originalDescriptor, { bigint: true });
     assert.strictEqual(destinationStat.dev, userStat.dev);
     assert.strictEqual(destinationStat.ino, userStat.ino);

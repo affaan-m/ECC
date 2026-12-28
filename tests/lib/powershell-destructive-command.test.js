@@ -627,12 +627,20 @@ test('foreach boundaries preserve stop-parsing readings', () => {
   expectSafe('foreach ($x in 1..3) { cmd --% /c echo "a & b" (c) {d} }\nGet-Date');
 });
 
-test('foreach readings preserve call-site ordering for later definitions', () => {
+test('call-site ordering survives later definitions and unused blocks', () => {
   for (const command of [
     '$b = $env:P\n& $b -Force C:/tmp/demo\nforeach ($x in 1) { 1 }\n$b = { Get-Date }',
     'foreach ($x in 1..3) { $x }\n& $tool\n$tool = { Get-Date }',
   ]) expectRules(command, [RULES.DYNAMIC_EXECUTION]);
-  expectSafe('$tool = { Get-Date }\nforeach ($x in 1) { 1 }\n& $tool');
+  for (const command of [
+    '$b = { Get-Date }; function unused { & $b }; $b = { Remove-Item -Force C:/tmp/demo }; . $b',
+    '$b = { Get-Date }; & $b\n$b = { Remove-Item -Force C:/tmp/demo }; icm $b',
+  ]) expectRules(command, [RULES.REMOVE_FORCE]);
+  for (const command of [
+    '$tool = { Get-Date }\nforeach ($x in 1) { 1 }\n& $tool',
+    '$b = { Remove-Item -Force C:/tmp/demo }\n$unused = { & $b }',
+    `Write-Output ${'`a'.repeat(15)}; $b = { Get-Date }; & $b`,
+  ]) expectSafe(command);
 });
 
 test('what follows a foreach statement is still scanned', () => {

@@ -44,7 +44,7 @@ function mayRunChildProcess(command, platform = process.platform) {
 // comments, expansions and substitutions with nothing quoted or nested inside
 // (`$((a & b))`, `${x//&/y}`, `$(a & b)`), `&&`, `|&` and redirections
 // (`2>&1`, `&>`, `<&`).
-const NOT_A_JOB_RE = /\\[\s\S]|\$'(?:\\[\s\S]|[^\\'])*'|"\$\([^)]*\)"|'[^']*'|"(?:\\[\s\S]|[^\\"])*"|\$\(\([^()'"`\\]*\)\)|\$\([^()'"`\\]*\)|\$\{[^{}'"`\\]*\}|`[^`'"\\]*`|(?<![^\s;&|()])#[^\n]*|&&|&>|[|<>]&/g;
+const NOT_A_JOB_RE = /\\[\s\S]|\$'(?:\\[\s\S]|[^\\'])*'|"\$\((?:\\[\s\S]|"(?:\\[\s\S]|[^\\"])*"|'[^']*'|[^)])*\)"|'[^']*'|"(?:\\[\s\S]|[^\\"])*"|\$\(\([^()'"`\\]*\)\)|\$\([^()'"`\\]*\)|\$\{[^{}'"`\\]*\}|`[^`'"\\]*`|(?<![^\s;&|()])#[^\n]*|&&|&>|[|<>]&/g;
 // What is left of an expansion or substitution that could not be read whole.
 const UNREAD_EXPANSION_RE = /\$(?:\(|\{|\[)|`/;
 

@@ -1911,7 +1911,7 @@ function recordInvocation(state, commandName, index) {
   state.invokedCommands.add(commandName);
   const sites = state.invocationSites.get(commandName) || [];
   if (index === undefined) {
-    if (sites.length === 0) sites.push(null);
+    if (!sites.includes(null)) sites.push(null);
   } else if (!sites.includes(index)) {
     sites.push(index);
   }
@@ -2678,7 +2678,7 @@ function recordInvokedBlockVariables(unquoted, state, dropped = []) {
   while ((invokedBlockMatch = invokedBlockVariable.exec(unquoted)) !== null) {
     recordInvocation(state, invokedBlockMatch[1].toLowerCase(), unmaskedOffset(dropped, invokedBlockMatch.index));
   }
-  const invokedMember = /(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.[A-Za-z_][\w-]*)+)\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/gi;
+  const invokedMember = /(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.[A-Za-z_][\w-]*)*)\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/gi;
   while ((invokedBlockMatch = invokedMember.exec(unquoted)) !== null) {
     recordInvocation(state, invokedBlockMatch[1].toLowerCase(), unmaskedOffset(dropped, invokedBlockMatch.index));
   }
@@ -2733,7 +2733,6 @@ function recordClassInvocations(commandName, tokens, executable, scan) {
   );
   if (invokedVariable) {
     state.invokedVariables.add(invokedVariable[1].toLowerCase());
-    recordInvocation(state, invokedVariable[1].toLowerCase());
   }
   if (commandName === '.' && tokens[1]) {
     recordInvocation(state, commandBasename(tokens[1]));
@@ -2819,7 +2818,9 @@ function scanStatementSegment(statement, index, scan) {
   if (executable.firstTokenQuoted && !segmentTokens.invokedByCallOperator) return null;
 
   const commandName = commandBasename(tokens[0]);
-  recordInvocation(state, commandName);
+  if (!(segmentTokens.invokedByCallOperator && variableReference(commandName))) {
+    recordInvocation(state, commandName);
+  }
   scanAliasInvocation(commandName, tokens, executable, scan);
   recordClassInvocations(commandName, tokens, executable, scan);
   markPowerShellElevation(tokens, scan.analysis);
@@ -2906,7 +2907,9 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   registerDeferredBindings(state, deferredFunctions.map(definition => ({
     ...definition, depth, blockDepth: blockDepth + 1
   })), assignments, dropped);
-  recordCallOperatorVariableInvocations(unquoted, state, dropped);
+  const invocationDropped = [];
+  const invocationText = maskQuotedStrings(outer, invocationDropped);
+  recordCallOperatorVariableInvocations(invocationText, state, invocationDropped);
   recordInvokedBlockVariables(unquoted, state, dropped);
   for (const entry of bodies) {
     if (entry.isScriptBlock) {
@@ -2924,7 +2927,9 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
 }
 
 function invocationIndexes(state, commandName) {
-  const explicit = (state.invocationSites.get(commandName) || []).filter(index => Number.isInteger(index));
+  const sites = state.invocationSites.get(commandName) || [];
+  const explicit = sites.filter(index => Number.isInteger(index));
+  if (sites.includes(null)) explicit.push(Number.POSITIVE_INFINITY);
   return explicit.length > 0 ? explicit : [Number.POSITIVE_INFINITY];
 }
 
