@@ -97,7 +97,7 @@ function stashCodeSpans(text, stash) {
 
 // The escaped target of a link or image: (url "title") or (url). The URL may
 // hold balanced parentheses, as in .../wiki/Set_(mathematics).
-const TARGET = String.raw`\((?:\s*([^\s()]*(?:\([^\s()]*\)[^\s()]*)*)\s+(&quot;|&#39;)((?:(?!\3).)*)\3\s*|((?:[^()]|\([^()]*\))*))\)`;
+const TARGET = String.raw`\((?:\s*((?:[^\s()]|\([^\s()]*\))+)\s+(&quot;|&#39;)((?:\\\3|(?!\3).)*)\3\s*|((?:[^()]|\([^()]*\))*))\)`;
 const IMAGE_RE = new RegExp(String.raw`!\[([^\]]*)\]` + TARGET, 'gs');
 const LINK_RE = new RegExp(String.raw`\[([^\]]+)\]` + TARGET, 'gs');
 
@@ -115,7 +115,7 @@ function renderInline(rawText) {
     while (text.includes(TOKEN_OPEN)) text = text.replace(TOKEN_RE, (_m, idx) => sources[Number(idx)]);
     return text;
   };
-  const titleAttribute = (title) => (title === undefined ? '' : ' title="' + literal(title) + '"');
+  const titleAttribute = (title) => (title === undefined ? '' : ' title="' + literal(title).replace(/\\(&quot;|&#39;)/g, '$1') + '"');
 
   let s = escapeHtml(rawText);
 

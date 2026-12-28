@@ -463,10 +463,18 @@ function runTests() {
       );
       assert.strictEqual(renderMarkdown(`![a](b.png "${title}")`), `<p><img src="b.png" alt="a" title="${title}"></p>`);
     }
+    assert.match(renderMarkdown('[a](b.md "Use \\"quoted\\" text")'), /href="b\.md" title="Use &quot;quoted&quot; text"/);
+    assert.match(renderMarkdown('![a](b.png "Use \\"quoted\\" text")'), /src="b\.png" alt="a" title="Use &quot;quoted&quot; text"/);
     assert.strictEqual(
       renderMarkdown('[a](b.png "x") and [c](d.png "y")'),
       '<p><a href="b.png" title="x">a</a> and <a href="d.png" title="y">c</a></p>'
     );
+  })) passed++; else failed++;
+
+  if (test('a long run of spaces in a link target is read quickly', () => {
+    const started = performance.now();
+    renderMarkdown('[x](' + ' '.repeat(100000) + ')');
+    assert.ok(performance.now() - started < 1000);
   })) passed++; else failed++;
 
   if (test('mailto link allowed without target/rel', () => {
