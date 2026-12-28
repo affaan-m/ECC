@@ -1256,7 +1256,8 @@ def _evolved_name(trigger: str, instinct_id: str, max_length: int, suffix: str =
         return _truncate_slug(slug, max_length)
     id_slug = re.sub(r'[^a-z0-9]+', '-', str(instinct_id or '').lower()).strip('-')
     if not re.search(r'[a-z]', id_slug):
-        id_slug = slug or id_slug or f"instinct-{_project_hash(str(instinct_id))[:8]}"
+        # Digits alone are not enough: 数据-1 and 文件-1 would share a file.
+        id_slug = f"instinct-{_project_hash(str(instinct_id))[:8]}" if instinct_id else slug
     # Shorten the id only, so that the suffix always stays.
     return _truncate_slug(id_slug, max_length - len(suffix)) + suffix
 
@@ -1385,8 +1386,9 @@ def _cluster_label(keywords: set, trigger: str) -> str:
     label = sorted(keywords - unspaced)
     if unspaced:
         text = unicodedata.normalize('NFC', str(trigger or '').lower())
-        shown = {i + n for k in unspaced for i in range(len(text)) if text.startswith(k, i)
-                 for n in range(len(k))}
+        lengths = {len(k) for k in unspaced}
+        shown = {i + n for i in range(len(text)) for size in lengths
+                 if text[i:i + size] in unspaced for n in range(size)}
         label += ''.join(c if i in shown else ' ' for i, c in enumerate(text)).split()
     return ' '.join(label[:4])
 

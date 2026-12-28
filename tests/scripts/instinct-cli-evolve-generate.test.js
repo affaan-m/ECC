@@ -259,8 +259,8 @@ test('a skill named after a long instinct id does not hide its command', () => {
 test('an instinct id without Latin letters still gives its command a name', () => {
   const root = createTempDir();
   try {
-    writeInstinct(root, '审查迁移', '审查数据库迁移脚本时');
-    writeInstinct(root, '更新文档', '更新文档时');
+    writeInstinct(root, '审查迁移-1', '审查数据库迁移脚本时');
+    writeInstinct(root, '更新文档-1', '更新文档时');
     writeInstinct(root, 'run-tests', 'when running tests');
 
     const result = runCli(root, ['evolve', '--generate']);
