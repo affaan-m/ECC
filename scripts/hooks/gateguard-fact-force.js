@@ -1567,7 +1567,7 @@ const TRUNCATE_BLOCKED_TEST_LONG_OPTIONS = [
   '--eval', '--print', '--require', '--import', '--loader', '--experimental-loader', '--exec', '--call',
   '--shell', '--config', '--file', '--setupfiles', '--setupfilesafterenv', '--globalsetup',
   '--globalteardown', '--resolver', '--runner', '--testenvironment', '--transform', '--reporters',
-  '--plugins', '--node-option'
+  '--plugins', '--node-option', '--node-options'
 ];
 const TRUNCATE_NODE_BUILTIN_REPORTERS = new Set(['spec', 'tap', 'dot', 'junit', 'lcov']);
 const TRUNCATE_VITEST_BUILTIN_REPORTERS = new Set(['default', 'verbose', 'dot', 'basic', 'json', 'tap', 'junit', 'blob', 'hanging-process']);

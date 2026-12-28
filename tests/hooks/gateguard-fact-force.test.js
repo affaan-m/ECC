@@ -2514,6 +2514,8 @@ function runTests() {
       expectDestructiveDeny('echo -s 0 data.db | sudo -u git xargs bin/truncate', 'sudo git xargs truncate');
       expectDestructiveDeny('./truncate.sh', 'executable truncate script');
       expectDestructiveDeny('npm run truncate-db', 'npm run truncate task');
+      expectDestructiveDeny("npm test --node-options='--require=./evil.cjs' -- truncate.test.js", 'npm test --node-options equals');
+      expectDestructiveDeny("npm test --node-options '--require=./evil.cjs' -- truncate.test.js", 'npm test --node-options space');
       expectDestructiveDeny('make truncate-db', 'make truncate target');
       expectDestructiveDeny('loader --mode=truncate-all', 'flag mode truncate');
     })
