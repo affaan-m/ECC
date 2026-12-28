@@ -149,6 +149,15 @@ test('validation reads each skill once across profiles and targets, then reloads
   assert.equal(reads, 1);
 }));
 
+test('validation uses the registry size when the trigger manifest omits coverage', () => withFixture(root => {
+  const { validate } = require('../../scripts/ci/validate-context-profiles');
+  write(root, 'manifests/context-packs/skill-triggers@1.json', {
+    schemaVersion: 1, triggers: { 'skill:feature': ['feature work'] },
+  });
+  const result = validate(root);
+  assert.deepEqual(result.triggerCoverage, { skills: result.skillCount, withTriggers: 1 });
+}));
+
 test('validation still compiles the full profile after the lean profile', () => withFixture(root => {
   const { validate } = require('../../scripts/ci/validate-context-profiles');
   update(root, 'manifests/context-profiles/full@1.json', profile => ({

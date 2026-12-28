@@ -131,7 +131,10 @@ function validateContextProfiles(repoRoot = DEFAULT_REPO_ROOT) {
     profileCount: profiles.length, targetCount: registry.targets.length,
     projectionCount: profiles.length * registry.targets.length,
     registryDigest: registry.registryDigest, nativeCertification: 'unobserved',
-    triggerCoverage: { skills: manifest ? manifest.coverage.skills : 0, withTriggers: Object.keys(triggers).length },
+    triggerCoverage: {
+      skills: manifest ? (manifest.coverage?.skills ?? registry.entries.length) : 0,
+      withTriggers: Object.keys(triggers).length,
+    },
   };
 }
 
