@@ -819,6 +819,26 @@ function runTests() {
   })) passed++;
   else failed++;
 
+  if (test('a legacy partial interval cannot suppress the next valid reminder', () => {
+    const ctx = createContextContext();
+    const transcript = writeTranscriptFixture(170000);
+    const input = { session_id: ctx.sessionId, transcript_path: transcript };
+    const env = { COMPACT_CONTEXT_THRESHOLD: '160000', COMPACT_CONTEXT_INTERVAL: '2.5' };
+    try {
+      // The old parser treated 2.5 as 2, recording bucket 5000 at 170k.
+      fs.writeFileSync(ctx.bucketFile, '5000');
+      fs.writeFileSync(`${ctx.bucketFile}.last-tokens`, '170000');
+      assert.strictEqual(runCompactWithInput(input, env).stdout.trim(), '');
+      writeTranscriptTokens(transcript, 230000);
+      assert.ok(runCompactWithInput(input, env).stdout.includes('Context ~230k tokens'));
+      assert.strictEqual(runCompactWithInput(input, env).stdout.trim(), '');
+    } finally {
+      try { fs.unlinkSync(transcript); } catch (_err) { /* ignore */ }
+      ctx.cleanup();
+    }
+  })) passed++;
+  else failed++;
+
   if (test('re-fires after the context grows by another interval', () => {
     const ctx = createContextContext();
     const transcript = writeTranscriptFixture(170000);
