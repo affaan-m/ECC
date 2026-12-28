@@ -30,7 +30,8 @@ const IMPLEMENTATION = ['docker/context-profiles/ai-eval-lib.js', 'docker/contex
   'scripts/lib/context-profile-proposal.js', 'scripts/lib/context-profiles.js',
   'scripts/lib/context-profile-support.js', 'scripts/lib/context-pack-registry.js',
   'scripts/lib/context-profile-native-executable.js', 'scripts/lib/context-profile-native.js',
-  'scripts/lib/context-profile-store.js', 'scripts/lib/context-profile-store-fs.js'];
+  'scripts/lib/context-profile-store.js', 'scripts/lib/context-profile-store-fs.js',
+  'scripts/lib/path-safety.js'];
 const BLOCKS = Object.freeze({ excluded: /Context ID is excluded:/,
   'native-authority': /requires native authority or dynamic-content review/,
   'manual-only': /Context ID is manual-only:/, 'opt-out-conflict': /noWorkflow conflicts/, 'unknown-id': /Unknown context ID:/ });

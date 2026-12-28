@@ -16,6 +16,7 @@ const http = require('http');
 const path = require('path');
 
 const { buildAllowedHostnames, isAllowedHostHeader, isAllowedOrigin } = require('../loopback-guard');
+const { sameFileIdentity } = require('../path-safety');
 const { escapeHtml, renderMarkdown } = require('./markdown');
 const { artifactSdkJs } = require('./sdk');
 const {
@@ -137,7 +138,7 @@ function assetReadError(code = 'EARTIFACT_UNSAFE') {
 }
 
 function sameAssetIdentity(before, after) {
-  return before.dev === after.dev && before.ino === after.ino && before.mode === after.mode;
+  return sameFileIdentity(before, after) && before.mode === after.mode;
 }
 
 function sameAssetFile(before, after) {

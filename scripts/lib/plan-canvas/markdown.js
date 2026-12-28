@@ -47,6 +47,8 @@ function slugify(text) {
 // Strip whitespace/control characters so "Ja vaScript:" style tricks cannot
 // hide a scheme, then classify against the allowlist.
 function classifyUrl(rawUrl) {
+  // A placeholder would put the markup of an image or code span into the address.
+  if (rawUrl.includes(TOKEN_OPEN)) return 'blocked';
   const compact = String(rawUrl)
     .split('')
     .filter((ch) => ch.charCodeAt(0) > 32)
@@ -94,6 +96,29 @@ function stashCodeSpans(text, stash) {
   return parts.join('');
 }
 
+// Labels and addresses may hold pairs of brackets, as Next.js paths do:
+// [app/blog/[slug]](app/(site)/blog/[slug]/page.tsx)
+// A title may hold any bracket, so TARGET looks for `address "title"` first.
+// `(?=\S)` ends the leading spaces, so a long gap is not split in every way.
+const LABEL = '\\[([^[\\]]*(?:\\[[^[\\]]*\\](?!\\()[^[\\]]*)*)\\]';
+const ANGLE_ADDRESS = '&lt;(?:(?!&[lg]t;).)*&gt;';
+const ADDRESS = '(?:' + ANGLE_ADDRESS + '|[^\\s()]*(?:\\([^\\s()]*\\)[^\\s()]*)*)';
+const TITLE = '(?:&quot;(?:(?!&quot;)[^])*&quot;|&#39;(?:(?!&#39;)[^])*&#39;|\\([^()]*\\))';
+const TARGET = '\\((\\s*(?=\\S)' + ADDRESS + '\\s+' + TITLE + '\\s*|' + ANGLE_ADDRESS + '\\s*|[^()]*(?:\\([^()]*\\)[^()]*)*)\\)';
+const IMAGE_RE = new RegExp('!' + LABEL + TARGET, 'g');
+const LINK_RE = new RegExp('(?!\\[\\])' + LABEL + TARGET, 'g');
+const TITLE_RE = new RegExp('^' + TITLE + '$');
+
+// The address in an escaped link target: `address`, `address "title"` or
+// `<address with spaces>`. The title is not shown.
+function linkAddress(target) {
+  const text = target.trim();
+  const bracketed = text.match(/^&lt;((?:(?!&[lg]t;).)*)&gt;(?=\s|$)/);
+  if (bracketed) return bracketed[1];
+  const end = text.search(/\s/);
+  return end > 0 && TITLE_RE.test(text.slice(end).trimStart()) ? text.slice(0, end) : text;
+}
+
 function renderInline(rawText) {
   const tokens = [];
   const stash = (html) => {
@@ -106,18 +131,20 @@ function renderInline(rawText) {
   // Code spans first: contents stay escaped and opt out of all other rules.
   s = stashCodeSpans(s, stash);
 
-  s = s.replace(/!\[([^\]]*)\]\(([^)]*)\)/g, (_m, alt, src) => {
+  s = s.replace(IMAGE_RE, (_m, alt, target) => {
+    const src = linkAddress(target);
     const kind = classifyUrl(src);
-    if (kind !== 'http' && kind !== 'relative') return alt;
-    return stash('<img src="' + src.trim() + '" alt="' + alt + '">');
+    if (kind !== 'http' && kind !== 'relative') return stash(applyEmphasis(alt));
+    return stash('<img src="' + src + '" alt="' + alt + '">');
   });
 
-  s = s.replace(/\[([^\]]+)\]\(([^)]*)\)/g, (_m, label, url) => {
+  s = s.replace(LINK_RE, (_m, label, target) => {
+    const url = linkAddress(target);
     const kind = classifyUrl(url);
     const text = applyEmphasis(label).replace(/ {2}\n/g, '<br>\n');
     if (kind === 'blocked') return text;
     const extra = kind === 'http' ? ' target="_blank" rel="noopener"' : '';
-    return stash('<a href="' + url.trim() + '"' + extra + '>' + text + '</a>');
+    return stash('<a href="' + url + '"' + extra + '>' + text + '</a>');
   });
 
   // Code, images and links are stashed so a break cannot alter their markup.
@@ -155,14 +182,22 @@ function cellAlign(spec) {
   return '';
 }
 
-function openListItem(text) {
-  const task = text.match(/^\[([ xX])\]\s+(.*)$/);
+// Join the lines of a paragraph. Two spaces at the end of a line force a break.
+function joinLines(lines) {
+  return lines.map((line, index) => {
+    const hardBreak = index < lines.length - 1 && line.endsWith('  ');
+    return line.trim() + (hardBreak ? '  ' : '');
+  }).join('\n');
+}
+
+function openListItem(content) {
+  const task = content[0].match(/^\[([ xX])\]\s+(.*)$/);
   if (task) {
     const checked = task[1].trim() ? ' checked' : '';
     return '<li class="task"><input type="checkbox" disabled' + checked + '> ' +
-      renderInline(task[2]);
+      renderInline(joinLines([task[2], ...content.slice(1)]));
   }
-  return '<li>' + renderInline(text);
+  return '<li>' + renderInline(joinLines(content));
 }
 
 function listTag(marker) {
@@ -175,7 +210,7 @@ function buildListBlock(items) {
   const stack = [];
   const parts = [];
   const closeList = () => parts.push('</li>\n</' + stack.pop().tag + '>\n');
-  for (const { indent, marker, text } of items) {
+  for (const { indent, marker, content } of items) {
     const tag = listTag(marker);
     while (stack.length && stack.at(-1).indent > indent) closeList();
     if (stack.at(-1)?.indent === indent && stack.at(-1).tag !== tag) closeList();
@@ -190,7 +225,7 @@ function buildListBlock(items) {
       parts.push('<' + tag + start + '>\n');
       stack.push({ indent, tag });
     }
-    parts.push(openListItem(text));
+    parts.push(openListItem(content));
   }
   while (stack.length) closeList();
   return parts.join('').trimEnd();
@@ -203,6 +238,23 @@ function startsBlock(line, nextLine) {
     /^ {0,3}>/.test(line) ||
     LIST_ITEM_RE.test(line) ||
     (line.includes('|') && isAlignmentRow(nextLine || ''));
+}
+
+// Read the run of list items that begins at `start`. A wrapped line has no
+// marker of its own and goes on with the item above it.
+function readListItems(lines, start) {
+  const isItem = (line) => LIST_ITEM_RE.test(line);
+  const isWrapped = (line, next) => line.trim() !== '' && !startsBlock(line, next);
+  let end = start + 1;
+  while (end < lines.length && (isItem(lines[end]) || isWrapped(lines[end], lines[end + 1]))) end += 1;
+
+  const run = lines.slice(start, end);
+  const markers = run.flatMap((line, index) => (isItem(line) ? [index] : []));
+  const items = markers.map((at, n) => {
+    const [, space, marker, text] = run[at].match(LIST_ITEM_RE);
+    return { indent: space.length, marker, content: [text, ...run.slice(at + 1, markers[n + 1])] };
+  });
+  return { items, end };
 }
 
 function headingId(text, ids) {
@@ -310,13 +362,8 @@ function renderBlocks(text, ids) {
     }
 
     if (LIST_ITEM_RE.test(line)) {
-      const items = [];
-      while (i < lines.length) {
-        const m = lines[i].match(LIST_ITEM_RE);
-        if (!m) break;
-        items.push({ indent: m[1].length, marker: m[2], text: m[3] });
-        i += 1;
-      }
+      const { items, end } = readListItems(lines, i);
+      i = end;
       // An outdent below the first item's indentation ends that list. Render
       // the remaining run as a sibling list so malformed indentation cannot
       // silently drop content or create an empty parent item.
@@ -331,11 +378,7 @@ function renderBlocks(text, ids) {
       para.push(lines[i]);
       i += 1;
     }
-    const paragraph = para.map((part, index) => {
-      const hardBreak = index < para.length - 1 && part.endsWith('  ');
-      return part.trim() + (hardBreak ? '  ' : '');
-    });
-    out.push('<p>' + renderInline(paragraph.join('\n')) + '</p>');
+    out.push('<p>' + renderInline(joinLines(para)) + '</p>');
   }
 
   return out.join('\n');

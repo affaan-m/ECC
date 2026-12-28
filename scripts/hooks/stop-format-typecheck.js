@@ -157,7 +157,9 @@ function diagnosticMatchesFile(line, paths) {
 function typecheckBatch(tsConfigDir, editedFiles, timeoutMs) {
   const isWin = process.platform === 'win32';
   const npxBin = isWin ? 'npx.cmd' : 'npx';
-  const args = ['tsc', '--noEmit', '--pretty', 'false'];
+  // Without --no-install and with no TypeScript installed, npx downloads and runs
+  // the npm package named `tsc`, which is not the compiler.
+  const args = ['--no-install', 'tsc', '--noEmit', '--pretty', 'false'];
   const result = spawnSync(npxBin, args, {
     cwd: tsConfigDir,
     encoding: 'utf8',
@@ -178,6 +180,11 @@ function typecheckBatch(tsConfigDir, editedFiles, timeoutMs) {
     process.stderr.write(`[Hook] TypeScript check could not complete in ${tsConfigDir}: ${detail}\n`);
     if (!overflowed) return [];
   } else if (result.status <= 0) {
+    return [];
+  } else if (![result.stdout, result.stderr].some(output => /error TS\d+:/.test(output))) {
+    // tsc prints a code with every error. Without one, npx found no TypeScript,
+    // or ran the wrong `tsc` from its cache.
+    process.stderr.write(`[Hook] TypeScript check could not complete in ${tsConfigDir}: is TypeScript installed?\n`);
     return [];
   }
 
