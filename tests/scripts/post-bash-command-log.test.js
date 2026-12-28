@@ -83,6 +83,8 @@ if (
       assert.ok(sanitized.includes('<REDACTED>'), `no redaction marker: ${sanitized}`);
     }
     assert.strictEqual(sanitizeCommand(`echo ${FAKE_ANTHROPIC_KEY} > key.txt`), 'echo <REDACTED> > key.txt');
+    const ansiToken = `ghp_\x1b[32m${'A'.repeat(36)}\x1b[0m`;
+    assert.strictEqual(sanitizeCommand(`echo ${ansiToken}`), 'echo <REDACTED>');
   })
 )
   passed++;
@@ -343,6 +345,106 @@ if (
 else failed++;
 
 if (
+  test('sanitizeCommand redacts the password in a URL and keeps the rest', () => {
+    const cases = [
+      ['psql postgres://app:PASS@db.example.com:5432/prod -c \'select 1\'', FAKE_VALUE],
+      ['DATABASE_URL=postgres://app:PASS@db.example.com/prod npm run migrate', FAKE_VALUE],
+      ['git clone https://deploy:PASS@git.example.com/org/repo.git', FAKE_VALUE],
+      ['redis-cli -u redis://:PASS@cache.example.com:6379 ping', FAKE_VALUE],
+      ["mongosh 'mongodb+srv://app:PASS@cluster0.example.net/prod'", FAKE_VALUE],
+      ['psql "postgres://app:PASS@db.example.com/prod"', FAKE_VALUE],
+      ['curl "https://user:PASS@db.example.com?email=alice:other@query.example"', FAKE_VALUE],
+      ['curl "https://user:PASS@db.example.com#note:other@fragment.example"', FAKE_VALUE],
+      ['pg_dump POSTGRES://app:PASS@a.example.com/x | psql postgres://app:PASS@b.example.com/x', FAKE_VALUE],
+      ['psql postgres://app:PASS@db.example.com/prod', 'fake%40pass%2Fword'],
+      ['psql postgres://app:PASS@db.example.com/prod', '12345'],
+      // An unescaped @ or an escaped shell character is still password text.
+      ['psql postgres://app:PASS@db.example.com/prod', 'fake@pass'],
+      ['psql postgres://app:PASS@db.example.com/prod', 'foo"bar"'],
+      ['psql postgres://app:PASS@db.example.com/prod', "foo'bar'"],
+      ['psql postgres://app:PASS@db.example.com/prod', 'password=beta'],
+      ['psql postgres://app:PASS@db.example.com/prod', 'alpha;username=beta'],
+      ['psql "postgres://app:PASS@db.example.com/prod"', 'fake\\$pass'],
+      // So is everything after the first colon when the user name holds an @.
+      ['psql postgres://app@srv:PASS@srv.example.com/db', FAKE_VALUE],
+      ['git clone https://john@corp.example:PASS@git.example.com/o/r.git', FAKE_VALUE],
+      // Cloud database and registry tokens used as passwords pass 1,000 characters.
+      ['psql postgres://app:PASS@db.example.com/prod', 'x'.repeat(2000)],
+      // No length is too long to hide, for the password or for the user before it.
+      ['psql postgres://app:PASS@db.example.com/prod', 'x'.repeat(20000)],
+      [`psql postgres://${'u'.repeat(1000)}:PASS@db.example.com/prod`, FAKE_VALUE],
+    ];
+    for (const [command, password] of cases) {
+      assert.strictEqual(
+        sanitizeCommand(command.replaceAll('PASS', () => password)),
+        command.replaceAll('PASS', '<REDACTED>')
+      );
+    }
+  })
+)
+  passed++;
+else failed++;
+
+if (
+  test('sanitizeCommand redacts a named credential with an @ after a URL port', () => {
+    const cases = [
+      ['sqlcmd jdbc:sqlserver://db.example.com:1433;user=sa;password=fake@pass', 'sqlcmd jdbc:sqlserver://db.example.com:1433;user=sa;password=<REDACTED>'],
+      ['curl http://localhost:8080?user=a&password=fake@pass', 'curl http://localhost:8080?user=a&password=<REDACTED>'],
+      ['curl http://localhost:8080?token=fake@pass', 'curl http://localhost:8080?token=<REDACTED>'],
+      ['curl http://localhost:8080?api_key=fake@pass', 'curl http://localhost:8080?api_key=<REDACTED>'],
+      ['TOKEN_URL=https://app:fake@pass@example.com/x npm start', 'TOKEN_URL=<REDACTED> npm start'],
+    ];
+    for (const [command, expected] of cases) {
+      assert.strictEqual(sanitizeCommand(command), expected);
+    }
+    assert.strictEqual(
+      sanitizeCommand("curl 'http://localhost:3000' --password='canary-head@canary-tail'"),
+      "curl 'http://localhost:3000' --password=<REDACTED>"
+    );
+  })
+)
+  passed++;
+else failed++;
+
+if (
+  test('sanitizeCommand leaves URLs without a password untouched', () => {
+    const commands = [
+      'curl http://localhost:3000/a@b',
+      'curl https://example.com:8443/path?email=a@b.example',
+      'git clone git@github.com:org/repo.git',
+      'git clone ssh://git@github.com/org/repo.git',
+      'git clone ssh://git@git.example.com:2222/org/repo.git',
+      'curl https://user@example.com',
+      'curl http://localhost:3000 && scp user@host:/path .',
+      'curl -d \'{"url":"http://localhost:3000","email":"a@b.example"}\' http://localhost:4000',
+      'npm i pkg@1.2.3',
+      'docker pull img:tag@sha256:abc',
+      'echo file:///tmp/x :// done',
+      'curl https://example.com?email=alice:other@query.example',
+      'curl https://example.com#note:other@fragment.example',
+    ];
+    for (const command of commands) {
+      assert.strictEqual(sanitizeCommand(command), command);
+    }
+  })
+)
+  passed++;
+else failed++;
+
+if (
+  test('sanitizeCommand stays linear on long URL-like runs', () => {
+    for (const command of ['://a:'.repeat(40000), `://a:${'x'.repeat(200000)}`, '://'.repeat(60000), `://a:${'@x'.repeat(100000)}/`, "curl 'http://localhost:3000' " + "'a' ".repeat(26)]) {
+      const start = Date.now();
+      sanitizeCommand(command);
+      const elapsed = Date.now() - start;
+      assert.ok(elapsed < 2000, `took ${elapsed}ms`);
+    }
+  })
+)
+  passed++;
+else failed++;
+
+if (
   test('audit mode does not write bare API keys to the log (#3846)', () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-log-'));
     const payload = {
@@ -358,6 +460,40 @@ if (
       const logContent = fs.readFileSync(path.join(homeDir, '.claude', 'bash-commands.log'), 'utf8');
       assert.ok(logContent.includes('echo <REDACTED> > key.txt'), logContent);
       assert.ok(!logContent.includes(FAKE_ANTHROPIC_KEY), logContent);
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  })
+)
+  passed++;
+else failed++;
+
+if (
+  test('audit and cost modes do not write URL passwords to the logs', () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-log-'));
+    const longPassword = 'p'.repeat(20000);
+    const longUser = 'u'.repeat(1000);
+
+    try {
+      for (const [mode, fileName] of [['audit', 'bash-commands.log'], ['cost', 'cost-tracker.log']]) {
+        for (const command of [
+          `psql postgres://app:${FAKE_VALUE}@db.example.com/prod`,
+          `curl "http://localhost:8080?user=a&password=fake@${FAKE_VALUE}"`,
+          `psql postgres://app:${longPassword}@long.example.com/prod`,
+          `psql postgres://${longUser}:${FAKE_VALUE}@long-user.example.com/prod`,
+        ]) {
+          const result = runHook(mode, { tool_input: { command } }, homeDir);
+          assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+        }
+
+        const logContent = fs.readFileSync(path.join(homeDir, '.claude', fileName), 'utf8');
+        assert.ok(!logContent.includes(FAKE_VALUE), logContent);
+        assert.ok(!logContent.includes(longPassword.slice(0, 32)), logContent);
+        assert.ok(logContent.includes('postgres://app:<REDACTED>@db.example.com/prod'), logContent);
+        assert.ok(logContent.includes('password=<REDACTED>'), logContent);
+        assert.ok(logContent.includes('postgres://app:<REDACTED>@long.example.com/prod'), logContent);
+        assert.ok(logContent.includes(`postgres://${longUser}:<REDACTED>@long-user.example.com/prod`), logContent);
+      }
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });
     }
@@ -560,6 +696,231 @@ if (
         assert.ok(tail.subarray(0, read).toString('utf8').endsWith('echo kept\n'));
       } finally {
         fs.closeSync(fd);
+      }
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  })
+)
+  passed++;
+else failed++;
+
+if (
+  test('redacts PGP keys, mismatched END labels, ghu_/ghr_ tokens, and colon passwords', () => {
+    const { sanitizeCommand } = require('../../scripts/hooks/post-bash-command-log');
+
+    const pgp = sanitizeCommand(
+      'cat <<EOF\n-----BEGIN PGP PRIVATE KEY BLOCK-----\nSECRET_PGP_BODY_123\n-----END PGP PRIVATE KEY BLOCK-----\nEOF'
+    );
+    assert.ok(!pgp.includes('SECRET_PGP_BODY_123'), pgp);
+    assert.ok(pgp.includes('<REDACTED>'), pgp);
+
+    const mismatched = sanitizeCommand(
+      '-----BEGIN RSA PRIVATE KEY-----\nPART1\n-----END FAKE PRIVATE KEY-----\nSECRET_PART2\n-----END RSA PRIVATE KEY-----'
+    );
+    assert.ok(!mismatched.includes('PART1'), mismatched);
+    assert.ok(!mismatched.includes('SECRET_PART2'), mismatched);
+    assert.strictEqual(mismatched, '<REDACTED>');
+
+    const fakeUserToken = 'ghu_TEST_EXAMPLE';
+    const fakeRefreshToken = 'ghr_TEST_EXAMPLE';
+    assert.strictEqual(sanitizeCommand(`curl -H ${fakeUserToken} -H ${fakeRefreshToken}`),
+      'curl -H <REDACTED> -H <REDACTED>');
+
+    for (const prefix of ['X_', 'A', '1', '']) {
+      assert.strictEqual(sanitizeCommand(`echo ${prefix}${fakeUserToken}`),
+        `echo ${prefix}<REDACTED>`);
+    }
+
+    for (const value of [FAKE_VALUE, '"sample two words"', "'sample two words'", 'sample\\two\\ words']) {
+      assert.strictEqual(sanitizeCommand(`login --password: ${value} --next`),
+        'login --password=<REDACTED> --next');
+    }
+    assert.strictEqual(sanitizeCommand('PASSWORD= git status'), 'PASSWORD= git status');
+    assert.strictEqual(sanitizeCommand(`echo password= ${FAKE_VALUE} > app.ini`),
+      'echo password=<REDACTED> > app.ini');
+    for (const key of ['password', 'api_key']) {
+      assert.strictEqual(sanitizeCommand(`cat > app.ini <<EOF\n${key}= ${FAKE_VALUE}\nEOF`),
+        `cat > app.ini <<EOF ${key}=${key === 'password' ? '' : ' '}<REDACTED> EOF`);
+    }
+    assert.strictEqual(sanitizeCommand(`PASSWORD= cat <<'EOF'\npassword= ${FAKE_VALUE}\nEOF`),
+      "PASSWORD= cat <<'EOF' password=<REDACTED> EOF");
+    assert.strictEqual(sanitizeCommand(`cat > app.ini <<EOF\npassword=&${FAKE_VALUE}\nEOF`),
+      'cat > app.ini <<EOF password=<REDACTED> EOF');
+    assert.strictEqual(sanitizeCommand(`cat > app.ini <<EOF\npassword=a&b;c|d\nEOF`),
+      'cat > app.ini <<EOF password=<REDACTED> EOF');
+    assert.strictEqual(sanitizeCommand(`cat > app.ini <<EOF\npassword=correct horse battery staple\nEOF`),
+      'cat > app.ini <<EOF password=<REDACTED> EOF');
+    assert.strictEqual(sanitizeCommand(`cat <<EOF\nhello\nEOF\napp --password=first\\ second --next`),
+      'cat <<EOF hello EOF app --password=<REDACTED> --next');
+    assert.strictEqual(sanitizeCommand(`cat <<\\EOF\npassword= ${FAKE_VALUE}\nEOF`),
+      'cat <<\\EOF password=<REDACTED> EOF');
+    assert.strictEqual(sanitizeCommand(`cat <<'END-TAG'\npassword= ${FAKE_VALUE}\nEND-TAG`),
+      "cat <<'END-TAG' password=<REDACTED> END-TAG");
+    assert.strictEqual(sanitizeCommand(`cat <<A <<B\nhello\nA\npassword= ${FAKE_VALUE}\nB`),
+      'cat <<A <<B hello A password=<REDACTED> B');
+    assert.strictEqual(sanitizeCommand('env PASSWORD= git status'), 'env PASSWORD= git status');
+    assert.strictEqual(sanitizeCommand('# API_TOKEN= opaque-canary'), '# API_TOKEN= <REDACTED>');
+    assert.strictEqual(sanitizeCommand('PASSWORD=\rcanary ./client'), 'password=<REDACTED> ./client');
+    assert.strictEqual(sanitizeCommand('app --password=first\rtail --next'), 'app --password=<REDACTED> --next');
+    assert.strictEqual(sanitizeCommand('FOO=1 PASSWORD= git status'), 'FOO=1 PASSWORD= git status');
+    assert.strictEqual(sanitizeCommand('(PASSWORD= cmd)'), '(PASSWORD= cmd)');
+    assert.strictEqual(sanitizeCommand('echo $(PASSWORD= cmd)'), 'echo $(PASSWORD= cmd)');
+    assert.strictEqual(sanitizeCommand(`cat <<'A\\B'\npassword= ${FAKE_VALUE}\nA\\B`),
+      "cat <<'A\\B' password=<REDACTED> A\\B");
+    assert.strictEqual(sanitizeCommand(`cat <<''\npassword= ${FAKE_VALUE}\n\napp --password=${FAKE_VALUE}`),
+      "cat <<'' password=<REDACTED>  app --password=<REDACTED>");
+    assert.strictEqual(sanitizeCommand(`cat <<EOF\npassword="unclosed\nEOF\napp --password=${FAKE_VALUE}`),
+      'cat <<EOF password=<REDACTED> EOF app --password=<REDACTED>');
+    assert.strictEqual(sanitizeCommand('cat > env.sh <<EOF\nPASSWORD="first\nsecond"\nEOF'),
+      'cat > env.sh <<EOF password=<REDACTED> EOF');
+    assert.strictEqual(sanitizeCommand('echo `true` PASSWORD= sample'), 'echo `true` password=<REDACTED>');
+    assert.strictEqual(sanitizeCommand('$(printf echo) PASSWORD= synthetic-value'), '$(printf echo) password=<REDACTED>');
+    assert.strictEqual(sanitizeCommand('echo\\\n PASSWORD= sample'), 'echo\\  password=<REDACTED>');
+    assert.strictEqual(sanitizeCommand('FOO=$(true) PASSWORD= git status'), 'FOO=$(true) PASSWORD= git status');
+    assert.strictEqual(sanitizeCommand(`export PASSWORD= ${FAKE_VALUE}`), 'export password=<REDACTED>');
+    // Repeated empty assignments and nested substitutions stay linear.
+    const repeatedEmpty = 'PASSWORD= '.repeat(2500) + 'git status';
+    const started = Date.now();
+    assert.strictEqual(sanitizeCommand(repeatedEmpty), repeatedEmpty);
+    const nested = 'A=x$('.repeat(4000) + 'PASSWORD= cmd' + ')'.repeat(4000);
+    assert.strictEqual(sanitizeCommand(nested), nested);
+    assert.ok(Date.now() - started < 1000, 'Repeated empty assignments / nested substitutions exceeded 1s budget');
+    assert.strictEqual(sanitizeCommand(`login --private_key=${FAKE_VALUE} --next`),
+      `login --private_key=<REDACTED> --next`);
+    assert.strictEqual(sanitizeCommand(`AWS_ACCESS_KEY=${FAKE_VALUE} cmd`),
+      'AWS_ACCESS_KEY=<REDACTED> cmd');
+    assert.strictEqual(sanitizeCommand(`passwd=${FAKE_VALUE} DB_PASSWD: ${FAKE_VALUE}`),
+      'password=<REDACTED> DB_password=<REDACTED>');
+    assert.strictEqual(sanitizeCommand('MAX_TOKENS=4096 app'), 'MAX_TOKENS=4096 app');
+    assert.strictEqual(sanitizeCommand('MAX_PASSWORD=123 app'), 'MAX_password=<REDACTED> app');
+    assert.strictEqual(sanitizeCommand('PASSWORD=bearer npm test'), 'password=<REDACTED> npm test');
+  })
+)
+  passed++;
+else failed++;
+
+if (
+  test('keeps heredoc bodies and quote state aligned and handles nonbreaking spaces', () => {
+    const nbsp = '\u00a0';
+    // Body apostrophes must neither expose the password nor swallow the next command.
+    assert.strictEqual(
+      sanitizeCommand("cat <<EOF\nIt's fine\npassword=supersecret\nEOF\ngit status"),
+      "cat <<EOF It's fine password=<REDACTED> EOF git status"
+    );
+    assert.strictEqual(
+      sanitizeCommand(`cat <<$'EOF'\nhello\nEOF\napp --password=${FAKE_VALUE}; git status`),
+      "cat <<$'EOF' hello EOF app --password=<REDACTED>; git status"
+    );
+    assert.strictEqual(
+      sanitizeCommand(`cat <<$'E\\x4fF'\nhello\nEOF\napp --password=${FAKE_VALUE}; git status`),
+      "cat <<$'E\\x4fF' hello EOF app --password=<REDACTED>; git status"
+    );
+    assert.strictEqual(
+      sanitizeCommand("cat <<EOF\nhello\nEOF\r\nAPI_TOKEN= canary-cr-boundary\nEOF"),
+      "cat <<EOF hello EOF\r API_TOKEN= <REDACTED> EOF"
+    );
+    const continuedTail = ['second', 'canary'].join('-');
+    assert.strictEqual(
+      sanitizeCommand(`cat <<EOF\nAPI_TOKEN=first\\\n${continuedTail}\nEOF`),
+      'cat <<EOF API_TOKEN=<REDACTED> EOF'
+    );
+    assert.strictEqual(
+      sanitizeCommand("cat <<EOF\ndon't\nEOF\npassword=supersecret\ngit status"),
+      "cat <<EOF don't EOF password=<REDACTED> git status"
+    );
+    assert.strictEqual(
+      sanitizeCommand("cat <<EOF\nit's fine\nEOF\nPASSWORD= git status"),
+      "cat <<EOF it's fine EOF PASSWORD= git status"
+    );
+    assert.strictEqual(
+      sanitizeCommand("cat <<EOF\ndon't worry\npassword=\"first\nsecond\"\nEOF\ngit status"),
+      "cat <<EOF don't worry password=<REDACTED> EOF git status"
+    );
+    assert.strictEqual(
+      sanitizeCommand("cat <<EOF\n\"unclosed\npassword=val1\nEOF\napp --password=val2; git status"),
+      'cat <<EOF "unclosed password=<REDACTED> EOF app --password=<REDACTED>; git status'
+    );
+
+    // Quoted, escaped, commented `<<`, and here-strings must not start heredoc bodies.
+    for (const prefix of ['echo "<<EOF"', "echo '<<EOF'", 'echo \\<<EOF', '# cat <<EOF', 'echo ok # <<EOF', 'cat <<<EOF']) {
+      const sanitized = sanitizeCommand(`${prefix}\npassword=secret; git status`);
+      assert.strictEqual(sanitized, `${prefix} password=<REDACTED>; git status`, prefix);
+    }
+    assert.strictEqual(
+      sanitizeCommand('echo "line1\n<<EOF"\npassword=secret; git status'),
+      'echo "line1 <<EOF" password=<REDACTED>; git status'
+    );
+    assert.strictEqual(
+      sanitizeCommand("cat <<EOF\nhello\nEOF\n# don't\nPASSWORD= git status"),
+      "cat <<EOF hello EOF # don't PASSWORD= git status"
+    );
+    // Escaped space before `#` is part of the word, not a comment start.
+    assert.strictEqual(
+      sanitizeCommand('env NOTE=a\\ #note cat > app.ini <<EOF\npassword= synthetic-value\nEOF'),
+      'env NOTE=a\\ #note cat > app.ini <<EOF password=<REDACTED> EOF'
+    );
+    // Quoted credentials inside shell comments stay completely redacted.
+    assert.strictEqual(
+      sanitizeCommand('echo ok # login "--password=first second"'),
+      'echo ok # login "--password=<REDACTED>"'
+    );
+    // Trailing backslash in a comment must not carry its quote across the newline.
+    assert.strictEqual(
+      sanitizeCommand('# example "\\\necho "--password=first second"'),
+      '# example "\\ echo "--password=<REDACTED>"'
+    );
+
+    // Nonbreaking spaces are not shell separators and must never leave password tails visible.
+    const nbspCases = [
+      [`PASSWORD=${nbsp}secret`, 'password=<REDACTED>'],
+      [`PASSWORD=first${nbsp}tail`, 'password=<REDACTED>'],
+      [`PASSWORD=a${nbsp}b${nbsp}c --next`, 'password=<REDACTED> --next'],
+      [`FOO=1${nbsp}PASSWORD= secret`, `FOO=1${nbsp}password=<REDACTED>`],
+      [`FOO=1 PASSWORD=${nbsp}secret`, 'FOO=1 password=<REDACTED>'],
+      [`A=x${nbsp}PASSWORD= secret`, `A=x${nbsp}password=<REDACTED>`],
+      [`app --password=first${nbsp}tail --next`, 'app --password=<REDACTED> --next'],
+      [`login --password: a${nbsp}b --next`, 'login --password=<REDACTED> --next'],
+      [`env${nbsp}PASSWORD=${nbsp}secret`, `env${nbsp}password=<REDACTED>`],
+      ['PASSWORD=first tail', 'password=<REDACTED> tail'],
+      ['PASSWORD= git status', 'PASSWORD= git status'],
+    ];
+    for (const [cmd, expected] of nbspCases) {
+      assert.strictEqual(sanitizeCommand(cmd), expected, JSON.stringify(cmd));
+    }
+
+    // Many heredocs remain linear via the monotonic range cursor.
+    const manyHeredocs = "cat <<EOF\nit's ok\npassword=secretval\nEOF\n".repeat(400) + 'git status';
+    const start = Date.now();
+    const out = sanitizeCommand(manyHeredocs);
+    assert.ok(Date.now() - start < 2000, `took ${Date.now() - start} ms`);
+    assert.ok(!out.includes('secretval'));
+    assert.ok(out.endsWith('git status'));
+
+    // Real audit and cost hook regressions: redact complete values, keep later command, pass through stdout.
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-log-heredoc-'));
+    try {
+      const commands = [
+        "cat <<EOF\nIt's fine\npassword=supersecret\nEOF\ngit status",
+        `PASSWORD=first${nbsp}secret_tail; git status`,
+        '# cat <<EOF\npassword=secretval; git status',
+      ];
+      for (const [mode, fileName] of [
+        ['audit', 'bash-commands.log'],
+        ['cost', 'cost-tracker.log'],
+      ]) {
+        for (const command of commands) {
+          const payload = { tool_input: { command } };
+          const result = runHook(mode, payload, homeDir);
+          assert.strictEqual(result.status, 0, result.stdout + result.stderr);
+          assert.strictEqual(result.stdout, JSON.stringify(payload), `${mode} stdout pass-through`);
+        }
+        const logContent = fs.readFileSync(path.join(homeDir, '.claude', fileName), 'utf8');
+        assert.ok(!logContent.includes('supersecret'), `${mode} leaked supersecret: ${logContent}`);
+        assert.ok(!logContent.includes('secret_tail'), `${mode} leaked secret_tail: ${logContent}`);
+        assert.ok(!logContent.includes('secretval'), `${mode} leaked secretval: ${logContent}`);
+        assert.ok(logContent.includes('<REDACTED>'), `${mode} missing redaction marker`);
+        assert.strictEqual((logContent.match(/git status/g) || []).length, commands.length, `${mode} lost later command`);
       }
     } finally {
       fs.rmSync(homeDir, { recursive: true, force: true });

@@ -20,6 +20,7 @@ const {
   buildActivityRow,
   extractFileEvents,
   extractFilePaths,
+  summarizeInput,
   summarizeOutput,
   run,
 } = require(script);
@@ -418,6 +419,35 @@ function runTests() {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }) ? passed++ : failed++);
 
+  (test('redacts credential-named structured parameters at every depth', () => {
+    const row = buildActivityRow({
+      session_id: 'structured-secrets',
+      tool_name: 'CustomTool',
+      tool_input: {
+        password: 'alpha-beta',
+        nested: { api_key: 'gamma-delta' },
+        max_tokens: 42,
+        prompt_tokens: '12',
+        tokens: 500,
+        token_count: 10,
+        numeric_password: 123456,
+        api_key: true,
+        auth_method: 'oidc',
+      },
+    }, {});
+    assert.deepStrictEqual(JSON.parse(row.input_params_json), {
+      password: '<REDACTED>',
+      nested: { api_key: '<REDACTED>' },
+      max_tokens: 42,
+      prompt_tokens: '12',
+      tokens: 500,
+      token_count: 10,
+      numeric_password: '<REDACTED>',
+      api_key: '<REDACTED>',
+      auth_method: 'oidc',
+    });
+  }) ? passed++ : failed++);
+
   for (const [label, eccId, payloadId, legacyId, expectedId] of [
     ['harness payload keeps its identity despite an inherited ECC environment', 'ecc-native-owner', 'claude-conversation', 'stale-parent', 'claude-conversation'],
     ['standalone payload wins over a stale legacy environment', '', 'claude-standalone', 'stale-parent', 'claude-standalone'],
@@ -730,6 +760,24 @@ function runTests() {
 
     fs.rmSync(tmpHome, { recursive: true, force: true });
     fs.rmSync(outsideDir, { recursive: true, force: true });
+  }) ? passed++ : failed++);
+
+  (test('redacts sk- keys, plural token env vars, and non-eyJ payload JWTs while preserving counts', () => {
+    const skKey = 'sk-proj-' + 'a1B2c3D4e5F6g7H8i9J0';
+    const skAntKey = 'sk-ant-api03-' + 'a1B2c3D4e5F6g7H8i9J0';
+    assert.strictEqual(summarizeInput('Bash', { command: `curl -H "x-key: ${skKey}"` }, []), 'curl -H "x-key: <REDACTED>"');
+    assert.strictEqual(summarizeOutput(`leaked ${skAntKey} done`), 'leaked <REDACTED> done');
+    assert.strictEqual(
+      summarizeInput('Bash', { command: 'ACCESS_TOKENS=my_super_secret_plural_token run' }, []),
+      'ACCESS_TOKENS=<REDACTED> run'
+    );
+    assert.strictEqual(
+      summarizeOutput('MAX_TOKENS=4096 MAX_THINKING_TOKENS=2048 100 tokens used'),
+      'MAX_TOKENS=4096 MAX_THINKING_TOKENS=2048 100 tokens used'
+    );
+    const nonEyjJwt = 'eyJhbGciOiJIUzI1NiJ9.ewogICJzdWIiOiAidXNlciJ9.signature12345';
+    assert.strictEqual(summarizeOutput(`auth ${nonEyjJwt} end`), 'auth <REDACTED> end');
+    assert.strictEqual(summarizeInput('Bash', { command: `echo ${nonEyjJwt}` }, []), 'echo <REDACTED>');
   }) ? passed++ : failed++);
 
   (test('passes empty stdin through without creating metrics', () => {
