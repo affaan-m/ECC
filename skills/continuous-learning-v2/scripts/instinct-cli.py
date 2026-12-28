@@ -32,10 +32,12 @@ import socket
 import urllib.parse
 import urllib.request
 import tempfile
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from collections import defaultdict
+from itertools import groupby
 from typing import Optional
 
 if sys.platform == "win32":
@@ -1236,29 +1238,36 @@ def _truncate_slug(slug: str, max_length: int) -> str:
     return head.strip('-')
 
 
-def _evolved_skill_name(trigger: str) -> str:
+def _evolved_name(trigger: str, instinct_id: str, max_length: int) -> str:
+    """Slug of a trigger, or of an instinct id if the trigger has no letter a-z.
+
+    Agent Skills names may only hold a-z, 0-9 and hyphens, so a trigger in
+    Russian or Chinese cannot name a file. The id of its instinct can.
+    """
+    slug = ''
+    for text in (trigger, instinct_id):
+        slug = re.sub(r'[^a-z0-9]+', '-', str(text or '').lower()).strip('-') or slug
+        if re.search(r'[a-z]', slug):
+            break
+    return _truncate_slug(slug, max_length)
+
+
+def _evolved_skill_name(trigger: str, instinct_id: str = '') -> str:
     """Slug used for a generated skill directory. Shared by preview and writer."""
-    return _truncate_slug(
-        re.sub(r'[^a-z0-9]+', '-', str(trigger or '').lower()).strip('-'),
-        EVOLVED_SKILL_SLUG_LENGTH,
-    )
+    # The command of the same instinct may be named after the id too, and
+    # Claude Code hides a command behind a skill of the same name.
+    return _evolved_name(trigger, f"{instinct_id}-skill", EVOLVED_SKILL_SLUG_LENGTH)
 
 
-def _evolved_command_name(trigger: str) -> str:
+def _evolved_command_name(trigger: str, instinct_id: str = '') -> str:
     """Slug used for a generated command file. Shared by preview and writer."""
     stripped = str(trigger or 'unknown').lower().replace('when ', '').replace('implementing ', '')
-    return _truncate_slug(
-        re.sub(r'[^a-z0-9]+', '-', stripped).strip('-'),
-        EVOLVED_COMMAND_SLUG_LENGTH,
-    )
+    return _evolved_name(stripped, instinct_id, EVOLVED_COMMAND_SLUG_LENGTH)
 
 
-def _evolved_agent_name(trigger: str) -> str:
+def _evolved_agent_name(trigger: str, instinct_id: str = '') -> str:
     """Slug used for a generated agent file. Shared by preview and writer."""
-    return _truncate_slug(
-        re.sub(r'[^a-z0-9]+', '-', str(trigger or '').lower()).strip('-'),
-        EVOLVED_AGENT_SLUG_LENGTH,
-    )
+    return _evolved_name(trigger, instinct_id, EVOLVED_AGENT_SLUG_LENGTH)
 
 
 # How many candidates of each kind the analysis prints before summarising the
@@ -1301,10 +1310,55 @@ def _assign_unique_slugs(items: list, slug_fn) -> list:
     return assigned
 
 
+# Kana and Chinese characters: no spaces between words, so every pair of
+# neighbouring characters counts as a keyword.
+UNSPACED_RUN = re.compile('[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]+')
+
+
+def _is_other_script(char: str) -> bool:
+    """True for a letter or vowel sign of a script other than Latin."""
+    return (char > '\x7f' and unicodedata.category(char)[0] in 'LM'
+            and not unicodedata.name(char, '').startswith('LATIN'))
+
+
+def _other_script_keywords(run: str) -> set:
+    """Keywords of a run of letters that TRIGGER_STOP_WORDS does not cover."""
+    keywords = set()
+    for chars in UNSPACED_RUN.findall(run):
+        pairs = {chars[i:i + 2] for i in range(len(chars) - 1)}
+        # Two hiragana are an ending or a particle, not a topic.
+        keywords |= {p for p in pairs if not re.match('[\u3040-\u309f]{2}', p)}
+    # Up to three letters are mostly particles and prepositions. A Korean
+    # syllable counts as its two or three letters.
+    keywords |= {w for w in UNSPACED_RUN.split(run) if len(unicodedata.normalize('NFD', w)) > 3}
+    return keywords
+
+
 def _trigger_keywords(trigger: str) -> set:
     """Reduce a trigger sentence to the words that carry its topic."""
-    words = re.findall(r'[a-z0-9]+', str(trigger or '').lower())
-    return {w for w in words if len(w) > 2 and w not in TRIGGER_STOP_WORDS}
+    text = unicodedata.normalize('NFC', str(trigger or '').lower())
+    words = re.findall(r'[a-z0-9]+', text)
+    keywords = {w for w in words if len(w) > 2 and w not in TRIGGER_STOP_WORDS}
+    for is_other_script, run in groupby(text, _is_other_script):
+        if is_other_script:
+            keywords.update(_other_script_keywords(''.join(run)))
+    return keywords
+
+
+def _cluster_label(keywords: set, trigger: str) -> str:
+    """Name a cluster by up to four shared keywords, given one of its triggers.
+
+    Pairs of characters are joined again the way they stand in the trigger.
+    """
+    pairs = {k for k in keywords if UNSPACED_RUN.match(k)}
+    label = sorted(keywords - pairs)
+    if pairs:
+        text = unicodedata.normalize('NFC', str(trigger or '').lower())
+        label += ''.join(
+            char if text[i:i + 2] in pairs or text[max(i - 1, 0):i + 1] in pairs else ' '
+            for i, char in enumerate(text)
+        ).split()
+    return ' '.join(label[:4])
 
 
 def _cluster_by_keyword_overlap(instincts: list) -> dict:
@@ -1324,11 +1378,14 @@ def _cluster_by_keyword_overlap(instincts: list) -> dict:
 
         best_index, best_score, best_shared = -1, 0.0, 0
         for index, (cluster_keywords, _members) in enumerate(clusters):
-            shared = len(keywords & cluster_keywords)
+            shared_keywords = keywords & cluster_keywords
+            shared = len(shared_keywords)
             smaller = min(len(keywords), len(cluster_keywords))
             score = shared / smaller if smaller else 0.0
             if score > best_score:
-                best_index, best_score, best_shared = index, score, shared
+                # Two overlapping pairs can still be one word.
+                overlap = any(UNSPACED_RUN.match(k) for k in shared_keywords)
+                best_index, best_score, best_shared = index, score, shared - overlap
 
         if (best_index >= 0
                 and best_score >= TRIGGER_SIMILARITY_THRESHOLD
@@ -1342,7 +1399,7 @@ def _cluster_by_keyword_overlap(instincts: list) -> dict:
 
     grouped = {}
     for cluster_keywords, members in clusters:
-        label = ' '.join(sorted(cluster_keywords)[:4]) or 'general'
+        label = _cluster_label(cluster_keywords, members[0].get('trigger')) or 'general'
         while label in grouped:
             label += ' +'
         grouped[label] = members
@@ -1403,7 +1460,10 @@ def cmd_evolve(args) -> int:
         print(f"\n## SKILL CANDIDATES ({len(skill_candidates)})\n")
         for i, cand in enumerate(skill_candidates[:PREVIEW_LIMIT], 1):
             scope_info = ', '.join(cand['scopes'])
-            print(f"{i}. Cluster: \"{cand['trigger']}\"")
+            label = cand['trigger']
+            if not _stream_can_encode(label):
+                label = ascii(label)[1:-1]
+            print(f"{i}. Cluster: \"{label}\"")
             print(f"   Instincts: {len(cand['instincts'])}")
             print(f"   Avg confidence: {cand['avg_confidence']:.0%}")
             print(f"   Domains: {', '.join(cand['domains'])}")
@@ -1423,7 +1483,7 @@ def cmd_evolve(args) -> int:
         # --generate actually writes.
         for inst, cmd_name in _assign_unique_slugs(
             workflow_instincts,
-            lambda i: _evolved_command_name(i.get('trigger', 'unknown')),
+            lambda i: _evolved_command_name(i.get('trigger', 'unknown'), i.get('id')),
         )[:PREVIEW_LIMIT]:
             print(f"  /{cmd_name}")
             print(f"    From: {inst.get('id')} [{inst.get('scope', '?')}]")
@@ -1437,7 +1497,7 @@ def cmd_evolve(args) -> int:
         print(f"\n## AGENT CANDIDATES ({len(agent_candidates)})\n")
         for cand, agent_name in _assign_unique_slugs(
             agent_candidates,
-            lambda c: _evolved_agent_name(str(c.get('trigger', '')).strip()),
+            lambda c: _evolved_agent_name(str(c.get('trigger', '')).strip(), c['instincts'][0].get('id')),
         )[:PREVIEW_LIMIT]:
             print(f"  {agent_name}")
             print(f"    Covers {len(cand['instincts'])} instincts")
@@ -2080,7 +2140,7 @@ def _generate_evolved(skill_candidates: list, workflow_instincts: list, agent_ca
     for cand, name in bounded(
         _assign_unique_slugs(
             skill_candidates,
-            lambda c: _evolved_skill_name(str(c.get('trigger', '')).strip()),
+            lambda c: _evolved_skill_name(str(c.get('trigger', '')).strip(), c['instincts'][0].get('id')),
         ),
         'skill',
     ):
@@ -2114,7 +2174,7 @@ def _generate_evolved(skill_candidates: list, workflow_instincts: list, agent_ca
     for inst, cmd_name in bounded(
         _assign_unique_slugs(
             workflow_instincts,
-            lambda i: _evolved_command_name(i.get('trigger', 'unknown')),
+            lambda i: _evolved_command_name(i.get('trigger', 'unknown'), i.get('id')),
         ),
         'command',
     ):
@@ -2137,7 +2197,7 @@ def _generate_evolved(skill_candidates: list, workflow_instincts: list, agent_ca
     for cand, agent_name in bounded(
         _assign_unique_slugs(
             agent_candidates,
-            lambda c: _evolved_agent_name(str(c.get('trigger', '')).strip()),
+            lambda c: _evolved_agent_name(str(c.get('trigger', '')).strip(), c['instincts'][0].get('id')),
         ),
         'agent',
     ):
