@@ -39,6 +39,103 @@ function runScript(input) {
   };
 }
 
+/**
+ * How a dev-server command is wrapped when it already has a background job.
+ */
+function runBackgroundJobTests() {
+  let passed = 0;
+  let failed = 0;
+
+  // `which` finds a stub tmux first, so these run on any Unix machine.
+  const rewriteOnUnix = command => {
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-auto-tmux-dev-'));
+    try {
+      fs.writeFileSync(path.join(binDir, 'tmux'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const result = spawnSync('node', [script], {
+        encoding: 'utf8',
+        env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}` },
+        input: JSON.stringify({ tool_input: { command } }),
+        timeout: 10000,
+      });
+      assert.strictEqual(result.status, 0, `Hook exited ${result.status}: ${result.stderr}`);
+      return JSON.parse(result.stdout).tool_input.command;
+    } finally {
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
+  };
+
+  if (process.platform !== 'win32') {
+    // The shell of the pane exits right after it backgrounds the job, which
+    // ends the session, so the pane must get the job in the foreground.
+    for (const [command, wrapped] of [
+      ['npm run dev &', 'npm run dev'],
+      ['npm run dev&', 'npm run dev'],
+      ['npm run dev & \n', 'npm run dev'],
+      ['npm run dev > dev.log 2>&1 &', 'npm run dev > dev.log 2>&1'],
+      ['cd app && npm run dev &', 'cd app && npm run dev'],
+      ['npm run dev -- --name "a & b" &', 'npm run dev -- --name "a & b"'],
+      ['npm run dev \\\n  --port 3000 &', 'npm run dev \\\n  --port 3000'],
+      // The blank before the & is escaped, so it is part of the argument.
+      ['npm run dev -- --name a\\ &', 'npm run dev -- --name a\\ '],
+      ['npm run dev -- --port $((3000 & 4095)) &', 'npm run dev -- --port $((3000 & 4095))'],
+      // A no-break space is not a shell blank: it stays in the last argument.
+      ['npm run dev -- --port 3000\u00a0&', 'npm run dev -- --port 3000\u00a0'],
+    ]) {
+      (test(`drops the trailing & of a background job: ${JSON.stringify(command)}`, () => {
+        const rewritten = rewriteOnUnix(command);
+        assert.ok(rewritten.includes(`tmux new-session -d -s "$SESSION" '${wrapped}' && echo`), `Got: ${rewritten}`);
+      }) ? passed++ : failed++);
+    }
+
+    for (const command of [
+      'npm run dev > dev.log 2>&1 & sleep 10; curl -s localhost:3000/',
+      'npm run dev & npm run worker &',
+      'npm run dev & # start the server',
+      '(npm run dev &)',
+      'npm run dev -- --name "a" & echo "b"',
+      // The part before the last job runs in the foreground: its output is kept.
+      'npm run build; npm run dev &',
+      'npm run build\nnpm run dev &',
+      // An apostrophe in a comment does not hide the job that follows it.
+      "# the app's server\nnpm run dev & sleep 5 && curl 'http://localhost:3000'",
+    ]) {
+      (test(`leaves a command with a job and a foreground part alone: ${JSON.stringify(command)}`, () => {
+        assert.strictEqual(rewriteOnUnix(command), command);
+      }) ? passed++ : failed++);
+    }
+
+    for (const command of [
+      'cd app && npm run dev',
+      'npm run build; npm run dev',
+      'npm run dev > dev.log 2>&1',
+      'npm run dev &> dev.log',
+      'npm run dev >& dev.log',
+      'npm run dev |& tee dev.log',
+      'npm run dev -- --name "a & b"',
+      "npm run dev -- --name 'a &'",
+      'npm run dev -- --name a\\&',
+      "npm run dev -- --name $'it\\'s & b'",
+      // An & inside an arithmetic or parameter expansion is an operator or text.
+      'npm run dev -- --port $((3000 & 4095))',
+      'npm run dev -- --name ${NAME//&/and}',
+      // So is one inside a command substitution or a comment.
+      'npm run dev -- --name $(echo a & b)',
+      'npm run dev # start & watch output',
+      // An expansion that cannot be read whole: wrapped as before, nothing dropped.
+      'npm run dev -- --name ${NAME:-"}"} & sleep "60" &',
+      'npm run dev -- --port $((1 + (2 & 3))) &',
+    ]) {
+      (test(`wraps a command whose & is not a job separator as written: ${command}`, () => {
+        const rewritten = rewriteOnUnix(command);
+        const escaped = command.replace(/'/g, "'\\''");
+        assert.ok(rewritten.includes(`tmux new-session -d -s "$SESSION" '${escaped}' && echo`), `Got: ${rewritten}`);
+      }) ? passed++ : failed++);
+    }
+  }
+
+  return { passed, failed };
+}
+
 function runTests() {
   console.log('\n=== Testing auto-tmux-dev.js ===\n');
 
@@ -258,6 +355,10 @@ function runTests() {
       }) ? passed++ : failed++);
     }
   }
+
+  const jobs = runBackgroundJobTests();
+  passed += jobs.passed;
+  failed += jobs.failed;
 
   (test('Windows rewrite leaves a command with shell metacharacters as written', () => {
     // process.platform is overridden in a child so the Windows branch is covered on every CI OS.
