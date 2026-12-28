@@ -23,7 +23,7 @@ tokio = { version = "1", features = ["full"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 
 # Git integration
-git2 = { version = "0.21", features = ["ssh"] }
+git2 = { version = "0.22", features = ["ssh"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
