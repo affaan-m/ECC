@@ -251,6 +251,7 @@ test('findRolloutById + direct file target + isCodexRolloutFileTarget', () => {
 for (const objective of [
   '## Fix the parser',
   '# Update AGENTS.md instructions',
+  '# AGENTS.md instructions\n\nExplain the build steps',
   '## Document the <cwd> element',
   '<cwd> should be shown in the help text'
 ]) {
@@ -260,6 +261,8 @@ for (const objective of [
       const fp = path.join(dir, 'rollout-heading.jsonl');
       const messages = [
         '# AGENTS.md instructions for /repo',
+        '# AGENTS.md instructions\n\n<INSTRUCTIONS>\nUse the project style\n</INSTRUCTIONS>',
+        '# AGENTS.md instructions\r\n\r\n<INSTRUCTIONS>\r\nRun the tests\r\n</INSTRUCTIONS>',
         '<environment_context>\n<cwd>/repo</cwd>\n</environment_context>',
         '<user_instructions>Use the project style</user_instructions>',
         '<cwd>/repo</cwd>',
