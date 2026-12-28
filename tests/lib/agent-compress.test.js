@@ -147,6 +147,10 @@ function runTests() {
       const first = 'Check manifests, e.g. package.json, i.e. the root file.';
       assert.strictEqual(extractSummary(first + ' Then report.'), first);
       assert.strictEqual(extractSummary('Review e.g. URLs. Next. Last.', 2), 'Review e.g. URLs. Next.');
+      for (const marker of ['**e.g.**', '_i.e._', '*E.G.*']) {
+        const example = `Check manifests, ${marker} package.json.`;
+        assert.strictEqual(extractSummary(example + ' Then report.'), example);
+      }
       assert.strictEqual(extractSummary('Use Vue.js. Next.'), 'Use Vue.js.');
     })
   )
