@@ -181,7 +181,6 @@ function stripLeadingMessageId(text) {
 function isPreambleText(text) {
   // Tasks can mention the same markers as injected Codex context.
   return text.startsWith('# AGENTS.md instructions for ')
-    || /^# AGENTS\.md instructions\r?\n\r?\n<INSTRUCTIONS>\r?\n/.test(text)
     || text.startsWith('<environment_context>')
     || text.startsWith('<user_instructions>')
     || (text.startsWith('<cwd>') && text.endsWith('</cwd>'));
@@ -192,8 +191,11 @@ function messageObjective(payload) {
     return '';
   }
 
-  const text = stripLeadingMessageId(extractText(payload.content).trim());
-  if (isPreambleText(text)) return '';
+  // A provider-only instruction block and the user's task can share one message.
+  const text = stripLeadingMessageId(extractText(payload.content).trim())
+    .replace(/^# AGENTS\.md instructions\r?\n\r?\n<INSTRUCTIONS>\r?\n[\s\S]*?\r?\n<\/INSTRUCTIONS>/, '')
+    .trimStart();
+  if (text.length === 0 || isPreambleText(text)) return '';
   if (text.length <= 280) return text;
 
   // Leave room for the ellipsis without splitting a UTF-16 surrogate pair.
