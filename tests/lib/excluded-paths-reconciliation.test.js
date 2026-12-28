@@ -13,10 +13,16 @@ const {
 
 let passed = 0;
 let failed = 0;
+let skipped = 0;
+const SKIP = Symbol('skip');
 
 function test(name, fn) {
   try {
-    fn();
+    if (fn() === SKIP) {
+      console.log(`  - ${name} (skipped)`);
+      skipped += 1;
+      return;
+    }
     console.log(`  ✓ ${name}`);
     passed += 1;
   } catch (error) {
@@ -28,6 +34,23 @@ function test(name, fn) {
 
 function sha256(content) {
   return crypto.createHash('sha256').update(content).digest('hex');
+}
+
+function statFile(filePath) {
+  const descriptor = fs.openSync(filePath, 'r');
+  try {
+    return fs.fstatSync(descriptor, { bigint: true });
+  } finally {
+    fs.closeSync(descriptor);
+  }
+}
+
+function readDescriptor(descriptor) {
+  const stat = fs.fstatSync(descriptor, { bigint: true });
+  const buffer = Buffer.alloc(Number(stat.size));
+  const bytesRead = fs.readSync(descriptor, buffer, 0, buffer.length, 0);
+  assert.strictEqual(bytesRead, buffer.length);
+  return buffer.toString('utf8');
 }
 
 function createTempHome(prefix) {
@@ -73,7 +96,7 @@ test('restores an excluded file edited in place before quarantine verification',
   try {
     fs.mkdirSync(path.dirname(destinationPath), { recursive: true });
     fs.writeFileSync(destinationPath, originalContent);
-    const originalStat = fs.lstatSync(destinationPath, { bigint: true });
+    const originalStat = statFile(destinationPath);
     const fileSystem = new Proxy(fs, {
       get(target, property) {
         if (property === 'renameSync') {
@@ -84,11 +107,17 @@ test('restores an excluded file edited in place before quarantine verification',
         }
         if (property === 'lstatSync') {
           return (filePath, options) => {
-            const stat = fs.lstatSync(filePath, options);
             if (quarantineDir && path.dirname(filePath) === quarantineDir) {
-              fs.writeFileSync(filePath, editedContent);
+              const descriptor = fs.openSync(filePath, 'r+');
+              try {
+                const stat = fs.fstatSync(descriptor, options);
+                fs.writeFileSync(descriptor, editedContent);
+                return stat;
+              } finally {
+                fs.closeSync(descriptor);
+              }
             }
-            return stat;
+            return fs.lstatSync(filePath, options);
           };
         }
         const value = Reflect.get(target, property, target);
@@ -179,16 +208,16 @@ test('never overwrites a replacement file created during quarantine recovery', (
         return true;
       }
     );
-    const destinationStat = fs.lstatSync(destinationPath, { bigint: true });
+    const destinationStat = statFile(destinationPath);
     const userStat = fs.fstatSync(userDescriptor, { bigint: true });
-    const retainedStat = fs.lstatSync(quarantinePath, { bigint: true });
+    const retainedStat = statFile(quarantinePath);
     const managedStat = fs.fstatSync(originalDescriptor, { bigint: true });
     assert.strictEqual(destinationStat.dev, userStat.dev);
     assert.strictEqual(destinationStat.ino, userStat.ino);
     assert.strictEqual(retainedStat.dev, managedStat.dev);
     assert.strictEqual(retainedStat.ino, managedStat.ino);
-    assert.strictEqual(fs.readFileSync(destinationPath, 'utf8'), 'user-new\n');
-    assert.strictEqual(fs.readFileSync(quarantinePath, 'utf8'), 'managed-old\n');
+    assert.strictEqual(readDescriptor(userDescriptor), 'user-new\n');
+    assert.strictEqual(readDescriptor(originalDescriptor), 'managed-old\n');
   } finally {
     for (const descriptor of openDescriptors) {
       try {
@@ -241,13 +270,13 @@ test('creates quarantine dir beside destination and rejects a replacement symlin
   try {
     fs.mkdirSync(destinationDir, { recursive: true });
     fs.writeFileSync(movedTarget, content);
-    const originalStat = fs.lstatSync(movedTarget, { bigint: true });
+    const originalStat = statFile(movedTarget);
     try {
       fs.symlinkSync(movedTarget, destinationPath);
     } catch (error) {
       if (process.platform === 'win32' && error.code === 'EPERM') {
         console.log('    (symlink unsupported on this platform; skipping)');
-        return;
+        return SKIP;
       }
       throw error;
     }
@@ -295,13 +324,13 @@ test('retains a quarantined symlink without overwriting a replacement created du
   try {
     fs.mkdirSync(destinationDir, { recursive: true });
     fs.writeFileSync(movedTarget, content);
-    const originalStat = fs.lstatSync(movedTarget, { bigint: true });
+    const originalStat = statFile(movedTarget);
     try {
       fs.symlinkSync(movedTarget, destinationPath);
     } catch (error) {
       if (process.platform === 'win32' && error.code === 'EPERM') {
         console.log('    (symlink unsupported on this platform; skipping)');
-        return;
+        return SKIP;
       }
       throw error;
     }
@@ -346,6 +375,80 @@ test('retains a quarantined symlink without overwriting a replacement created du
     assert.ok(fs.lstatSync(quarantinePath).isSymbolicLink());
     assert.strictEqual(fs.readlinkSync(quarantinePath), movedTarget);
   } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test('retains earlier warnings when later candidate inspection fails', () => {
+  const homeDir = createTempHome('ecc-excluded-inspection-warning-');
+  const targetRoot = path.join(homeDir, '.claude');
+  const firstPath = path.join(targetRoot, '.agents', 'first.md');
+  const secondPath = path.join(targetRoot, '.agents', 'second.md');
+  const originalLstat = fs.lstatSync;
+  let secondPathCalls = 0;
+  try {
+    fs.mkdirSync(path.dirname(firstPath), { recursive: true });
+    fs.writeFileSync(firstPath, 'user-modified\n');
+    fs.writeFileSync(secondPath, 'managed\n');
+    fs.lstatSync = (filePath, options) => {
+      if (filePath === secondPath) {
+        secondPathCalls += 1;
+        if (secondPathCalls === 2) {
+          throw Object.assign(new Error('inspection denied'), { code: 'EACCES' });
+        }
+      }
+      return originalLstat.call(fs, filePath, options);
+    };
+    const result = completeExcludedPathsReconciliation(
+      {
+        excludedPathCandidates: [
+          { kind: 'copy-file', destinationPath: firstPath, contentSha256: sha256('original\n') },
+          { kind: 'copy-file', destinationPath: secondPath, contentSha256: sha256('managed\n') },
+        ],
+      },
+      { targetRoot }
+    );
+    assert.strictEqual(result.warnings.length, 2);
+    assert.match(result.warnings[0], /content changed after install/i);
+    assert.match(result.warnings[1], /inspection denied/i);
+  } finally {
+    fs.lstatSync = originalLstat;
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test('retains earlier warnings when later parent pruning fails', () => {
+  const homeDir = createTempHome('ecc-excluded-pruning-warning-');
+  const targetRoot = path.join(homeDir, '.claude');
+  const firstPath = path.join(targetRoot, '.agents', 'first.md');
+  const secondPath = path.join(targetRoot, '.agents', 'second', 'second.md');
+  const originalRmdir = fs.rmdirSync;
+  try {
+    fs.mkdirSync(path.dirname(firstPath), { recursive: true });
+    fs.mkdirSync(path.dirname(secondPath), { recursive: true });
+    fs.writeFileSync(firstPath, 'user-modified\n');
+    fs.writeFileSync(secondPath, 'managed\n');
+    fs.rmdirSync = directoryPath => {
+      if (directoryPath === path.dirname(secondPath)) {
+        throw Object.assign(new Error('parent busy'), { code: 'EBUSY' });
+      }
+      return originalRmdir.call(fs, directoryPath);
+    };
+    const result = completeExcludedPathsReconciliation(
+      {
+        excludedPathCandidates: [
+          { kind: 'copy-file', destinationPath: firstPath, contentSha256: sha256('original\n') },
+          { kind: 'copy-file', destinationPath: secondPath, contentSha256: sha256('managed\n') },
+        ],
+      },
+      { targetRoot }
+    );
+    assert.deepStrictEqual(result.removedPaths, [secondPath]);
+    assert.strictEqual(result.warnings.length, 2);
+    assert.match(result.warnings[0], /content changed after install/i);
+    assert.match(result.warnings[1], /could not prune empty parent directories.*parent busy/i);
+  } finally {
+    fs.rmdirSync = originalRmdir;
     fs.rmSync(homeDir, { recursive: true, force: true });
   }
 });
@@ -458,5 +561,5 @@ test('attaches retainedPath and preserves cause when recovery quarantine probe f
   }
 });
 
-console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
+console.log(`\nResults: Passed: ${passed}, Failed: ${failed}, Skipped: ${skipped}`);
 process.exit(failed > 0 ? 1 : 0);
