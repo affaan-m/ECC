@@ -121,16 +121,24 @@ def check_stale_libs(mem_dir: str) -> list[str]:
 
 
 def count_edits(text: str) -> int:
-    """Count Edit/Write tool invocations in the full transcript.
-
-    Matches structured tool-call JSON patterns to avoid false-positives
-    from ordinary English prose. Scans entire transcript, except for Claude
-    Code's copies of the messages it sent to the API, which repeat the calls."""
-    calls = '\n'.join(
-        line for line in text.split('\n')
-        if not re.search(r'"type":\s*"api-request-blob"', line)
-    )
-    return len(re.findall(r'"name":\s*"(?:Edit|Write)"', calls))
+    """Count Edit/Write tool invocations, excluding whole API request copies."""
+    decoder = json.JSONDecoder()
+    calls = []
+    position = 0
+    while position < len(text):
+        while position < len(text) and text[position].isspace():
+            position += 1
+        if position >= len(text):
+            break
+        try:
+            record, end = decoder.raw_decode(text, position)
+        except json.JSONDecodeError:
+            calls.append(text[position:])
+            break
+        if not (isinstance(record, dict) and record.get('type') == 'api-request-blob'):
+            calls.append(json.dumps(record))
+        position = end
+    return len(re.findall(r'"name":\s*"(?:Edit|Write)"', '\n'.join(calls)))
 
 
 def main() -> None:

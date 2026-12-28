@@ -12,7 +12,7 @@
 const path = require('path');
 const fs = require('fs');
 const { getSessionsDir, getDateString, getTimeString, getSessionIdShort, sanitizeSessionId, getProjectName, getRepoIdentity, ensureDir, readFile, writeFile, runCommand, stripAnsi, log } = require('../lib/utils');
-const { generateSessionSummary, getContextRemainingPct, getContextThreshold, isApiRequestCopy, isClassifierNotice } = require('../lib/llm-summary');
+const { generateSessionSummary, getContextRemainingPct, getContextThreshold, isApiRequestCopy, isClassifierNotice, slashCommandText } = require('../lib/llm-summary');
 
 const SUMMARY_START_MARKER = '<!-- ECC:SUMMARY:START -->';
 const SUMMARY_END_MARKER = '<!-- ECC:SUMMARY:END -->';
@@ -21,24 +21,10 @@ const LEGACY_SUMMARY_HEADINGS = new Set(['### Tasks', '### Files Modified', '###
 
 // Harness noise: local command echoes, caveats, system reminders.
 const HARNESS_NOISE = /^<(local-command-caveat|local-command-stdout|command-name|command-message|command-args|system-reminder|task-notification)/i;
-const ARGS_TAG = '<command-args>';
 const TRANSCRIPT_UUID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 const NEXT_SESSION_FOOTER = '\n\n### Notes for Next Session\n-\n\n### Context to Load\n```\n[relevant files]\n```';
 const SESSION_PLACEHOLDER = '[Session context goes here]';
 const EMPTY_SESSION_BODY = `## Current State\n\n${SESSION_PLACEHOLDER}\n\n### Completed\n- [ ]\n\n### In Progress\n- [ ]${NEXT_SESSION_FOOTER}`;
-
-/**
- * What the user typed for a slash command (`/name args`), or '' when the
- * text is not a slash-command wrapper.
- */
-function slashCommandText(text) {
-  if (!/^<command-(name|message)>/i.test(text)) return '';
-  const name = (text.match(/<command-name>([^<]*)<\/command-name>/)?.[1] || '').trim();
-  // Args are free text and may contain tags, so read up to the last closing tag.
-  const argsStart = text.indexOf(ARGS_TAG);
-  const args = argsStart === -1 ? '' : text.slice(argsStart + ARGS_TAG.length, Math.max(text.lastIndexOf('</command-args>'), 0));
-  return name && `${name} ${args.trim()}`.trim();
-}
 
 /**
  * Text to keep for an `isMeta` entry: nothing for an injected skill body, the

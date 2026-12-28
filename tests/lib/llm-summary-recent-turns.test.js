@@ -88,6 +88,22 @@ try {
       `**User:** turn ${5 + index}`).join('\n\n'));
   });
 
+  test('keeps the typed slash command and excludes its expanded body', () => {
+    const wrapper = JSON.stringify({ type: 'user', uuid: 'u1', promptId: 'p1', message: { role: 'user', content: [
+      '<command-message>plan</command-message>',
+      '<command-name>/plan</command-name>',
+      '<command-args>add rate limiting</command-args>',
+    ].join('\n') } });
+    const body = JSON.stringify({ type: 'user', isMeta: true, uuid: 'u2', parentUuid: 'u1', promptId: 'p1', message: {
+      role: 'user', content: [{ type: 'text', text: '# /plan\n\nRestate requirements and assess risks.' }],
+    } });
+    const genuineMeta = JSON.stringify({ type: 'user', isMeta: true, uuid: 'u3', parentUuid: 'u1', promptId: 'p2', message: {
+      role: 'user', content: [{ type: 'text', text: 'Channel prompt' }],
+    } });
+    const { result } = extractWithParseCount(transcript([wrapper, body, genuineMeta]));
+    assert.strictEqual(result, '**User:** /plan add rate limiting\n\n**User:** Channel prompt');
+  });
+
   test('preserves chronological role order and the limit across a dual-role record', () => {
     const lines = [
       ...Array.from({ length: 1000 }, (_, index) => user(`old ${index}`)),

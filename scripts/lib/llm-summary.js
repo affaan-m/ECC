@@ -100,6 +100,16 @@ function isUserEntry(entry) {
   return !isApiRequestCopy(entry) && (entry.type === 'user' || entry.message?.role === 'user');
 }
 
+/** What the user typed for a slash command, or an empty string. */
+function slashCommandText(text) {
+  if (!/^<command-(name|message)>/i.test(text)) return '';
+  const name = (text.match(/<command-name>([^<]*)<\/command-name>/)?.[1] || '').trim();
+  const argsTag = '<command-args>';
+  const argsStart = text.indexOf(argsTag);
+  const args = argsStart === -1 ? '' : text.slice(argsStart + argsTag.length, Math.max(text.lastIndexOf('</command-args>'), 0));
+  return name && `${name} ${args.trim()}`.trim();
+}
+
 /**
  * Extract the last MAX_TURNS user+assistant turns from a JSONL transcript.
  * Read only the suffix needed for those turns. Complete records spanning
@@ -109,6 +119,7 @@ function isUserEntry(entry) {
  */
 function extractConversationText(transcriptPath) {
   let turns = [];
+  const expandedBodies = new Map();
   try {
     // Older records cannot change a summary once its most recent turns are full.
     for (const line of transcriptLinesBackwards(transcriptPath)) {
@@ -130,8 +141,24 @@ function extractConversationText(transcriptPath) {
                     .join(' ')
                 : '';
           const cleaned = text.replace(/\n+/g, ' ').trim();
-          if (cleaned && !isClassifierNotice(cleaned)) {
-            entryTurns = [...entryTurns, { role: 'User', text: cleaned.slice(0, 400) }];
+          const typed = slashCommandText(cleaned);
+          if (typed) {
+            entryTurns = [...entryTurns, { role: 'User', text: typed.slice(0, 400) }];
+            if (entry.uuid && entry.promptId) {
+              const key = `${entry.promptId.length}:${entry.promptId}${entry.uuid}`;
+              const pending = expandedBodies.get(key) || [];
+              const bodySet = new Set(pending);
+              turns = turns.filter(turn => !bodySet.has(turn));
+              expandedBodies.delete(key);
+            }
+          } else if (cleaned && !isClassifierNotice(cleaned)
+            && entry.isCompactSummary !== true && !entry.sourceToolUseID) {
+            const turn = { role: 'User', text: cleaned.slice(0, 400) };
+            entryTurns = [...entryTurns, turn];
+            if (entry.isMeta === true && entry.parentUuid && entry.promptId) {
+              const key = `${entry.promptId.length}:${entry.promptId}${entry.parentUuid}`;
+              expandedBodies.set(key, [...(expandedBodies.get(key) || []), turn]);
+            }
           }
         }
 
@@ -273,4 +300,4 @@ function generateSessionSummary(transcriptPath, { onSkip = () => {} } = {}) {
   }
 }
 
-module.exports = { generateSessionSummary, extractConversationText, isApiRequestCopy, isClassifierNotice, getContextRemainingPct, getContextThreshold, getLLMModel };
+module.exports = { generateSessionSummary, extractConversationText, isApiRequestCopy, isClassifierNotice, slashCommandText, getContextRemainingPct, getContextThreshold, getLLMModel };
