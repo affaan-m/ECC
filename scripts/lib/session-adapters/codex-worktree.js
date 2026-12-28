@@ -193,7 +193,11 @@ function messageObjective(payload) {
 
   const text = stripLeadingMessageId(extractText(payload.content).trim());
   if (isPreambleText(text)) return '';
-  return text.length > 280 ? `${text.slice(0, 277)}...` : text;
+  if (text.length <= 280) return text;
+
+  // Leave room for the ellipsis without splitting a UTF-16 surrogate pair.
+  const end = text.codePointAt(276) > 0xffff ? 276 : 277;
+  return `${text.slice(0, end)}...`;
 }
 
 function recordTimestampMs(record) {
