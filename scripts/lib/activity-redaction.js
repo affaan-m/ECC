@@ -13,7 +13,11 @@ const EXPLICIT_CREDENTIAL_WORD = /secret|passw(?:or)?d|api[_-]?key|access[_-]?ke
 // or a bare `tokens:` count (e.g. `Unexpected tokens: 0`), is a count rather than a credential.
 const USAGE_TOKEN_NAMES = /^(?:(?:prompt|completion|total|input|output|cached|reasoning)[_-]?tokens|--tokens)$/i;
 function isTokenCount(name, value, separator) {
-  if (!/^\d+[,;]*$/.test(value)) return false;
+  const unquoted = value.length > 1
+    && ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'")))
+    ? value.slice(1, -1)
+    : value;
+  if (!/^\d+[,;]*$/.test(unquoted)) return false;
   if (/^tokens$/i.test(name)) return separator === ':';
   if (USAGE_TOKEN_NAMES.test(name)) return true;
   return /max/i.test(name) && /tokens/i.test(name) && !EXPLICIT_CREDENTIAL_WORD.test(name);
@@ -132,9 +136,8 @@ function findUrlPasswordEnd(text, start, enclosingQuote) {
   for (let i = start; i < text.length; i++) {
     const ch = text[i];
     if (ch === '\\' && quote !== "'") { i++; continue; }
-    if (ch === enclosingQuote) break;
+    if (quote !== null && ch === quote) { quote = null; continue; }
     if (quote === null && (ch === '"' || ch === "'")) { quote = ch; continue; }
-    if (enclosingQuote === null && ch === quote) { quote = null; continue; }
     if (ch === '@') end = i;
     if (/[/?#]/.test(ch) || (quote === null && /\s/.test(ch))) break;
   }

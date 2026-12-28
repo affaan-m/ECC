@@ -271,6 +271,7 @@ function scanHeredocHeaderLine(line, quote, pending) {
   let i = 0;
   let lineContinued = false;
   let wordStart = true;
+  let arithmeticDepth = 0;
   while (i < line.length) {
     const ch = line[i];
     if (quote !== null) {
@@ -291,6 +292,14 @@ function scanHeredocHeaderLine(line, quote, pending) {
       quote = line[i] === '$' ? "$'" : line[i];
       wordStart = false;
       i += quote.length;
+    } else if (ch === '$' && line[i + 1] === '(' && line[i + 2] === '(') {
+      arithmeticDepth++;
+      wordStart = false;
+      i += 3;
+    } else if (arithmeticDepth > 0) {
+      if (ch === '(') arithmeticDepth++;
+      else if (ch === ')') arithmeticDepth--;
+      i++;
     } else if (ch === '<' && line[i + 1] === '<') {
       if (line[i + 2] === '<') { wordStart = true; i += 3; continue; }
       i += 2;
@@ -298,7 +307,14 @@ function scanHeredocHeaderLine(line, quote, pending) {
       if (stripTabs) i++;
       while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i++;
       const delimEnd = skipHeredocDelim(line, i);
-      if (delimEnd > i) pending.push({ stripTabs, delim: unquoteHeredocDelim(line.slice(i, delimEnd)) });
+      if (delimEnd > i) {
+        const rawDelim = line.slice(i, delimEnd);
+        pending.push({
+          stripTabs,
+          delim: unquoteHeredocDelim(rawDelim),
+          quoted: /['"\\]/.test(rawDelim),
+        });
+      }
       wordStart = delimEnd < line.length ? isShellWordBreak(line[delimEnd]) : false;
       i = delimEnd;
     } else {
@@ -309,6 +325,12 @@ function scanHeredocHeaderLine(line, quote, pending) {
   return { quote, lineContinued };
 }
 
+function hasUnquotedLineContinuation(line) {
+  let backslashes = 0;
+  for (let i = line.length - 1; i >= 0 && line[i] === '\\'; i--) backslashes++;
+  return backslashes % 2 === 1;
+}
+
 function findHeredocRanges(text) {
   const ranges = [];
   const pending = [];
@@ -316,16 +338,23 @@ function findHeredocRanges(text) {
   let active = null;
   let bodyStart = -1;
   let quote = null;
+  let continuedLine = '';
   while (pos <= text.length) {
     const nl = text.indexOf('\n', pos);
     const rawLine = text.slice(pos, nl < 0 ? text.length : nl);
     const line = active ? rawLine : rawLine.replace(/\r$/, '');
     if (active) {
-      const candidate = active.stripTabs ? line.replace(/^\t+/, '') : line;
-      if (candidate === active.delim) {
-        ranges.push([bodyStart, pos]);
-        active = pending.shift() || null;
-        bodyStart = active ? (nl < 0 ? text.length : nl + 1) : -1;
+      const segment = active.stripTabs ? line.replace(/^\t+/, '') : line;
+      if (!active.quoted && hasUnquotedLineContinuation(segment)) {
+        continuedLine = (continuedLine + segment.slice(0, -1)).slice(0, active.delim.length + 1);
+      } else {
+        const candidate = (continuedLine + segment).slice(0, active.delim.length + 1);
+        continuedLine = '';
+        if (candidate === active.delim) {
+          ranges.push([bodyStart, pos]);
+          active = pending.shift() || null;
+          bodyStart = active ? (nl < 0 ? text.length : nl + 1) : -1;
+        }
       }
     } else {
       const scanned = scanHeredocHeaderLine(line, quote, pending);
@@ -333,6 +362,7 @@ function findHeredocRanges(text) {
       if (pending.length > 0 && nl >= 0 && quote === null && !scanned.lineContinued) {
         active = pending.shift();
         bodyStart = nl + 1;
+        continuedLine = '';
       }
     }
     if (nl < 0) break;
@@ -545,9 +575,8 @@ function findUrlPasswordEnd(text, start, enclosingQuote) {
   for (let i = start; i < text.length; i++) {
     const ch = text[i];
     if (ch === '\\' && quote !== "'") { i++; continue; }
-    if (ch === enclosingQuote) break;
+    if (quote !== null && ch === quote) { quote = null; continue; }
     if (quote === null && (ch === '"' || ch === "'")) { quote = ch; continue; }
-    if (enclosingQuote === null && ch === quote) { quote = null; continue; }
     if (ch === '@') end = i;
     if (/[/?#]/.test(ch) || (quote === null && /\s/.test(ch))) break;
   }

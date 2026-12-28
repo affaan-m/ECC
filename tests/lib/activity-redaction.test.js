@@ -167,5 +167,23 @@ test('normalizes line breaks in containsSecrets and matches PRIVATE_KEY_BEGIN', 
   assert.strictEqual(PRIVATE_KEY_BEGIN.test('plain text'), false);
 });
 
+test('preserves wholly quoted numeric token counts', () => {
+  assert.strictEqual(redactSecrets('llm --max-tokens "4096"'), 'llm --max-tokens "4096"');
+  assert.strictEqual(redactSecrets("llm --max-tokens '4096'"), "llm --max-tokens '4096'");
+  assert.strictEqual(redactSecrets('{"prompt_tokens":"12","max_tokens":"4096"}'), '{"prompt_tokens":"12","max_tokens":"4096"}');
+  assert.strictEqual(redactSecrets('MAX_SECRET_TOKENS=123456'), 'MAX_SECRET_TOKENS=<REDACTED>');
+});
+
+test('redacts joined URL fragments without crossing argument boundaries', () => {
+  assert.strictEqual(
+    redactSecrets("psql 'postgres://app:alpha''beta@db.example/prod'"),
+    "psql 'postgres://app:<REDACTED>@db.example/prod'"
+  );
+  assert.strictEqual(
+    redactSecrets("curl 'http://localhost:3000' --password='alpha@canary-tail'"),
+    "curl 'http://localhost:3000' --password=<REDACTED>"
+  );
+});
+
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
 process.exit(failed > 0 ? 1 : 0);
