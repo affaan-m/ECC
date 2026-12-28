@@ -153,7 +153,7 @@ test('triggers in other scripts cluster like English ones', () => {
     ['базы данных миграции скриптов', 'при написании скриптов миграции базы данных', 'при проверке скриптов миграции базы данных'],
     ['데이터베이스 마이그레이션 스크립트를', '데이터베이스 마이그레이션 스크립트를 작성할 때', '데이터베이스 마이그레이션 스크립트를 검토할 때'],
     // No spaces between words, and readable again in the cluster name.
-    ['数据库迁移脚本时', '编写数据库迁移脚本时', '审查数据库迁移脚本时'],
+    ['数据库迁移脚本', '编写数据库迁移脚本时', '审查数据库迁移脚本时'],
     ['データベースの移行スクリプトを', 'データベースの移行スクリプトを書くとき', 'データベースの移行スクリプトをレビューするとき'],
   ];
   for (const [label, first, second] of cases) {
@@ -179,8 +179,12 @@ test('one shared word or a preposition does not cluster triggers in other script
     writeInstinct(root, 'ru-documents', 'при работе с документами');
     writeInstinct(root, 'zh-review', '审查代码时');
     writeInstinct(root, 'zh-commit', '提交代码时');
+    writeInstinct(root, 'zh-query-database', '查询数据库时');
+    writeInstinct(root, 'zh-backup-database', '当备份数据库的时候');
     writeInstinct(root, 'ja-test', 'テストするとき');
     writeInstinct(root, 'ja-deploy', 'デプロイするとき');
+    writeInstinct(root, 'ja-check-database', 'データベースを確認するとき');
+    writeInstinct(root, 'ja-delete-database', 'データベースを削除するとき');
 
     const result = runEvolve(root);
     assert.strictEqual(result.status, 0, result.stderr);

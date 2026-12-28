@@ -109,6 +109,12 @@ def _stream_can_encode(text: str, stream=None) -> bool:
     return True
 
 
+def _printable(text) -> str:
+    """The text, escaped if the output encoding lacks one of its letters."""
+    text = str(text)
+    return text if _stream_can_encode(text) else ascii(text)[1:-1]
+
+
 def _confidence_bar(confidence, stream=None) -> str:
     try:
         filled = int(float(confidence) * 10)
@@ -1238,25 +1244,28 @@ def _truncate_slug(slug: str, max_length: int) -> str:
     return head.strip('-')
 
 
-def _evolved_name(trigger: str, instinct_id: str, max_length: int) -> str:
+def _evolved_name(trigger: str, instinct_id: str, max_length: int, suffix: str = '') -> str:
     """Slug of a trigger, or of an instinct id if the trigger has no letter a-z.
 
     Agent Skills names may only hold a-z, 0-9 and hyphens, so a trigger in
-    Russian or Chinese cannot name a file. The id of its instinct can.
+    Russian or Chinese cannot name a file. The id of its instinct can, and a
+    hash of the id if that has no letter a-z either.
     """
-    slug = ''
-    for text in (trigger, instinct_id):
-        slug = re.sub(r'[^a-z0-9]+', '-', str(text or '').lower()).strip('-') or slug
-        if re.search(r'[a-z]', slug):
-            break
-    return _truncate_slug(slug, max_length)
+    slug = re.sub(r'[^a-z0-9]+', '-', str(trigger or '').lower()).strip('-')
+    if re.search(r'[a-z]', slug) or not (slug or instinct_id):
+        return _truncate_slug(slug, max_length)
+    id_slug = re.sub(r'[^a-z0-9]+', '-', str(instinct_id or '').lower()).strip('-')
+    if not re.search(r'[a-z]', id_slug):
+        id_slug = slug or id_slug or f"instinct-{_project_hash(str(instinct_id))[:8]}"
+    # Shorten the id only, so that the suffix always stays.
+    return _truncate_slug(id_slug, max_length - len(suffix)) + suffix
 
 
 def _evolved_skill_name(trigger: str, instinct_id: str = '') -> str:
     """Slug used for a generated skill directory. Shared by preview and writer."""
     # The command of the same instinct may be named after the id too, and
     # Claude Code hides a command behind a skill of the same name.
-    return _evolved_name(trigger, f"{instinct_id}-skill", EVOLVED_SKILL_SLUG_LENGTH)
+    return _evolved_name(trigger, instinct_id, EVOLVED_SKILL_SLUG_LENGTH, '-skill')
 
 
 def _evolved_command_name(trigger: str, instinct_id: str = '') -> str:
@@ -1313,6 +1322,10 @@ def _assign_unique_slugs(items: list, slug_fn) -> list:
 # Kana and Chinese characters: no spaces between words, so every pair of
 # neighbouring characters counts as a keyword.
 UNSPACED_RUN = re.compile('[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]+')
+HAN_PAIR = re.compile('[\u3005\u3400-\u4dbf\u4e00-\u9fff]{2}')
+KATAKANA_PAIR = re.compile('[\u30a0-\u30ff]{2}')
+# "When", "before" and "after" around such a run, as in 审查代码时.
+UNSPACED_STOP = re.compile('^(?:每?[当當]|在)|(?:的?[时時]候?|[之以]?[前后後])$')
 
 
 def _is_other_script(char: str) -> bool:
@@ -1325,6 +1338,7 @@ def _other_script_keywords(run: str) -> set:
     """Keywords of a run of letters that TRIGGER_STOP_WORDS does not cover."""
     keywords = set()
     for chars in UNSPACED_RUN.findall(run):
+        chars = UNSPACED_STOP.sub('', chars)
         pairs = {chars[i:i + 2] for i in range(len(chars) - 1)}
         # Two hiragana are an ending or a particle, not a topic.
         keywords |= {p for p in pairs if not re.match('[\u3040-\u309f]{2}', p)}
@@ -1336,13 +1350,32 @@ def _other_script_keywords(run: str) -> set:
 
 def _trigger_keywords(trigger: str) -> set:
     """Reduce a trigger sentence to the words that carry its topic."""
-    text = unicodedata.normalize('NFC', str(trigger or '').lower())
+    text = str(trigger or '').lower()
     words = re.findall(r'[a-z0-9]+', text)
     keywords = {w for w in words if len(w) > 2 and w not in TRIGGER_STOP_WORDS}
+    text = unicodedata.normalize('NFC', text)
     for is_other_script, run in groupby(text, _is_other_script):
         if is_other_script:
             keywords.update(_other_script_keywords(''.join(run)))
     return keywords
+
+
+def _count_words(keywords: set) -> int:
+    """How many words a set of keywords stands for.
+
+    Overlapping pairs of characters can be one word: 数据库 (database) is two
+    pairs. A chain of katakana pairs counts as one word, a chain of Chinese
+    characters as one word per two characters.
+    """
+    han = {k for k in keywords if HAN_PAIR.fullmatch(k)}
+    katakana = {k for k in keywords if KATAKANA_PAIR.fullmatch(k)}
+
+    def chains(pairs):
+        ends = {pair[1] for pair in pairs}
+        return sum(pair[0] not in ends for pair in pairs) or bool(pairs)
+
+    spaced = sum(not UNSPACED_RUN.match(k) for k in keywords)
+    return spaced + chains(katakana) + (len(han) + chains(han)) // 2
 
 
 def _cluster_label(keywords: set, trigger: str) -> str:
@@ -1383,9 +1416,7 @@ def _cluster_by_keyword_overlap(instincts: list) -> dict:
             smaller = min(len(keywords), len(cluster_keywords))
             score = shared / smaller if smaller else 0.0
             if score > best_score:
-                # Two overlapping pairs can still be one word.
-                overlap = any(UNSPACED_RUN.match(k) for k in shared_keywords)
-                best_index, best_score, best_shared = index, score, shared - overlap
+                best_index, best_score, best_shared = index, score, _count_words(shared_keywords)
 
         if (best_index >= 0
                 and best_score >= TRIGGER_SIMILARITY_THRESHOLD
@@ -1460,17 +1491,14 @@ def cmd_evolve(args) -> int:
         print(f"\n## SKILL CANDIDATES ({len(skill_candidates)})\n")
         for i, cand in enumerate(skill_candidates[:PREVIEW_LIMIT], 1):
             scope_info = ', '.join(cand['scopes'])
-            label = cand['trigger']
-            if not _stream_can_encode(label):
-                label = ascii(label)[1:-1]
-            print(f"{i}. Cluster: \"{label}\"")
+            print(f"{i}. Cluster: \"{_printable(cand['trigger'])}\"")
             print(f"   Instincts: {len(cand['instincts'])}")
             print(f"   Avg confidence: {cand['avg_confidence']:.0%}")
-            print(f"   Domains: {', '.join(cand['domains'])}")
-            print(f"   Scopes: {scope_info}")
+            print(f"   Domains: {_printable(', '.join(cand['domains']))}")
+            print(f"   Scopes: {_printable(scope_info)}")
             print(f"   Instincts:")
             for inst in cand['instincts'][:3]:
-                print(f"     - {inst.get('id')} [{inst.get('scope', '?')}]")
+                print(f"     - {_printable(inst.get('id'))} [{_printable(inst.get('scope', '?'))}]")
             print()
         _print_preview_remainder(len(skill_candidates), PREVIEW_LIMIT, 'skill clusters')
 
@@ -1486,7 +1514,7 @@ def cmd_evolve(args) -> int:
             lambda i: _evolved_command_name(i.get('trigger', 'unknown'), i.get('id')),
         )[:PREVIEW_LIMIT]:
             print(f"  /{cmd_name}")
-            print(f"    From: {inst.get('id')} [{inst.get('scope', '?')}]")
+            print(f"    From: {_printable(inst.get('id'))} [{_printable(inst.get('scope', '?'))}]")
             print(f"    Confidence: {inst.get('confidence', 0.5):.0%}")
             print()
         _print_preview_remainder(len(workflow_instincts), PREVIEW_LIMIT, 'command candidates')

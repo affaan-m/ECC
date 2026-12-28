@@ -239,11 +239,63 @@ test('files of a trigger without Latin letters are named after the instinct', ()
   }
 });
 
+test('a skill named after a long instinct id does not hide its command', () => {
+  const root = createTempDir();
+  try {
+    writeInstinct(root, 'database-migration-verification', '审查数据库迁移脚本时');
+    writeInstinct(root, 'database-migration-authoring', '编写数据库迁移脚本时');
+    writeInstinct(root, 'run-tests', 'when running tests');
+
+    const result = runCli(root, ['evolve', '--generate']);
+    assert.strictEqual(result.status, 0, result.stderr);
+    const skills = fs.readdirSync(path.join(root, 'evolved', 'skills'));
+    assert.deepStrictEqual(skills, ['database-migration-skill']);
+    assert.ok(!generatedCommands(root).includes(`${skills[0]}.md`));
+  } finally {
+    cleanupDir(root);
+  }
+});
+
+test('an instinct id without Latin letters still gives its command a name', () => {
+  const root = createTempDir();
+  try {
+    writeInstinct(root, '审查迁移', '审查数据库迁移脚本时');
+    writeInstinct(root, '更新文档', '更新文档时');
+    writeInstinct(root, 'run-tests', 'when running tests');
+
+    const result = runCli(root, ['evolve', '--generate']);
+    assert.strictEqual(result.status, 0, result.stderr);
+    const names = generatedCommands(root).filter(name => /^instinct-[0-9a-f]{8}\.md$/.test(name));
+    assert.strictEqual(names.length, 2, generatedCommands(root).join(', '));
+    for (const name of names) {
+      assert.ok(result.stdout.includes(`/${name.slice(0, -3)}\n`), `the preview does not show ${name}`);
+    }
+  } finally {
+    cleanupDir(root);
+  }
+});
+
+test('Latin triggers with decomposed accents keep their file names', () => {
+  const root = createTempDir();
+  try {
+    writeInstinct(root, 'menu-review', 'when reviewing cafe\u0301 menus');
+    writeInstinct(root, 'menu-write', 'when writing cafe\u0301 menus');
+    writeInstinct(root, 'run-tests', 'when running tests');
+
+    const result = runCli(root, ['evolve', '--generate']);
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.deepStrictEqual(fs.readdirSync(path.join(root, 'evolved', 'skills')), ['cafe-menus']);
+  } finally {
+    cleanupDir(root);
+  }
+});
+
 test('an output encoding without the letters does not stop the generation', () => {
   const root = createTempDir();
   try {
     writeInstinct(root, 'migration-review', '审查数据库迁移脚本时');
     writeInstinct(root, 'migration-write', '编写数据库迁移脚本时');
+    writeInstinct(root, '迁移-test', '测试数据库迁移脚本时', 0.8, 'тестирование');
     writeInstinct(root, 'run-tests', 'when running tests');
 
     const result = runCli(root, ['evolve', '--generate'], { PYTHONIOENCODING: 'ascii' });
