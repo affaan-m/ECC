@@ -80,12 +80,44 @@ test('here-document bodies are skipped, quotes and all', () => {
 });
 
 test('commands in substitutions come before the command that holds them', () => {
-  assert.deepStrictEqual(values('echo "$(a 1)" $(b) `c`'), [['a', '1'], ['b'], ['echo', '$(a 1)', '$(b)', '`c`']]);
+  assert.deepStrictEqual(values('echo "$(a 1)" $(b) `c`'), [['a', '1'], ['b'], ['c'], ['echo', '$(a 1)', '$(b)', '`c`']]);
   assert.deepStrictEqual(values('x > >(tee log -m y) -m z'), [['tee', 'log', '-m', 'y'], ['x', '-m', 'z']]);
   const procsub = commandsOf('diff <(a) b')[1][1];
   assert.strictEqual(procsub.substitution, true);
   assert.strictEqual(procsub.value, null);
   assert.deepStrictEqual(values('echo $((1 + (2))) ${x:-a b}'), [['echo', '$((1 + (2)))', '${x:-a b}']]);
+});
+
+test('commands inside backquotes, ${...} and $((...)) are listed, with offsets when the text is unchanged', () => {
+  const command = 'echo `a -m "x"` ${u:-$(b)} "${v:-"$(c)"}" $((1 + $(d)))';
+  assert.deepStrictEqual(values(command),
+    [['a', '-m', 'x'], ['b'], ['c'], ['d'], ['echo', '`a -m "x"`', '${u:-$(b)}', '${v:-"$(c)"}', '$((1 + $(d)))']]);
+  const [backquoted] = commandsOf(command);
+  assert.strictEqual(command.slice(backquoted[2].start, backquoted[2].end), '"x"');
+  // An escape inside the backquotes changes the text, so its words have no offsets.
+  const [escaped] = commandsOf('echo `a \\$x`');
+  assert.deepStrictEqual(escaped.map(word => [word.value, word.start]), [['a', null], ['$x', null]]);
+  assert.deepStrictEqual(values('(( $(a) > 1 )) && b'), [['a'], ['b']]);
+});
+
+test('an unquoted here-document runs its substitutions, a quoted one does not', () => {
+  assert.deepStrictEqual(values('cat <<EOF\nx $(a 1) `b` ${u:-$(c)}\nEOF\nd'), [['a', '1'], ['b'], ['c'], ['cat'], ['d']]);
+  for (const delimiter of ["'EOF'", '"EOF"', '\\EOF']) {
+    assert.deepStrictEqual(values(`cat <<${delimiter}\nx $(a 1) \`b\`\nEOF\nd`), [['cat'], ['d']], delimiter);
+  }
+});
+
+test('an unquoted here-document joins continued lines before looking for its delimiter', () => {
+  assert.deepStrictEqual(values('cat <<EOF\nE\\\nOF\nb\nEOF'), [['cat'], ['b'], ['EOF']]);
+  assert.deepStrictEqual(values("cat <<'EOF'\nE\\\nOF\nb\nEOF"), [['cat']]);
+  assert.deepStrictEqual(values('cat <<A <<B\n$(a)\nA\n$(b)\nB\nc'), [['a'], ['b'], ['cat'], ['c']]);
+});
+
+test('commands in a function definition come after the commands that run', () => {
+  assert.deepStrictEqual(values('f() { a; }; b'), [['b'], ['a']]);
+  assert.deepStrictEqual(values('function g() { a; }\nb; h() (c); d'), [['b'], ['d'], ['a'], ['c']]);
+  assert.deepStrictEqual(values('f()\n{\n  { a; }; $(b)\n}\nc'), [['c'], ['a'], ['b'], ['$(b)']]);
+  assert.deepStrictEqual(values('{ a; }; f() { b; }; c'), [['a'], ['c'], ['b']]);
 });
 
 test('a here-document in a command substitution keeps a literal quote in its body', () => {
@@ -100,6 +132,14 @@ test('a quote or substitution that does not close runs to the end with no value'
   assert.strictEqual(words[2].value, null);
   assert.strictEqual(words[2].unterminated, true);
   assert.strictEqual(commandsOf('a $(b').at(-1)[1].value, null);
+});
+
+test('deeply nested expansions do not overflow the stack', () => {
+  const words = commandsOf(`echo ${'$('.repeat(20000)} -m x`).at(-1);
+  assert.deepStrictEqual(words.map(word => word.value), ['echo', null]);
+  assert.strictEqual(words[1].unterminated, true);
+  const nested = `echo ${'$(a '.repeat(99)}${')'.repeat(99)}`;
+  assert.strictEqual(commandsOf(nested).length, 100);
 });
 
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);

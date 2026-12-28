@@ -31,6 +31,12 @@ function messageText(command) {
   return found === null ? null : found.text.slice(found.start);
 }
 
+/** The raw message word, or null. */
+function messageWord(command) {
+  const found = findCommitMessage(command);
+  return found === null ? null : found.text.slice(found.start, found.end);
+}
+
 console.log('\n=== Testing git-commit-message.js ===\n');
 
 test('-m and --message values, separate or attached', () => {
@@ -106,8 +112,8 @@ test('options are read after quote removal, as Git receives them', () => {
   assert.strictEqual(messageText('git commit "-am" x'), 'x');
   assert.strictEqual(messageText("git commit '--message' x"), 'x');
   // A quote around the option itself: the rest of the word, reopened with that quote.
-  assert.deepStrictEqual(findCommitMessage('git commit "-mFix stuff"'), { text: '"Fix stuff"', start: 0 });
-  assert.deepStrictEqual(findCommitMessage("git commit '--message=Fix'"), { text: "'Fix'", start: 0 });
+  assert.deepStrictEqual(findCommitMessage('git commit "-mFix stuff"'), { text: '"Fix stuff"', start: 0, end: 11 });
+  assert.deepStrictEqual(findCommitMessage("git commit '--message=Fix'"), { text: "'Fix'", start: 0, end: 5 });
   assert.deepStrictEqual(findCommitMessage('git commit -"m"Fix'), { message: 'Fix' });
 });
 
@@ -181,12 +187,17 @@ test('exec -a sets argv0: the program is the word after its value', () => {
   assert.strictEqual(findCommitMessage('exec -a git echo commit -m x'), null);
 });
 
-test('env -S runs its payload as a command', () => {
-  for (const command of [`env -S 'git commit -m "fix: a"'`, `env --split-string='git commit -m "fix: a"'`, `env -S'git commit -m "fix: a"'`]) {
-    const found = findCommitMessage(command);
-    assert.strictEqual(found.text.slice(found.start), '"fix: a"', command);
+test('env -S splits its payload into arguments, and the words after it follow them', () => {
+  for (const command of [`env -S 'git commit -m "fix: a"'`, `env --split-string='git commit -m "fix: a"'`, `env -S'git commit -m "fix: a"'`,
+    `env -S 'X=1 git commit -m "fix: a" # note'`, `env -S '-i git commit -m "fix: a"'`]) {
+    assert.deepStrictEqual(findCommitMessage(command), { message: 'fix: a' }, command);
   }
+  assert.strictEqual(messageText(`env -S 'git commit' -m "fix: a"`), '"fix: a"');
+  assert.strictEqual(messageText(`env -S 'git commit -m' "fix: a"`), '"fix: a"');
+  // env runs no shell: `;` is an argument of echo.
+  assert.strictEqual(findCommitMessage(`env -S 'echo ok; git commit -m "fix: a"'`), null);
   assert.strictEqual(findCommitMessage(`env -S 'echo -m x'`), null);
+  assert.strictEqual(findCommitMessage(`env -S 'git commit -m "x'`), null);
 });
 
 test('a numeric message before &> is the message', () => {
@@ -206,6 +217,25 @@ test('case items, loops and functions: their commits are read, headers and patte
   assert.strictEqual(findCommitMessage('case "-m x" in -am) echo;; esac'), null);
   assert.strictEqual(findCommitMessage('for m in -am x; do echo $m; done'), null);
   assert.strictEqual(messageText('for f in a; do git commit -m "fix: a"; done'), '"fix: a"; done');
+});
+
+test('a commit in a function definition does not hide the commit that runs', () => {
+  assert.strictEqual(messageText('unused() { git commit -m "fix: example"; }; git commit -m "Bad."'), '"Bad."');
+  assert.strictEqual(messageText('f() { git commit -m "fix: a"; }; f'), '"fix: a"; }; f');
+});
+
+test('substitutions run in an unquoted here-document, in backquotes and in ${...}', () => {
+  assert.strictEqual(messageText('cat <<EOF\n$(git commit -m "fix: a")\nEOF'), '"fix: a")\nEOF');
+  assert.strictEqual(messageText('cat <<EOF\nE\\\nOF\ngit commit -m "fix: a"\nEOF'), '"fix: a"\nEOF');
+  assert.strictEqual(findCommitMessage("cat <<'EOF'\n$(git commit -m \"x\")\nEOF"), null);
+  assert.strictEqual(findCommitMessage("cat <<'EOF'\nE\\\nOF\ngit commit -m x\nEOF"), null);
+  assert.strictEqual(messageText('echo `git commit -m "fix: a"`'), '"fix: a"`');
+  assert.strictEqual(messageText('echo ${u:-$(git commit -m "fix: a")}'), '"fix: a")}');
+  assert.deepStrictEqual(findCommitMessage('echo `git commit -m \\$x`'), { message: '$x' });
+  // The message word ends where the shell ends it, before a closing backquote or parenthesis.
+  assert.strictEqual(messageWord('echo `git commit -m "fix: a"`x'), '"fix: a"');
+  assert.strictEqual(messageWord('echo $(git commit -mfix)'), 'fix');
+  assert.strictEqual(messageWord('git commit -m "fix: a" && b'), '"fix: a"');
 });
 
 test('no -m, or -m with nothing after it, is no message', () => {

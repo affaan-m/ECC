@@ -10,8 +10,9 @@
  *   conditions, negation, groups, loops, case items, substitutions. Comments,
  *   here-document bodies and redirections are not arguments.
  * - Wrappers that run the command after them are skipped: `command` (but not
- *   `command -v`), `env` with its options and assignments, `env -S` payloads,
- *   `exec` (with `-a name`), `nohup`, `time`.
+ *   `command -v`), `env` with its options and assignments, `exec` (with
+ *   `-a name`), `nohup`, `time`. An `env -S` string is split into arguments
+ *   the way env splits it (no shell runs it), followed by the words after it.
  * - `--` ends the options: what follows is a pathspec.
  * - An option that takes a value consumes it (`-F -message.txt`), including
  *   the rest of a short-flag cluster (`-Cm`).
@@ -44,10 +45,70 @@ const WRAPPER_VALUE_OPTIONS = {
   time: new Set(),
 };
 const ENV_SPLIT_STRING = /^(?:-S|--split-string=?)/;
+// The backslash escapes of an env -S string that stand for another character.
+const ENV_ESCAPES = { f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', _: ' ' };
+
+/** The escape at the backslash at `index` of an env -S string: { text, end }, { separator, end }, or null. */
+function envEscape(text, index, quoted) {
+  const ch = text[index + 1];
+  if (ch === undefined) return null;
+  if (ch === '_' && !quoted) return { separator: true, end: index + 2 };
+  // \c ends the string.
+  if (ch === 'c') return { text: '', end: text.length };
+  return { text: ENV_ESCAPES[ch] ?? ch, end: index + 2 };
+}
+
+/** The quoted part of an env -S string at `index`: { text, end }, or null when it does not close. */
+function envQuoted(text, index) {
+  const quote = text[index];
+  let value = '';
+  let i = index + 1;
+  while (i < text.length && text[i] !== quote) {
+    // In single quotes only \\ and \' are escapes.
+    if (text[i] === '\\' && (quote === '"' || "\\'".includes(text[i + 1] ?? ''))) {
+      const escape = envEscape(text, i, true);
+      if (escape === null) return null;
+      value += escape.text;
+      i = escape.end;
+    } else {
+      value += text[i];
+      i++;
+    }
+  }
+  return i < text.length ? { text: value, end: i + 1 } : null;
+}
+
+/**
+ * The arguments of an env -S string, split the way env splits it: blanks separate them,
+ * quotes group them, a backslash escapes, and # at the start of an argument starts a
+ * comment. Null when a quote or an escape does not close, which env rejects.
+ */
+function splitEnvString(text) {
+  const args = [];
+  let current = null;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (/\s/.test(ch) || (ch === '#' && current === null)) {
+      if (current !== null) args.push(current);
+      current = null;
+      i = ch === '#' ? text.length : i + 1;
+      continue;
+    }
+    const part = ch === "'" || ch === '"' ? envQuoted(text, i)
+      : ch === '\\' ? envEscape(text, i, false) : { text: ch, end: i + 1 };
+    if (part === null) return null;
+    if (part.separator && current !== null) args.push(current);
+    current = part.separator ? null : (current ?? '') + part.text;
+    i = part.end;
+  }
+  return current === null ? args : [...args, current];
+}
 
 /**
  * Read one wrapper's options from `index`. Returns { index } of the word after them,
- * { payload } for env -S, or null when the wrapper does not run the command (`command -v`).
+ * { payload, index } for env -S with the index after its value, or null when the wrapper
+ * does not run the command (`command -v`).
  */
 function wrapperOptions(words, index, wrapper) {
   for (let i = index; i < words.length; i++) {
@@ -58,24 +119,37 @@ function wrapperOptions(words, index, wrapper) {
     const split = wrapper === 'env' && ENV_SPLIT_STRING.exec(option);
     if (split) {
       const attached = option.slice(split[0].length);
-      if (attached || split[0].endsWith('=')) return { payload: attached };
-      return words[i + 1] && words[i + 1].value !== null ? { payload: words[i + 1].value } : null;
+      if (attached || split[0].endsWith('=')) return { payload: attached, index: i + 1 };
+      return words[i + 1] && words[i + 1].value !== null ? { payload: words[i + 1].value, index: i + 2 } : null;
     }
     if (WRAPPER_VALUE_OPTIONS[wrapper].has(option)) i++;
   }
   return { index: words.length };
 }
 
-/** The index of the command word after assignments and wrappers, { payload } for env -S, or null. */
-function commandWord(words) {
+/**
+ * The command a simple command runs, after assignments and wrappers: { words, index } of its
+ * command word, or null. An env -S string becomes its arguments, without offsets, followed by
+ * the words after it, and env reads options from them again.
+ */
+function resolveCommand(words) {
+  let list = words;
   let index = 0;
   for (;;) {
-    while (index < words.length && ENV_ASSIGNMENT.test(words[index].value ?? '')) index++;
-    const wrapper = words[index] && words[index].value;
-    if (!Object.hasOwn(WRAPPER_VALUE_OPTIONS, wrapper ?? '')) return { index };
-    const next = wrapperOptions(words, index + 1, wrapper);
-    if (next === null || next.payload !== undefined) return next;
-    index = next.index;
+    while (index < list.length && ENV_ASSIGNMENT.test(list[index].value ?? '')) index++;
+    const wrapper = list[index] && list[index].value;
+    if (!Object.hasOwn(WRAPPER_VALUE_OPTIONS, wrapper ?? '')) return { words: list, index };
+    const next = wrapperOptions(list, index + 1, wrapper);
+    if (next === null) return null;
+    if (next.payload !== undefined) {
+      const split = splitEnvString(next.payload);
+      if (split === null) return null;
+      const payload = split.map(value => ({ start: null, end: null, value, plain: true }));
+      list = [{ start: null, end: null, value: 'env', plain: true }, ...payload, ...list.slice(next.index)];
+      index = 0;
+    } else {
+      index = next.index;
+    }
   }
 }
 
@@ -90,16 +164,18 @@ function commitArguments(words, index) {
 }
 
 /**
- * Where the value after `prefix` in an option word starts. { text, start } with the raw offset;
+ * Where the value after `prefix` in an option word starts. { text, start, end } with raw offsets;
  * when one quote opens the word before the prefix (`"-mFix"`), the rest of the word reopened
- * with that quote; otherwise { message }, the decoded value.
+ * with that quote; otherwise, or for a word with no offsets, { message }, the decoded value.
  */
 function valueOf(text, arg, prefix) {
+  if (arg.start === null) return { message: arg.value.slice(prefix.length) };
   const raw = text.slice(arg.start, arg.end);
-  if (raw.startsWith(prefix)) return { text, start: arg.start + prefix.length };
+  if (raw.startsWith(prefix)) return { text, start: arg.start + prefix.length, end: arg.end };
   const quote = raw[0];
   if ((quote === '"' || quote === "'") && raw.startsWith(prefix, 1)) {
-    return { text: quote + raw.slice(1 + prefix.length), start: 0 };
+    const reopened = quote + raw.slice(1 + prefix.length);
+    return { text: reopened, start: 0, end: reopened.length };
   }
   return { message: arg.value.slice(prefix.length) };
 }
@@ -124,13 +200,14 @@ function readCluster(text, arg) {
   return {};
 }
 
-/** The message word after an option: its offset, or null when there is none to read. */
+/** The message word after an option: its offsets, or null when there is none to read. */
 function separateValue(text, arg) {
   if (!arg || arg.substitution) return null;
-  return { text, start: arg.start };
+  if (arg.start === null) return arg.value === null ? null : { message: arg.value };
+  return { text, start: arg.start, end: arg.end };
 }
 
-/** The message of one git commit's arguments, as { text, start } or { message }, or null. */
+/** The message of one git commit's arguments, as { text, start, end } or { message }, or null. */
 function messageOf(text, args) {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index];
@@ -154,29 +231,23 @@ function messageOf(text, args) {
 
 /**
  * The message of the first git commit in `command` that has one. Either
- * { text, start }: the text to read the message from and the offset in it of
+ * { text, start, end }: the text to read the message from, the offset in it of
  * the first -m/--message value (an opening quote, or the first character of an
- * unquoted or attached value); or { message } when quoting around the option
- * leaves neither. `text` is `command` itself, except for a quoted option
- * (`"-mFix"`) or an `env -S` payload. Null when no git commit gives a message.
+ * unquoted or attached value) and the end of that shell word; or { message }
+ * when quoting around the option, or where the word comes from (an `env -S`
+ * string, a backquoted command with escapes), leaves no offsets to read. `text` is `command` itself, except for a quoted option
+ * (`"-mFix"`). Null when no git commit gives a message.
  * @param {string} command
- * @returns {{text: string, start: number}|{message: string}|null}
+ * @returns {{text: string, start: number, end: number}|{message: string}|null}
  */
 function findCommitMessage(command) {
   for (const words of commandsOf(command)) {
-    const resolved = commandWord(words);
-    if (resolved === null) continue;
-    const found = resolved.payload !== undefined
-      ? findCommitMessage(resolved.payload)
-      : messageOfCommit(command, words, resolved.index);
+    const resolved = resolveCommand(words);
+    const args = resolved && commitArguments(resolved.words, resolved.index);
+    const found = args ? messageOf(command, args) : null;
     if (found) return found;
   }
   return null;
-}
-
-function messageOfCommit(command, words, index) {
-  const args = commitArguments(words, index);
-  return args ? messageOf(command, args) : null;
 }
 
 module.exports = { findCommitMessage };

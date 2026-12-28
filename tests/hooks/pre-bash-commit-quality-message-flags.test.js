@@ -157,6 +157,11 @@ test('shell structure decides which command is the commit', () => {
     'git commit > >(tee log -m "fix: y") -m "Fix stuff."',
     'exec -a name git commit -m "Fix stuff."',
     "cat <<'EOF'\ngit commit -m \"feat: body\"\nEOF\ngit commit -m \"Fix stuff.\"",
+    'unused() { git commit -m "feat: example"; }; git commit -m "Fix stuff."',
+    `env -S 'git commit' -m "Fix stuff."`,
+    `env -S 'git commit -m "Fix stuff."'`,
+    'cat <<EOF\n$(git commit -m "Fix stuff.")\nEOF',
+    'echo `git commit -m "Fix stuff."`',
   ];
   for (const command of real) {
     assert.strictEqual(hook.validateCommitMessage(command).message, 'Fix stuff.', command);
@@ -167,6 +172,8 @@ test('shell structure decides which command is the commit', () => {
     '{ echo -am "Bad."; }',
     'git commit -F <(echo -m "Bad.")',
     'exec -a git echo commit -m "Bad."',
+    `env -S 'echo ok; git commit -m "Bad."'`,
+    "cat <<'EOF'\n$(git commit -m \"Bad.\")\nEOF",
   ];
   for (const command of none) assert.strictEqual(hook.validateCommitMessage(command), null, command);
 });
