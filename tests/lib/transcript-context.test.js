@@ -281,6 +281,18 @@ test('recognizes claude-opus-5 as a 1M window from the known-model table', () =>
   assert.strictEqual(resolveContextWindowTokens(50000, 'claude-opus-5'), LARGE_CONTEXT_WINDOW_TOKENS);
 });
 
+test('recognizes the claude-sonnet-5 family as a 1M window from the known-model table', () => {
+  for (const model of ['claude-sonnet-5', 'claude-sonnet-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-6-20261001', 'us.anthropic.claude-sonnet-5-6-20261001-v1:0', 'claude-sonnet-5-6@20261001']) {
+    assert.deepStrictEqual(resolveContextWindow(180000, model, {}), { windowTokens: LARGE_CONTEXT_WINDOW_TOKENS, inferred: false }, model);
+  }
+});
+
+test('does not extend the claude-sonnet-5 window to other Sonnet ids', () => {
+  for (const model of ['claude-sonnet-4-5', 'claude-sonnet-4-6', 'claude-sonnet-50', 'claude-sonnet-5-mini']) {
+    assert.deepStrictEqual(resolveContextWindow(180000, model, {}), { windowTokens: STANDARD_CONTEXT_WINDOW_TOKENS, inferred: true }, model);
+  }
+});
+
 test('recognizes dated/prefixed variants of known large-window model ids (#2461)', () => {
   assert.strictEqual(resolveContextWindowTokens(50000, 'us.anthropic.claude-fable-5-20260115-v1:0'), LARGE_CONTEXT_WINDOW_TOKENS);
 });
