@@ -6,6 +6,7 @@ const https = require('https');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
+const { sameFileIdentity } = require('./path-safety');
 
 const REGISTRY_ORIGIN = 'https://registry.nasiko.dev';
 const REPOSITORY = 'nasiko/nasiko';
@@ -222,18 +223,35 @@ function metadataPathFor(executable) { return path.join(path.dirname(executable)
 function readBoundedRegularFile(filePath, maximumBytes) {
   const noFollow = fs.constants.O_NOFOLLOW;
   const descriptor = fs.openSync(filePath, fs.constants.O_RDONLY | (noFollow || 0));
+  let recheckFd = null;
   try {
+    // Open both handles before any identity check. A later pathname check
+    // must describe the path after every open, including the Windows fallback.
+    if (!noFollow && process.platform === 'win32') {
+      recheckFd = fs.openSync(filePath, fs.constants.O_RDONLY);
+    }
     const stats = fs.fstatSync(descriptor);
     if (!stats.isFile() || stats.size <= 0 || stats.size > maximumBytes) return null;
     if (!noFollow) {
       const pathStats = fs.lstatSync(filePath);
-      if (pathStats.isSymbolicLink()
-        || pathStats.dev !== stats.dev
-        || pathStats.ino !== stats.ino
-        || pathStats.birthtimeMs !== stats.birthtimeMs) {
+      const rejectLink = () => {
         const error = new Error('Nasiko managed files must not be symbolic links or reparse points.');
         error.code = 'ELOOP';
         throw error;
+      };
+      if (pathStats.isSymbolicLink()
+        || !sameFileIdentity(pathStats, stats)
+        || pathStats.birthtimeMs !== stats.birthtimeMs) {
+        rejectLink();
+      }
+      if (recheckFd !== null) {
+        const recheckStats = fs.fstatSync(recheckFd);
+        if (!recheckStats.isFile()
+          || recheckStats.dev !== stats.dev
+          || recheckStats.ino !== stats.ino
+          || recheckStats.birthtimeMs !== stats.birthtimeMs) {
+          rejectLink();
+        }
       }
     }
     const bytes = Buffer.allocUnsafe(stats.size);
@@ -245,7 +263,11 @@ function readBoundedRegularFile(filePath, maximumBytes) {
     }
     if (fs.fstatSync(descriptor).size !== stats.size) return null;
     return bytes;
-  } finally { fs.closeSync(descriptor); }
+  } finally {
+    try {
+      if (recheckFd !== null) fs.closeSync(recheckFd);
+    } finally { fs.closeSync(descriptor); }
+  }
 }
 
 function readMetadata(executable) {
@@ -282,10 +304,6 @@ function inspectInstalledNasiko(executable, resolveRelease = getQualifiedRelease
 
 function writeMetadataExclusive(metadataPath, metadata) {
   fs.writeFileSync(metadataPath, `${JSON.stringify(metadata, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
-}
-
-function sameFileIdentity(left, right) {
-  return left.dev === right.dev && left.ino === right.ino;
 }
 
 function processIsAlive(pid) {
