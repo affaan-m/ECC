@@ -566,6 +566,14 @@ test('classifies invoked functions and filters across executable containers', ()
   for (const command of commands) expectRules(command, [RULES.REMOVE_FORCE]);
 });
 
+test('uses the function definition active at each call site', () => {
+  expectRules(
+    'function wipe { Remove-Item -Recurse -Force C:/tmp/demo }; wipe; function wipe { Get-Content C:/tmp/demo }',
+    [RULES.REMOVE_RECURSE, RULES.REMOVE_FORCE]
+  );
+  expectSafe('function wipe { Remove-Item -Recurse -Force C:/tmp/demo }; function wipe { Get-Content C:/tmp/demo }; wipe');
+});
+
 test('distinguishes foreach statements from the pipeline alias', () => {
   for (const command of [
     "foreach ($r in 'aaaaaaaaaaaaa') { $r }",

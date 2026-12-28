@@ -1865,6 +1865,18 @@ function registerDeferredBindings(state, definitions, unquoted, source) {
       }
     }
   }
+  recordDeferredFunctionInvocations(state, definitions, unquoted);
+}
+
+function recordDeferredFunctionInvocations(state, definitions, unquoted) {
+  const names = [...new Set(definitions.map(definition => definition.functionName)
+    .filter(name => !name.startsWith('__class__:')))].sort((left, right) => right.length - left.length);
+  if (names.length === 0) return;
+  const invocation = new RegExp(`(?:^|[;\\r\\n|])\\s*(?:[&\\.]\\s*)?(${names.join('|')})(?=\\s|[;\\r\\n|]|$)`, 'gi');
+  let match;
+  while ((match = invocation.exec(unquoted.text)) !== null) {
+    recordInvocation(state, match[1].toLowerCase(), unquoted.offsets[match.index]);
+  }
 }
 
 function addNestedScan(payload, depth, findings, analysis, options = {}, scanState = null) {
