@@ -305,11 +305,16 @@ function completeExcludedPathsReconciliation(migration, plan) {
       continue;
     }
 
-    if (!pathExists(safePath)) {
+    let stat;
+    try {
+      if (!pathExists(safePath)) {
+        continue;
+      }
+      stat = fs.lstatSync(safePath);
+    } catch (error) {
+      warnings.push(`Preserved previously managed file ${safePath}: ${error.message}`);
       continue;
     }
-
-    const stat = fs.lstatSync(safePath);
     if (stat.isSymbolicLink() || !stat.isFile()) {
       warnings.push(
         `Preserved previously managed file ${safePath}: it is not a regular file; remove it manually if unwanted.`
@@ -358,7 +363,11 @@ function completeExcludedPathsReconciliation(migration, plan) {
     if (removal && removal.cleanupWarning) {
       warnings.push(removal.cleanupWarning);
     }
-    removeEmptyParents(safePath, plan.targetRoot);
+    try {
+      removeEmptyParents(safePath, plan.targetRoot);
+    } catch (error) {
+      warnings.push(`Removed previously managed file ${safePath}, but could not prune empty parent directories: ${error.message}`);
+    }
   }
 
   return { removedPaths, warnings };

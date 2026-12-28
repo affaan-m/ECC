@@ -52,6 +52,7 @@ const blocked = [
   ['Bash', 'git clean -fd'],
   ['Bash', 'echo ok && bash -c "rm -rf dist"'],
   ['PowerShell', 'Remove-Item -Recurse -Force C:\\work\\repo'],
+  ['PowerShell', '$b = $env:P\n& $b -Force C:/tmp/demo\nforeach ($x in 1) { 1 }\n$b = { Get-Date }'],
   // A leading search must not exempt a destructive operation later in the line.
   ['Bash', 'grep -r truncate src/ && truncate -s 0 data.db'],
   ['Bash', 'rg truncate src; psql -c "drop table users"'],

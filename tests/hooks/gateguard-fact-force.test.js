@@ -4394,7 +4394,8 @@ function runTests() {
         'foreach ($x in 1) { $x }\nStart-ThreadJob { Remove-Item -Force C:/tmp/demo }',
         'foreach ($x in 1) { $x }\nNew-Module -ArgumentList 1 { Remove-Item -Force C:/tmp/demo }',
         'foreach ($x in 1) { $x }\n1 | Sort-Object { Remove-Item -Force C:/tmp/demo }',
-        'foreach (${file-name} in 1) { $null } Remove-Item -Force C:/tmp/demo'
+        'foreach (${file-name} in 1) { $null } Remove-Item -Force C:/tmp/demo',
+        '$b = $env:P\n& $b -Force C:/tmp/demo\nforeach ($x in 1) { 1 }\n$b = { Get-Date }'
       ];
 
       for (const command of commands) {

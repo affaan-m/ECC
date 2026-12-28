@@ -51,6 +51,7 @@ function runBackgroundJobTests() {
     const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-auto-tmux-dev-'));
     try {
       fs.writeFileSync(path.join(binDir, 'tmux'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(binDir, 'which'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
       const result = spawnSync('node', [script], {
         encoding: 'utf8',
         env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH}` },
@@ -124,6 +125,8 @@ function runBackgroundJobTests() {
       // An expansion that cannot be read whole: wrapped as before, nothing dropped.
       'npm run dev -- --name ${NAME:-"}"} & sleep "60" &',
       'npm run dev -- --port $((1 + (2 & 3))) &',
+      'npm run dev -- --port $[3000 & 4095]',
+      'npm run dev -- --port "$(node -p "3000 & 4095")"',
     ]) {
       (test(`wraps a command whose & is not a job separator as written: ${command}`, () => {
         const rewritten = rewriteOnUnix(command);

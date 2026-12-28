@@ -2662,6 +2662,16 @@ function scanStaticDotNetCalls(unquoted, findings, state) {
   }
 }
 
+function recordCallOperatorVariableInvocations(unquoted, state, dropped = []) {
+  const invokedCallVariable = /(?<![^\s;|()])(?<!&)&\s*(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.[A-Za-z_][\w-]*)*)(?=\s|$)/gi;
+  let invokedCallMatch;
+  while ((invokedCallMatch = invokedCallVariable.exec(unquoted)) !== null) {
+    const commandName = invokedCallMatch[1].toLowerCase();
+    recordInvocation(state, commandName, unmaskedOffset(dropped, invokedCallMatch.index));
+    if (state.definitionHistory.has(commandName)) state.invokedVariables.add(commandName);
+  }
+}
+
 function recordInvokedBlockVariables(unquoted, state, dropped = []) {
   const invokedBlockVariable = /(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.(?!getnewclosure\b)[A-Za-z_][\w-]*)*)(?:\.getnewclosure\s*\(\s*\))+\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/gi;
   let invokedBlockMatch;
@@ -2896,6 +2906,7 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   registerDeferredBindings(state, deferredFunctions.map(definition => ({
     ...definition, depth, blockDepth: blockDepth + 1
   })), assignments, dropped);
+  recordCallOperatorVariableInvocations(unquoted, state, dropped);
   recordInvokedBlockVariables(unquoted, state, dropped);
   for (const entry of bodies) {
     if (entry.isScriptBlock) {
