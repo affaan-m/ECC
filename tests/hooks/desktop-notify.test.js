@@ -67,6 +67,17 @@ function runTests() {
     assert.strictEqual(extractSummary('Normal response'), 'Normal response');
   }) ? passed++ : failed++);
 
+  (test('extractSummary preserves angle brackets in inline code', () => {
+    assert.strictEqual(
+      extractSummary('Fixed `Promise<void>` return types'),
+      'Fixed `Promise<void>` return types'
+    );
+    assert.strictEqual(
+      extractSummary('<summary>Use `List<string>` for names.</summary>'),
+      'Use `List<string>` for names.'
+    );
+  }) ? passed++ : failed++);
+
   (test('extractSummary leaves ordinary text and comparisons unchanged', () => {
     assert.strictEqual(extractSummary('\n  Plain line  \nSecond'), 'Plain line');
     assert.strictEqual(extractSummary('Fixed: a < b && c > d'), 'Fixed: a < b && c > d');

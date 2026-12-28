@@ -97,15 +97,18 @@ function notifyWindows(pwshPath, title, body) {
 /**
  * Extract a short summary from the last assistant message.
  * Takes the first non-empty line and truncates to MAX_BODY_LENGTH chars.
- * XML-style tags are stripped first, so a reply wrapped in markup such as
- * "<summary>\n...\n</summary>" yields its text instead of the bare tag.
+ * XML-style tags outside backtick-delimited code are stripped first, so a
+ * reply wrapped in markup such as "<summary>\n...\n</summary>" yields its
+ * text instead of the bare tag.
  */
 function extractSummary(message) {
   if (!message || typeof message !== 'string') return 'Done';
 
   const firstLine = message
     .split('\n')
-    .map(l => l.replace(/<\/?[a-zA-Z][\w:-]*>/g, '').trim())
+    .map(l => l
+      .replace(/(`[^`]*`)|<\/?[a-zA-Z][\w:-]*>/g, (match, code) => code || '')
+      .trim())
     .find(l => l.length > 0);
 
   if (!firstLine) return 'Done';
