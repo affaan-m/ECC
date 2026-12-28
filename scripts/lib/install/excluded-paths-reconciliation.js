@@ -5,7 +5,7 @@ const fs = require('fs');
 const path = require('path');
 
 const { readInstallState } = require('../install-state');
-const { assertWithinTrustedRoot } = require('../path-safety');
+const { assertWithinTrustedRoot, sameFileIdentity } = require('../path-safety');
 const { getInstallTargetAdapter } = require('../install-targets/registry');
 
 /**
@@ -99,41 +99,164 @@ function prepareExcludedPathsReconciliation(plan, migration) {
   };
 }
 
-function pathExists(filePath) {
+function pathExistsWith(fileSystem, filePath) {
   try {
-    fs.lstatSync(filePath);
+    fileSystem.lstatSync(filePath);
     return true;
   } catch (error) {
-    if (error && error.code === 'ENOENT') {
+    if (error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) {
       return false;
     }
     throw error;
   }
 }
 
-function hashFileNoFollow(filePath) {
+function pathExists(filePath) {
+  return pathExistsWith(fs, filePath);
+}
+
+function hashFileNoFollow(filePath, fileSystem = fs) {
   const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
-  const descriptor = fs.openSync(filePath, flags);
+  const descriptor = fileSystem.openSync(filePath, flags, 0o600);
   try {
-    const before = fs.fstatSync(descriptor, { bigint: true });
+    const before = fileSystem.fstatSync(descriptor, { bigint: true });
     if (!before.isFile()) {
       throw new Error(`Refusing to read a non-file at ${filePath}`);
     }
-    const content = fs.readFileSync(descriptor);
-    const after = fs.fstatSync(descriptor, { bigint: true });
-    const finalPathStat = fs.lstatSync(filePath, { bigint: true });
-    const unchanged = before.dev === after.dev
-      && before.ino === after.ino
+    const content = fileSystem.readFileSync(descriptor);
+    const after = fileSystem.fstatSync(descriptor, { bigint: true });
+    const finalPathStat = fileSystem.lstatSync(filePath, { bigint: true });
+    const unchanged = sameFileIdentity(before, after)
       && before.size === after.size
-      && after.dev === finalPathStat.dev
-      && after.ino === finalPathStat.ino
-      && after.size === finalPathStat.size;
+      && before.mtimeNs === after.mtimeNs
+      && before.ctimeNs === after.ctimeNs
+      && sameFileIdentity(after, finalPathStat)
+      && after.size === finalPathStat.size
+      && after.mtimeNs === finalPathStat.mtimeNs
+      && after.ctimeNs === finalPathStat.ctimeNs;
     if (finalPathStat.isSymbolicLink() || !finalPathStat.isFile() || !unchanged) {
       throw new Error(`Refusing to read a file that changed during validation: ${filePath}`);
     }
-    return crypto.createHash('sha256').update(content).digest('hex');
+    return {
+      digest: crypto.createHash('sha256').update(content).digest('hex'),
+      stat: after,
+    };
   } finally {
-    fs.closeSync(descriptor);
+    fileSystem.closeSync(descriptor);
+  }
+}
+
+function restoreQuarantinedFileNoClobber(quarantinePath, safePath, fileSystem) {
+  try {
+    const quarantinedStat = fileSystem.lstatSync(quarantinePath, { bigint: true });
+    if (quarantinedStat.isSymbolicLink()) {
+      // linkSync follows symlinks on macOS/BSD; recreate the link with
+      // symlinkSync so link semantics are preserved and EEXIST refuses clobber.
+      const linkTarget = fileSystem.readlinkSync(quarantinePath);
+      fileSystem.symlinkSync(linkTarget, safePath);
+    } else if (quarantinedStat.isFile()) {
+      fileSystem.linkSync(quarantinePath, safePath);
+    } else {
+      const error = new Error(
+        `Refusing to restore non-regular entry at ${safePath}; quarantined copy retained at ${quarantinePath}`
+      );
+      error.code = 'ESTALE';
+      throw error;
+    }
+  } catch (error) {
+    error.retainedPath = quarantinePath;
+    throw error;
+  }
+  try {
+    fileSystem.rmSync(quarantinePath);
+  } catch (error) {
+    error.retainedPath = quarantinePath;
+    throw error;
+  }
+}
+
+function removeVerifiedExcludedFile(destinationPath, verified, targetRoot, fileSystem = fs) {
+  const safeParent = assertWithinTrustedRoot(
+    path.dirname(destinationPath),
+    targetRoot,
+    'remove verified excluded install file'
+  );
+  // Keep the final path component unresolved so a replacement symlink is
+  // quarantined or rejected instead of moving its referent.
+  const safePath = path.join(safeParent, path.basename(destinationPath));
+  const quarantineDir = fileSystem.mkdtempSync(path.join(
+    safeParent,
+    '.ecc-excluded-remove-'
+  ));
+  const quarantinePath = path.join(quarantineDir, path.basename(safePath));
+  let deleted = false;
+  try {
+    fileSystem.renameSync(safePath, quarantinePath);
+    const quarantinedStat = fileSystem.lstatSync(quarantinePath, { bigint: true });
+    // renameSync updates ctime on POSIX and NTFS; re-hash bytes below to catch in-place edits.
+    const identityMatches = !quarantinedStat.isSymbolicLink()
+      && quarantinedStat.isFile()
+      && sameFileIdentity(quarantinedStat, verified.stat)
+      && quarantinedStat.size === verified.stat.size
+      && quarantinedStat.mtimeNs === verified.stat.mtimeNs;
+    if (!identityMatches) {
+      const identityError = new Error(
+        `Previously managed file changed during quarantine: ${safePath}`
+      );
+      identityError.code = 'ESTALE';
+      throw identityError;
+    }
+    if (verified.digest && hashFileNoFollow(quarantinePath, fileSystem).digest !== verified.digest) {
+      const changedError = new Error(
+        `Previously managed file changed during quarantine: ${safePath}`
+      );
+      changedError.code = 'ESTALE';
+      throw changedError;
+    }
+    fileSystem.rmSync(quarantinePath);
+    deleted = true;
+    try {
+      fileSystem.rmdirSync(quarantineDir);
+    } catch (cleanupError) {
+      return {
+        removed: true,
+        cleanupWarning: `Removed ${safePath}, but could not remove quarantine directory ${quarantineDir}: ${cleanupError.message}`,
+      };
+    }
+    return { removed: true, cleanupWarning: null };
+  } catch (error) {
+    if (deleted) {
+      return {
+        removed: true,
+        cleanupWarning: `Removed ${safePath}, but could not remove quarantine directory ${quarantineDir}: ${error.message}`,
+      };
+    }
+    let restoreError = null;
+    try {
+      let quarantineExists = false;
+      try {
+        quarantineExists = pathExistsWith(fileSystem, quarantinePath);
+      } catch (probeError) {
+        probeError.retainedPath = quarantinePath;
+        throw probeError;
+      }
+      if (quarantineExists) {
+        restoreQuarantinedFileNoClobber(quarantinePath, safePath, fileSystem);
+      }
+      if (
+        pathExistsWith(fileSystem, quarantineDir)
+        && fileSystem.readdirSync(quarantineDir).length === 0
+      ) {
+        fileSystem.rmdirSync(quarantineDir);
+      }
+    } catch (recoveryError) {
+      restoreError = recoveryError;
+    }
+    if (restoreError) {
+      restoreError.cause = error;
+      throw restoreError;
+    }
+    throw error;
   }
 }
 
@@ -201,23 +324,40 @@ function completeExcludedPathsReconciliation(migration, plan) {
       continue;
     }
 
-    let currentDigest;
+    let verified;
     try {
-      currentDigest = hashFileNoFollow(safePath);
+      verified = hashFileNoFollow(safePath);
     } catch (error) {
       warnings.push(`Preserved previously managed file ${safePath}: ${error.message}`);
       continue;
     }
 
-    if (currentDigest !== candidate.contentSha256.toLowerCase()) {
+    if (verified.digest !== candidate.contentSha256.toLowerCase()) {
       warnings.push(
         `Preserved previously managed file ${safePath}: content changed after install; remove it manually if unwanted.`
       );
       continue;
     }
 
-    fs.unlinkSync(safePath);
+    let removal;
+    try {
+      removal = removeVerifiedExcludedFile(safePath, verified, plan.targetRoot);
+    } catch (error) {
+      const retainedNote = error.retainedPath
+        ? ` (quarantined copy retained at ${error.retainedPath})`
+        : '';
+      const causeNote = error.cause && error.cause.message
+        ? `; original reason: ${error.cause.message}`
+        : '';
+      warnings.push(
+        `Preserved previously managed file ${safePath}: ${error.message}${causeNote}${retainedNote}`
+      );
+      continue;
+    }
     removedPaths.push(safePath);
+    if (removal && removal.cleanupWarning) {
+      warnings.push(removal.cleanupWarning);
+    }
     removeEmptyParents(safePath, plan.targetRoot);
   }
 
@@ -227,4 +367,5 @@ function completeExcludedPathsReconciliation(migration, plan) {
 module.exports = {
   completeExcludedPathsReconciliation,
   prepareExcludedPathsReconciliation,
+  removeVerifiedExcludedFile,
 };

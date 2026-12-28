@@ -6,7 +6,9 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const vm = require('vm');
 const { spawnSync } = require('child_process');
+const { createRequire } = require('module');
 
 const REPO_ROOT = path.join(__dirname, '..', '..');
 
@@ -16,6 +18,29 @@ function read(relativePath) {
 
 function readJson(relativePath) {
   return JSON.parse(read(relativePath));
+}
+
+function loadWindowsModule(relativePath, fileSystem) {
+  const filename = path.join(REPO_ROOT, relativePath);
+  const localRequire = createRequire(filename);
+  const module = { exports: {} };
+  vm.runInNewContext(read(relativePath), {
+    module,
+    exports: module.exports,
+    __filename: filename,
+    __dirname: path.dirname(filename),
+    Buffer,
+    URL,
+    process: { platform: 'win32', arch: 'x64' },
+    require(name) {
+      if (name === 'fs') return fileSystem;
+      if (name === './path-safety') {
+        return loadWindowsModule('scripts/lib/path-safety.js', fileSystem);
+      }
+      return localRequire(name);
+    },
+  }, { filename, timeout: 1000 });
+  return module.exports;
 }
 
 async function runTest(name, testFunction) {
@@ -229,6 +254,72 @@ async function main() {
         releaseLock();
         assert.strictEqual(fs.existsSync(lockPath), false);
       } finally { fs.rmSync(installRoot, { recursive: true, force: true }); }
+    }],
+    ['fails closed without reopening when Windows lstat omits dev or stats disagree', () => {
+      const installRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-nasiko-windows-recheck-'));
+      const executable = path.join(installRoot, 'nasiko.exe');
+      fs.writeFileSync(executable, 'placeholder binary', { mode: 0o700 });
+      const nativeNoFollow = Object.getOwnPropertyDescriptor(fs.constants, 'O_NOFOLLOW');
+      try {
+        for (const { lstatDev, fstatDev, isLink, expectedError } of [
+          { lstatDev: 0, fstatDev: 42, isLink: false, expectedError: /volume identity could not be verified/i },
+          { lstatDev: 42, fstatDev: 0, isLink: false, expectedError: /volume identity could not be verified/i },
+          { lstatDev: 99, fstatDev: 42, isLink: false, expectedError: /regular file, not a symlink/i },
+          { lstatDev: 42, fstatDev: 42, isLink: true, expectedError: /regular file, not a symlink/i },
+          { lstatDev: 42, fstatDev: 42, isLink: false, expectedError: null },
+        ]) {
+          const active = new Map();
+          const opened = [];
+          const closed = [];
+          const makeStats = (stats, dev, symlink = false) => Object.assign(
+            Object.create(Object.getPrototypeOf(stats)),
+            stats,
+            { dev, isSymbolicLink: () => symlink }
+          );
+          const fileSystem = {
+            ...fs,
+            constants: { ...fs.constants, O_NOFOLLOW: 0 },
+            lstatSync(target, options) {
+              const stats = fs.lstatSync(target, options);
+              return target === executable ? makeStats(stats, lstatDev, isLink) : stats;
+            },
+            openSync(target, flags, mode) {
+              const descriptor = fs.openSync(target, flags, mode);
+              if (target === executable) {
+                active.set(descriptor, fstatDev);
+                opened.push(descriptor);
+              }
+              return descriptor;
+            },
+            fstatSync(descriptor, options) {
+              const stats = fs.fstatSync(descriptor, options);
+              return active.has(descriptor) ? makeStats(stats, active.get(descriptor)) : stats;
+            },
+            closeSync(descriptor) {
+              fs.closeSync(descriptor);
+              if (active.delete(descriptor)) closed.push(descriptor);
+            },
+          };
+          try {
+            const { inspectInstalledNasiko } = loadWindowsModule('scripts/lib/nasiko-release.js', fileSystem);
+            if (expectedError) {
+              assert.throws(() => inspectInstalledNasiko(executable, () => null), expectedError);
+            } else {
+              const result = inspectInstalledNasiko(executable, () => null);
+              assert.strictEqual(result.installed, true);
+              assert.strictEqual(result.qualified, false);
+            }
+            assert.strictEqual(opened.length, 1);
+            assert.deepStrictEqual(closed, [...opened].reverse());
+            assert.strictEqual(active.size, 0);
+          } finally {
+            for (const descriptor of active.keys()) fs.closeSync(descriptor);
+          }
+        }
+        assert.deepStrictEqual(Object.getOwnPropertyDescriptor(fs.constants, 'O_NOFOLLOW'), nativeNoFollow);
+      } finally {
+        fs.rmSync(installRoot, { recursive: true, force: true });
+      }
     }],
     ['verifies manifest and blob digests before an atomic install', async () => {
       const { installNasiko } = require('../../scripts/lib/nasiko-release');
