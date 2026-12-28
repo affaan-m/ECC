@@ -12,14 +12,13 @@ when the command gives no `-m`/`--message` text.
 | Visible | 28 |
 | Held out | 15 |
 
-Labels state the correct report, not the shipped one. The tasks on which
+Labels state the correct report, not the shipped one. Any tasks on which
 `validateCommitMessage` disagrees are listed in `reference.known_gaps`, and
 `reference.gap_reason` says why. The test requires the list to match the
-shipped validator exactly, so a validator fix must update the list, and its
-reason, in the same change. When this set
-was added, the validator did not read `-m` combined with other short flags
-(`-am`, `-sm`, `-vam`) or with its value attached (`-m"..."`, `-m'...'`,
-`-mWIP`).
+shipped validator exactly, so a validator fix must update the list and its
+reason in the same change. The shipped validator now reads `-m` combined with
+other short flags (`-am`, `-sm`, `-vam`) and with its value attached
+(`-m"..."`, `-m'...'`, `-mWIP`), so the current list is empty.
 
 The held-out split covers both forms independently of the gap list: three
 attached and two clustered `-m` tasks. A validator that reads only one of the
