@@ -86,48 +86,56 @@ function stashCodeSpans(text, stash) {
     if (end === undefined) continue;
     let code = text.slice(start + width, runs[end].start).replace(/\n/g, ' ');
     if (code.startsWith(' ') && code.endsWith(' ') && code.trim()) code = code.slice(1, -1);
-    parts.push(text.slice(cursor, start), stash('<code>' + code + '</code>'));
+    parts.push(text.slice(cursor, start));
     cursor = runs[end].start + width;
+    parts.push(stash('<code>' + code + '</code>', text.slice(start, cursor)));
     i = end;
   }
   parts.push(text.slice(cursor));
   return parts.join('');
 }
 
-// Split the escaped `url "title"` inside the parentheses of a link or image.
-function parseTarget(target) {
-  const match = target.trim().match(/^(\S+)\s+(&quot;|&#39;)(.*)\2$/s);
-  if (!match) return { url: target.trim(), title: '' };
-  return { url: match[1], title: ' title="' + match[3] + '"' };
-}
+// The escaped target of a link or image: (url "title") or (url). The URL may
+// hold balanced parentheses, as in .../wiki/Set_(mathematics).
+const TARGET = String.raw`\((?:\s*([^\s()]*(?:\([^\s()]*\)[^\s()]*)*)\s+(&quot;|&#39;)((?:(?!\3).)*)\3\s*|((?:[^()]|\([^()]*\))*))\)`;
+const IMAGE_RE = new RegExp(String.raw`!\[([^\]]*)\]` + TARGET, 'gs');
+const LINK_RE = new RegExp(String.raw`\[([^\]]+)\]` + TARGET, 'gs');
 
 function renderInline(rawText) {
   const tokens = [];
-  const stash = (html) => {
+  const sources = [];
+  const stash = (html, source) => {
     tokens.push(html);
+    sources.push(source);
     return TOKEN_OPEN + (tokens.length - 1) + TOKEN_CLOSE;
   };
+  // URLs and titles go into attributes, so they get the text a token stands for.
+  const literal = (value) => {
+    let text = value;
+    while (text.includes(TOKEN_OPEN)) text = text.replace(TOKEN_RE, (_m, idx) => sources[Number(idx)]);
+    return text;
+  };
+  const titleAttribute = (title) => (title === undefined ? '' : ' title="' + literal(title) + '"');
 
   let s = escapeHtml(rawText);
 
   // Code spans first: contents stay escaped and opt out of all other rules.
   s = stashCodeSpans(s, stash);
 
-  // A target may hold balanced parentheses, as in .../wiki/Set_(mathematics).
-  s = s.replace(/!\[([^\]]*)\]\(((?:[^()]|\([^()]*\))*)\)/g, (_m, alt, target) => {
-    const { url, title } = parseTarget(target);
+  s = s.replace(IMAGE_RE, (source, alt, titledUrl, _quote, title, plainUrl) => {
+    const url = literal(titledUrl ?? plainUrl).trim();
     const kind = classifyUrl(url);
     if (kind !== 'http' && kind !== 'relative') return alt;
-    return stash('<img src="' + url + '" alt="' + alt + '"' + title + '>');
+    return stash('<img src="' + url + '" alt="' + alt + '"' + titleAttribute(title) + '>', source);
   });
 
-  s = s.replace(/\[([^\]]+)\]\(((?:[^()]|\([^()]*\))*)\)/g, (_m, label, target) => {
-    const { url, title } = parseTarget(target);
+  s = s.replace(LINK_RE, (source, label, titledUrl, _quote, title, plainUrl) => {
+    const url = literal(titledUrl ?? plainUrl).trim();
     const kind = classifyUrl(url);
     const text = applyEmphasis(label).replace(/ {2}\n/g, '<br>\n');
     if (kind === 'blocked') return text;
     const extra = kind === 'http' ? ' target="_blank" rel="noopener"' : '';
-    return stash('<a href="' + url + '"' + title + extra + '>' + text + '</a>');
+    return stash('<a href="' + url + '"' + titleAttribute(title) + extra + '>' + text + '</a>', source);
   });
 
   // Code, images and links are stashed so a break cannot alter their markup.

@@ -455,6 +455,20 @@ function runTests() {
     assert.strictEqual(renderMarkdown('[x](javascript:alert(1) "t")'), '<p>x</p>');
   })) passed++; else failed++;
 
+  if (test('a link or image title is plain text', () => {
+    for (const title of ['See section 2)', 'Release (draft', 'Run `build` twice', 'an ![x](y.png) *here*']) {
+      assert.strictEqual(
+        renderMarkdown(`[Docs](https://example.com/a "${title}") end`),
+        `<p><a href="https://example.com/a" title="${title}" target="_blank" rel="noopener">Docs</a> end</p>`
+      );
+      assert.strictEqual(renderMarkdown(`![a](b.png "${title}")`), `<p><img src="b.png" alt="a" title="${title}"></p>`);
+    }
+    assert.strictEqual(
+      renderMarkdown('[a](b.png "x") and [c](d.png "y")'),
+      '<p><a href="b.png" title="x">a</a> and <a href="d.png" title="y">c</a></p>'
+    );
+  })) passed++; else failed++;
+
   if (test('mailto link allowed without target/rel', () => {
     assert.strictEqual(
       renderMarkdown('[mail](mailto:team@example.com)'),
