@@ -132,28 +132,53 @@ const URL_JSON_FIELD_BOUNDARY = /","[\w.-]+":"[^"]*$/;
 
 function findUrlPasswordEnd(text, start, enclosingQuote) {
   let quote = enclosingQuote;
+  let closedEnclosingQuote = false;
   let end = -1;
   for (let i = start; i < text.length; i++) {
     const ch = text[i];
     if (ch === '\\' && quote !== "'") { i++; continue; }
-    if (quote !== null && ch === quote) { quote = null; continue; }
+    if (quote !== null && ch === quote) {
+      if (ch === enclosingQuote) closedEnclosingQuote = true;
+      quote = null;
+      continue;
+    }
     if (quote === null && (ch === '"' || ch === "'")) { quote = ch; continue; }
     if (ch === '@') end = i;
-    if (/[/?#]/.test(ch) || (quote === null && /\s/.test(ch))) break;
+    if (/[/?#]/.test(ch) || (quote === null && (
+      /\s/.test(ch) || (closedEnclosingQuote && /[;|&()<>,}\]]/.test(ch))
+    ))) break;
   }
   return end;
+}
+
+function getQuoteStates(text) {
+  const states = new Array(text.length);
+  let quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    states[i] = quote;
+    if (ch === '\\' && quote !== "'") {
+      if (i + 1 < text.length) states[i + 1] = quote;
+      i++;
+    } else if (quote !== null && ch === quote) {
+      quote = null;
+    } else if (quote === null && (ch === '"' || ch === "'")) {
+      quote = ch;
+    }
+  }
+  return states;
 }
 
 function redactUrlPasswords(text) {
   let output = '';
   let copied = 0;
+  const quoteStates = getQuoteStates(text);
   URL_PASSWORD_PREFIX.lastIndex = 0;
   for (let match = URL_PASSWORD_PREFIX.exec(text); match; match = URL_PASSWORD_PREFIX.exec(text)) {
     const passwordStart = match.index + match[0].length;
     let schemeStart = match.index;
     while (schemeStart > 0 && !URL_SCHEME_BOUNDARY.test(text[schemeStart - 1])) schemeStart--;
-    const beforeScheme = text[schemeStart - 1];
-    const enclosingQuote = beforeScheme === '"' || beforeScheme === "'" ? beforeScheme : null;
+    const enclosingQuote = quoteStates[schemeStart] || null;
     const end = findUrlPasswordEnd(text, passwordStart, enclosingQuote);
     if (end <= passwordStart) continue;
     const password = text.slice(passwordStart, end);

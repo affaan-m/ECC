@@ -183,6 +183,19 @@ test('redacts joined URL fragments without crossing argument boundaries', () => 
     redactSecrets("curl 'http://localhost:3000' --password='alpha@canary-tail'"),
     "curl 'http://localhost:3000' --password=<REDACTED>"
   );
+  const jsonPassword = ['canary', 'value'].join('-');
+  assert.strictEqual(
+    redactSecrets(`{"url":"redis://app:${jsonPassword}@cache","email":"a@b"}`),
+    '{"url":"redis://app:<REDACTED>@cache","email":"a@b"}'
+  );
+  assert.strictEqual(
+    redactSecrets('echo "db https://user:alpha@host" --password=alpha@tail'),
+    'echo "db https://user:<REDACTED>@host" --password=<REDACTED>'
+  );
+  assert.strictEqual(
+    redactSecrets('echo "http://localhost:3000"; --password=alpha@tail client'),
+    'echo "http://localhost:3000"; --password=<REDACTED> client'
+  );
 });
 
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);

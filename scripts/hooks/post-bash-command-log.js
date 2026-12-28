@@ -159,7 +159,7 @@ function dataValueEnd(text, start, bodyEnd = text.length) {
     if (quote === null) {
       if (text[i] === '\\' && text[i + 1] === '\n') { i += 2; continue; }
       if (text[i] === '\\' && text[i + 1] === '\r' && text[i + 2] === '\n') { i += 3; continue; }
-      if (text[i] === '\n' || text[i] === '\r') break;
+      if (text[i] === '\n') break;
       if (isQuoteStart(text, i)) {
         const ansi = text[i] === '$';
         quote = ansi ? "'" : text[i];
@@ -267,11 +267,10 @@ function skipHeredocDelim(line, start) {
   return i;
 }
 
-function scanHeredocHeaderLine(line, quote, pending) {
+function scanHeredocHeaderLine(line, quote, pending, arithmeticDepth) {
   let i = 0;
   let lineContinued = false;
   let wordStart = true;
-  let arithmeticDepth = 0;
   while (i < line.length) {
     const ch = line[i];
     if (quote !== null) {
@@ -292,10 +291,11 @@ function scanHeredocHeaderLine(line, quote, pending) {
       quote = line[i] === '$' ? "$'" : line[i];
       wordStart = false;
       i += quote.length;
-    } else if (ch === '$' && line[i + 1] === '(' && line[i + 2] === '(') {
+    } else if ((ch === '$' && line[i + 1] === '(' && line[i + 2] === '(')
+      || (ch === '(' && line[i + 1] === '(' && wordStart)) {
       arithmeticDepth++;
       wordStart = false;
-      i += 3;
+      i += ch === '$' ? 3 : 2;
     } else if (arithmeticDepth > 0) {
       if (ch === '(') arithmeticDepth++;
       else if (ch === ')') arithmeticDepth--;
@@ -322,7 +322,7 @@ function scanHeredocHeaderLine(line, quote, pending) {
       i++;
     }
   }
-  return { quote, lineContinued };
+  return { quote, lineContinued, arithmeticDepth };
 }
 
 function hasUnquotedLineContinuation(line) {
@@ -339,6 +339,7 @@ function findHeredocRanges(text) {
   let bodyStart = -1;
   let quote = null;
   let continuedLine = '';
+  let arithmeticDepth = 0;
   while (pos <= text.length) {
     const nl = text.indexOf('\n', pos);
     const rawLine = text.slice(pos, nl < 0 ? text.length : nl);
@@ -357,8 +358,9 @@ function findHeredocRanges(text) {
         }
       }
     } else {
-      const scanned = scanHeredocHeaderLine(line, quote, pending);
+      const scanned = scanHeredocHeaderLine(line, quote, pending, arithmeticDepth);
       quote = scanned.quote;
+      arithmeticDepth = scanned.arithmeticDepth;
       if (pending.length > 0 && nl >= 0 && quote === null && !scanned.lineContinued) {
         active = pending.shift();
         bodyStart = nl + 1;
@@ -571,28 +573,53 @@ const URL_JSON_FIELD_BOUNDARY = /","[\w.-]+":"[^"]*$/;
 
 function findUrlPasswordEnd(text, start, enclosingQuote) {
   let quote = enclosingQuote;
+  let closedEnclosingQuote = false;
   let end = -1;
   for (let i = start; i < text.length; i++) {
     const ch = text[i];
     if (ch === '\\' && quote !== "'") { i++; continue; }
-    if (quote !== null && ch === quote) { quote = null; continue; }
+    if (quote !== null && ch === quote) {
+      if (ch === enclosingQuote) closedEnclosingQuote = true;
+      quote = null;
+      continue;
+    }
     if (quote === null && (ch === '"' || ch === "'")) { quote = ch; continue; }
     if (ch === '@') end = i;
-    if (/[/?#]/.test(ch) || (quote === null && /\s/.test(ch))) break;
+    if (/[/?#]/.test(ch) || (quote === null && (
+      /\s/.test(ch) || (closedEnclosingQuote && /[;|&()<>,}\]]/.test(ch))
+    ))) break;
   }
   return end;
+}
+
+function getQuoteStates(text) {
+  const states = new Array(text.length);
+  let quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    states[i] = quote;
+    if (ch === '\\' && quote !== "'") {
+      if (i + 1 < text.length) states[i + 1] = quote;
+      i++;
+    } else if (quote !== null && ch === quote) {
+      quote = null;
+    } else if (quote === null && (ch === '"' || ch === "'")) {
+      quote = ch;
+    }
+  }
+  return states;
 }
 
 function redactUrlPasswords(text) {
   let output = '';
   let copied = 0;
+  const quoteStates = getQuoteStates(text);
   URL_PASSWORD_PREFIX.lastIndex = 0;
   for (let match = URL_PASSWORD_PREFIX.exec(text); match; match = URL_PASSWORD_PREFIX.exec(text)) {
     const passwordStart = match.index + match[0].length;
     let schemeStart = match.index;
     while (schemeStart > 0 && !URL_SCHEME_BOUNDARY.test(text[schemeStart - 1])) schemeStart--;
-    const beforeScheme = text[schemeStart - 1];
-    const enclosingQuote = beforeScheme === '"' || beforeScheme === "'" ? beforeScheme : null;
+    const enclosingQuote = quoteStates[schemeStart] || null;
     const end = findUrlPasswordEnd(text, passwordStart, enclosingQuote);
     if (end <= passwordStart) continue;
     const password = text.slice(passwordStart, end);

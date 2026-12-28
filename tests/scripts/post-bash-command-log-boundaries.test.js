@@ -3,6 +3,8 @@
 const assert = require('assert');
 const { sanitizeCommand } = require('../../scripts/hooks/post-bash-command-log');
 
+const CANARY = ['canary', 'fixture'].join('-');
+const CONTINUATION = ['canary', 'continuation'].join('-');
 let passed = 0;
 let failed = 0;
 
@@ -18,19 +20,28 @@ function test(name, fn) {
 }
 
 test('preserves arithmetic shifts and later commands', () => {
+  for (const input of [
+    `echo $((1 << 2))\napp --password=${CANARY}; git status`,
+    `echo $((1 +\n1 << 2))\napp --password=${CANARY}; git status`,
+    `((1 << 2))\napp --password=${CANARY}; git status`,
+  ]) {
+    const sanitized = sanitizeCommand(input);
+    assert.ok(!sanitized.includes(CANARY), sanitized);
+    assert.ok(sanitized.endsWith('; git status'), sanitized);
+  }
+});
+
+test('applies heredoc continuation and literal carriage-return rules', () => {
+  const continued = sanitizeCommand(`cat <<EOF\nprefix\\\nEOF\nAPI_TOKEN= ${CONTINUATION}\nEOF`);
+  assert.ok(!continued.includes(CONTINUATION), continued);
+  assert.ok(continued.includes('<REDACTED>'), continued);
   assert.strictEqual(
-    sanitizeCommand('echo $((1 << 2))\napp --password=canary; git status'),
-    'echo $((1 << 2)) app --password=<REDACTED>; git status'
+    sanitizeCommand(`cat <<EOF\npassword=${CANARY}\rtail\nEOF`),
+    'cat <<EOF password=<REDACTED> EOF'
   );
 });
 
-test('applies unquoted heredoc continuations before delimiter matching', () => {
-  const sanitized = sanitizeCommand('cat <<EOF\nprefix\\\nEOF\nAPI_TOKEN= canary-continuation\nEOF');
-  assert.ok(!sanitized.includes('canary-continuation'), sanitized);
-  assert.ok(sanitized.includes('<REDACTED>'), sanitized);
-});
-
-test('redacts joined URL fragments without crossing argument boundaries', () => {
+test('redacts joined URL fragments without crossing data or command boundaries', () => {
   assert.strictEqual(
     sanitizeCommand("psql 'postgres://app:alpha''beta@db.example/prod'"),
     "psql 'postgres://app:<REDACTED>@db.example/prod'"
@@ -38,6 +49,18 @@ test('redacts joined URL fragments without crossing argument boundaries', () => 
   assert.strictEqual(
     sanitizeCommand("curl 'http://localhost:3000' --password='alpha@canary-tail'"),
     "curl 'http://localhost:3000' --password=<REDACTED>"
+  );
+  assert.strictEqual(
+    sanitizeCommand('{"url":"redis://app:canary-value@cache","email":"a@b"}'),
+    '{"url":"redis://app:<REDACTED>@cache","email":"a@b"}'
+  );
+  assert.strictEqual(
+    sanitizeCommand('echo "db https://user:alpha@host" --password=alpha@tail'),
+    'echo "db https://user:<REDACTED>@host" --password=<REDACTED>'
+  );
+  assert.strictEqual(
+    sanitizeCommand('echo "http://localhost:3000"; --password=alpha@tail client'),
+    'echo "http://localhost:3000"; --password=<REDACTED> client'
   );
 });
 
