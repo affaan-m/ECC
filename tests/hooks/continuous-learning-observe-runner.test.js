@@ -201,6 +201,41 @@ function runTests() {
     });
   })) passed++; else failed++;
 
+  if (test('shell probe of a hung candidate is bounded and falls through to a working shell', () => {
+    // Regression for #4585: the spawnSync probe had no timeout, so on Windows a
+    // hung `bash.exe -c :` kept findShellBinary() waiting for days. With the
+    // probe timeout, the wedged candidate errors out and the loop moves on
+    // within ~SHELL_PROBE_TIMEOUT_MS per candidate.
+    const hangPath = path.join(os.tmpdir(), `ecc-hung-shell-probe-${process.pid}.sh`);
+    fs.writeFileSync(
+      hangPath,
+      [
+        '#!/bin/sh',
+        '# ignores "$@"; would run for the full sleep without a probe timeout',
+        'sleep 300',
+        ''
+      ].join('\n'),
+      'utf8'
+    );
+    fs.chmodSync(hangPath, 0o755);
+    try {
+      const start = Date.now();
+      const shell = withEnv({ BASH: hangPath }, () => observeRunner.findShellBinary());
+      const elapsed = Date.now() - start;
+
+      assert.ok(
+        elapsed < 10000,
+        `findShellBinary took ${elapsed}ms; a hung probe must be bounded (~${observeRunner.SHELL_PROBE_TIMEOUT_MS}ms per candidate)`
+      );
+      if (shell) {
+        const working = spawnSync(shell, ['-c', ':'], { stdio: 'ignore', timeout: 5000 });
+        assert.strictEqual(working.status, 0, `findShellBinary must only return a working shell, got ${shell}`);
+      }
+    } finally {
+      fs.rmSync(hangPath, { force: true });
+    }
+  })) passed++; else failed++;
+
   console.log(`\nPassed: ${passed}`);
   console.log(`Failed: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);
