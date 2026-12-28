@@ -1,7 +1,8 @@
 // BIQ Second Look: checks a coin's price and on-chain supply against a second, independent source.
 // Usage: node second-look.mjs LINK-USD ethereum 0x514910771AF9Ca656af840dff83E8264EcF986CA
 // No key, no wallet, read-only. Needs Node 18+.
-import { pathToFileURL } from "node:url";
+import { realpathSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 const PRICE_TOLERANCE = 0.01; // 1%: wider than normal spread, narrower than a wrong asset
 const MAX_AGE_S = 300;
@@ -108,13 +109,14 @@ export async function secondLook({ pair, chain, token }, { fetchImpl = fetch, no
   const at = now();
   const pricesOk = positive(a.price) && positive(b.price);
   const gap = pricesOk ? Math.abs(a.price - b.price) / b.price : null;
-  const implied = positive(a.marketCap) && positive(a.price) ? a.marketCap / a.price : null; // supply behind source A's market cap
+  const ratio = positive(a.marketCap) && positive(a.price) ? a.marketCap / a.price : null; // supply behind source A's market cap
+  const implied = positive(ratio) ? ratio : null; // a tiny cap can round to 0, which proves nothing
   const total = units(t.supply, t.decimals);
   const problems = [
     pricesOk ? null : "a price is missing or not a number",
     gap !== null && gap > PRICE_TOLERANCE ? `prices differ by ${(gap * 100).toFixed(2)}%` : null,
     contractProblem(b.contract, token, chain),
-    implied === null ? "source A gives no market cap to check the supply with" : null,
+    implied === null ? "source A gives no usable market cap to check the supply with" : null,
     implied !== null && implied > Number(total) * 1.001 ? "source A's market cap needs more coins than exist on this chain" : null,
     ageProblem("A", a.at, at),
     ageProblem("B", b.at, at),
@@ -151,6 +153,16 @@ export async function main(argv, { log = console.log, warn = console.error, ...d
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+/** True when this file was started from the command line, also through a linked skill folder. */
+function startedDirectly(entry) {
+  if (!entry) return false;
+  try {
+    return realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false; // the entry is not a file, so something else imported this module
+  }
+}
+
+if (startedDirectly(process.argv[1])) {
   process.exitCode = await main(process.argv.slice(2));
 }

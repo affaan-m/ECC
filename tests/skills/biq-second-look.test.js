@@ -3,6 +3,9 @@
  */
 
 const assert = require('assert');
+const { spawnSync } = require('child_process');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { pathToFileURL } = require('url');
 
@@ -33,7 +36,13 @@ function sources(overrides = {}) {
     if (o.rpcError) return reply({ error: { message: o.rpcError } });
     if (method === 'eth_chainId') return reply({ result: o.chainId });
     if (method === 'eth_blockNumber') return reply({ result: '0x10' });
-    return reply({ result: hex(params[0].data === '0x18160ddd' ? o.supply : o.decimals) });
+    assert.strictEqual(method, 'eth_call');
+    const [{ to, data }, block] = params;
+    assert.strictEqual(to, TOKEN);
+    assert.strictEqual(block, '0xb', 'both reads use one block, five behind the latest');
+    const values = new Map([['0x18160ddd', o.supply], ['0x313ce567', o.decimals]]);
+    assert.ok(values.has(data), `unexpected selector ${data}`);
+    return reply({ result: hex(values.get(data)) });
   };
 }
 
@@ -43,9 +52,9 @@ async function run() {
   let failed = 0;
 
   async function check(name, overrides, code, problem, argv = ARGS) {
-    const out = [];
+    let out = [];
     try {
-      const actual = await main(argv, { fetchImpl: sources(overrides), now: () => NOW, log: line => out.push(line), warn: () => {} });
+      const actual = await main(argv, { fetchImpl: sources(overrides), now: () => NOW, log: line => { out = [...out, line]; }, warn: () => {} });
       assert.strictEqual(actual, code);
       if (code !== 2) {
         const report = JSON.parse(out.join('\n'));
@@ -78,7 +87,8 @@ async function run() {
   await check('refuses another contract with the same ticker', { contract: OTHER }, 1, /different contract/);
   await check('refuses when the exchange lists no contract', { contract: '' }, 1, /cannot be confirmed/);
   await check('refuses an impossible market cap', { supply: 10n ** 24n }, 1, /more coins than exist/);
-  await check('refuses a missing market cap', { marketCap: null }, 1, /no market cap/);
+  await check('refuses a missing market cap', { marketCap: null }, 1, /no usable market cap/);
+  await check('refuses a market cap too small to divide', { priceA: 10, priceB: '10', marketCap: 5e-324 }, 1, /no usable market cap/);
   await check('reports a failed source as JSON', { statusA: 503 }, 1, /a source failed: .*503/);
   await check('reports a failed contract read as JSON', { rpcError: 'execution reverted' }, 1, /execution reverted/);
   await check('refuses an endpoint on another chain', { chainId: '0x2105' }, 1, /is on chain 8453/);
@@ -94,6 +104,24 @@ async function run() {
       console.log(`  ✗ units(${raw}, ${decimals}): ${error.message}`);
       failed += 1;
     }
+  }
+
+  // A linked skill folder must still run the check. Bad arguments give exit 2 without any network call.
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'biq-second-look-'));
+  const link = path.join(temp, 'skill');
+  try {
+    fs.symlinkSync(path.dirname(path.dirname(SCRIPT)), link, 'junction');
+    const result = spawnSync(process.execPath, [path.join(link, 'scripts', 'second-look.mjs')], { encoding: 'utf8', timeout: 30_000 });
+    assert.strictEqual(result.status, 2, `exit code was ${result.status}`);
+    assert.match(result.stderr, /Usage:/);
+    console.log('  ✓ runs through a linked skill folder');
+    passed += 1;
+  } catch (error) {
+    console.log(`  ✗ runs through a linked skill folder\n    ${error.message}`);
+    failed += 1;
+  } finally {
+    if (fs.existsSync(link)) fs.unlinkSync(link);
+    fs.rmdirSync(temp);
   }
 
   console.log(`\nPassed: ${passed}`);

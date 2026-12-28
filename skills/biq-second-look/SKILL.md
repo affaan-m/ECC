@@ -43,7 +43,7 @@ It prints JSON and exits 0 when the figures agree, 1 when they do not or a sourc
 
 | Result | Meaning | What to do |
 |--------|---------|------------|
-| `AGREES` | Prices are within 1%, both are under 5 minutes old, the exchange lists this contract and the supply is possible | Use the figure and cite both sources with their times |
+| `AGREES` | Prices are within 1%, both are under 5 minutes old, the exchange lists this contract and the supply is possible | Compare your original figure with the returned ones: the script never sees it. If it differs, replace it with a returned price or supply. Cite both sources with their times |
 | `prices differ` | Wrong asset, stale feed or a thin market | Report both. Add a third source |
 | `prices a different contract` | Wrong contract address, or another token with the same ticker | Find the right address before anything else |
 | `cannot be confirmed` | The exchange does not publish a contract for this chain | Confirm the address another way, or check on another chain |
