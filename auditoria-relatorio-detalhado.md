@@ -697,13 +697,49 @@ Apenas o repositório **ECC** (o próprio) possui agents/, skills/, commands/, h
 
 ---
 
+### 5.1 Status da Sincronização Notion
+
+**Fonte:** confirmação do usuário em 28/12/2026 — a API de sincronização Notion já foi feita e a sincronização está em andamento. Condição estabelecida: se for descoberto que a API não está funcionando, ela será refeita.
+
+#### Repositórios com relação ao Notion
+
+| Repositório | Relação com Notion | Sync implementado | Status |
+|-------------|-------------------|-------------------|--------|
+| **aio-digital-office** | Root page `411fd84a-d777-8105-9be2-d99dd7e6c1b7` ("03 - AIO DIGITAL OFFICE"); `scripts/sync_documents.py` consome Notion API | ✅ Sim | Script implementado + 24 unittest cases; Dropbox sincronizado (1849 docs); Notion sincronizado (24 docs no último run 49065501055, 2026-12-13); Box/Google Drive falham por secrets ausentes; push para `main` bloqueado (PR obrigatório + check `unit-tests`) |
+| **aiomoney** | Fonte canônica: DOC-07, DOC-00, ADM-REG-001, ADM-ARQ-001; gate Notion→ADR (Fase 3) | ❌ Não | Apenas referência; decisões canônicas vivem no Notion; blockers B-03/B-04 abertos; nenhuma regra financeira implementada sem o gate |
+| **aio-hub** | ADRs referenciam documentos do Notion (ADR-CTO-001, AIO-TECH-CONTRACT-001, AIO-TECH-AUDIT-009) | ❌ Não | Apenas referência cruzada; nenhum ADR autorizado sem readback do Notion |
+| **ai-business-studio** | MCP/notion apenas no catálogo `.aiox-core` (vendorizado, não configurado) | ❌ Não | Não configurado |
+| Outros 10 repos | Sem referência ao Notion | ❌ Não | Não aplicável |
+
+#### Infraestrutura de sync existente (`aio-digital-office`)
+
+- **Script:** `scripts/sync_documents.py` (1.191 linhas, Python)
+- **Provedores suportados:** Notion, Dropbox, Box, Google Drive
+- **Config:** `config/document-sync.yaml` com política fail-closed (`sha256_allowlist`)
+- **Output:** `docs/sources/<provedor>/` (ex: `docs/sources/notion/page.md`)
+- **Testes:** `tests/test_sync_documents.py` (24 casos unittest, mockando APIs externas)
+- **Token Notion:** `NOTION_TOKEN` via env var
+- **Limite de arquivo:** 90 MiB (margem de segurança abaixo do limite de 100 MiB do GitHub)
+- **Publicação:** deny-by-default; apenas caminhos com SHA-256 pré-aprovados são publicados
+
+#### Condição de refazer
+
+Se a sincronização Notion for descoberta como não funcionando, os pontos a revisar:
+1. `NOTION_TOKEN` configurado corretamente?
+2. SHA-256 em `config/document-sync.yaml` batem com o conteúdo real do Notion?
+3. Box/Google Drive falham por secrets ausentes (não afetam o Notion diretamente, mas afetam o sync geral)
+4. Push para `main` bloqueado por PR obrigatório
+
+---
+
 ## 6. Pendências
 
 | Item | Status | Detalhes |
 |------|--------|----------|
 | Commit `auditoria-relatorio-detalhado.md` | Pendente | Arquivo está untracked no working tree |
 | Merge PR #4606 (`affaan-m/ECC`) | Pendente | Aguarda mantenedor com write access; usuário `wfjajara` tem 403 no push direto |
-| Auditoria de conteúdo profundo | Completa | Este relatório cobre todos os 23 repos com revisão qualitativa |
+| Auditoria de conteúdo profunda | Completa | Este relatório cobre todos os 23 repos com revisão qualitativa |
+| Status sincronização Notion | Em andamento | API feita, sincronização em andamento (confirmação usuário 28/12/2026); se não estiver funcionando, refazer a API |
 
 ---
 
