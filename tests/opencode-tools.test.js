@@ -379,6 +379,30 @@ async function main() {
   ])
 
   tests.push([
+    "check-coverage: skips a malformed report and reads the next one",
+    async () => withTempProject(["coverage/coverage-summary.json", "coverage/coverage-final.json"], async (projectDir) => {
+      const write = (name, data) => fs.writeFileSync(path.join(projectDir, "coverage", name), JSON.stringify(data))
+      write("coverage-summary.json", { "/app/a.js": { statementMap: 7, s: null } })
+      write("coverage-final.json", { "/app/a.js": { statementMap: { 0: { start: { line: 1 } } }, s: { 0: 1 } } })
+      const result = JSON.parse(await tools.checkcoverage.execute({}, createMockContext(projectDir)))
+      assert.strictEqual(result.coverageFile, "coverage/coverage-final.json")
+      assert.deepStrictEqual(result.total, { lines: 1, covered: 1, percentage: 100 })
+    }),
+  ])
+
+  tests.push([
+    "check-coverage: does not pass when no lines were measured",
+    async () => withTempProject(["coverage/coverage-final.json"], async (projectDir) => {
+      fs.writeFileSync(path.join(projectDir, "coverage/coverage-final.json"), JSON.stringify({
+        "/app/types.js": { statementMap: {}, s: {} },
+      }))
+      const result = JSON.parse(await tools.checkcoverage.execute({}, createMockContext(projectDir)))
+      assert.deepStrictEqual(result.total, { lines: 0, covered: 0, percentage: 0 })
+      assert.strictEqual(result.passed, false)
+    }),
+  ])
+
+  tests.push([
     "run-tests: unknown frameworks keep positional patterns and watch mode",
     async () => withTempProject([], async (projectDir) => {
       const result = JSON.parse(await tools.runtests.execute(
