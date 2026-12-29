@@ -289,7 +289,7 @@ function readSettings(settingsPath) {
   if (!fs.existsSync(settingsPath)) return {};
   let settings;
   try {
-    settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8').replace(/^\uFEFF/, ''));
   } catch (error) {
     fail(
       'INVALID_CLAUDE_SETTINGS',

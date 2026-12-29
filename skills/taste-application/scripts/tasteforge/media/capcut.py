@@ -32,7 +32,7 @@ def duration_of(path):
 def read_concat(path):
     path = Path(path).resolve()
     files = []
-    for line in path.read_text().splitlines():
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
         fields = shlex.split(line, comments=True)
         if fields and fields[0] == "file":
             if len(fields) != 2:
