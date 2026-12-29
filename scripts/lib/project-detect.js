@@ -103,7 +103,8 @@ const FRAMEWORK_RULES = [
   { framework: 'flask', language: 'python', markers: [], packageKeys: ['flask'] },
 
   // JavaScript/TypeScript frameworks
-  { framework: 'nextjs', language: 'typescript', markers: ['next.config.js', 'next.config.mjs', 'next.config.ts'], packageKeys: ['next'] },
+  // Packages such as next-themes also work in React apps without Next.js.
+  { framework: 'nextjs', language: 'typescript', markers: ['next.config.js', 'next.config.mjs', 'next.config.ts'], packageKeys: ['next'], exactPackageName: true },
   { framework: 'react', language: 'typescript', markers: [], packageKeys: ['react'] },
   { framework: 'vue', language: 'typescript', markers: ['vue.config.js'], packageKeys: ['vue'] },
   { framework: 'angular', language: 'typescript', markers: ['angular.json'], packageKeys: ['@angular/core'] },
@@ -662,6 +663,7 @@ function detectProjectType(projectDir) {
         const k = key.toLowerCase();
         return depList.some(dep => {
           const d = dep.toLowerCase();
+          if (rule.exactPackageName) return d === k;
           if (!d.startsWith(k)) return false;
           return d.length === k.length || /[/._-]/.test(d[k.length]);
         });
