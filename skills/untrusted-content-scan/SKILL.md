@@ -109,6 +109,7 @@ A clean result means that no known pattern matched. It does not mean that the co
 - instructions in languages other than English, or worded in a way the rules do not cover
 - text in images, PDFs, or encoded blocks such as Base64
 - text that an element shows again by setting its own `color` or `text-indent` inside a hidden one. It is removed, but still scanned
+- text in a declarative shadow root (`<template shadowrootmode>`). It is removed, but still scanned
 - text placed inside a table but outside its cells. Browsers show it above the table, but here it is hidden or shown along with the table, and scanned either way
 - elements hidden by a stylesheet, a script, or matching text and background colors. Their text is kept and scanned as visible text
 
