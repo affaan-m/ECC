@@ -14,6 +14,7 @@ from llm.core.interface import (
     RateLimitError,
 )
 from llm.core.types import LLMInput
+from llm.providers.anubis_router import AnubisRouterProvider
 from llm.providers.astraflow import AstraflowCNProvider, AstraflowProvider
 from llm.providers.atlas import AtlasProvider
 from llm.providers.claude import ClaudeProvider
@@ -21,7 +22,14 @@ from llm.providers.openai import OpenAIProvider
 
 pytestmark = pytest.mark.unit
 
-PROVIDERS = [ClaudeProvider, OpenAIProvider, AstraflowProvider, AstraflowCNProvider, AtlasProvider]
+PROVIDERS = [
+    ClaudeProvider,
+    OpenAIProvider,
+    AnubisRouterProvider,
+    AstraflowProvider,
+    AstraflowCNProvider,
+    AtlasProvider,
+]
 ProviderT = TypeVar("ProviderT", bound=LLMProvider)
 
 

@@ -8,6 +8,7 @@ import pytest
 from llm.cli.selector import interactive_select, save_config
 from llm.core.types import LLMInput, Message, ProviderType, Role
 from llm.providers import (
+    AnubisRouterProvider,
     AstraflowCNProvider,
     AstraflowProvider,
     AtlasProvider,
@@ -35,6 +36,11 @@ class TestGetProvider:
         provider = get_provider("ollama")
         assert isinstance(provider, OllamaProvider)
         assert provider.provider_type == ProviderType.OLLAMA
+
+    def test_get_anubis_router_provider(self):
+        provider = get_provider("anubis_router")
+        assert isinstance(provider, AnubisRouterProvider)
+        assert provider.provider_type == ProviderType.ANUBIS_ROUTER
 
     def test_get_astraflow_provider(self):
         provider = get_provider("astraflow")
@@ -132,7 +138,7 @@ class TestSelectedModel:
         monkeypatch.chdir(tmp_path)
         for name in (
             "LLM_PROVIDER", "LLM_MODEL", "OLLAMA_MODEL", "ATLAS_MODEL",
-            "ASTRAFLOW_MODEL", "ASTRAFLOW_CN_MODEL",
+            "ANUBIS_ROUTER_MODEL", "ASTRAFLOW_MODEL", "ASTRAFLOW_CN_MODEL",
         ):
             # save_config(persist=True) writes os.environ directly; restore it after each test.
             monkeypatch.setenv(name, "")
@@ -177,6 +183,7 @@ class TestSelectedModel:
 
     @pytest.mark.parametrize("provider_type,model_env", [
         ("ollama", "OLLAMA_MODEL"),
+        ("anubis_router", "ANUBIS_ROUTER_MODEL"),
         ("atlas", "ATLAS_MODEL"),
         ("astraflow", "ASTRAFLOW_MODEL"),
         ("astraflow_cn", "ASTRAFLOW_CN_MODEL"),
