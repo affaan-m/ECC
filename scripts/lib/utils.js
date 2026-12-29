@@ -520,10 +520,25 @@ function runCommand(cmd, options = {}) {
   // double quotes, so block $ and ` anywhere in cmd. Other operators
   // (;|&) are literal inside quotes, so scan quote state in a single pass
   // (avoiding naive regex quote-stripping desync on nested or escaped quotes).
-  // On Windows, cmd.exe does not treat single quotes as quoting delimiters,
-  // so & and | remain active even inside single-quoted segments.
   if (/[`$\r\n]/.test(cmd)) {
     return { success: false, output: 'runCommand blocked: shell metacharacters not allowed' };
+  }
+
+  // On Windows, cmd.exe only treats double quotes as quote delimiters and does
+  // not treat backslashes as escaping quotes or single quotes as delimiters.
+  if (process.platform === 'win32') {
+    let inWinDouble = false;
+    for (let i = 0; i < cmd.length; i++) {
+      const ch = cmd[i];
+      if (ch === '"') {
+        inWinDouble = !inWinDouble;
+      } else if (!inWinDouble && (ch === '&' || ch === '|')) {
+        return { success: false, output: 'runCommand blocked: shell metacharacters not allowed' };
+      }
+    }
+    if (inWinDouble) {
+      return { success: false, output: 'runCommand blocked: shell metacharacters not allowed' };
+    }
   }
 
   let unquoted = '';
@@ -534,8 +549,6 @@ function runCommand(cmd, options = {}) {
     if (inSingle) {
       if (ch === "'") {
         inSingle = false;
-      } else if (process.platform === 'win32' && (ch === '&' || ch === '|')) {
-        return { success: false, output: 'runCommand blocked: shell metacharacters not allowed' };
       }
       continue;
     }

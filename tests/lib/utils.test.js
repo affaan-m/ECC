@@ -1505,15 +1505,25 @@ function runTests() {
     assert.ok(result.output.includes('metacharacters not allowed'));
   })) passed++; else failed++;
 
-  if (test('runCommand blocks single-quoted & and | on Windows cmd.exe', () => {
-    if (process.platform === 'win32') {
-      const ampResult = utils.runCommand("node --version 'x & echo INJECTED'");
-      assert.strictEqual(ampResult.success, false);
-      assert.ok(ampResult.output.includes('metacharacters not allowed'));
-
-      const pipeResult = utils.runCommand("node --version 'x | echo INJECTED'");
-      assert.strictEqual(pipeResult.success, false);
-      assert.ok(pipeResult.output.includes('metacharacters not allowed'));
+  if (test('runCommand blocks Windows cmd.exe quoting bypasses on every host', () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      const cases = [
+        "node --version 'x & echo INJECTED'",
+        "node --version 'x | echo INJECTED'",
+        'node --version "x\\" & echo INJECTED & rem "',
+        'node --version \'"\' "& echo INJECTED"',
+      ];
+      for (const cmd of cases) {
+        const result = utils.runCommand(cmd);
+        assert.strictEqual(result.success, false, `Expected blocked on win32: ${cmd}`);
+        assert.ok(result.output.includes('metacharacters not allowed'), `Unexpected output for ${cmd}: ${result.output}`);
+      }
+      const benign = utils.runCommand('node -e "console.log(1);process.exit(0)"');
+      assert.strictEqual(benign.success, true, 'Benign double-quoted argument should remain allowed on win32');
+    } finally {
+      Object.defineProperty(process, 'platform', originalDescriptor);
     }
   })) passed++; else failed++;
 
