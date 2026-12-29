@@ -24,10 +24,23 @@ const WITHHELD = '[line withheld by untrusted-content-scan]';
 
 const VOID = new Set('area base br col embed hr img input link meta param source track wbr'.split(' '));
 const DROPPED = new Set(['script', 'style', 'template', 'noscript']);
-// A sibling or the parent's end tag closes these without an end tag of their own.
-const IMPLIED_END = new Set('p li dd dt tr td th option'.split(' '));
 const BLOCK = new Set(('address article aside blockquote br dd div dl dt fieldset figure footer form h1 h2 h3 h4 h5 h6 '
   + 'header hr li main nav ol option p pre section table td th tr ul').split(' '));
+
+// How browsers close elements that have no end tag of their own.
+const ROWS = ['tbody', 'thead', 'tfoot', 'tr', 'td', 'th'];
+const CLOSED_BY_START = {
+  li: ['li'], dt: ['dt', 'dd'], dd: ['dt', 'dd'], option: ['option'], button: ['button'],
+  td: ['td', 'th'], th: ['td', 'th'], tr: ['tr', 'td', 'th'], tbody: ROWS, thead: ROWS, tfoot: ROWS
+};
+const CLOSES_P = new Set(('address article aside blockquote center dd details dialog dir div dl dt fieldset figcaption figure footer '
+  + 'form h1 h2 h3 h4 h5 h6 header hgroup hr li main menu nav ol p pre search section summary table ul').split(' '));
+// An end tag cannot close an element outside the table cell it is in.
+const SCOPE = ['table', 'td', 'th', 'caption', 'object', 'marquee'];
+const FORMATTING = new Set('a b big code em font i nobr s small strike strong tt u'.split(' '));
+// An inline end tag does not close these. All of them except LI_CLOSES_THROUGH also stop `<li>` closing an earlier item.
+const SPECIAL = new Set([...CLOSES_P, ...ROWS, ...SCOPE, ...DROPPED, 'body', 'button', 'head', 'html', 'iframe', 'select', 'textarea', 'title']);
+const LI_CLOSES_THROUGH = new Set(['address', 'div', 'p']);
 
 const ENTITIES = {
   amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
@@ -52,9 +65,16 @@ function readAttributes(source) {
   return attributes;
 }
 
-function isHiddenStyle(style) {
+/**
+ * How an element affects whether its text shows. `always` hides everything in it.
+ * The other two are inherited, so an element inside can set them back to visible.
+ * They are undefined when the element does not set them.
+ */
+function readHiding(source) {
+  if (!/hidden|style/i.test(source)) return {};
+  const attributes = readAttributes(source);
   const css = new Map();
-  const plain = style
+  const plain = (attributes.get('style') || '')
     .replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '')
     .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex) => String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10FFFF)));
   for (const declaration of plain.toLowerCase().split(';')) {
@@ -65,22 +85,25 @@ function isHiddenStyle(style) {
   const isZero = name => /^0+(?:\.0+)?(?:[a-z]+|%)?$/.test(value(name));
   const isOffscreen = name => /^-\d{3,}(?:\.\d+)?(?:px|em|rem|vw|vh|%)$/.test(value(name));
 
-  return value('display') === 'none'
-    || /^(?:hidden|collapse)$/.test(value('visibility'))
+  const always = attributes.has('hidden')
+    || value('display') === 'none'
     || (value('opacity') !== '' && parseFloat(value('opacity')) < 0.1)
-    || isZero('font-size') || /^(?:[0-2](?:\.\d+)?|\.\d+)(?:px|pt)$/.test(value('font-size'))
     || value('color') === 'transparent'
     || /^rect\(\s*[01](?:px)?\b/.test(value('clip'))
     || /^inset\(\s*(?:50|100)%/.test(value('clip-path'))
     || /\bscale\(\s*0(?:\.0+)?\s*[,)]/.test(value('transform'))
     || ['left', 'top', 'margin-left', 'margin-top', 'text-indent'].some(isOffscreen)
     || (/^(?:hidden|clip)$/.test(value('overflow')) && ['height', 'width', 'max-height', 'max-width'].some(isZero));
-}
 
-function isHiddenTag(source) {
-  if (!/hidden|style/i.test(source)) return false;
-  const attributes = readAttributes(source);
-  return attributes.has('hidden') || isHiddenStyle(attributes.get('style') || '');
+  let visibility;
+  if (/^(?:hidden|collapse)$/.test(value('visibility'))) visibility = true;
+  else if (value('visibility') === 'visible') visibility = false;
+
+  // A size in `em` or `%` is a share of the parent's, so it does not bring back text of size zero.
+  let fontSize;
+  if (isZero('font-size') || /^(?:[0-2](?:\.\d+)?|\.\d+)(?:px|pt)$/.test(value('font-size'))) fontSize = true;
+  else if (/^(?:\d+(?:\.\d+)?|\.\d+)(?:px|pt|pc|rem|cm|mm|in|vw|vh)$|^(?:x{0,2}-)?(?:small|large)$|^medium$/.test(value('font-size'))) fontSize = false;
+  return { always, visibility, fontSize };
 }
 
 /** Index of the `>` that ends the tag, or -1. A quote only opens a value after `=`. */
@@ -101,9 +124,112 @@ function findTagEnd(source, start, limit) {
   return -1;
 }
 
-/** The elements open since the page, or a hidden element in it, started. */
-function createFrame(name) {
-  return { name, stack: [], counts: new Map() };
+/** The elements that are open at one point in the page, and whether they hide the text there. */
+class OpenElements {
+  constructor() {
+    this.stack = [];
+    this.positions = new Map();
+    this.always = 0;
+    this.hiders = 0;
+    // The open elements that set each inherited property. The innermost one decides.
+    this.inherited = { visibility: [], fontSize: [] };
+  }
+
+  get isHidden() {
+    return this.always > 0 || Object.values(this.inherited).some(setters => {
+      while (setters.length > 0 && setters.at(-1).closed) setters.pop();
+      return setters.length > 0 && setters.at(-1).value;
+    });
+  }
+
+  push(name, hiding) {
+    const index = this.stack.length;
+    const parent = this.stack.at(-1) || { special: -1, stopsLi: -1 };
+    const element = {
+      name, hiding, setters: [],
+      hides: Boolean(hiding.always || hiding.visibility || hiding.fontSize),
+      special: SPECIAL.has(name) ? index : parent.special,
+      stopsLi: SPECIAL.has(name) && !LI_CLOSES_THROUGH.has(name) ? index : parent.stopsLi
+    };
+    if (hiding.always) this.always += 1;
+    if (element.hides) this.hiders += 1;
+    for (const [property, setters] of Object.entries(this.inherited)) {
+      if (hiding[property] === undefined) continue;
+      const setter = { value: hiding[property], closed: false };
+      setters.push(setter);
+      element.setters.push(setter);
+    }
+    this.stack.push(element);
+    if (!this.positions.has(name)) this.positions.set(name, []);
+    this.positions.get(name).push(index);
+    element.shown = !this.isHidden;
+  }
+
+  /** Position of the innermost open element with one of these names, or -1. */
+  find(names) {
+    return Math.max(-1, ...names.map(name => this.positions.get(name)?.at(-1) ?? -1));
+  }
+
+  /** Stop an element from hiding anything. It keeps its place in the stack. */
+  release(element) {
+    if (element.released) return;
+    element.released = true;
+    this.positions.get(element.name).pop();
+    if (element.hiding.always) this.always -= 1;
+    if (element.hides) this.hiders -= 1;
+    for (const setter of element.setters) setter.closed = true;
+  }
+
+  /** Close the element at `index` and everything in it. */
+  closeFrom(index) {
+    const { name, shown } = this.stack[index];
+    const reopened = [];
+    while (this.stack.length > index) {
+      const element = this.stack.pop();
+      // Browsers reopen formatting such as <b> that was not closed, at most three times, but not outside its table cell.
+      const isReopened = this.stack.length > index && !element.released && element.hides && FORMATTING.has(element.name);
+      if (isReopened && reopened.length < 3) reopened.push(element);
+      this.release(element);
+    }
+    if (!SCOPE.includes(name) && name !== 'tr') for (const element of reopened.reverse()) this.push(element.name, element.hiding);
+    return shown;
+  }
+
+  /** Close what a start tag closes. */
+  startTag(name) {
+    const isHeading = other => /^h[1-6]$/.test(other);
+    if (name === 'a') this.endTag(name);
+    else if (isHeading(name) && isHeading(this.stack.at(-1)?.name)) this.closeFrom(this.stack.length - 1);
+    else if (Object.hasOwn(CLOSED_BY_START, name)) {
+      const isCell = ROWS.includes(name);
+      let limit = this.find(isCell ? ['table'] : SCOPE);
+      if (name === 'li' || name === 'dt' || name === 'dd') {
+        // The item itself is one of the elements that stop the search.
+        const item = this.find(CLOSED_BY_START[name]);
+        limit = Math.max(limit, (this.stack.at(-1)?.stopsLi ?? -1) - (item === this.stack.at(-1)?.stopsLi ? 1 : 0));
+      }
+      const open = CLOSED_BY_START[name].map(other => this.find([other])).filter(index => index > limit);
+      if (open.length > 0) this.closeFrom(Math.min(...open));
+    }
+    const paragraph = CLOSES_P.has(name) ? this.find(['p']) : -1;
+    if (paragraph > this.find([...SCOPE, 'button'])) this.closeFrom(paragraph);
+  }
+
+  /** Close what an end tag closes. Returns whether that element was shown, or undefined if it closes nothing. */
+  endTag(name) {
+    const index = this.find([name]);
+    if (index === -1) return undefined;
+    if (!SPECIAL.has(name)) {
+      if (index > this.stack.at(-1).special) return this.closeFrom(index);
+      if (!FORMATTING.has(name) || index < this.find(SCOPE)) return undefined;
+      // Formatting that ends inside a block it started outside of. The block stays open.
+      this.release(this.stack[index]);
+      return this.stack[index].shown;
+    }
+    const barriers = ROWS.includes(name) || name === 'table' ? ['table'] : SCOPE;
+    const limit = this.find(name === 'li' ? [...barriers, 'ol', 'ul'] : barriers.filter(other => other !== name));
+    return index > limit ? this.closeFrom(index) : undefined;
+  }
 }
 
 /**
@@ -115,37 +241,14 @@ function splitMarkup(source, isHtml) {
   const visible = [];
   const hidden = [];
   const removed = { hiddenElements: 0, comments: 0 };
-  const page = createFrame('');
-  let frame = page;
+  const elements = new OpenElements();
   let position = 0;
   let commentsClose = true;
   let nextClose = -1;
-  // Where the current hidden element starts, in the source and in `hidden`.
-  let hiddenFrom = { position: 0, length: 0 };
+  // Everything collected before the outermost element that hides something.
+  let beforeHidden;
 
-  const emit = text => (frame === page ? visible : hidden).push(isHtml ? decodeEntities(text) : text);
-  const pop = () => {
-    const name = frame.stack.pop();
-    frame.counts.set(name, frame.counts.get(name) - 1);
-    return name;
-  };
-  const open = name => {
-    const closes = other => other === name || (other === 'p' && BLOCK.has(name));
-    const top = frame.stack.at(-1);
-    if (top && IMPLIED_END.has(top) && closes(top)) pop();
-    else if (!top && frame !== page && IMPLIED_END.has(frame.name) && closes(frame.name)) frame = page;
-  };
-  const close = name => {
-    if (!frame.counts.get(name) && frame !== page) {
-      if (name === frame.name) {
-        frame = page;
-        return;
-      }
-      if (!IMPLIED_END.has(frame.name) || !page.counts.get(name)) return;
-      frame = page;
-    }
-    if (frame.counts.get(name)) while (pop() !== name);
-  };
+  const emit = text => (elements.isHidden ? hidden : visible).push(isHtml ? decodeEntities(text) : text);
 
   while (position < source.length) {
     const start = source.indexOf('<', position);
@@ -197,14 +300,14 @@ function splitMarkup(source, isHtml) {
     const separator = BLOCK.has(name) ? '\n' : '';
 
     if (tag[1]) {
-      const wasHidden = frame !== page;
-      close(name);
+      const wasShown = !elements.isHidden;
+      const shown = elements.endTag(name) ?? wasShown;
       if (isHtml) emit(separator);
-      else if (!wasHidden) emit(raw);
+      else if (shown) visible.push(raw);
       continue;
     }
 
-    open(name);
+    elements.startTag(name);
     if (isHtml && DROPPED.has(name)) {
       const closer = new RegExp(`</${name}(?=[\\s/>])`, 'gi');
       closer.lastIndex = position;
@@ -218,26 +321,27 @@ function splitMarkup(source, isHtml) {
     }
 
     const hasContent = !VOID.has(name) && (isHtml || !body.trimEnd().endsWith('/'));
-    const startsHidden = frame === page && isHiddenTag(body);
-    if (startsHidden) removed.hiddenElements += 1;
-    if (startsHidden && hasContent) {
-      frame = createFrame(name);
-      hiddenFrom = { position: start, length: hidden.length };
+    const wasHidden = elements.isHidden;
+    const isOutermost = elements.hiders === 0;
+    const before = { position: start, visible: visible.length, hidden: hidden.length, removed: { ...removed } };
+    elements.push(name, readHiding(body));
+    const startsHidden = !wasHidden && elements.isHidden;
+    if (isOutermost && elements.hiders > 0) beforeHidden = before;
+    if (startsHidden) {
+      removed.hiddenElements += 1;
       hidden.push('\n');
-      continue;
+    } else {
+      emit(isHtml ? separator : raw);
     }
-    if (hasContent) {
-      frame.stack.push(name);
-      frame.counts.set(name, (frame.counts.get(name) || 0) + 1);
-    }
-    if (!startsHidden) emit(isHtml ? separator : raw);
+    if (!hasContent) elements.closeFrom(elements.stack.length - 1);
   }
-  if (frame !== page && !isHtml) {
+  if (elements.hiders > 0 && !isHtml) {
     // Plain text that mentions a tag, not an element. Keep it, and scan it as visible.
-    frame = page;
-    position = hiddenFrom.position;
-    hidden.length = hiddenFrom.length;
-    removed.hiddenElements -= 1;
+    visible.length = beforeHidden.visible;
+    hidden.length = beforeHidden.hidden;
+    Object.assign(removed, beforeHidden.removed);
+    visible.push(source.slice(beforeHidden.position));
+    position = source.length;
   }
   emit(source.slice(position));
   return { visible: visible.join(''), hidden: hidden.join(''), removed };
@@ -399,6 +503,19 @@ function formatReport(result, includeText) {
   return `${out.join('\n')}\n`;
 }
 
+/** An error whose message is fixed text, so it is safe to print. */
+class ScanError extends Error {}
+
+/**
+ * The reason a scan failed. File names and arguments can come from the same place as the content,
+ * and the agent reads stderr, so this never repeats them. Other errors may, so only their code is shown.
+ */
+function describeError(error) {
+  if (error instanceof ScanError) return error.message;
+  const code = /^[A-Z][A-Z0-9_]{1,39}$/.test(error?.code) ? error.code : 'unknown error';
+  return `the input could not be read (${code})`;
+}
+
 /** Read a file or stdin, but never more than the limit, so endless input cannot stall the scan. */
 function readInput(file) {
   const fd = file === undefined ? 0 : fs.openSync(file, 'r');
@@ -410,7 +527,7 @@ function readInput(file) {
       count = fs.readSync(fd, buffer, length, buffer.length - length, null);
       length += count;
     } while (count > 0 && length < buffer.length);
-    if (length > MAX_BYTES) throw new Error(`input is larger than ${MAX_BYTES} bytes`);
+    if (length > MAX_BYTES) throw new ScanError(`input is larger than ${MAX_BYTES} bytes`);
     return buffer.subarray(0, length);
   } finally {
     if (fd !== 0) fs.closeSync(fd);
@@ -421,15 +538,15 @@ function main(argv) {
   const known = new Set(['--html', '--text', '--json', '--include-flagged']);
   const flags = new Set(argv.filter(arg => arg.startsWith('--')));
   const files = argv.filter(arg => !arg.startsWith('--'));
-  const unknown = [...flags].find(flag => !known.has(flag));
-  if (unknown) throw new Error(`unknown option ${unknown}`);
-  if (files.length > 1) throw new Error('give one file, or pipe the content in');
-  if (flags.has('--html') && flags.has('--text')) throw new Error('use --html or --text, not both');
+  const unknown = argv.findIndex(arg => arg.startsWith('--') && !known.has(arg));
+  if (unknown !== -1) throw new ScanError(`argument ${unknown + 1} is not a known option. Use ${[...known].join(', ')}`);
+  if (files.length > 1) throw new ScanError('give one file, or pipe the content in');
+  if (flags.has('--html') && flags.has('--text')) throw new ScanError('use --html or --text, not both');
 
   const bytes = readInput(files[0]);
-  if (bytes.includes(0)) throw new Error('input is not UTF-8 text');
+  if (bytes.includes(0)) throw new ScanError('input is not UTF-8 text');
   const source = bytes.toString('utf8');
-  if (!source.trim()) throw new Error('input is empty');
+  if (!source.trim()) throw new ScanError('input is empty');
 
   const isHtml = flags.has('--html') || (!flags.has('--text')
     && (/\.html?$/i.test(files[0] || '') || /^\s*(?:<!doctype html|<html)\b/i.test(source.replace(/^\uFEFF/, ''))));
@@ -445,7 +562,7 @@ if (require.main === module) {
   try {
     process.exitCode = main(process.argv.slice(2));
   } catch (error) {
-    process.stderr.write(`untrusted-content-scan: could not scan: ${error.message}\n`);
+    process.stderr.write(`untrusted-content-scan: could not scan: ${describeError(error)}\n`);
     process.exitCode = 2;
   }
 }

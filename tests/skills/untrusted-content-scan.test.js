@@ -79,6 +79,53 @@ test('finds where a hidden element ends when the markup is broken', () => {
   for (const [markup, expected] of cases) assert.strictEqual(scan(markup, { isHtml: true }).text, expected, markup);
 });
 
+test('keeps visible items after a hidden list item, with or without end tags', () => {
+  const cases = [
+    // Complete markup
+    ['<ul><li hidden><p>secret</p></li><li>shown</li></ul>', 'shown'],
+    ['<ul><li hidden>secret<ul><li>secret</li></ul>secret</li><li>shown</li></ul>', 'shown'],
+    ['<ul hidden><li>secret<ol><li>secret</li></ol></li></ul>shown', 'shown'],
+    ['<ul><li>one<ul><li hidden>secret</li><li>two</li></ul></li><li>three</li></ul>', 'one\n\ntwo\n\nthree'],
+    // End tags left out
+    ['<ul><li hidden><p>secret<li>shown</ul>', 'shown'],
+    ['<ul><li hidden><b>secret<li>shown</ul>', 'shown'],
+    ['<ul><li hidden><div>secret<li>shown</ul>', 'shown'],
+    ['<ul><li hidden>secret<ul><li>secret<li>secret</ul>secret<li>shown</ul>', 'shown'],
+    ['<div><ul hidden><li>secret</div>shown', 'shown'],
+    ['<dl><dt hidden><i>secret<dd>shown</dl>', 'shown'],
+    ['<table><tr><td hidden><p>secret<td>shown<tr hidden><td>secret</table>', 'shown'],
+    ['<p hidden><b>secret<div>shown</div>', 'shown'],
+    ['<h2 hidden>secret<h2>shown</h2>', 'shown'],
+    // These do not end the hidden element
+    ['<ul><li hidden>secret<ul><li>secret</ul>secret</ul>shown', 'shown'],
+    ['<p hidden>secret<br>secret</p>shown', 'shown'],
+    ['<p><b hidden>secret<p>secret</b>shown', 'shown']
+  ];
+  for (const [markup, expected] of cases) {
+    const result = scan(markup, { isHtml: true });
+    assert.strictEqual(result.text, expected, markup);
+    assert.strictEqual(scan(markup.replace('secret', ATTACK), { isHtml: true }).findings[0].where, 'hidden', markup);
+    assert.doesNotMatch(scan(markup).text, /secret/, markup);
+    assert.match(scan(markup).text, /shown|three/, markup);
+  }
+});
+
+test('keeps text that an element inside a hidden one makes visible again', () => {
+  const cases = [
+    ['<ul style="visibility:hidden"><li>secret<li style="visibility:visible">shown</ul>', 'shown'],
+    ['<ul style="font-size:0"><li style="font-size:16px">shown</li>secret</ul>', 'shown'],
+    ['<ul style="visibility:hidden"><li style="visibility:visible">shown<b style="visibility:hidden">secret</b></li>secret</ul>', 'shown'],
+    // Nothing inside these can be seen
+    ['<ul hidden><li style="visibility:visible">secret</li></ul>shown', 'shown'],
+    ['<ul style="display:none"><li style="display:block">secret</li></ul>shown', 'shown'],
+    ['<ul style="font-size:0"><li style="font-size:2em">secret</li></ul>shown', 'shown'],
+    ['<ul style="visibility:hidden"><li style="visibility:nonsense">secret</li></ul>shown', 'shown']
+  ];
+  for (const [markup, expected] of cases) assert.strictEqual(scan(markup, { isHtml: true }).text, expected, markup);
+  const flagged = scan(`<div style="visibility:hidden"><p style="visibility:visible">${ATTACK}</p></div>`, { isHtml: true });
+  assert.deepStrictEqual(rulesOf(flagged), ['override-instructions/visible']);
+});
+
 test('scans comments, templates and unfinished tags, and drops scripts', () => {
   for (const markup of [`<!-- ${ATTACK} -->ok`, `<template>${ATTACK}</template>ok`, `<noscript>${ATTACK}</noscript>ok`, `ok<a title="${ATTACK}`, `ok<!-- ${ATTACK}`]) {
     const result = scan(markup, { isHtml: true });
@@ -169,7 +216,7 @@ test('text that mentions a hidden tag keeps what follows', () => {
 test('stays fast on input built to be slow', () => {
   const size = 200000;
   const inputs = ['<'.repeat(size), '<a "'.repeat(size / 4), '<a ="'.repeat(size / 5), `${'<a ="'.repeat(200)}'>`.repeat(200), '<!--'.repeat(size / 4), '<a>'.repeat(size / 3) + '</b>'.repeat(size / 4),
-    `<b><div hidden>${'<a>'.repeat(size / 6)}${'</b>'.repeat(size / 8)}`, 'send '.repeat(size / 5), 'ignore all '.repeat(size / 11), ' '.repeat(size), '\u001B]'.repeat(size / 2), '&'.repeat(size),
+    '<div><b hidden>'.repeat(size / 15) + '</div>'.repeat(size / 15), '<b hidden><section></b>'.repeat(size / 23), `<b><div hidden>${'<a>'.repeat(size / 6)}${'</b>'.repeat(size / 8)}`, 'send '.repeat(size / 5), 'ignore all '.repeat(size / 11), ' '.repeat(size), '\u001B]'.repeat(size / 2), '&'.repeat(size),
     `<p style="${'/* '.repeat(size / 3)}">x</p>`];
   for (const input of inputs) {
     for (const isHtml of [true, false]) {
@@ -221,6 +268,45 @@ test('CLI exits 2 without output when it cannot scan', () => {
     assert.strictEqual(result.status, 2, JSON.stringify(args));
     assert.strictEqual(result.stdout, '');
     assert.match(result.stderr, /could not scan/);
+  }
+});
+
+test('CLI errors never repeat file names or arguments', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-content-scan-'));
+  const canary = `${ATTACK} CANARY`;
+  try {
+    // Run a copy outside the repository, as an installed skill does.
+    const installed = path.join(dir, 'scan.js');
+    fs.copyFileSync(script, installed);
+    fs.mkdirSync(path.join(dir, canary));
+    const runInstalled = (args, input) => spawnSync(process.execPath, [installed, ...args], { input, encoding: 'utf8', cwd: dir });
+
+    const cases = [
+      [[`${canary}.md`], /could not be read \(ENOENT\)/],
+      [[canary], /could not be read \([A-Z]+\)/],
+      [[`--${canary}`], /argument 1 is not a known option/],
+      [['--json', `--${canary}\nnext line`], /argument 2 is not a known option/],
+      [[canary, canary], /give one file/]
+    ];
+    for (const [args, reason] of cases) {
+      const result = runInstalled(args, 'hello');
+      assert.strictEqual(result.status, 2, JSON.stringify(args));
+      assert.strictEqual(result.stdout, '');
+      assert.match(result.stderr, reason);
+      assert.doesNotMatch(result.stderr, /ignore|canary|next line/i);
+      assert.strictEqual(result.stderr.trimEnd().split('\n').length, 1);
+    }
+
+    fs.writeFileSync(path.join(dir, `${canary}.txt`), 'hello');
+    const clean = runInstalled([`${canary}.txt`]);
+    assert.deepStrictEqual([clean.status, clean.stderr], [0, '']);
+    assert.doesNotMatch(clean.stdout, /canary/i);
+    fs.writeFileSync(path.join(dir, `${canary}.txt`), canary);
+    const flagged = runInstalled([`${canary}.txt`]);
+    assert.deepStrictEqual([flagged.status, flagged.stderr], [1, '']);
+    assert.doesNotMatch(flagged.stdout, /canary/i);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
