@@ -42,8 +42,8 @@ if(!fs.existsSync(f)){console.log("Cost tracker not set up: "+f+" not found. Ena
 const rows=fs.readFileSync(f,"utf8").split(/\r?\n/).filter(Boolean).map(l=>{try{return JSON.parse(l)}catch{return null}}).filter(Boolean);
 const bySession=new Map();
 const at=r=>String(r.timestamp||"");
-rows.sort((a,b)=>at(a)<at(b)?-1:at(a)>at(b)?1:0);
-for(const r of rows){const k=r.session_id||r.transcript_path||r.timestamp;if(!bySession.has(k))bySession.set(k,[]);bySession.get(k).push(r);}
+const byTime=[...rows].sort((a,b)=>at(a)<at(b)?-1:at(a)>at(b)?1:0);
+for(const r of byTime){const k=r.session_id||r.transcript_path||r.timestamp;if(!bySession.has(k))bySession.set(k,[]);bySession.get(k).push(r);}
 const latest=[...bySession.values()].map(s=>s[s.length-1]);
 const cost=r=>Number(r.estimated_cost_usd)||0;
 const day=r=>at(r).slice(0,10);

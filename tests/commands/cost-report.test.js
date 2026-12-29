@@ -23,8 +23,16 @@ function test(name, fn) {
   }
 }
 
+// The scripts read the clock themselves, so they get this one too: "today" can't change midway.
+const NOW = Date.UTC(2026, 11, 29, 12);
+const FIXED_CLOCK = `globalThis.Date = class extends Date {
+  constructor(...args) { super(...(args.length ? args : [${NOW}])); }
+  static now() { return ${NOW}; }
+};
+`;
+
 function utcDay(daysAgo) {
-  return new Date(Date.now() - daysAgo * 864e5).toISOString().slice(0, 10);
+  return new Date(NOW - daysAgo * 864e5).toISOString().slice(0, 10);
 }
 
 function row(sessionId, daysAgo, time, cost) {
@@ -42,7 +50,7 @@ function runReport(documentPath, rows) {
     const metricsDir = path.join(home, '.claude', 'metrics');
     fs.mkdirSync(metricsDir, { recursive: true });
     fs.writeFileSync(path.join(metricsDir, 'costs.jsonl'), rows.map(entry => `${JSON.stringify(entry)}\n`).join(''));
-    const result = spawnSync(process.execPath, ['-e', script], {
+    const result = spawnSync(process.execPath, ['-e', FIXED_CLOCK + script], {
       encoding: 'utf8',
       env: { ...process.env, HOME: home, USERPROFILE: home }
     });
