@@ -374,8 +374,45 @@ function readTomlDependencyArray(content) {
   return [];
 }
 
+/** Read literal [options] install_requires entries without loading referenced files. */
+function readSetupCfgRequirements(content) {
+  let inOptions = false;
+  let optionIndent = null;
+  let collecting = false;
+  const values = [];
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || /^[#;]/.test(trimmed)) continue;
+    const depth = line.length - line.trimStart().length;
+    if (optionIndent !== null && depth > optionIndent) {
+      if (collecting) values.push(trimmed);
+      continue;
+    }
+    if (collecting) break;
+    if (trimmed.startsWith('[')) {
+      inOptions = /^\[options\]/.test(trimmed);
+      optionIndent = null;
+      continue;
+    }
+    optionIndent = depth;
+    if (!inOptions) continue;
+    const option = trimmed.match(/^install_requires\s*[:=]\s*(.*)$/i);
+    if (!option) continue;
+    collecting = true;
+    if (option[1]) values.push(option[1]);
+  }
+
+  if (!values.length || values[0].startsWith('file:')) return [];
+  // Setuptools uses semicolons as separators only for single-line lists.
+  const entries = values.length === 1 ? values[0].split(';') : values;
+  return entries.flatMap(entry => {
+    const match = entry.trim().match(/^([\w.-]+)(?=$|[\s[(@;=<>!~])/);
+    return match ? [match[1].toLowerCase()] : [];
+  });
+}
+
 /**
- * Read requirements.txt or pyproject.toml for Python package names
+ * Read requirements.txt, setup.cfg or pyproject.toml for Python package names
  * @param {string} projectDir - Project root directory
  * @returns {string[]} Array of dependency names (lowercase)
  */
@@ -400,6 +437,15 @@ function getPythonDeps(projectDir) {
           if (name && !name.startsWith('git+') && !name.includes('://')) deps.push(name);
         }
       });
+    }
+  } catch {
+    /* ignore */
+  }
+
+  try {
+    const cfgPath = path.join(projectDir, 'setup.cfg');
+    if (fs.existsSync(cfgPath)) {
+      deps.push(...readSetupCfgRequirements(fs.readFileSync(cfgPath, 'utf8')));
     }
   } catch {
     /* ignore */
