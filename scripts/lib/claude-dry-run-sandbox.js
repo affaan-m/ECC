@@ -66,7 +66,7 @@ function copyJsonSnapshot(sourcePath, destinationPath, mappings) {
   if (content === null) return;
   let snapshot = content;
   try {
-    const parsed = JSON.parse(content.toString('utf8'));
+    const parsed = JSON.parse(content.toString('utf8').replace(/^\uFEFF/, ''));
     snapshot = Buffer.from(`${JSON.stringify(remapSnapshotValue(parsed, mappings), null, 2)}\n`);
   } catch {
     // Preserve malformed input so Claude reports the same inventory error from isolation.

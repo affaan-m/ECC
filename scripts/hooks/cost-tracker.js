@@ -31,7 +31,9 @@
  *   the cache is fresh (≤ 300s). The transcript-sum is kept as a safe
  *   fallback because:
  *     - the hard-coded rate table cannot represent Opus 4.7's >200K-token
- *       2x tier or the 1h-cache 2x tier (under-counts on long sessions);
+ *       2x tier, and prices 1h cache writes at 2x only when the transcript
+ *       reports the TTL split in `usage.cache_creation` (under-counts on
+ *       long sessions otherwise);
  *     - summing the full transcript double-counts work done across
  *       `--resume` boundaries while `cost.total_cost_usd` is per-process.
  *   Absent a writer, behavior is unchanged.
@@ -76,13 +78,16 @@ function readHarnessCost(sessionId, maxAgeSeconds) {
 
 // Approximate per-1M-token billing rates (USD).
 // Five-minute cache creation: 1.25x input rate. Cache read: usually 0.1x;
-// Opus/Sonnet 5.5 use 0.05x. The harness cost remains authoritative for 1h writes.
+// Opus/Sonnet 5.5 and 5.6 use 0.05x, Fable/Mythos 5.1 and 5.2 use 0.025x.
+// One-hour cache creation: 2x input rate, read from usage.cache_creation.
 // Source: https://platform.claude.com/docs/en/about-claude/pricing
 // Current-generation list prices: Fable/Mythos 5 $10/$50, Opus 5 and
 // Opus 4.5-4.8 $5/$25, Sonnet 5 $2/$10, Sonnet 4.6 $3/$15, and Haiku 4.5
 // $1/$5. Opus 4.0/4.1 and Opus 3 stay on the legacy $15/$75 tier.
 // Opus 5.5 is $4/$20; Haiku 5.5 is $0.10/$0.50 at <=100K prompt tokens
 // and $0.50/$2.50 above 100K. Sonnet 5.5 retains $2/$10 with $0.10 cache reads.
+// Opus 5.6 and Sonnet 5.6 keep their 5.5 prices. Fable/Mythos 5.1 stays at
+// $10/$50 with $0.25 cache reads; Fable/Mythos 5.2 is $8/$40 with $0.20.
 const RATE_TABLE = {
   haiku:      { in: 1.00,  out: 5.0,  cacheWrite: 1.25,  cacheRead: 0.10 },
   haiku55:    { in: 0.10,  out: 0.5,  cacheWrite: 0.125, cacheRead: 0.01 },
@@ -93,7 +98,9 @@ const RATE_TABLE = {
   opus:       { in: 5.00,  out: 25.0, cacheWrite: 6.25,  cacheRead: 0.50 },
   opus55:     { in: 4.00,  out: 20.0, cacheWrite: 5.00, cacheRead: 0.20 },
   opusLegacy: { in: 15.00, out: 75.0, cacheWrite: 18.75, cacheRead: 1.50 },
-  fable:      { in: 10.00, out: 50.0, cacheWrite: 12.50, cacheRead: 1.00 }
+  fable:      { in: 10.00, out: 50.0, cacheWrite: 12.50, cacheRead: 1.00 },
+  fable51:    { in: 10.00, out: 50.0, cacheWrite: 12.50, cacheRead: 0.25 },
+  fable52:    { in: 8.00,  out: 40.0, cacheWrite: 10.00, cacheRead: 0.20 }
 };
 
 // Opus 4.0's dated snapshot omits the minor segment, so an `opus-4-0`
@@ -102,6 +109,8 @@ const LEGACY_OPUS_RE = /3-opus|opus-4-0(?!\d)|opus-4-1(?!\d)|opus-4[-@]\d{8}/;
 
 function getRates(model, usage = {}) {
   const m = String(model || '').toLowerCase();
+  if (/(?:fable|mythos)-5-2(?:[^a-z0-9]|$)/.test(m)) return RATE_TABLE.fable52;
+  if (/(?:fable|mythos)-5-1(?:[^a-z0-9]|$)/.test(m)) return RATE_TABLE.fable51;
   if (m.includes('fable') || m.includes('mythos')) return RATE_TABLE.fable;
   if (/(?:^|[^a-z0-9])haiku-5-5(?:[^a-z0-9]|$)/.test(m)) {
     const promptTokens = toNumber(usage.input_tokens) +
@@ -109,10 +118,10 @@ function getRates(model, usage = {}) {
     return promptTokens > 100000 ? RATE_TABLE.haiku55Long : RATE_TABLE.haiku55;
   }
   if (m.includes('haiku')) return RATE_TABLE.haiku;
-  if (/(?:^|[^a-z0-9])sonnet-5-5(?:[^a-z0-9]|$)/.test(m)) return RATE_TABLE.sonnet55;
+  if (/(?:^|[^a-z0-9])sonnet-5-[56](?:[^a-z0-9]|$)/.test(m)) return RATE_TABLE.sonnet55;
   if (isSonnet5(m)) return RATE_TABLE.sonnet5;
   if (LEGACY_OPUS_RE.test(m)) return RATE_TABLE.opusLegacy;
-  if (/(?:^|[^a-z0-9])opus-5-5(?:[^a-z0-9]|$)/.test(m)) return RATE_TABLE.opus55;
+  if (/(?:^|[^a-z0-9])opus-5-[56](?:[^a-z0-9]|$)/.test(m)) return RATE_TABLE.opus55;
   if (m.includes('opus'))  return RATE_TABLE.opus;
   return RATE_TABLE.sonnet;
 }
@@ -196,9 +205,14 @@ function sumUsageFromTranscript(transcriptPath) {
     outputTokens     += toNumber(u.output_tokens);
     cacheWriteTokens += toNumber(u.cache_creation_input_tokens);
     cacheReadTokens  += toNumber(u.cache_read_input_tokens);
+    // usage.cache_creation splits cache writes by TTL: one-hour writes bill at
+    // 2x the input rate, five-minute writes at the table's 1.25x cacheWrite rate.
+    const cacheWrite = toNumber(u.cache_creation_input_tokens);
+    const hourWrite = Math.min(cacheWrite,
+      toNumber(u.cache_creation && u.cache_creation.ephemeral_1h_input_tokens));
     // Long-prompt pricing applies per API request, not to session totals.
     costUsd += (toNumber(u.input_tokens) * rates.in + toNumber(u.output_tokens) * rates.out +
-      toNumber(u.cache_creation_input_tokens) * rates.cacheWrite +
+      (cacheWrite - hourWrite) * rates.cacheWrite + hourWrite * rates.in * 2 +
       toNumber(u.cache_read_input_tokens) * rates.cacheRead) / 1e6;
   }
 

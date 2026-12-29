@@ -13,7 +13,11 @@ const { EventEmitter } = require("node:events")
 function runTest(name, fn) {
   return Promise.resolve()
     .then(fn)
-    .then(() => {
+    .then((result) => {
+      if (result?.skipped) {
+        console.log(`  - SKIP ${name}: ${result.skipped}`)
+        return { passed: 0, failed: 0 }
+      }
       console.log(`  ✓ ${name}`)
       return { passed: 1, failed: 0 }
     })
@@ -192,7 +196,11 @@ function installSpawnSpy() {
       const behavior = spawnBehavior
       spawnBehavior = { code: 0 }
       if (behavior.emitError) child.emit("error", behavior.emitError)
-      else child.emit("close", behavior.code ?? 0)
+      else {
+        if (behavior.stdout) child.stdout.emit("data", Buffer.from(behavior.stdout))
+        if (behavior.stderr) child.stderr.emit("data", Buffer.from(behavior.stderr))
+        child.emit("close", behavior.code ?? 0)
+      }
     })
     return child
   }
@@ -841,6 +849,26 @@ async function main() {
       },
     ],
     [
+      "package-manager shims start in a directory without its own npm",
+      async () => withTempProject([], async (projectDir) => {
+        // Only Windows goes through the .cmd shims; elsewhere this would just need a system npx.
+        if (process.platform !== "win32") return { skipped: "Windows only" }
+        const support = pathToFileURL(
+          path.join(__dirname, "..", ".opencode", "dist", "plugins", "lib", "ecc-runtime-support.js")
+        ).href
+        // A child process, so that spawn is the real one and not this file's stub.
+        const script = `const { run } = await import(${JSON.stringify(support)})
+          const result = await run("npx", ["--version"], { cwd: process.cwd() })
+          process.stderr.write(result.stderr)
+          process.exitCode = result.code`
+        const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+          cwd: projectDir,
+          encoding: "utf8",
+        })
+        assert.strictEqual(result.status, 0, result.stderr)
+      }),
+    ],
+    [
       "formatter spawn is shell-free and keeps malicious paths as one argv entry (T01)",
       async () => withTempProject([], async (projectDir) => {
         const previousProfile = process.env.ECC_HOOK_PROFILE
@@ -957,8 +985,10 @@ async function main() {
         const previousProfile = process.env.ECC_HOOK_PROFILE
         process.env.ECC_HOOK_PROFILE = "strict"
         try {
-          const hooks = await ECCHooksPlugin({ client: createClient(), $: createFailingShell(), directory: projectDir })
-          const ran = (tool) => spawnCalls.some((call) => call.args.join(" ").includes(tool))
+          const client = createClient()
+          const hooks = await ECCHooksPlugin({ client, $: createFailingShell(), directory: projectDir })
+          // On Windows the arguments are quoted one by one inside the cmd.exe command string.
+          const ran = (command) => spawnCalls.some((call) => call.args.join(" ").replaceAll('"', "").includes(command))
 
           for (const file of ["src/a.mjs", "src/a.cjs", "src/a.mts", "src/a.cts"]) {
             resetSpawns()
@@ -973,7 +1003,19 @@ async function main() {
             resetSpawns()
             await hooks["tool.execute.after"]({ tool: "edit", args: { filePath: file } }, {})
             assert.ok(ran("tsc"), `${file} must be typechecked`)
+            assert.ok(ran("--no-install tsc"), "npx must not download the npm package named `tsc`")
+            assert.ok(ran("--pretty false"), "TypeScript diagnostics must not contain ANSI color codes")
           }
+          resetSpawns({ code: 1, stderr: "npm error could not determine executable to run" })
+          await hooks["tool.execute.after"]({ tool: "edit", args: { filePath: "src/a.mts" } }, {})
+          assert.ok(client.logs.some((entry) => entry.message.includes("TypeScript check could not complete")))
+          assert.ok(client.logs.some((entry) => entry.message.includes("install TypeScript")))
+          assert.ok(!client.logs.some((entry) => entry.message.includes("TypeScript errors detected")))
+          client.logs.length = 0
+          resetSpawns({ code: 2, stdout: "src/a.ts(1,1): error TS2322: Type error" })
+          await hooks["tool.execute.after"]({ tool: "edit", args: { filePath: "src/a.mts" } }, {})
+          assert.ok(client.logs.some((entry) => entry.message.includes("TypeScript errors detected")))
+          assert.ok(client.logs.some((entry) => entry.message.includes("TS2322")))
           resetSpawns()
           await hooks["tool.execute.after"]({ tool: "edit", args: { filePath: "src/a.mjs" } }, {})
           assert.ok(!ran("tsc"), "a JavaScript module must not be typechecked")

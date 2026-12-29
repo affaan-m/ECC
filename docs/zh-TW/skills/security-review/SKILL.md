@@ -181,7 +181,21 @@ CREATE POLICY "Users view own data"
 CREATE POLICY "Users update own data"
   ON users FOR UPDATE
   USING (auth.uid() = id);
+
+-- RLS 限制資料列，而非欄位。僅授權更新安全的個人資料欄位，
+-- 讓使用者無法變更自己資料列的 role/is_admin。
+-- 有效權限檢查需包含 PUBLIC 與繼承的權限。
+REVOKE UPDATE ON TABLE users FROM PUBLIC, anon, authenticated;
+GRANT UPDATE (display_name, avatar_url) ON TABLE users TO authenticated;
+
+-- 個人資料的建立應由會設定授權欄位的可信伺服器路徑處理。
+-- 除非原則強制相同限制，否則不要將 INSERT 授予用戶端。
+REVOKE INSERT ON TABLE users FROM PUBLIC, anon, authenticated;
 ```
+
+建議將角色保存在獨立的資料表中，啟用 RLS，且不為 `anon` 或 `authenticated`
+設定原則；請參閱 Supabase 的
+[RBAC 指南](https://supabase.com/docs/guides/database/postgres/custom-claims-and-role-based-access-control-rbac)。
 
 #### 驗證步驟
 - [ ] Token 儲存在 httpOnly cookies（非 localStorage）
