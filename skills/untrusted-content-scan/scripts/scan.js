@@ -23,7 +23,7 @@ const MAX_LISTED = 50;
 const WITHHELD = '[line withheld by untrusted-content-scan]';
 
 const VOID = new Set('area base br col embed hr img input link meta param source track wbr'.split(' '));
-const DROPPED = new Set(['script', 'style', 'template', 'noscript']);
+const DROPPED = new Set(['script', 'style', 'noscript']);
 const BLOCK = new Set(('address article aside blockquote br dd div dl dt fieldset figure footer form h1 h2 h3 h4 h5 h6 '
   + 'header hr li main nav ol option p pre section table td th tr ul').split(' '));
 
@@ -35,8 +35,9 @@ const CLOSED_BY_START = {
 };
 const CLOSES_P = new Set(('address article aside blockquote center dd details dialog dir div dl dt fieldset figcaption figure footer '
   + 'form h1 h2 h3 h4 h5 h6 header hgroup hr li main menu nav ol p pre search section summary table ul').split(' '));
-// An end tag cannot close an element outside the table cell it is in.
-const SCOPE = ['table', 'td', 'th', 'caption', 'object', 'marquee'];
+// An end tag cannot close an element outside the table cell or template it is in.
+const SCOPE = ['table', 'td', 'th', 'caption', 'object', 'marquee', 'template'];
+const TABLE_SCOPE = ['table', 'template'];
 const FORMATTING = new Set('a b big code em font i nobr s small strike strong tt u'.split(' '));
 // An inline end tag does not close these. All of them except LI_CLOSES_THROUGH also stop `<li>` closing an earlier item.
 const SPECIAL = new Set([...CLOSES_P, ...ROWS, ...SCOPE, ...DROPPED, 'body', 'button', 'head', 'html', 'iframe', 'select', 'textarea', 'title']);
@@ -49,6 +50,8 @@ const TEXT_ONLY = new Set(['textarea', 'title']);
 const UNIT_PX = { px: 1, pt: 4 / 3, pc: 16, rem: 16, in: 96, cm: 38, mm: 3.8, q: 0.95, vw: 10, vh: 8, vmin: 8, vmax: 10 };
 const DEFAULT_FONT_PX = 16;
 const MIN_FONT_PX = 3;
+// A `font` that is one of these words is a normal size.
+const FONT_KEYWORDS = /^(?:initial|caption|icon|menu|message-box|small-caption|status-bar)$/;
 // The size in a `font` shorthand comes before the font family, and before any line height.
 const FONT_SHORTHAND_SIZE = /(?:^|\s)((?:\d+(?:\.\d+)?|\.\d+)(?:[a-z]+|%)|0+|(?:x{0,3}-)?(?:small|large)|medium|smaller|larger)(?=\s*\/|\s+\S)/;
 
@@ -79,11 +82,13 @@ function readAttributes(source) {
 function readFontSize(text, parentPx) {
   const [, number, unit] = /^(\d+(?:\.\d+)?|\.\d+)([a-z]+|%)?$/.exec(text) || [];
   if (number !== undefined) {
-    if (Number(number) === 0) return 0;
-    if (unit === 'em') return number * parentPx;
-    if (unit === '%') return number * parentPx / 100;
-    if (unit === 'ex' || unit === 'ch') return number * parentPx / 2;
-    return Object.hasOwn(UNIT_PX, unit || '') ? number * UNIT_PX[unit] : undefined;
+    // The cap keeps a huge size from becoming Infinity, which has no product with a parent of size zero.
+    const size = Math.min(Number(number), 1e6);
+    if (size === 0) return 0;
+    if (unit === 'em') return size * parentPx;
+    if (unit === '%') return size * parentPx / 100;
+    if (unit === 'ex' || unit === 'ch') return size * parentPx / 2;
+    return Object.hasOwn(UNIT_PX, unit || '') ? size * UNIT_PX[unit] : undefined;
   }
   if (text === 'smaller') return parentPx / 1.2;
   if (text === 'larger') return parentPx * 1.2;
@@ -101,11 +106,14 @@ function readStyle(style) {
     const colon = declaration.indexOf(':');
     if (colon <= 0) continue;
     let name = declaration.slice(0, colon).trim();
-    const [, before, priority] = /^([^!]*)(!\s*important\s*$)?/.exec(declaration.slice(colon + 1));
-    let value = before.trim();
+    // Browsers ignore a declaration that ends in anything else after a `!`.
+    const parts = /^([^!]*)(!\s*important\s*)?$/.exec(declaration.slice(colon + 1));
+    if (!parts) continue;
+    const priority = parts[2];
+    let value = parts[1].trim();
     if (name === 'font') {
       name = 'font-size';
-      value = FONT_SHORTHAND_SIZE.exec(value)?.[1];
+      value = FONT_KEYWORDS.test(value) ? 'medium' : FONT_SHORTHAND_SIZE.exec(value)?.[1];
       if (value === undefined) continue;
     }
     if (important.has(name) && !priority) continue;
@@ -166,22 +174,17 @@ function findTagEnd(source, start, limit) {
   return -1;
 }
 
-/** Where the end tag for `name` starts, or the end of the source. Only templates can hold another of the same name. */
+/** Where the end tag for `name` starts, or the end of the source. */
 function findClosingTag(source, name, position) {
-  const tags = new RegExp(`<(/?)${name}(?=[\\s/>])`, 'gi');
-  tags.lastIndex = position;
-  let depth = 1;
-  for (let match = tags.exec(source); match; match = tags.exec(source)) {
-    if (match[1]) depth -= 1;
-    else if (name === 'template') depth += 1;
-    if (depth === 0) return match.index;
-  }
-  return source.length;
+  const closer = new RegExp(`</${name}(?=[\\s/>])`, 'gi');
+  closer.lastIndex = position;
+  return closer.exec(source)?.index ?? source.length;
 }
 
 /** The elements that are open at one point in the page, and whether they hide the text there. */
 class OpenElements {
-  constructor() {
+  constructor(isHtml) {
+    this.isHtml = isHtml;
     this.stack = [];
     this.positions = new Map();
     this.always = 0;
@@ -205,11 +208,13 @@ class OpenElements {
     return this.always > 0 || Boolean(this.current('visibility')) || this.fontPx < MIN_FONT_PX;
   }
 
-  push(name, hiding) {
+  /** Open an element. `source` is the text of its attributes. */
+  push(name, source) {
+    const hiding = this.isHtml && name === 'template' ? { always: true } : readHiding(source, this.fontPx);
     const index = this.stack.length;
     const parent = this.stack.at(-1) || { special: -1, stopsLi: -1 };
     const element = {
-      name, hiding, setters: [],
+      name, source, hiding, setters: [],
       hides: Boolean(hiding.always || hiding.visibility || hiding.fontSize < MIN_FONT_PX),
       special: SPECIAL.has(name) ? index : parent.special,
       stopsLi: SPECIAL.has(name) && !LI_CLOSES_THROUGH.has(name) ? index : parent.stopsLi
@@ -246,15 +251,19 @@ class OpenElements {
   /** Close the element at `index` and everything in it. */
   closeFrom(index) {
     const { name, shown } = this.stack[index];
-    const reopened = [];
+    const reopened = { true: [], false: [] };
     while (this.stack.length > index) {
       const element = this.stack.pop();
       // Browsers reopen formatting such as <b> that was not closed, at most three times, but not outside its table cell.
-      const isReopened = this.stack.length > index && !element.released && element.hides && FORMATTING.has(element.name);
-      if (isReopened && reopened.length < 3) reopened.push(element);
+      const isReopened = this.stack.length > index && !element.released && FORMATTING.has(element.name) && (element.hides || element.setters.length > 0);
+      if (isReopened && reopened[element.hides].length < 3) reopened[element.hides].push([this.stack.length, element]);
       this.release(element);
     }
-    if (!SCOPE.includes(name) && name !== 'tr') for (const element of reopened.reverse()) this.push(element.name, element.hiding);
+    if (!SCOPE.includes(name) && name !== 'tr') {
+      const inOrder = [...reopened.true, ...reopened.false].sort(([a], [b]) => a - b);
+      // A relative font size now depends on a different parent, so read the styles again.
+      for (const [, element] of inOrder) this.push(element.name, element.source);
+    }
     return shown;
   }
 
@@ -264,7 +273,7 @@ class OpenElements {
     else if (HEADINGS.includes(name) && HEADINGS.includes(this.stack.at(-1)?.name)) this.closeFrom(this.stack.length - 1);
     else if (Object.hasOwn(CLOSED_BY_START, name)) {
       const isCell = ROWS.includes(name);
-      let limit = this.find(isCell ? ['table'] : SCOPE);
+      let limit = this.find(isCell ? TABLE_SCOPE : SCOPE);
       if (name === 'li' || name === 'dt' || name === 'dd') {
         // The item itself is one of the elements that stop the search.
         const item = this.find(CLOSED_BY_START[name]);
@@ -289,7 +298,8 @@ class OpenElements {
       this.release(this.stack[index]);
       return this.stack[index].shown;
     }
-    const barriers = ROWS.includes(name) || name === 'table' ? ['table'] : SCOPE;
+    if (name === 'template') return this.closeFrom(index);
+    const barriers = ROWS.includes(name) || name === 'table' ? TABLE_SCOPE : SCOPE;
     const limit = this.find(name === 'li' ? [...barriers, 'ol', 'ul'] : barriers.filter(other => other !== name));
     return index > limit ? this.closeFrom(index) : undefined;
   }
@@ -304,7 +314,7 @@ function splitMarkup(source, isHtml) {
   const visible = [];
   const hidden = [];
   const removed = { hiddenElements: 0, comments: 0 };
-  const elements = new OpenElements();
+  const elements = new OpenElements(isHtml);
   let position = 0;
   let commentsClose = true;
   let nextClose = -1;
@@ -381,12 +391,10 @@ function splitMarkup(source, isHtml) {
     }
 
     elements.startTag(name);
-    // A template with `shadowrootmode` is shown as part of the element it is in.
-    const isShown = name === 'template' && /shadowrootmode/i.test(body) && /^(?:open|closed)$/i.test(readAttributes(body).get('shadowrootmode'));
-    if (isHtml && DROPPED.has(name) && !isShown) {
+    if (isHtml && DROPPED.has(name)) {
       const stop = findClosingTag(source, name, position);
-      // Scripts and styles are never shown or returned. The other two can hold prose.
-      if (name === 'template' || name === 'noscript') hidden.push(source.slice(position, stop), '\n');
+      // Scripts and styles are never shown or returned. A noscript can hold prose.
+      if (name === 'noscript') hidden.push(source.slice(position, stop), '\n');
       const closed = source.indexOf('>', stop);
       position = closed === -1 ? source.length : closed + 1;
       continue;
@@ -396,7 +404,7 @@ function splitMarkup(source, isHtml) {
     const wasHidden = elements.isHidden;
     const isOutermost = elements.hiders === 0;
     const before = { position: start, visible: visible.length, hidden: hidden.length, removed: { ...removed } };
-    elements.push(name, readHiding(body, elements.fontPx));
+    elements.push(name, body);
     const startsHidden = !wasHidden && elements.isHidden;
     if (isOutermost && elements.hiders > 0) beforeHidden = before;
     if (startsHidden) {

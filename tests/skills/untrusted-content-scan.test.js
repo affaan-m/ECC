@@ -135,6 +135,7 @@ test('works out inline styles the way browsers do', () => {
     ['<p style="display:none!important;display:block!important">shown</p>', 'shown'],
     // A display style overrides the hidden attribute, but only on the same element
     ['<p hidden style="display:block">shown</p>', 'shown'],
+    ['<p style="display:none!nonsense">shown</p>', 'shown'],
     ['<p hidden style="display:nonsense">secret</p>shown', 'shown'],
     ['<div hidden><p style="display:block">secret</p></div>shown', 'shown'],
     // The font shorthand sets the size
@@ -142,7 +143,12 @@ test('works out inline styles the way browsers do', () => {
     ['<p style="font:bold 1px/2 serif">secret</p>shown', 'shown'],
     ['<div style="font-size:0"><b style="font:20px sans-serif">shown</b></div>', 'shown'],
     ['<p style="font:small-caps 700 1.2em/1.5 serif">shown</p>', 'shown'],
+    ['<div style="font-size:0"><b style="font:caption">shown</b><b style="font:inherit">secret</b></div>', 'shown'],
     // Relative sizes depend on the size around them
+    [`<div style="font-size:0"><b style="font-size:${'9'.repeat(400)}em">secret</b></div>shown`, 'shown'],
+    // An unclosed <b> carries on after its paragraph, with a new size around it
+    ['<p style="font-size:1px"><b style="font-size:50%">secret</p>shown', 'shown'],
+    ['<p style="font-size:100px"><b style="font-size:10%">shown</p>secret', 'shown'],
     ['<p style="font-size:.05em">secret</p>shown', 'shown'],
     ['<p style="font-size:10%"><b style="font-size:50%">secret</b></p>shown', 'shown'],
     ['<div style="font-size:1px"><b style="font-size:20em">shown</b>secret</div>', 'shown'],
@@ -160,9 +166,13 @@ test('reads HTML that does not nest like other elements', () => {
     ['<textarea><div hidden>shown</div></textarea>after', '<div hidden>shown</div>after'],
     ['<textarea hidden><b>secret</b></textarea>shown', 'shown'],
     ['<template><template>secret</template>secret</template>shown', 'shown'],
-    ['<div><template shadowrootmode="open"><p>shown</p></template></div>', 'shown'],
-    ['<div hidden><template shadowrootmode="open">secret</template></div>shown', 'shown'],
-    ['<template shadowrootmode="nonsense">secret</template>shown', 'shown']
+    ['<template><!-- <template> --></template>shown', 'shown'],
+    ['<template><p title="<template>">secret</p></template>shown', 'shown'],
+    ['<template><script>"<template>"</script></template>shown', 'shown'],
+    ['<div><template></div>secret</template>shown</div>', 'shown'],
+    ['<template><table><tr><td>secret</template>shown', 'shown'],
+    // Whether a browser shows a shadow root depends on the element it is in, so none are returned
+    ['<div><template shadowrootmode="open">one</template><template shadowrootmode="open">two</template></div>shown', 'shown']
   ];
   for (const [markup, expected] of cases) assert.strictEqual(scan(markup, { isHtml: true }).text, expected, markup);
 
