@@ -303,8 +303,8 @@ function tomlKeyEnd(content, index, name) {
   return value === name ? skipTomlSpaces(content, quoted.end) : -1;
 }
 
-/** Only project.dependencies describes runtime requirements, even when a tool
- * environment or optional group declares a dependencies array first. */
+/** Find the project's own dependency array, even when a tool environment
+ * or optional group declares a dependencies array first. */
 function projectDependencyArrayStart(content) {
   let table = 'root';
   let inlineProject = false;
@@ -339,7 +339,7 @@ function projectDependencyArrayStart(content) {
  */
 function readTomlDependencyArray(content) {
   let index = projectDependencyArrayStart(content);
-  if (index < 0) return [];
+  if (index < 0) return readPoetryDependencies(content);
   let values = { length: 0 };
   while (index < content.length) {
     const character = content[index];
@@ -372,6 +372,17 @@ function readTomlDependencyArray(content) {
     index++;
   }
   return [];
+}
+
+/** Poetry can declare runtime dependencies instead of a project.dependencies array. */
+function readPoetryDependencies(content) {
+  if (!content.includes('poetry')) return [];
+  // Load lazily: SessionStart also runs in plugin installs without node_modules.
+  const deps = require('@iarna/toml').parse(content).tool?.poetry?.dependencies;
+  if (!deps || typeof deps !== 'object' || Array.isArray(deps)) return [];
+  return Object.keys(deps).filter(name =>
+    name.toLowerCase() !== 'python' && deps[name]?.optional !== true
+  );
 }
 
 /**

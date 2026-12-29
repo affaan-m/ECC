@@ -68,6 +68,18 @@ test('decodes quoted keys in dotted project dependencies',
 test('decodes inline project keys without treating literal keys as escaped',
   "'proj\\u0065ct' = { dependencies = ['django'] }\n\"proj\\u0065ct\" = { \"depend\\u0065ncies\" = ['flask'] }\n",
   ['flask'], ['flask']);
+test('detects runtime frameworks in a Poetry dependency table',
+  '[tool.poetry.dependencies]\npython = "^3.11"\n"FastAPI" = { version = "^0.115", extras = ["standard"] }\nuvicorn = "^0.30"\n[tool.poetry.group.dev.dependencies]\ndjango = "^5"\n',
+  ['fastapi', 'uvicorn'], ['fastapi']);
+test('uses Poetry for dynamic dependencies without enabling optional frameworks',
+  '[project]\ndynamic = ["dependencies"]\n[tool.poetry.dependencies]\nflask = "^3"\ndjango = { version = "^5", optional = true }\n',
+  ['flask'], ['flask']);
+test('uses the project dependency array when Poetry provides extra locking information',
+  '[project]\ndependencies = ["fastapi"]\n[tool.poetry.dependencies]\nfastapi = { source = "internal" }\n',
+  ['fastapi'], ['fastapi']);
+test('keeps an explicit empty project dependency list',
+  '[project]\ndependencies = []\n[tool.poetry.dependencies]\nflask = "^3"\n',
+  [], []);
 test('ignores Hatch environment dependencies before the project table',
   '[tool.hatch.envs.test]\r\ndependencies = ["pytest"]\r\n[project]\r\ndependencies = ["fastapi[standard]"]\r\n',
   ['fastapi'], ['fastapi']);
