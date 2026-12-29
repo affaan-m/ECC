@@ -6,7 +6,7 @@ const os = require('os');
 const path = require('path');
 
 const { assertSafeInstallOperation } = require('./install/apply');
-const { assertWithinTrustedRoot, isWithinRoot, realpathNearestExisting } = require('./path-safety');
+const { assertWithinTrustedRoot, isWithinRoot, realpathNearestExisting, sameFileIdentity: hasSameFileIdentity } = require('./path-safety');
 
 const VALID_CLAUDE_SCOPES = new Set(['user', 'project', 'local']);
 const VALID_CLAUDE_HOOKS = new Set(['off', 'minimal', 'standard', 'strict']);
@@ -65,8 +65,7 @@ function pathsMatch(left, right) {
 }
 
 function sameFileIdentity(left, right) {
-  return left.dev === right.dev
-    && left.ino === right.ino
+  return hasSameFileIdentity(left, right)
     && left.size === right.size
     && left.mtimeMs === right.mtimeMs
     && left.ctimeMs === right.ctimeMs;

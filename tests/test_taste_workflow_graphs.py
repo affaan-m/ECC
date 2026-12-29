@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -160,6 +161,42 @@ class WorkflowGraphTests(unittest.TestCase):
                 subprocess.run(command, capture_output=True).returncode, 0
             )
             self.assertEqual(out.read_bytes(), before)
+
+    def test_cli_reads_config_as_utf8(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config, out = Path(folder) / "config.json", Path(folder) / "out.json"
+            brief = "A dancer at caf\N{LATIN SMALL LETTER E WITH ACUTE} \N{EM DASH} \N{LATIN SMALL LETTER A WITH MACRON}"
+            config.write_bytes(
+                json.dumps(
+                    {
+                        "brief": brief,
+                        "style_steer": "b",
+                        "source_video": "https://example.org/own.mp4",
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+            )
+            env = {
+                k: v for k, v in os.environ.items() if k != "PYTHONIOENCODING"
+            }
+            env.update(PYTHONUTF8="0", PYTHONCOERCECLOCALE="0", LC_ALL="C")
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(SCRIPT),
+                    "--kind",
+                    "apply",
+                    "--config",
+                    str(config),
+                    "--out",
+                    str(out),
+                ],
+                capture_output=True,
+                env=env,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            payload = json.loads(out.read_text(encoding="utf-8"))
+            self.assertIn(brief, payload["compiled_prompt"])
 
 
 if __name__ == "__main__":

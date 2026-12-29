@@ -20,6 +20,7 @@ const {
   mayRunChildProcess: commitQualityMayRunChildProcess,
 } = require('./pre-bash-commit-quality');
 const { run: runGateGuard } = require('./gateguard-fact-force');
+const { run: runBlockDestructiveOps } = require('./block-destructive-ops');
 const { run: runCommandLog } = require('./post-bash-command-log');
 const { run: runPrCreated } = require('./post-bash-pr-created');
 const { run: runBuildComplete } = require('./post-bash-build-complete');
@@ -38,6 +39,12 @@ const PRE_BASH_HOOKS = [
     id: 'pre:bash:block-no-verify',
     profiles: 'minimal,standard,strict',
     run: rawInput => runBlockNoVerify(rawInput),
+    mayRunChildProcess: NEVER,
+  },
+  {
+    id: 'pre:bash:block-destructive-ops',
+    profiles: 'minimal,standard,strict',
+    run: rawInput => runBlockDestructiveOps(rawInput),
     mayRunChildProcess: NEVER,
   },
   {

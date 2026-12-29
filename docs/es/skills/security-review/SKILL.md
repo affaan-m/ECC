@@ -182,7 +182,22 @@ CREATE POLICY "Users view own data"
 CREATE POLICY "Users update own data"
   ON users FOR UPDATE
   USING (auth.uid() = id);
+
+-- RLS limita filas, no columnas. Concede actualizaciones solo en columnas de perfil
+-- seguras para que los usuarios no puedan cambiar role/is_admin en su propia fila.
+-- Incluye PUBLIC y las concesiones heredadas en la comprobación de privilegios efectivos.
+REVOKE UPDATE ON TABLE users FROM PUBLIC, anon, authenticated;
+GRANT UPDATE (display_name, avatar_url) ON TABLE users TO authenticated;
+
+-- Mantén la creación de perfiles en una ruta de servidor confiable que establezca
+-- los campos de autorización. No concedas INSERT a los clientes salvo que su
+-- política aplique la misma restricción.
+REVOKE INSERT ON TABLE users FROM PUBLIC, anon, authenticated;
 ```
+
+Es preferible mantener los roles en una tabla separada con RLS habilitado y sin
+política para `anon` o `authenticated`; consulta la
+[guía de RBAC](https://supabase.com/docs/guides/database/postgres/custom-claims-and-role-based-access-control-rbac) de Supabase.
 
 #### Pasos de Verificación
 - [ ] Tokens almacenados en cookies httpOnly (no localStorage)

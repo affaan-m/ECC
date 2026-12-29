@@ -667,6 +667,13 @@ function summarizeLearnedSkills(learnedDir, learnedSkillFiles = collectLearnedSk
   ].join('\n');
 }
 
+function isUnfinishedTemplate(content) {
+  if (!content.includes('[Session context goes here]')) return false;
+  // A completed summary or a saved note can quote the placeholder.
+  const start = content.search(/^<!-- ECC:SUMMARY:START -->$/m);
+  return start === -1 || !/^<!-- ECC:SUMMARY:END -->$/m.test(content.slice(start));
+}
+
 async function main() {
   const sessionsDir = getSessionsDir();
   const sessionSearchDirs = getSessionSearchDirs();
@@ -743,7 +750,7 @@ async function main() {
 
           // Use the already-read content from selectMatchingSession (no duplicate I/O)
           const content = stripAnsi(result.content);
-          if (content && !content.includes('[Session context goes here]')) {
+          if (content && !isUnfinishedTemplate(content)) {
             // STALE-REPLAY GUARD: wrap the summary in a historical-only marker so
             // the model does not re-execute stale skill invocations / ARGUMENTS
             // from a prior compaction boundary. Observed in practice: after

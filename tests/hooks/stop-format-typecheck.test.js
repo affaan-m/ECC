@@ -325,6 +325,7 @@ function runStopWithFakeTsc(fakeTscSource, extraEnv = {}, waitForExit = false) {
   const { spawnSync } = require('child_process');
   const projectDir = fs.mkdtempSync(path.join(accumulatorTempRoot, 'ts-fake-tsc-'));
   const exitMarker = path.join(projectDir, 'tsc-exited');
+  const pidMarker = path.join(projectDir, 'tsc-pid');
   const binDir = path.join(projectDir, 'bin');
   fs.mkdirSync(path.join(projectDir, 'src'));
   fs.mkdirSync(binDir);
@@ -334,6 +335,7 @@ function runStopWithFakeTsc(fakeTscSource, extraEnv = {}, waitForExit = false) {
   const fakeTsc = path.join(binDir, 'fake-tsc.js');
   const exitHook = waitForExit
     ? `const markTscExit = () => require('fs').writeFileSync(${JSON.stringify(exitMarker)}, 'done');\n` +
+      `require('fs').writeFileSync(${JSON.stringify(pidMarker)}, String(process.pid));\n` +
       `process.on('SIGTERM', () => { markTscExit(); process.exit(0); });\nprocess.on('exit', markTscExit);\n`
     : '';
   fs.writeFileSync(fakeTsc, exitHook + fakeTscSource);
@@ -367,8 +369,15 @@ function runStopWithFakeTsc(fakeTscSource, extraEnv = {}, waitForExit = false) {
       const pause = new Int32Array(new SharedArrayBuffer(4));
       while (!fs.existsSync(exitMarker) && Date.now() < deadline) Atomics.wait(pause, 0, 0, 50);
       assert.ok(fs.existsSync(exitMarker), 'fake tsc must exit before fixture cleanup');
+      const pid = Number(fs.readFileSync(pidMarker, 'utf8'));
+      const alive = () => {
+        try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
+      };
+      const processDeadline = Date.now() + 15000;
+      while (alive() && Date.now() < processDeadline) Atomics.wait(pause, 0, 0, 50);
+      assert.ok(!alive(), 'fake tsc process must release its working directory');
     }
-    fs.rmSync(projectDir, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+    fs.rmSync(projectDir, { recursive: true, force: true, maxRetries: 60, retryDelay: 250 });
   }
 }
 
@@ -489,6 +498,25 @@ if (test('Stop ignores error lines from a tsc run that exits 0', () => {
   const passingTsc = `process.stdout.write(${JSON.stringify(`${EDITED_FILE_ERROR}\n`)});\n`;
   const { result } = runStopWithFakeTsc(passingTsc);
   assert.ok(!result.stderr.includes('could not complete'), result.stderr);
+  assert.strictEqual(JSON.parse(result.stdout).decision, undefined, result.stdout);
+})) passed++; else failed++;
+
+if (test('Stop does not let npx download `tsc` when TypeScript is missing, and says so', () => {
+  // What the real npx does without TypeScript: with --no-install it gives up,
+  // otherwise it downloads and runs the deprecated npm package named `tsc`.
+  const downloaded = path.join(accumulatorTempRoot, 'npx-downloaded-tsc');
+  const { result } = runStopWithFakeTsc([
+    "if (process.argv.includes('--no-install')) {",
+    "  console.error('npm error npx canceled due to missing packages and no YES option: [\"tsc@2.0.4\"]');",
+    '} else {',
+    `  require('fs').writeFileSync(${JSON.stringify(downloaded)}, '');`,
+    "  console.log('This is not the tsc command you are looking for');",
+    '}',
+    'process.exitCode = 1;',
+    '',
+  ].join('\n'));
+  assert.ok(!fs.existsSync(downloaded), 'npx must not download a package');
+  assert.ok(result.stderr.includes('is TypeScript installed?'), result.stderr);
   assert.strictEqual(JSON.parse(result.stdout).decision, undefined, result.stdout);
 })) passed++; else failed++;
 
