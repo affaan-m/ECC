@@ -71,6 +71,9 @@ test('decodes inline project keys without treating literal keys as escaped',
 test('detects runtime frameworks in a Poetry dependency table',
   '[tool.poetry.dependencies]\npython = "^3.11"\n"FastAPI" = { version = "^0.115", extras = ["standard"] }\nuvicorn = "^0.30"\n[tool.poetry.group.dev.dependencies]\ndjango = "^5"\n',
   ['fastapi', 'uvicorn'], ['fastapi']);
+test('recognizes a Unicode escape in the Poetry table name',
+  '[tool."po\\u0065try".dependencies]\nflask = "^3"\n',
+  ['flask'], ['flask']);
 test('uses Poetry for dynamic dependencies without enabling optional frameworks',
   '[project]\ndynamic = ["dependencies"]\n[tool.poetry.dependencies]\nflask = "^3"\ndjango = { version = "^5", optional = true }\n',
   ['flask'], ['flask']);

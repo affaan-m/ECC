@@ -376,7 +376,8 @@ function readTomlDependencyArray(content) {
 
 /** Poetry can declare runtime dependencies instead of a project.dependencies array. */
 function readPoetryDependencies(content) {
-  if (!content.includes('poetry')) return [];
+  // Quoted TOML keys can spell part of the table name with a Unicode escape.
+  if (!/poetry|\\[uU]/.test(content)) return [];
   // Load lazily: SessionStart also runs in plugin installs without node_modules.
   const deps = require('@iarna/toml').parse(content).tool?.poetry?.dependencies;
   if (!deps || typeof deps !== 'object' || Array.isArray(deps)) return [];
