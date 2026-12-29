@@ -672,6 +672,7 @@ ${editorGesturesJs()}
   }, true);
 
   document.addEventListener('keydown', function (e) {
+    if (e.isComposing || e.keyCode === 229) return;
     var meta = e.metaKey || e.ctrlKey;
     if (meta && e.key.toLowerCase() === 'i' && !editing) { e.preventDefault(); post({ type: 'uc:toggle-mode' }); return; }
     if (editing) {
