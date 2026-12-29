@@ -1,8 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const test = require('node:test');
 const vm = require('node:vm');
+const { test, summary } = require('./helpers/mini-test-runner');
 const { artifactSdkJs } = require('../../scripts/lib/plan-canvas/sdk');
 const { canvasClientJs } = require('../../scripts/lib/plan-canvas/ui');
 const { uiEditorJs } = require('../../scripts/lib/ui-canvas/editor');
@@ -24,8 +24,11 @@ function keydown(source, target, actions) {
 
 const composing = [{ isComposing: true }, { isComposing: false, keyCode: 229 }];
 
+let passed = 0;
+let failed = 0;
+
 for (const [name, source] of [['Plan Canvas', canvasClientJs()], ['UI Canvas', uiClientJs()]]) {
-  test(name + ' leaves IME confirmation to the chat input', () => {
+  if (test(name + ' leaves IME confirmation to the chat input', () => {
     let sent = 0;
     const send = () => sent++;
     const press = keydown(source, 'input', { send, sendChat: send });
@@ -34,9 +37,9 @@ for (const [name, source] of [['Plan Canvas', canvasClientJs()], ['UI Canvas', u
     assert.equal(sent, 0);
     press('Enter');
     assert.equal(sent, 1);
-  });
+  })) passed++; else failed++;
 
-  test(name + ' leaves Ctrl+I to the IME during composition', () => {
+  if (test(name + ' leaves Ctrl+I to the IME during composition', () => {
     let toggles = 0;
     const toggle = () => toggles++;
     const press = keydown(source, 'document', {
@@ -46,10 +49,10 @@ for (const [name, source] of [['Plan Canvas', canvasClientJs()], ['UI Canvas', u
     assert.equal(toggles, 0);
     press('i', { ctrlKey: true });
     assert.equal(toggles, 1);
-  });
+  })) passed++; else failed++;
 }
 
-test('confirming or cancelling an IME candidate keeps the annotation open', () => {
+if (test('confirming or cancelling an IME candidate keeps the annotation open', () => {
   const actions = [];
   const closeCard = () => actions.push('close');
   const card = keydown(artifactSdkJs(), 'cardText', { closeCard, queueCard: send => actions.push(send) });
@@ -65,9 +68,9 @@ test('confirming or cancelling an IME candidate keeps the annotation open', () =
   card('Enter', { metaKey: true });
   capture('Escape');
   assert.deepEqual(actions, [false, true, 'close']);
-});
+})) passed++; else failed++;
 
-test('UI Canvas does not commit or cancel an inline edit during composition', () => {
+if (test('UI Canvas does not commit or cancel an inline edit during composition', () => {
   const actions = [];
   const press = keydown(uiEditorJs(), 'document', {
     editing: {}, commitTextEdit: () => actions.push('commit'), finishTextEdit: () => actions.push('cancel')
@@ -80,4 +83,6 @@ test('UI Canvas does not commit or cancel an inline edit during composition', ()
   press('Enter');
   press('Escape');
   assert.deepEqual(actions, ['commit', 'cancel']);
-});
+})) passed++; else failed++;
+
+summary(passed, failed);
