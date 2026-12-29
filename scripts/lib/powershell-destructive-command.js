@@ -10,6 +10,23 @@
  */
 
 const { createHash } = require('crypto');
+const {
+  ROOT_SITE,
+  addBlockBinding,
+  addCall,
+  addInvocation,
+  addValueBinding,
+  bindingScope,
+  bodySite,
+  comparePositions,
+  countBefore,
+  createBindingTimeline,
+  evaluateCalls,
+  nestedSite,
+  payloadSite,
+  positionAt,
+  processSite,
+} = require('./powershell-binding-order');
 
 const RULE_IDS = Object.freeze({
   REMOVE_RECURSE: 'powershell.remove-item.recurse',
@@ -688,7 +705,9 @@ function withStopParsingTail(tokens, state, split) {
   });
 }
 
-function normalizeHereStrings(input, executablePayloads = [], stopParsing = null) {
+// `payloadOffsets` takes, for each payload, where its literal starts in the result.
+function normalizeHereStrings(input, executablePayloads = [], stopParsing = null, payloadOffsets = []) {
+  let lengthChange = 0;
   // One entry per UTF-16 code unit, so lexer offsets index it directly.
   const output = input.split('');
   const replacements = [];
@@ -707,6 +726,7 @@ function normalizeHereStrings(input, executablePayloads = [], stopParsing = null
     if (replacedWord) {
       trackWord(tracker, state, input, index);
       replacements.push(replacedWord);
+      lengthChange += replacedWord.value.length - (replacedWord.end - replacedWord.start);
       index = replacedWord.end - 1;
       continue;
     }
@@ -732,14 +752,15 @@ function normalizeHereStrings(input, executablePayloads = [], stopParsing = null
     // Represent a here-string as one ordinary literal token. Standalone
     // literals remain inert, while static consumers such as Invoke-Expression
     // and `pwsh -Command -` can recover the value from normal token flow.
-    replacements.push({
-      end: closingEnd === -1 ? input.length : closingEnd,
-      start: index,
-      value: `'${content.replace(/'/g, "''")}'`,
-    });
+    const end = closingEnd === -1 ? input.length : closingEnd;
+    const value = `'${content.replace(/'/g, "''")}'`;
+    replacements.push({ end, start: index, value });
     if (quote === '"') {
+      const known = executablePayloads.length;
       collectHereStringSubexpressions(input, openerLineEnd + 1, contentEnd, executablePayloads, stopParsing);
+      for (let added = known; added < executablePayloads.length; added += 1) payloadOffsets.push(index + lengthChange);
     }
+    lengthChange += value.length - (end - index);
 
     if (closingEnd === -1) break;
     index = closingEnd - 1;
@@ -1195,6 +1216,11 @@ function createContainerScan(input, options) {
     priorContext: null,
     loopHeaderEnd: -1,
     loopBodyEnds: [],
+    // Script blocks that are read on their own, and those run in a child scope.
+    rescannedRanges: [],
+    childRanges: [],
+    // Containers replaced by a command longer than the one character they were.
+    grown: [],
     loops: options.loops ?? createLoopHandling(),
   };
 }
@@ -1352,7 +1378,17 @@ function readContainerOpener(scan, index) {
   });
 }
 
-function queueCreatedScriptBlock(scan, group, clause, invokedAfter) {
+// The scope a container's assignments go to. A dot-sourced block and anything in
+// parentheses runs in this one, a called block runs in a child, and any other
+// block may or may not run.
+function containerSiteKind(container, prefix, invokedAfter) {
+  if (!container.isScriptBlock) return 'same';
+  const clause = currentClause(prefix);
+  if (invokedAfter || /(?:^|[\s|=(])&$/.test(clause)) return 'child';
+  return /(?:^|[\s|=(])\.$/.test(clause) ? 'same' : 'branch';
+}
+
+function queueCreatedScriptBlock(scan, group, clause, invokedAfter, openingIndex) {
   const { options } = scan;
   const createsScriptBlock = /\[\s*(?:system\.management\.automation\.)?scriptblock\s*\]\s*::\s*create\s*$/i.test(clause);
   if (!createsScriptBlock || !(invokedAfter || options.executeBareScriptBlocks)) return;
@@ -1360,7 +1396,9 @@ function queueCreatedScriptBlock(scan, group, clause, invokedAfter) {
   const scriptText = staticStringResult(group.body) ||
     (scalarReference ? options.staticScalars?.get(scalarReference) : null);
   if (scriptText) {
-    scan.bodies.push({ body: scriptText, options: { executeBareScriptBlocks: true } });
+    scan.bodies.push({
+      body: scriptText, offset: openingIndex, pinned: true, options: { executeBareScriptBlocks: true },
+    });
   }
 }
 
@@ -1384,9 +1422,15 @@ function queueContainerBody(scan, container, group, info) {
   const { prefix, invokedAfter, prior } = info;
   const own = containerBodyScan(scan, container, { ...info, truncated: scan.contextTruncated });
   const before = prior ? containerBodyScan(scan, container, { ...prior, invokedAfter }) : null;
+  const range = { start: container.openingIndex, end: group.end };
   if (own.shouldScan || before?.shouldScan) {
+    const kind = containerSiteKind(container, prefix, invokedAfter);
+    if (container.isScriptBlock) scan.rescannedRanges.push(range);
+    if (kind === 'child') scan.childRanges.push(range);
     scan.bodies.push({
       body: group.body,
+      offset: container.openingIndex + 1,
+      kind,
       isScriptBlock: container.isScriptBlock,
       options: {
         executeBareScriptBlocks: (own.shouldScan && own.executeBareScriptBlocks) ||
@@ -1398,13 +1442,14 @@ function queueContainerBody(scan, container, group, info) {
     const functionName = deferredScriptBlockName(prefix);
     if (functionName) {
       scan.deferredFunctions.push({ body: group.body, functionName, index: container.openingIndex });
+      if (!before?.shouldScan) scan.rescannedRanges.push(range);
       // Before, the loop ran this block at once and its name stayed unknown.
       if (before?.shouldScan) scan.loops.changed = true;
     } else if (before?.shouldScan) {
       scan.loops.onLoopAccount = true;
     }
   }
-  queueCreatedScriptBlock(scan, group, currentClause(prefix), invokedAfter);
+  queueCreatedScriptBlock(scan, group, currentClause(prefix), invokedAfter, container.openingIndex);
 }
 
 function staticContainerCommand(scan, container, group, info) {
@@ -1489,7 +1534,10 @@ function recordContainer(scan, container, group, index) {
   }
 
   const resolvedCommand = resolveContainerCommand(scan, container, group, { prefix, invokesContainer });
-  if (resolvedCommand) scan.masked[index] = resolvedCommand;
+  if (resolvedCommand) {
+    scan.masked[index] = resolvedCommand;
+    scan.grown.push({ index, extra: resolvedCommand.length - 1 });
+  }
   if (prior) {
     const priorCommand = resolveContainerCommand(scan, container, group, prior);
     if (priorCommand !== resolvedCommand) scan.loops.changed = true;
@@ -1533,6 +1581,9 @@ function extractExecutableContainers(input, options = {}) {
     deferredFunctions: scan.deferredFunctions,
     outer: scan.masked.join(''),
     loopBodyEnds: scan.loopBodyEnds,
+    rescannedRanges: scan.rescannedRanges,
+    childRanges: scan.childRanges,
+    grown: scan.grown,
   };
 }
 
@@ -1570,6 +1621,7 @@ function createSegmentState() {
     quoteKinds: [],
     tokenSources: [],
     inlineValueQuoteKinds: [],
+    start: null,
   };
 }
 
@@ -1628,6 +1680,7 @@ function flushSegment(parser) {
       quoteKinds: { value: segment.quoteKinds },
       tokenSources: { value: segment.tokenSources },
       inlineValueQuoteKinds: { value: segment.inlineValueQuoteKinds },
+      start: { value: segment.start },
     });
     parser.statement.push(segment.tokens);
     parser.callOperatorPending = false;
@@ -1746,6 +1799,7 @@ function parseStatements(input) {
 
   for (let index = 0; index < input.length; index += 1) {
     const char = input[index];
+    if (parser.segment.start === null && !/[\s;|&]/.test(char)) parser.segment.start = index;
 
     if (parser.quote === "'") {
       index = consumeSingleQuotedChar(parser, input, index);
@@ -1860,6 +1914,10 @@ function createScanState(loops = createLoopHandling(), stopParsing = null) {
     staticScalars: new Map(),
     aliases: new Map(),
     blockDepth: 0,
+    // Where the text being read runs, and the statement being read in it.
+    timeline: createBindingTimeline(),
+    site: ROOT_SITE,
+    position: null,
   };
 }
 
@@ -1917,12 +1975,24 @@ function recordInvocation(state, commandName, index) {
   }
   state.invocationSites.set(commandName, sites);
   if (state.resolvingFunctions) state.pendingInvocations.push({ commandName, index });
+  // A variable's invocation is recorded with its call, in `noteVariableCall`.
+  if (state.position && !commandName.startsWith('$')) {
+    addInvocation(state.timeline, commandName, state.site, state.position);
+  }
+}
+
+// A statement that runs what a variable holds.
+function noteVariableCall(state, reference, position = state.position) {
+  if (!position || !reference?.startsWith('$')) return;
+  addCall(state.timeline, reference, state.site, position, state.deferredFunctions.has(reference));
 }
 
 function registerDeferredFunction(state, definition) {
   const history = state.definitionHistory.get(definition.functionName) || [];
   for (const previous of history) {
-    if (previous.index <= definition.index && previous.supersededAt === undefined) previous.supersededAt = definition.index;
+    // A definition in a child scope leaves the ones around it in place.
+    if (previous.index <= definition.index && previous.supersededAt === undefined &&
+      previous.scope.startsWith(definition.scope)) previous.supersededAt = definition.index;
   }
   history.push(definition);
   state.definitionHistory.set(definition.functionName, history);
@@ -1932,16 +2002,30 @@ function registerDeferredFunction(state, definition) {
   }
 }
 
-// Definitions carry offsets in the text they were read from. `outer` is that
-// text masked, which lost a character at each of `dropped`.
-function registerDeferredBindings(state, definitions, outer, dropped = []) {
-  const events = definitions.map(definition => ({ type: 'definition', index: definition.index, definition }));
+function isWithinRanges(ranges, offset) {
+  const range = ranges[countBefore(ranges, entry => entry.start <= offset) - 1];
+  return Boolean(range) && offset < range.end;
+}
+
+// `outer` is this level's text, which lost a character at each of `dropped`. An
+// assignment in one of `childRanges` is read with that block, in its own scope.
+function registerDeferredBindings(state, definitions, outer, dropped = [], childRanges = []) {
+  const { site } = state;
+  // An assignment reaches its own scope and the ones inside it.
+  const events = definitions.map(definition => ({
+    type: 'definition', index: definition.index, position: definition.position, definition,
+  }));
   const rootAssignment = /(?:^|[;\r\n])\s*(\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*)\s*=/g;
   let match;
   while ((match = rootAssignment.exec(outer)) !== null) {
-    events.push({ type: 'assignment', index: unmaskedOffset(dropped, match.index), name: match[1].toLowerCase() });
+    const name = match[1].toLowerCase();
+    const scope = bindingScope(site, name);
+    if (scope === site.scope &&
+      isWithinRanges(childRanges, unmaskedOffset(dropped, match.index + match[0].indexOf('$')))) continue;
+    const position = positionAt(site, unmaskedOffset(dropped, match.index));
+    events.push({ type: 'assignment', index: position[0], position, name, scope });
   }
-  events.sort((left, right) => left.index - right.index);
+  events.sort((left, right) => comparePositions(left.position, right.position));
   for (const event of events) {
     if (event.type === 'definition') {
       registerDeferredFunction(state, event.definition);
@@ -1950,11 +2034,56 @@ function registerDeferredBindings(state, definitions, outer, dropped = []) {
     for (const binding of state.deferredFunctions.keys()) {
       if (binding === event.name || binding.startsWith(`${event.name}.`) || binding.startsWith(`${event.name}[`)) {
         for (const definition of state.definitionHistory.get(binding) || []) {
-          if (definition.index <= event.index && definition.supersededAt === undefined) definition.supersededAt = event.index;
+          if (definition.index <= event.index && definition.supersededAt === undefined &&
+            definition.scope.startsWith(event.scope)) definition.supersededAt = event.index;
         }
-        state.deferredFunctions.delete(binding);
+        if (state.deferredFunctions.get(binding)[0].scope.startsWith(event.scope)) state.deferredFunctions.delete(binding);
       }
     }
+  }
+}
+
+// Where an offset in the text left outside containers stands in the text they
+// were read from. `grown` lists the containers that made it longer.
+function containerSourceOffsets(grown) {
+  const entries = [];
+  let added = 0;
+  for (const { index, extra } of grown) {
+    entries.push({ at: index + added, index, extra, added });
+    added += extra;
+  }
+  return offset => {
+    const entry = entries[countBefore(entries, candidate => candidate.at < offset) - 1];
+    if (!entry) return offset;
+    return offset <= entry.at + entry.extra ? entry.index : offset - entry.added - entry.extra;
+  };
+}
+
+// Records the assignments of this level's own statements. One takes effect when
+// its statement ends, so that the statement still calls what was there before.
+// An assigned script block is recorded where the block opens instead.
+function recordValueBindings(state, outer, toSource, definitions) {
+  const blocks = new Map();
+  for (const { functionName, index } of definitions) {
+    if (!blocks.has(functionName)) blocks.set(functionName, []);
+    blocks.get(functionName).push(index);
+  }
+  const dropped = [];
+  const masked = maskQuotedStrings(outer, dropped);
+  const sourceOffset = offset => toSource(unmaskedOffset(dropped, offset));
+  // A line break starts a statement itself, so the indent is one line's.
+  const assignment = /(?:^|[;\r\n])[^\S\r\n]*(\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*)\s*=/g;
+  const separator = /[;\r\n]/g;
+  let match;
+  while ((match = assignment.exec(masked)) !== null) {
+    separator.lastIndex = assignment.lastIndex;
+    const end = separator.exec(masked)?.index ?? masked.length;
+    const name = match[1].toLowerCase();
+    const start = sourceOffset(match.index + match[0].indexOf('$'));
+    const stop = sourceOffset(end);
+    const opened = blocks.get(name) || [];
+    if (opened[countBefore(opened, index => index < start)] < stop) continue;
+    addValueBinding(state.timeline, name, state.site, positionAt(state.site, stop));
   }
 }
 
@@ -2080,6 +2209,13 @@ function scanCommandFlag(tokens, index, scan, upstreamTokens) {
 }
 
 function scanNestedPowerShell(commandTokens, depth, findings, analysis, scanState, upstreamTokens = null) {
+  const outer = scanState?.site;
+  if (outer) scanState.site = processSite(outer, scanState.position ?? positionAt(outer, 0));
+  scanPowerShellCommandLine(commandTokens, depth, findings, analysis, scanState, upstreamTokens);
+  if (outer) scanState.site = outer;
+}
+
+function scanPowerShellCommandLine(commandTokens, depth, findings, analysis, scanState, upstreamTokens) {
   const scan = { depth, findings, analysis, scanState };
   const stopParsing = scanState?.stopParsing;
   const tokens = withStopParsingTail(commandTokens, scanState, STOP_PARSING_TAIL_SPLITS[stopParsing?.split ?? 0]);
@@ -2496,6 +2632,13 @@ function markPowerShellElevation(tokens, analysis) {
   }
 }
 
+// Whether a consumer takes the token as data for its block, not as the block.
+function isDataArgument(tokens, index) {
+  const previous = String(tokens[index - 1]);
+  return previous.endsWith(',') ||
+    ['argumentlist', 'args', 'inputobject'].some(name => isParameterPrefix(previous, name));
+}
+
 function scanScriptBlockConsumer(tokens, quotedTokens, findings, state) {
   const command = commandBasename(tokens[0]);
   const consumers = new Set([
@@ -2517,15 +2660,19 @@ function scanScriptBlockConsumer(tokens, quotedTokens, findings, state) {
   ]);
   if (!consumers.has(command)) return;
 
-  for (const token of tokens.slice(1)) {
-    const reference = variableReference(token);
-    if (reference && state.deferredFunctions.has(reference)) recordInvocation(state, reference);
+  for (let index = 1; index < tokens.length; index += 1) {
+    const reference = variableReference(tokens[index]);
+    // A name that ever held a block may hold it here, whatever it holds later.
+    if (!reference || !state.definitionHistory.has(reference)) continue;
+    if (state.deferredFunctions.has(reference)) recordInvocation(state, reference);
+    if (!isDataArgument(tokens, index)) noteVariableCall(state, reference);
   }
 
   if (tokens.length === 2) {
     const positionalReference = variableReference(tokens[1]);
     if (positionalReference) {
       recordInvocation(state, positionalReference);
+      noteVariableCall(state, positionalReference);
       if (!state.deferredFunctions.has(positionalReference)) {
         findings.add(RULE_IDS.DYNAMIC_EXECUTION);
       }
@@ -2551,6 +2698,7 @@ function scanScriptBlockConsumer(tokens, quotedTokens, findings, state) {
     const reference = variableReference(parameterValue(tokens[index]) || tokens[index + 1]);
     if (!reference) continue;
     recordInvocation(state, reference);
+    noteVariableCall(state, reference);
     if (!state.deferredFunctions.has(reference)) findings.add(RULE_IDS.DYNAMIC_EXECUTION);
   }
 }
@@ -2622,8 +2770,13 @@ function staticAliasDefinitions(tokens, quotedTokens, state) {
 }
 
 function scanInvokeScriptCalls(source, unquoted, depth, findings, analysis, state) {
+  let dropped = null;
   const pattern = /(?:\$\{executioncontext\}|\$executioncontext)\.invokecommand\.invokescript\s*\(/gi;
   while (pattern.exec(unquoted) !== null) {
+    if (!dropped) {
+      dropped = [];
+      maskQuotedStrings(source, dropped);
+    }
     const argumentSource = source.slice(pattern.lastIndex);
     const payload = leadingStaticStringResult(argumentSource);
     if (payload === null) {
@@ -2634,7 +2787,10 @@ function scanInvokeScriptCalls(source, unquoted, depth, findings, analysis, stat
         depth,
         findings,
         analysis,
-        { executeBareScriptBlocks: true },
+        {
+          executeBareScriptBlocks: true,
+          site: payloadSite(state.site, positionAt(state.site, unmaskedOffset(dropped, pattern.lastIndex))),
+        },
         state
       );
     }
@@ -2662,15 +2818,24 @@ function scanStaticDotNetCalls(unquoted, findings, state) {
   }
 }
 
-function recordInvokedBlockVariables(unquoted, state, dropped = []) {
+// A block read on its own records its own calls, so those in `rescannedRanges`
+// are not placed here.
+function recordInvokedBlockVariables(unquoted, state, dropped = [], rescannedRanges = []) {
+  const record = match => {
+    const name = match[1].toLowerCase();
+    const offset = unmaskedOffset(dropped, match.index);
+    const position = positionAt(state.site, offset);
+    recordInvocation(state, name, position[0]);
+    if (!isWithinRanges(rescannedRanges, offset)) noteVariableCall(state, name, position);
+  };
   const invokedBlockVariable = /(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.(?!getnewclosure\b)[A-Za-z_][\w-]*)*)(?:\.getnewclosure\s*\(\s*\))+\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/gi;
   let invokedBlockMatch;
   while ((invokedBlockMatch = invokedBlockVariable.exec(unquoted)) !== null) {
-    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), unmaskedOffset(dropped, invokedBlockMatch.index));
+    record(invokedBlockMatch);
   }
   const invokedMember = /(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.[A-Za-z_][\w-]*)+)\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/gi;
   while ((invokedBlockMatch = invokedMember.exec(unquoted)) !== null) {
-    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), unmaskedOffset(dropped, invokedBlockMatch.index));
+    record(invokedBlockMatch);
   }
 }
 
@@ -2718,15 +2883,18 @@ function recordClassInvocations(commandName, tokens, executable, scan) {
   const classInvocation = commandName.match(/^\[([a-z_][\w-]*)\]::/i);
   if (classInvocation) recordInvocation(state, `__class__:${classInvocation[1].toLowerCase()}`);
   if (commandName === 'new-object') recordNewObjectClass(tokens, executable.quotedTokens, scan);
-  const invokedVariable = commandName.match(
-    /^((?:\$\{[^}]+\}|\$(?:[a-z_][\w-]*:)?[a-z_][\w-]*(?:\[[^\]]+\]|\.[a-z_][\w-]*)*))(?:\.getnewclosure\(\))*\.(?:invoke|invokereturnasis|invokewithcontext)(?:\(|$)/i
-  );
+  const invokedMethod = /^((?:\$\{[^}]+\}|\$(?:[a-z_][\w-]*:)?[a-z_][\w-]*(?:\[[^\]]+\]|\.[a-z_][\w-]*)*))(?:\.getnewclosure\(\))*\.(?:invoke|invokereturnasis|invokewithcontext)(?:\(|$)/i;
+  const invokedVariable = commandName.match(invokedMethod);
   if (invokedVariable) {
     state.invokedVariables.add(invokedVariable[1].toLowerCase());
     recordInvocation(state, invokedVariable[1].toLowerCase());
   }
+  // A call already marked as dynamic still runs what the variable holds.
+  const called = commandName.replace(DYNAMIC_EXECUTION_MARKER, '').match(invokedMethod);
+  if (called) noteVariableCall(state, called[1].toLowerCase());
   if (commandName === '.' && tokens[1]) {
     recordInvocation(state, commandBasename(tokens[1]));
+    noteVariableCall(state, variableReference(tokens[1]));
   }
 }
 
@@ -2734,7 +2902,11 @@ function recordClassInvocations(commandName, tokens, executable, scan) {
 function scanCallOperatorReference(tokens, upstreamTokens, scan) {
   const { findings, state } = scan;
   const invokedReference = variableReference(tokens[0]);
-  if (!invokedReference || state.deferredFunctions.has(invokedReference)) return;
+  if (!invokedReference) return;
+  // Whether a known block is the one in place at this call is settled once the
+  // whole command has been read.
+  noteVariableCall(state, invokedReference);
+  if (state.deferredFunctions.has(invokedReference)) return;
   const commandValue = state.staticScalars.get(invokedReference);
   if (commandValue === undefined) {
     findings.add(RULE_IDS.DYNAMIC_EXECUTION);
@@ -2803,6 +2975,7 @@ function scanCommandFamily(commandName, tokens, upstreamTokens, scan) {
 function scanStatementSegment(statement, index, scan) {
   const { findings, state } = scan;
   const segmentTokens = statement[index];
+  state.position = scan.positionOf(segmentTokens);
   const executable = executableSegment(segmentTokens);
   const tokens = executable.tokens;
   if (tokens.length === 0) return null;
@@ -2849,6 +3022,29 @@ function scanStatement(statement, scan) {
   }
 }
 
+// Places this level's stored blocks: in the text, in their scope, and as the
+// bodies they run as.
+function bindBlockDefinitions(state, deferredFunctions, depth, blockDepth) {
+  const { site } = state;
+  const definitions = deferredFunctions.map(definition => {
+    const position = positionAt(site, definition.index);
+    return {
+      ...definition,
+      index: position[0],
+      position,
+      scope: bindingScope(site, definition.functionName),
+      branch: site.branch,
+      bodySite: bodySite(site, definition.index, definition.functionName),
+      depth,
+      blockDepth,
+    };
+  });
+  for (const definition of definitions) {
+    if (definition.functionName.startsWith('$')) addBlockBinding(state.timeline, definition);
+  }
+  return definitions;
+}
+
 function scanPowerShell(command, depth, findings, analysis = null, options = {}, scanState = null) {
   const raw = normalizeSmartQuotes(command);
   if (!raw.trim()) return;
@@ -2861,22 +3057,35 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   const blockDepth = options.blockDepth ?? enclosingBlockDepth;
   state.blockDepth = blockDepth;
   const pastSharedBudget = depth + blockDepth > MAX_SCAN_DEPTH;
-  const scan = { depth, findings, analysis, state, pastSharedBudget };
+  // Text that is not cut from the level around it runs where that level is.
+  const enclosingSite = state.site;
+  const enclosingPosition = state.position;
+  const site = options.site ?? payloadSite(enclosingSite, enclosingPosition ?? positionAt(enclosingSite, 0));
+  state.site = site;
+  state.position = null;
 
   const hereStringExpressions = [];
-  const normalizedHereStrings = normalizeHereStrings(raw, hereStringExpressions, state.stopParsing);
+  const hereStringOffsets = [];
+  const normalizedHereStrings = normalizeHereStrings(raw, hereStringExpressions, state.stopParsing, hereStringOffsets);
   const withoutComments = stripPowerShellComments(normalizedHereStrings);
   if (collectStaticScalarAssignments(withoutComments, state) && pastSharedBudget) {
     findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
   }
-  const unquoted = maskQuotedStrings(withoutComments);
+  // Where each dropped backtick was, so that bindings and calls are both
+  // counted in the text before backticks were dropped.
+  const dropped = [];
+  const unquoted = maskQuotedStrings(withoutComments, dropped);
   scanInvokeScriptCalls(withoutComments, unquoted, depth, findings, analysis, state);
   scanStaticDotNetCalls(unquoted, findings, state);
-  for (const payload of hereStringExpressions) {
-    addNestedScan(payload, depth, findings, analysis, { executeBareScriptBlocks: true }, state);
-  }
+  hereStringExpressions.forEach((payload, index) => {
+    const literal = payloadSite(site, positionAt(site, hereStringOffsets[index]));
+    const payloadOptions = { executeBareScriptBlocks: true, site: nestedSite(literal, 0, 'branch') };
+    addNestedScan(payload, depth, findings, analysis, payloadOptions, state);
+  });
 
-  const { bodies, deferredFunctions, outer, loopBodyEnds } = extractExecutableContainers(withoutComments, {
+  const {
+    bodies, deferredFunctions, outer, loopBodyEnds, rescannedRanges, childRanges, grown,
+  } = extractExecutableContainers(withoutComments, {
     ...options,
     staticScalars: state.staticScalars,
     loops: state.loops,
@@ -2887,29 +3096,40 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
     collectStaticScalarAssignments(endLoopBodies(withoutComments, loopBodyEnds), state) && pastSharedBudget) {
     findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
   }
-  // Where a loop body ended, what follows it is ordered by offset against the
-  // definitions, so both are counted in the text before backticks were dropped.
-  const dropped = [];
   const assignments = loopBodyEnds.length > 0
-    ? maskQuotedStrings(endLoopBodies(withoutComments, loopBodyEnds), dropped)
+    ? maskQuotedStrings(endLoopBodies(withoutComments, loopBodyEnds))
     : unquoted;
-  registerDeferredBindings(state, deferredFunctions.map(definition => ({
-    ...definition, depth, blockDepth: blockDepth + 1
-  })), assignments, dropped);
-  recordInvokedBlockVariables(unquoted, state, dropped);
+  const definitions = bindBlockDefinitions(state, deferredFunctions, depth, blockDepth + 1);
+  const toSource = containerSourceOffsets(grown);
+  recordValueBindings(state, outer, toSource, deferredFunctions);
+  registerDeferredBindings(state, definitions, assignments, dropped, childRanges);
+  recordInvokedBlockVariables(unquoted, state, dropped, rescannedRanges);
   for (const entry of bodies) {
+    const entrySite = entry.pinned
+      ? nestedSite(payloadSite(site, positionAt(site, entry.offset)), 0, 'branch')
+      : nestedSite(site, entry.offset, entry.kind);
     if (entry.isScriptBlock) {
-      const blockOptions = { ...entry.options, blockDepth: blockDepth + 1 };
+      const blockOptions = { ...entry.options, blockDepth: blockDepth + 1, site: entrySite };
       addBlockScan(entry.body, depth, findings, analysis, blockOptions, state);
     } else {
-      addNestedScan(entry.body, depth, findings, analysis, { ...entry.options, blockDepth }, state);
+      addNestedScan(entry.body, depth, findings, analysis, { ...entry.options, blockDepth, site: entrySite }, state);
     }
   }
 
+  const scan = {
+    depth,
+    findings,
+    analysis,
+    state,
+    pastSharedBudget,
+    positionOf: tokens => positionAt(site, toSource(tokens.start)),
+  };
   for (const statement of parseStatements(outer)) {
     scanStatement(statement, scan);
   }
   state.blockDepth = enclosingBlockDepth;
+  state.site = enclosingSite;
+  state.position = enclosingPosition;
 }
 
 function invocationIndexes(state, commandName) {
@@ -2924,26 +3144,43 @@ function activeDefinitions(state, commandName, index) {
   return active.length > 0 ? [active[active.length - 1]] : [];
 }
 
+function scanDefinition(definition, findings, analysis, state) {
+  if (state.scannedFunctions.has(definition)) return;
+  state.scannedFunctions.add(definition);
+  const options = definition.functionName.startsWith('__class__:')
+    ? { executeBareScriptBlocks: true }
+    : {};
+  if (definition.blockDepth > MAX_BLOCK_DEPTH) {
+    findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+    return;
+  }
+  options.blockDepth = definition.blockDepth;
+  options.site = definition.bodySite;
+  addNestedScan(definition.body, definition.depth, findings, analysis, options, state);
+}
+
+// Read the bodies that are invoked by name, then the blocks that variable calls
+// can find in source order and scope, until no new body turns up.
 function resolveDeferredFunctions(findings, analysis, state) {
   state.pendingInvocations.push(...[...state.invokedCommands].map(commandName => ({ commandName })));
   state.resolvingFunctions = true;
-  for (let cursor = 0; cursor < state.pendingInvocations.length; cursor += 1) {
-    const { commandName, index } = state.pendingInvocations[cursor];
-    for (const invocationIndex of index === undefined ? invocationIndexes(state, commandName) : [index]) {
-      for (const definition of activeDefinitions(state, commandName, invocationIndex)) {
-        if (state.scannedFunctions.has(definition)) continue;
-        state.scannedFunctions.add(definition);
-        const options = definition.functionName.startsWith('__class__:')
-          ? { executeBareScriptBlocks: true }
-          : {};
-        if (definition.blockDepth > MAX_BLOCK_DEPTH) {
-          findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
-          continue;
+  let cursor = 0;
+  let foundBlocks = true;
+  while (foundBlocks) {
+    for (; cursor < state.pendingInvocations.length; cursor += 1) {
+      const { commandName, index } = state.pendingInvocations[cursor];
+      for (const invocationIndex of index === undefined ? invocationIndexes(state, commandName) : [index]) {
+        for (const definition of activeDefinitions(state, commandName, invocationIndex)) {
+          scanDefinition(definition, findings, analysis, state);
         }
-        options.blockDepth = definition.blockDepth;
-        addNestedScan(definition.body, definition.depth, findings, analysis, options, state);
       }
     }
+    const calls = evaluateCalls(state.timeline);
+    if (calls.unbound) findings.add(RULE_IDS.DYNAMIC_EXECUTION);
+    if (calls.exceeded) findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+    const unread = [...calls.definitions].filter(definition => !state.scannedFunctions.has(definition));
+    for (const definition of unread) scanDefinition(definition, findings, analysis, state);
+    foundBlocks = unread.length > 0;
   }
   state.resolvingFunctions = false;
 }
@@ -2958,7 +3195,7 @@ function flagUnresolvedVariableInvocations(findings, state) {
 
 function scanCommand(command, findings, analysis, loops, stopParsing = null) {
   const state = createScanState(loops, stopParsing);
-  scanPowerShell(command, 0, findings, analysis, {}, state);
+  scanPowerShell(command, 0, findings, analysis, { site: ROOT_SITE }, state);
   resolveDeferredFunctions(findings, analysis, state);
   flagUnresolvedVariableInvocations(findings, state);
 }

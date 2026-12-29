@@ -347,6 +347,18 @@ async function runTests() {
         command: 'git switch --discard-changes',
         expectedRules: ['gateguard.bash-compatible-destructive'],
       },
+      {
+        command: '$b = $env:P\n& $b -Force C:/private/early-call-sentinel\nforeach ($x in 1) { $x }\n$b = { Get-Date }',
+        expectedRules: ['powershell.dynamic-execution'],
+      },
+      {
+        command: '`a`a`a`a;$b={1};$b=$env:P;& $b C:/private/escaped-binding-sentinel',
+        expectedRules: ['powershell.dynamic-execution'],
+      },
+      {
+        command: '$b = { Remove-Item -Force C:/private/parent-binding-sentinel }\n& { $b = { Get-Date } }\n& $b',
+        expectedRules: ['powershell.remove-item.force'],
+      },
     ];
 
     for (const { command, expectedRules } of cases) {

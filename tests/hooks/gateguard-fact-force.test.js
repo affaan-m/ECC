@@ -4447,7 +4447,10 @@ function runTests() {
         'foreach ($x in 1) { $x }\nStart-ThreadJob { Remove-Item -Force C:/tmp/demo }',
         'foreach ($x in 1) { $x }\nNew-Module -ArgumentList 1 { Remove-Item -Force C:/tmp/demo }',
         'foreach ($x in 1) { $x }\n1 | Sort-Object { Remove-Item -Force C:/tmp/demo }',
-        'foreach (${file-name} in 1) { $null } Remove-Item -Force C:/tmp/demo'
+        'foreach (${file-name} in 1) { $null } Remove-Item -Force C:/tmp/demo',
+        '$b = $env:P\n& $b -Force C:/tmp/demo\nforeach ($x in 1) { $x }\n$b = { Get-Date }',
+        '`a`a`a`a;$b={1};$b=$env:P;& $b',
+        '$b = { Remove-Item -Force C:/tmp/demo }\n& { $b = { Get-Date } }\n& $b'
       ];
 
       for (const command of commands) {
@@ -4484,7 +4487,9 @@ function runTests() {
         'Remove-Item C:/tmp/notes.txt',
         'icm -ArgumentList { Remove-Item -Force C:/tmp/demo } { Get-Date }',
         'foreach ($x in 1) { $x }\nicm -ArgumentList { 1 } { Get-Date }',
-        'foreach (${file-name} in 1) { $null }\n$d = (Get-Date)'
+        'foreach (${file-name} in 1) { $null }\n$d = (Get-Date)',
+        '$b = { Get-Date }\nforeach ($x in 1) { $x }\n& $b',
+        '$b = { Get-Date }\n& { $b = $env:P }\n& $b'
       ]) {
         const result = runPowerShellHook({
           tool_name: 'PowerShell',
