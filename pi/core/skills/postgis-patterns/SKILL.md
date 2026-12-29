@@ -122,13 +122,13 @@ FROM places AS p
 CROSS JOIN LATERAL (
   SELECT z.name
   FROM zones AS z
-  ORDER BY z.area::geography <-> p.location
+  ORDER BY ST_Segmentize(z.area, 0.1)::geography <-> p.location
   LIMIT 1
 ) AS nearest
 WHERE p.id <= 100;
 ```
 
-Cast to `geography` here: `<->` on 4326 geometry ranks by degrees and can pick the wrong zone away from the equator. This query needs the `area::geography` index from [Index the expression you query](#index-the-expression-you-query).
+Rank zones in `geography`: `<->` on 4326 geometry ranks by degrees and can pick the wrong zone away from the equator. `ST_Segmentize` adds a vertex every 0.1 degree so the cast follows the drawn edge; without it, the edge of a zone 1 degree wide can shift by over 100 m. This query needs the matching index from [Index the expression you query](#index-the-expression-you-query).
 
 Geography `<->` measures on a sphere, while `ST_Distance` defaults to the more accurate spheroid. Fetching extra candidates with `<->` and re-sorting them by `ST_Distance` improves near-ties but is still approximate. For a guaranteed order, sort all eligible rows by `ST_Distance`.
 
@@ -145,8 +145,7 @@ GPS error makes a device near an edge flip in and out. Add hysteresis: enter whe
 
 ```sql
 -- True only when the device is more than 50 m outside the zone.
--- ST_Segmentize adds a vertex every 0.1 degree, so geography follows the drawn edge.
--- Without it, the edge of a zone 1 degree wide can shift by over 100 m.
+-- ST_Segmentize keeps the drawn edge when casting to geography.
 SELECT NOT ST_DWithin(
   ST_Segmentize(z.area, 0.1)::geography,
   ST_SetSRID(ST_MakePoint(13.4500, 52.5208), 4326)::geography,
@@ -158,17 +157,15 @@ WHERE z.name = 'Berlin centre';
 
 ### Index the expression you query
 
-An index on a geometry column does not serve a query that casts the column to `geography`. Index the cast itself:
+An index on a geometry column does not serve a query that casts the column to `geography`. Index the exact expression that the query uses:
 
 ```sql
-CREATE INDEX zones_area_geog_gix ON zones USING gist ((area::geography));
+CREATE INDEX zones_area_geog_gix ON zones USING gist ((ST_Segmentize(area, 0.1)::geography));
 
 SELECT id, name
 FROM zones
-WHERE ST_DWithin(area::geography, ST_SetSRID(ST_MakePoint(13.4050, 52.5200), 4326)::geography, 500);
+WHERE ST_DWithin(ST_Segmentize(area, 0.1)::geography, ST_SetSRID(ST_MakePoint(13.4050, 52.5200), 4326)::geography, 500);
 ```
-
-For wide zones, index and query `(ST_Segmentize(area, 0.1)::geography)` instead, for the same reason as the exit check above.
 
 ### Convert from a projected SRID
 
