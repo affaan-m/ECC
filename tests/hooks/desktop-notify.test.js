@@ -4,7 +4,7 @@
 const assert = require('assert');
 const { spawnSync } = require('child_process');
 
-const { quotePowerShellString } = require('../../scripts/hooks/desktop-notify');
+const { extractSummary, quotePowerShellString } = require('../../scripts/hooks/desktop-notify');
 
 function test(name, fn) {
   try {
@@ -49,6 +49,21 @@ function runTests() {
       quotePowerShellString('\u2018\u2019\u201A\u201B'),
       "'\u2018\u2018\u2019\u2019\u201A\u201A\u201B\u201B'"
     );
+  }) ? passed++ : failed++);
+
+  (test('skips bare markup tags in background summarizer messages', () => {
+    assert.strictEqual(
+      extractSummary('<summary>\nBuilt JWT authentication ...\n</summary>'),
+      'Built JWT authentication ...'
+    );
+    assert.strictEqual(extractSummary('<summary>'), 'Done');
+    assert.strictEqual(extractSummary('</summary>\nActual result'), 'Actual result');
+    assert.strictEqual(
+      extractSummary('<summary type="episodic">\n\n  \nBuilt JWT authentication ...\n</summary>'),
+      'Built JWT authentication ...'
+    );
+    assert.strictEqual(extractSummary('<result status="ok"/>'), 'Done');
+    assert.strictEqual(extractSummary('Normal response'), 'Normal response');
   }) ? passed++ : failed++);
 
   const ps = findPowerShell();
