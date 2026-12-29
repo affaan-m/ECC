@@ -154,6 +154,17 @@ function runTests() {
     assert.strictEqual(detectFormatter(workspace), 'prettier');
   });
 
+  run('findProjectRoot: a UTF-8 BOM does not hide the workspace Prettier config', () => {
+    const root = makeTmpDir();
+    const workspace = path.join(root, 'packages', 'web');
+    const source = path.join(workspace, 'src');
+    fs.mkdirSync(source, { recursive: true });
+    fs.writeFileSync(path.join(root, 'biome.json'), '{}');
+    fs.writeFileSync(path.join(workspace, 'package.json'), '\uFEFF{"prettier":{"semi":false}}');
+    assert.strictEqual(findProjectRoot(source), workspace);
+    assert.strictEqual(detectFormatter(workspace), 'prettier');
+  });
+
   run('findProjectRoot: retains the nearest package when no formatter is configured', () => {
     const root = makeTmpDir();
     const workspace = path.join(root, 'packages', 'web');
