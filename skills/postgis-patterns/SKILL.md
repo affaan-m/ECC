@@ -122,13 +122,15 @@ FROM places AS p
 CROSS JOIN LATERAL (
   SELECT z.name
   FROM zones AS z
-  ORDER BY z.area <-> p.location::geometry
+  ORDER BY z.area::geography <-> p.location
   LIMIT 1
 ) AS nearest
 WHERE p.id <= 100;
 ```
 
-`<->` on 4326 geometry ranks by degrees, which is distorted away from the equator. `geography` on both sides ranks in metres, but on a sphere, while `ST_Distance` defaults to the more accurate spheroid. If near-ties matter, fetch extra candidates with `<->`, then re-sort them by `ST_Distance`.
+Cast to `geography` here: `<->` on 4326 geometry ranks by degrees and can pick the wrong zone away from the equator. This query needs the `area::geography` index from [Index the expression you query](#index-the-expression-you-query).
+
+Geography `<->` measures on a sphere, while `ST_Distance` defaults to the more accurate spheroid. Fetching extra candidates with `<->` and re-sorting them by `ST_Distance` improves near-ties but is still approximate. For a guaranteed order, sort all eligible rows by `ST_Distance`.
 
 ### Geofencing
 
