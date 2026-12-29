@@ -515,6 +515,20 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('keeps an environment marker on a single indented requirement', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'setup.cfg', [
+        '[options]',
+        'install_requires =',
+        '    requests; python_version >= "3.9"',
+      ].join('\n'));
+      assert.deepStrictEqual(getPythonDeps(dir), ['requests']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   if (test('reads inline setup.cfg requirements without following file directives', () => {
     const dir = createTempDir();
     try {
