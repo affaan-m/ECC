@@ -91,7 +91,8 @@ function primaryWorktreePath(git) {
 }
 
 function isMainWorktree(worktree, baseBranch, git) {
-  if (worktree.branch === baseBranch) {
+  const baseName = baseBranch?.replace(/^refs\/heads\//, '');
+  if (worktree.branch === baseName) {
     return true;
   }
   if (typeof worktree.isMain === 'boolean') {
@@ -112,15 +113,19 @@ function analyzeWorktree(worktree, options, git) {
   const isMain = isMainWorktree(worktree, baseBranch, git);
 
   const branch = worktree.branch;
+  // Use the commit from worktree list for Git queries. The display name can
+  // also name a tag or a path in the repository.
+  const revision = worktree.head || branch;
+  const baseRef = options.baseRef ?? git.resolveBase?.(baseBranch) ?? baseBranch;
   const dirty = git.isDirty(worktree.path);
-  const aheadBehind = (!isMain && branch) ? git.aheadBehind(branch, baseBranch) : null;
-  const lastCommitMs = branch ? git.lastCommitMs(branch) : null;
+  const aheadBehind = (!isMain && branch) ? git.aheadBehind(revision, baseRef) : null;
+  const lastCommitMs = branch ? git.lastCommitMs(revision) : null;
 
   // Only run conflict prediction when it matters: a clean, ahead branch.
   const ahead = aheadBehind ? aheadBehind.ahead : 0;
   let conflictResult = { conflicted: false, files: [], method: null };
   if (!isMain && !dirty && branch && ahead > 0) {
-    conflictResult = git.predictMergeConflicts(branch, baseBranch, worktree.path);
+    conflictResult = git.predictMergeConflicts(revision, baseRef, worktree.path);
   }
 
   const facts = {
@@ -159,8 +164,9 @@ function buildLifecycleReport(repoRoot, options = {}, deps = {}) {
     : DEFAULT_STALE_MS;
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
 
+  const baseRef = git.resolveBase?.(baseBranch);
   const worktrees = git.listWorktrees().map(worktree =>
-    analyzeWorktree(worktree, { baseBranch, staleThresholdMs, nowMs }, git)
+    analyzeWorktree(worktree, { baseBranch, baseRef, staleThresholdMs, nowMs }, git)
   );
 
   const conflictQueue = worktrees.filter(w => w.state === STATES.CONFLICT);
