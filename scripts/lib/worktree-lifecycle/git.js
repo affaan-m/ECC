@@ -115,6 +115,14 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
       return succeeds(['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]);
     },
 
+    // Short revision names can resolve to tags before branches. Pin the base
+    // once per report, keeping explicit refs and other revision expressions usable.
+    resolveBase(base) {
+      if (base.startsWith('refs/')) return base;
+      return stdoutOf(['show-ref', '--verify', '--hash', `refs/heads/${base}`]) ||
+        stdoutOf(['show-ref', '--verify', '--hash', `refs/remotes/${base}`]) || base;
+    },
+
     // Git 2.36+ NUL-delimited porcelain preserves whitespace within paths.
     listWorktrees() {
       const result = run(['worktree', 'list', '--porcelain', '-z']);
