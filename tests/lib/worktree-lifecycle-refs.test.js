@@ -6,9 +6,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const { createGitRunner } = require('../../scripts/lib/worktree-lifecycle/git');
 const { buildLifecycleReport, planCleanup, STATES } = require('../../scripts/lib/worktree-lifecycle/lifecycle');
 
-test('a worktree branch stays unmerged when a path or tag has the same name', t => {
+function createFixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-wl-refs-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const main = path.join(root, 'repo');
@@ -35,6 +36,13 @@ test('a worktree branch stays unmerged when a path or tag has the same name', t 
   };
   commit(main, 'base');
   git(main, 'worktree', 'add', '-q', '-b', 'docs', linked);
+  return { main, linked, git, commit };
+}
+
+test('a worktree branch stays unmerged when a path or tag has the same name', t => {
+  const fixture = createFixture(t);
+  if (!fixture) return;
+  const { main, linked, git, commit } = fixture;
   commit(linked, 'linked change');
   commit(main, 'main change');
 
@@ -56,4 +64,24 @@ test('a worktree branch stays unmerged when a path or tag has the same name', t 
     assert.equal(worktree.state, STATES.CONFLICT);
     assert.deepEqual(planCleanup(report).remove, []);
   }
+});
+
+test('cleanup keeps a worktree that gained a commit after it was listed', t => {
+  const fixture = createFixture(t);
+  if (!fixture) return;
+  const { main, linked, commit } = fixture;
+  const git = createGitRunner(main);
+  const snapshot = git.listWorktrees();
+  assert.deepEqual(planCleanup(buildLifecycleReport(main)).remove.map(w => w.branch), ['docs']);
+
+  commit(linked, 'concurrent change');
+  const report = buildLifecycleReport(main, {}, { git: { ...git, listWorktrees: () => snapshot } });
+  const worktree = report.worktrees.find(w => w.branch === 'docs');
+  assert.equal(worktree.dirty, false);
+  assert.equal(worktree.state, STATES.IDLE);
+  assert.deepEqual(planCleanup(report).keep.map(w => w.branch), ['docs']);
+  assert.deepEqual(planCleanup(report).remove, []);
+  assert.equal(worktree.ahead, null);
+  assert.equal(worktree.behind, null);
+  assert.equal(buildLifecycleReport(main).worktrees.find(w => w.branch === 'docs').ahead, 1);
 });
