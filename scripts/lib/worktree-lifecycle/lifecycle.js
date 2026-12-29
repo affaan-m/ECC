@@ -14,7 +14,7 @@ const DEFAULT_STALE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 //   merge-ready   - ahead of base, clean, no predicted conflicts
 //   merged        - fully merged into base (ahead == 0), safe to clean
 //   stale         - clean + no recent activity past the stale threshold
-//   idle          - clean, behind/even with base, nothing to merge
+//   idle          - no cleanup recommendation, including an unverified HEAD
 const STATES = Object.freeze({
   MAIN: 'main',
   DETACHED: 'detached',
@@ -108,6 +108,15 @@ function isMainWorktree(worktree, baseBranch, git) {
   return Boolean(primary) && normalizeWorktreePath(candidate) === normalizeWorktreePath(primary);
 }
 
+function verifyCleanupCandidate(git, worktree) {
+  if (worktree.state !== STATES.MERGED || git.headMatches?.(worktree.path, worktree.head)) {
+    return worktree;
+  }
+
+  // A commit after worktree list can leave the tree clean but invalidate the counts.
+  return { ...worktree, state: STATES.IDLE, ahead: null, behind: null };
+}
+
 function analyzeWorktree(worktree, options, git) {
   const { baseBranch, staleThresholdMs, nowMs } = options;
   const isMain = isMainWorktree(worktree, baseBranch, git);
@@ -141,7 +150,7 @@ function analyzeWorktree(worktree, options, git) {
   const state = classifyWorktree(facts, { staleThresholdMs, nowMs });
   const ageMs = lastCommitMs !== null ? Math.max(0, nowMs - lastCommitMs) : null;
 
-  return {
+  return verifyCleanupCandidate(git, {
     path: worktree.path,
     branch: branch || null,
     state,
@@ -153,7 +162,7 @@ function analyzeWorktree(worktree, options, git) {
     ageMs,
     conflictFiles: conflictResult.files,
     conflictMethod: conflictResult.method
-  };
+  });
 }
 
 function buildLifecycleReport(repoRoot, options = {}, deps = {}) {

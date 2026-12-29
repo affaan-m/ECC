@@ -137,7 +137,7 @@ test('git.aheadBehind + lastCommitMs parse rev-list/log output', () => {
   assert.strictEqual(git.aheadBehind('ghost', 'main'), null);
 });
 
-function fullRepoGit() {
+function fullRepoGit(mergedHead = { stdout: 'd\n' }) {
   const recent = Math.floor((NOW - 1 * DAY) / 1000);
   const old = Math.floor((NOW - 30 * DAY) / 1000);
   return fakeGit('/repo', {
@@ -160,6 +160,7 @@ function fullRepoGit() {
     'log -1 --format=%ct c': { stdout: `${recent}\n` },
     'merge-tree --write-tree --name-only -z main c': { status: 1, stdout: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\0src/x.js\0' },
     // merged: 0 ahead
+    'rev-parse --verify HEAD': mergedHead,
     'rev-list --left-right --count main...d': { stdout: '4\t0\n' },
     'log -1 --format=%ct d': { stdout: `${recent}\n` },
     // stale: unmerged (2 ahead), clean merge, but old/inactive => salvage candidate
@@ -203,6 +204,11 @@ test('planCleanup removes merged + stale-clean, preserves dirty + unmerged', () 
   assert.ok(keptBranches.includes('dirty'), 'dirty preserved');
   assert.ok(keptBranches.includes('ready'), 'unmerged merge-ready preserved');
   assert.ok(keptBranches.includes('conflict'), 'conflict preserved');
+});
+
+test('cleanup keeps a worktree when HEAD verification fails', () => {
+  const git = fullRepoGit({ status: 1, stdout: 'd\n' });
+  assert.deepStrictEqual(planCleanup(buildLifecycleReport('/repo', { nowMs: NOW }, { git })).remove, []);
 });
 
 test('CLI parseArgs handles flags and valued options', () => {
