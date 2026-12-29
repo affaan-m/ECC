@@ -71,11 +71,17 @@ const f=path.join(os.homedir(),".claude","metrics","costs.jsonl");
 if(!fs.existsSync(f)){console.log("cost log not found: "+f);process.exit(0);}
 const rows=fs.readFileSync(f,"utf8").split(/\r?\n/).filter(Boolean).map(l=>{try{return JSON.parse(l)}catch{return null}}).filter(Boolean);
 const bySession=new Map();
-for(const r of rows){const k=r.session_id||r.transcript_path||r.timestamp;const p=bySession.get(k);if(!p||String(r.timestamp)>String(p.timestamp))bySession.set(k,r);}
-const latest=[...bySession.values()];
-const cost=r=>Number(r.estimated_cost_usd)||0, day=r=>String(r.timestamp||"").slice(0,10), sum=a=>a.reduce((s,r)=>s+cost(r),0), f4=n=>"$"+n.toFixed(4);
+const at=r=>String(r.timestamp||"");
+rows.sort((a,b)=>at(a)<at(b)?-1:at(a)>at(b)?1:0);
+for(const r of rows){const k=r.session_id||r.transcript_path||r.timestamp;if(!bySession.has(k))bySession.set(k,[]);bySession.get(k).push(r);}
+const latest=[...bySession.values()].map(s=>s[s.length-1]);
+const cost=r=>Number(r.estimated_cost_usd)||0, day=r=>at(r).slice(0,10), sum=a=>a.reduce((s,r)=>s+cost(r),0), f4=n=>"$"+n.toFixed(4);
+// Each day gets what a session added that day. Going back from the last row, a
+// higher earlier row counts only up to the later ones, so the days add up to the total.
+const days=new Map();
+for(const s of bySession.values()){let c=cost(s[s.length-1]);for(let i=s.length-1;i>=0;i--){const before=i?Math.min(c,cost(s[i-1])):0;days.set(day(s[i]),(days.get(day(s[i]))||0)+c-before);c=before;}}
 const today=new Date().toISOString().slice(0,10), yest=new Date(Date.now()-864e5).toISOString().slice(0,10);
-console.log("today: "+f4(sum(latest.filter(r=>day(r)===today)))+" | yesterday: "+f4(sum(latest.filter(r=>day(r)===yest)))+" | total: "+f4(sum(latest))+" ("+latest.length+" sessions)");
+console.log("today: "+f4(days.get(today)||0)+" | yesterday: "+f4(days.get(yest)||0)+" | total: "+f4(sum(latest))+" ("+latest.length+" sessions)");
 const m=new Map();for(const r of latest){const k=r.model||"(unknown)";m.set(k,(m.get(k)||0)+cost(r));}
 console.log("by model:");[...m.entries()].sort((a,b)=>b[1]-a[1]).forEach(([k,v])=>console.log("  "+f4(v)+"  "+k));
 '
@@ -94,6 +100,8 @@ with four decimals, larger amounts with two.
 
 - Do not sum every row — they are cumulative per session; reduce to the latest
   row per `session_id` first.
+- Do not book a session's whole cost on the day of its last row. For spend by day,
+  use the increase since the session's previous row.
 - Do not estimate costs from raw token counts when `estimated_cost_usd` is present.
 - Do not assume the log exists without checking.
 - Do not hard-code current model pricing in user-facing answers.
