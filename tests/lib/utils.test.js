@@ -1517,6 +1517,7 @@ function runTests() {
         'node --version \'"\' "& echo INJECTED"',
         'node --version \'^"& echo INJECTED & rem ^"\'',
         'node --version ^"& echo INJECTED ^"',
+        'node --version \'^^"safe" & echo INJECTED "safe^^"\'',
       ];
       for (const cmd of cases) {
         const result = utils.runCommand(cmd);

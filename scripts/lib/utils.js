@@ -532,7 +532,7 @@ function runCommand(cmd, options = {}) {
     for (let i = 0; i < cmd.length; i++) {
       const ch = cmd[i];
       if (!inWinDouble && ch === '^' && i + 1 < cmd.length) {
-        if (cmd[i + 1] === '"') {
+        if (cmd[i + 1] === '^' || cmd[i + 1] === '"') {
           i++;
           continue;
         }
