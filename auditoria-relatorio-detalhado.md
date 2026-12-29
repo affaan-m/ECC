@@ -697,9 +697,9 @@ Apenas o repositório **ECC** (o próprio) possui agents/, skills/, commands/, h
 
 ---
 
-### 5.1 Status da Sincronização Notion
+### 5.1 Status da Sincronização Notion (verificado via Orca/Brave)
 
-**Fonte:** confirmação do usuário em 28/12/2026 — a API de sincronização Notion já foi feita e a sincronização está em andamento. Condição estabelecida: se for descoberto que a API não está funcionando, ela será refeita.
+**Fonte:** confirmação do usuário em 28/12/2026 — a API de sincronização Notion já foi feita e a sincronização está em andamento. Navegação direta na página root realizada em 29/12/2026 via Orca computer-use (Brave, janela id:132528, --restore-window autorizado pelo usuário). Condição estabelecida: se for descoberto que a API não está funcionando, ela será refeita.
 
 #### Repositórios com relação ao Notion
 
@@ -710,6 +710,50 @@ Apenas o repositório **ECC** (o próprio) possui agents/, skills/, commands/, h
 | **aio-hub** | ADRs referenciam documentos do Notion (ADR-CTO-001, AIO-TECH-CONTRACT-001, AIO-TECH-AUDIT-009) | ❌ Não | Apenas referência cruzada; nenhum ADR autorizado sem readback do Notion |
 | **ai-business-studio** | MCP/notion apenas no catálogo `.aiox-core` (vendorizado, não configurado) | ❌ Não | Não configurado |
 | Outros 10 repos | Sem referência ao Notion | ❌ Não | Não aplicável |
+
+#### Conexão Notion API (verificada na página de desenvolvedor)
+
+- **Conexão:** "AIO All-Repos Sync" (https://app.notion.com/developers/connections/42efd84a-d777-81d3-9ce6-00276866878b)
+- **ID do cliente:** `42ed872b-594c-8198-89eb-00376e1c9ce4`
+- **Funções ativas:** Ler, Atualizar, Inserir conteúdo (todas "on")
+- **Espaço:** `4aefd84a-d777-8153-ac48-000351f20537`
+- **Agentes adicionados:** nenhum
+- **Token:** `NOTION_TOKEN` via env var
+
+#### Página root verificada (03 — AIO DIGITAL OFFICE)
+
+- **URL:** https://app.notion.com/p/03-AIO-DIGITAL-OFFICE-411fd84ad77781059be2d99dd7e6c1b7
+- **Título:** 03 — AIO DIGITAL OFFICE
+- **Backlinks:** 4 páginas fazem link para esta página
+- **Conteúdo visível:**
+  - Prazo: relatórios de presença de Box e Google Drive até 11:00; não atribuir prazo/obrigação nova ao AG-09
+  - Incompatibilidade anterior: considerada RESOLVIDA pelo CEO; não reabrir como pendência
+  - TESTADO / VERIFICADO: execução ponta a ponta da v2 e readback da primeira gravação pelo Dropbox Steward ainda dependem de evidência operacional posterior
+  - Próximo gate aprovado — avaliação operacional somente leitura
+  - CEO autorizou avançar para a avaliação operacional da arquitetura de agentes, usando a auditoria da Área 01 como caso de validação
+
+#### Escopo proposto (6 itens, na página root)
+
+| # | Item | Status |
+|---|------|--------|
+| 1 | AG-09: produzir matriz e relatório localmente, com proveniência, classificação e limites explícitos | Pendente |
+| 2 | Box Steward: publicar relatório de presença no prazo de 11:00 e fornecer evidência de entrega | Pendente |
+| 3 | Google Drive Steward: publicar relatório de presença no prazo de 11:00 e fornecer evidência de entrega | Pendente |
+| 4 | Dropbox Steward: receber os resultados e realizar, como único agente escritor autorizado neste fluxo, os registros em 99 e PENDENCIAS-ABERTAS.md; comprovar readback | Pendente |
+| 5 | AG-17: revisar independentemente evidências, classificação, responsabilidades e consistência do resultado | Pendente |
+| 6 | Coordenação: demonstrar rastreabilidade da origem do relatório até o registro final, sem escrita duplicada, responsabilidade ambígua ou promoção automática de conteúdo a canônico | Pendente |
+
+#### Critério de conclusão
+
+Evidência individual de cada agente, horários/entregas observados, confirmação de recebimento, readback da gravação do Dropbox Steward e revisão de AG-17. Distinguir execução reportada, TESTED e VERIFIED. Qualquer falha deve ser classificada como skill, rotina, permissão, capacidade ou coordenação, sem criar nova skill/rotina automaticamente.
+
+#### Limites declarados na página root
+
+A avaliação é somente leitura quanto às fontes, exceto a gravação documental já atribuída ao Dropbox Steward em 99 e PENDENCIAS-ABERTAS.md. **Não autoriza mover, excluir, renomear, sobrescrever, converter, sincronizar ou reorganizar arquivos.** Não amplia permissões nem cria novas rotinas.
+
+#### Estado do gate
+
+APPROVED para avaliação; DISPATCHED não confirmado; IMPLEMENTED/TESTED/VERIFIED aguardando evidências.
 
 #### Infraestrutura de sync existente (`aio-digital-office`)
 
@@ -739,7 +783,7 @@ Se a sincronização Notion for descoberta como não funcionando, os pontos a re
 | Commit `auditoria-relatorio-detalhado.md` | Pendente | Arquivo está untracked no working tree |
 | Merge PR #4606 (`affaan-m/ECC`) | Pendente | Aguarda mantenedor com write access; usuário `wfjajara` tem 403 no push direto |
 | Auditoria de conteúdo profunda | Completa | Este relatório cobre todos os 23 repos com revisão qualitativa |
-| Status sincronização Notion | Em andamento | API feita, sincronização em andamento (confirmação usuário 28/12/2026); se não estiver funcionando, refazer a API |
+| Status sincronização Notion | Verificado | Conexão ativa (token, funções Ler/Atualizar/Inserir "on"); página root "03 — AIO DIGITAL OFFICE" lida via Orca/Brave em 29/12/2026; 6 itens de escopo pendentes na página root |
 
 ---
 
