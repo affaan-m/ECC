@@ -211,8 +211,9 @@ function runTests() {
       hangPath,
       [
         '#!/bin/sh',
-        '# ignores "$@"; would run for the full sleep without a probe timeout',
-        'sleep 300',
+        '# Ignores "$@" and blocks. exec replaces the shell with sleep, so the probe',
+        '# timeout kills the sleeper itself and leaves no child process behind.',
+        'exec sleep 300',
         ''
       ].join('\n'),
       'utf8'
@@ -223,14 +224,14 @@ function runTests() {
       const shell = withEnv({ BASH: hangPath }, () => observeRunner.findShellBinary());
       const elapsed = Date.now() - start;
 
+      assert.ok(shell, 'findShellBinary must fall through to a working shell after the hung candidate');
+      assert.notStrictEqual(shell, hangPath, 'findShellBinary must not return the wedged candidate');
       assert.ok(
-        elapsed < 10000,
-        `findShellBinary took ${elapsed}ms; a hung probe must be bounded (~${observeRunner.SHELL_PROBE_TIMEOUT_MS}ms per candidate)`
+        elapsed >= observeRunner.SHELL_PROBE_TIMEOUT_MS - 500,
+        `findShellBinary returned after only ${elapsed}ms; the hung candidate must be waited out (~${observeRunner.SHELL_PROBE_TIMEOUT_MS}ms)`
       );
-      if (shell) {
-        const working = spawnSync(shell, ['-c', ':'], { stdio: 'ignore', timeout: 5000 });
-        assert.strictEqual(working.status, 0, `findShellBinary must only return a working shell, got ${shell}`);
-      }
+      const working = spawnSync(shell, ['-c', ':'], { stdio: 'ignore', timeout: 5000 });
+      assert.strictEqual(working.status, 0, `findShellBinary must only return a working shell, got ${shell}`);
     } finally {
       fs.rmSync(hangPath, { force: true });
     }
