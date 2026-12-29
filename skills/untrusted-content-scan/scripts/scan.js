@@ -48,6 +48,8 @@ const TEXT_ONLY = new Set(['textarea', 'title']);
 
 // Pixels in each CSS unit, close enough to tell readable text from hidden text.
 const UNIT_PX = { px: 1, pt: 4 / 3, pc: 16, rem: 16, in: 96, cm: 38, mm: 3.8, q: 0.95, vw: 10, vh: 8, vmin: 8, vmax: 10 };
+// Units that are a share of the font size around the element.
+const UNIT_RATIO = { em: 1, '%': 0.01, ex: 0.5, ch: 0.5 };
 const DEFAULT_FONT_PX = 16;
 const MIN_FONT_PX = 3;
 // A `font` that is one of these words is a normal size.
@@ -78,21 +80,18 @@ function readAttributes(source) {
   return attributes;
 }
 
-/** A `font-size` in pixels, or undefined if it is not a size this can work out. */
-function readFontSize(text, parentPx) {
-  const [, number, unit] = /^(\d+(?:\.\d+)?|\.\d+)([a-z]+|%)?$/.exec(text) || [];
+/** A `font-size` as `px`, or as a `ratio` of the size around it. Undefined if it is not a size this can work out. */
+function readFontSize(text) {
+  const [, number, unit = ''] = /^(\d+(?:\.\d+)?|\.\d+)([a-z]+|%)?$/.exec(text) || [];
   if (number !== undefined) {
-    // The cap keeps a huge size from becoming Infinity, which has no product with a parent of size zero.
-    const size = Math.min(Number(number), 1e6);
-    if (size === 0) return 0;
-    if (unit === 'em') return size * parentPx;
-    if (unit === '%') return size * parentPx / 100;
-    if (unit === 'ex' || unit === 'ch') return size * parentPx / 2;
-    return Object.hasOwn(UNIT_PX, unit || '') ? size * UNIT_PX[unit] : undefined;
+    const size = Number(number);
+    if (size === 0) return { px: 0 };
+    if (Object.hasOwn(UNIT_RATIO, unit)) return { ratio: size * UNIT_RATIO[unit] };
+    return Object.hasOwn(UNIT_PX, unit) ? { px: size * UNIT_PX[unit] } : undefined;
   }
-  if (text === 'smaller') return parentPx / 1.2;
-  if (text === 'larger') return parentPx * 1.2;
-  return /^(?:(?:x{0,3}-)?(?:small|large)|medium|initial)$/.test(text) ? DEFAULT_FONT_PX : undefined;
+  if (text === 'smaller') return { ratio: 1 / 1.2 };
+  if (text === 'larger') return { ratio: 1.2 };
+  return /^(?:(?:x{0,3}-)?(?:small|large)|medium|initial)$/.test(text) ? { px: DEFAULT_FONT_PX } : undefined;
 }
 
 /** The declarations in a `style` attribute. A later one wins, unless only the earlier one is `!important`. */
@@ -100,7 +99,8 @@ function readStyle(style) {
   const css = new Map();
   const important = new Set();
   const plain = style
-    .replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '')
+    // Quoted text, such as a font name, never affects whether the element shows, but it can hold a `;` or `!`.
+    .replace(/\/\*[\s\S]*?(?:\*\/|$)|"[^"\n]*(?:"|$|(?=\n))|'[^'\n]*(?:'|$|(?=\n))/g, match => (match[0] === '/' ? '' : '""'))
     .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex) => String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10FFFF)));
   for (const declaration of plain.toLowerCase().split(';')) {
     const colon = declaration.indexOf(':');
@@ -126,9 +126,9 @@ function readStyle(style) {
 /**
  * How an element affects whether its text shows. `always` hides everything in it.
  * The other two are inherited, so an element inside can set them back to visible.
- * They are undefined when the element does not set them. `parentPx` is the font size around it.
+ * They are undefined when the element does not set them.
  */
-function readHiding(source, parentPx) {
+function readHiding(source) {
   if (!/hidden|style/i.test(source)) return {};
   const attributes = readAttributes(source);
   const css = readStyle(attributes.get('style') || '');
@@ -153,7 +153,7 @@ function readHiding(source, parentPx) {
   if (/^(?:hidden|collapse)$/.test(value('visibility'))) visibility = true;
   else if (value('visibility') === 'visible') visibility = false;
 
-  return { always, visibility, fontSize: readFontSize(value('font-size'), parentPx) };
+  return { always, visibility, fontSize: readFontSize(value('font-size')) };
 }
 
 /** Index of the `>` that ends the tag, or -1. A quote only opens a value after `=`. */
@@ -183,8 +183,7 @@ function findClosingTag(source, name, position) {
 
 /** The elements that are open at one point in the page, and whether they hide the text there. */
 class OpenElements {
-  constructor(isHtml) {
-    this.isHtml = isHtml;
+  constructor() {
     this.stack = [];
     this.positions = new Map();
     this.always = 0;
@@ -208,13 +207,16 @@ class OpenElements {
     return this.always > 0 || Boolean(this.current('visibility')) || this.fontPx < MIN_FONT_PX;
   }
 
-  /** Open an element. `source` is the text of its attributes. */
-  push(name, source) {
-    const hiding = this.isHtml && name === 'template' ? { always: true } : readHiding(source, this.fontPx);
+  /** Open an element. `styles` comes from readHiding. It is read once, because an element can be reopened many times. */
+  push(name, styles) {
+    const { px, ratio } = styles.fontSize || {};
+    // Zero stays zero, even when the ratio is too large for a number.
+    const fontSize = ratio === undefined ? px : this.fontPx && ratio * this.fontPx;
+    const hiding = { always: styles.always, visibility: styles.visibility, fontSize };
     const index = this.stack.length;
     const parent = this.stack.at(-1) || { special: -1, stopsLi: -1 };
     const element = {
-      name, source, hiding, setters: [],
+      name, styles, hiding, setters: [],
       hides: Boolean(hiding.always || hiding.visibility || hiding.fontSize < MIN_FONT_PX),
       special: SPECIAL.has(name) ? index : parent.special,
       stopsLi: SPECIAL.has(name) && !LI_CLOSES_THROUGH.has(name) ? index : parent.stopsLi
@@ -261,8 +263,8 @@ class OpenElements {
     }
     if (!SCOPE.includes(name) && name !== 'tr') {
       const inOrder = [...reopened.true, ...reopened.false].sort(([a], [b]) => a - b);
-      // A relative font size now depends on a different parent, so read the styles again.
-      for (const [, element] of inOrder) this.push(element.name, element.source);
+      // This also works out a relative font size again, from the new parent.
+      for (const [, element] of inOrder) this.push(element.name, element.styles);
     }
     return shown;
   }
@@ -314,7 +316,7 @@ function splitMarkup(source, isHtml) {
   const visible = [];
   const hidden = [];
   const removed = { hiddenElements: 0, comments: 0 };
-  const elements = new OpenElements(isHtml);
+  const elements = new OpenElements();
   let position = 0;
   let commentsClose = true;
   let nextClose = -1;
@@ -404,7 +406,7 @@ function splitMarkup(source, isHtml) {
     const wasHidden = elements.isHidden;
     const isOutermost = elements.hiders === 0;
     const before = { position: start, visible: visible.length, hidden: hidden.length, removed: { ...removed } };
-    elements.push(name, body);
+    elements.push(name, isHtml && name === 'template' ? { always: true } : readHiding(body));
     const startsHidden = !wasHidden && elements.isHidden;
     if (isOutermost && elements.hiders > 0) beforeHidden = before;
     if (startsHidden) {

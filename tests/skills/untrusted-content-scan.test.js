@@ -136,6 +136,10 @@ test('works out inline styles the way browsers do', () => {
     // A display style overrides the hidden attribute, but only on the same element
     ['<p hidden style="display:block">shown</p>', 'shown'],
     ['<p style="display:none!nonsense">shown</p>', 'shown'],
+    // Quoted text in a style is not a priority or the end of a declaration
+    [`<p style='font:0px "a!b"'>secret</p>shown`, 'shown'],
+    [`<p style='font-family:"a;b";display:none'>secret</p>shown`, 'shown'],
+    [`<p style='font-family:";display:none;"'>shown</p>`, 'shown'],
     ['<p hidden style="display:nonsense">secret</p>shown', 'shown'],
     ['<div hidden><p style="display:block">secret</p></div>shown', 'shown'],
     // The font shorthand sets the size
@@ -146,6 +150,7 @@ test('works out inline styles the way browsers do', () => {
     ['<div style="font-size:0"><b style="font:caption">shown</b><b style="font:inherit">secret</b></div>', 'shown'],
     // Relative sizes depend on the size around them
     [`<div style="font-size:0"><b style="font-size:${'9'.repeat(400)}em">secret</b></div>shown`, 'shown'],
+    ['<div style="font-size:.000002px"><b style="font-size:2000000em">shown</b></div>', 'shown'],
     // An unclosed <b> carries on after its paragraph, with a new size around it
     ['<p style="font-size:1px"><b style="font-size:50%">secret</p>shown', 'shown'],
     ['<p style="font-size:100px"><b style="font-size:10%">shown</p>secret', 'shown'],
@@ -273,8 +278,13 @@ test('stays fast on input built to be slow', () => {
   const size = 200000;
   const inputs = ['<'.repeat(size), '<a "'.repeat(size / 4), '<a ="'.repeat(size / 5), `${'<a ="'.repeat(200)}'>`.repeat(200), '<!--'.repeat(size / 4), '<a>'.repeat(size / 3) + '</b>'.repeat(size / 4),
     '<div><b hidden>'.repeat(size / 15) + '</div>'.repeat(size / 15), '<b hidden><section></b>'.repeat(size / 23), '<template>'.repeat(size / 10), '<!-- --!'.repeat(size / 8),
-    '<textarea>'.repeat(size / 10), `<b><div hidden>${'<a>'.repeat(size / 6)}${'</b>'.repeat(size / 8)}`, 'send '.repeat(size / 5), 'ignore all '.repeat(size / 11), ' '.repeat(size), '\u001B]'.repeat(size / 2), '&'.repeat(size),
+    '<textarea>'.repeat(size / 10),
+    `<b><div hidden>${'<a>'.repeat(size / 6)}${'</b>'.repeat(size / 8)}`, 'send '.repeat(size / 5), 'ignore all '.repeat(size / 11), ' '.repeat(size), '\u001B]'.repeat(size / 2), '&'.repeat(size),
     `<p style="${'/* '.repeat(size / 3)}">x</p>`];
+  // Each end tag here reopens the <b>, so its long attributes must be read only once.
+  for (const start of ['style="font-size:16px;', 'style="font-size:', 'hidden title="', 'style="/*', 'style="font-family:\'']) {
+    inputs.push(`${'<div>'.repeat(5000)}<b ${start}${'9'.repeat(size * 5)}">${'</div>'.repeat(5000)}`);
+  }
   for (const input of inputs) {
     for (const isHtml of [true, false]) {
       const started = Date.now();
