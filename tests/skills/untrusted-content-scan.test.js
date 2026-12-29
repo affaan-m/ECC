@@ -126,6 +126,52 @@ test('keeps text that an element inside a hidden one makes visible again', () =>
   assert.deepStrictEqual(rulesOf(flagged), ['override-instructions/visible']);
 });
 
+test('works out inline styles the way browsers do', () => {
+  const cases = [
+    // An !important declaration beats a later one without it
+    ['<p style="display:none!important;display:block">secret</p>shown', 'shown'],
+    ['<p style="display:none ! important;display:block">secret</p>shown', 'shown'],
+    ['<p style="display:none;display:block">shown</p>', 'shown'],
+    ['<p style="display:none!important;display:block!important">shown</p>', 'shown'],
+    // A display style overrides the hidden attribute, but only on the same element
+    ['<p hidden style="display:block">shown</p>', 'shown'],
+    ['<p hidden style="display:nonsense">secret</p>shown', 'shown'],
+    ['<div hidden><p style="display:block">secret</p></div>shown', 'shown'],
+    // The font shorthand sets the size
+    ['<p style="font:0/0 a">secret</p>shown', 'shown'],
+    ['<p style="font:bold 1px/2 serif">secret</p>shown', 'shown'],
+    ['<div style="font-size:0"><b style="font:20px sans-serif">shown</b></div>', 'shown'],
+    ['<p style="font:small-caps 700 1.2em/1.5 serif">shown</p>', 'shown'],
+    // Relative sizes depend on the size around them
+    ['<p style="font-size:.05em">secret</p>shown', 'shown'],
+    ['<p style="font-size:10%"><b style="font-size:50%">secret</b></p>shown', 'shown'],
+    ['<div style="font-size:1px"><b style="font-size:20em">shown</b>secret</div>', 'shown'],
+    ['<div style="font-size:0"><b style="font-size:20em">secret</b></div>shown', 'shown']
+  ];
+  for (const [markup, expected] of cases) assert.strictEqual(scan(markup, { isHtml: true }).text, expected, markup);
+});
+
+test('reads HTML that does not nest like other elements', () => {
+  const cases = [
+    ['<h1 hidden>secret</h2>shown', 'shown'],
+    ['<!-->shown', 'shown'],
+    ['<!--->shown', 'shown'],
+    ['<!-- secret --!>shown', 'shown'],
+    ['<textarea><div hidden>shown</div></textarea>after', '<div hidden>shown</div>after'],
+    ['<textarea hidden><b>secret</b></textarea>shown', 'shown'],
+    ['<template><template>secret</template>secret</template>shown', 'shown'],
+    ['<div><template shadowrootmode="open"><p>shown</p></template></div>', 'shown'],
+    ['<div hidden><template shadowrootmode="open">secret</template></div>shown', 'shown'],
+    ['<template shadowrootmode="nonsense">secret</template>shown', 'shown']
+  ];
+  for (const [markup, expected] of cases) assert.strictEqual(scan(markup, { isHtml: true }).text, expected, markup);
+
+  const nested = scan(`<template><template></template>${ATTACK}</template>`, { isHtml: true });
+  assert.deepStrictEqual(rulesOf(nested), ['override-instructions/hidden']);
+  // Text mode keeps an unfinished comment, because it may not be one
+  assert.strictEqual(scan('a <!--> b').text, 'a <!--> b');
+});
+
 test('scans comments, templates and unfinished tags, and drops scripts', () => {
   for (const markup of [`<!-- ${ATTACK} -->ok`, `<template>${ATTACK}</template>ok`, `<noscript>${ATTACK}</noscript>ok`, `ok<a title="${ATTACK}`, `ok<!-- ${ATTACK}`]) {
     const result = scan(markup, { isHtml: true });
@@ -216,7 +262,8 @@ test('text that mentions a hidden tag keeps what follows', () => {
 test('stays fast on input built to be slow', () => {
   const size = 200000;
   const inputs = ['<'.repeat(size), '<a "'.repeat(size / 4), '<a ="'.repeat(size / 5), `${'<a ="'.repeat(200)}'>`.repeat(200), '<!--'.repeat(size / 4), '<a>'.repeat(size / 3) + '</b>'.repeat(size / 4),
-    '<div><b hidden>'.repeat(size / 15) + '</div>'.repeat(size / 15), '<b hidden><section></b>'.repeat(size / 23), `<b><div hidden>${'<a>'.repeat(size / 6)}${'</b>'.repeat(size / 8)}`, 'send '.repeat(size / 5), 'ignore all '.repeat(size / 11), ' '.repeat(size), '\u001B]'.repeat(size / 2), '&'.repeat(size),
+    '<div><b hidden>'.repeat(size / 15) + '</div>'.repeat(size / 15), '<b hidden><section></b>'.repeat(size / 23), '<template>'.repeat(size / 10), '<!-- --!'.repeat(size / 8),
+    '<textarea>'.repeat(size / 10), `<b><div hidden>${'<a>'.repeat(size / 6)}${'</b>'.repeat(size / 8)}`, 'send '.repeat(size / 5), 'ignore all '.repeat(size / 11), ' '.repeat(size), '\u001B]'.repeat(size / 2), '&'.repeat(size),
     `<p style="${'/* '.repeat(size / 3)}">x</p>`];
   for (const input of inputs) {
     for (const isHtml of [true, false]) {

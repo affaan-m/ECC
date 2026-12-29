@@ -1,7 +1,7 @@
 {
   "coverage": {
-    "skills": 331,
-    "withTriggers": 45
+    "skills": 330,
+    "withTriggers": 44
   },
   "generatedAt": "2026-12-21T12:11:19.440Z",
   "id": "skill-triggers@1",
@@ -10,7 +10,7 @@
     "id": "hand-seeded",
     "source": "manual-curation-pending-regeneration"
   },
-  "registryDigest": "dde13bb0f8c70c1d133c07e66e5026438ea0cfe684685b629625cbb47206e4e7",
+  "registryDigest": "7ea1061764daf3fde8b177033eb8f7e0e7bd164fa15de90561a6342082ff9652",
   "schemaVersion": 1,
   "triggers": {
     "skill:agent-runtime-gateway-smoke-test": [
@@ -238,18 +238,6 @@
       "oci sbom provenance",
       "microvm container"
     ],
-    "skill:postgis-patterns": [
-      "postgis query",
-      "geofence check",
-      "find places within radius",
-      "nearest neighbor postgis",
-      "point in polygon sql",
-      "geometry vs geography",
-      "srid mismatch",
-      "gist spatial index",
-      "st dwithin slow",
-      "store locator sql"
-    ],
     "skill:postgres-patterns": [
       "slow postgres query",
       "query optimization",
@@ -409,5 +397,5 @@
       "yoruba accents not rendering"
     ]
   },
-  "triggersDigest": "67876d1237e43389024fee7bf5c10f859f23593ac6b9d82141a198c413621e98"
+  "triggersDigest": "1d0061065015bf52b8edf96ccba870f1598a2cb75482419a2e8daa939fb1b678"
 }

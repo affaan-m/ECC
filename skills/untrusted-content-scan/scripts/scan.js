@@ -41,6 +41,16 @@ const FORMATTING = new Set('a b big code em font i nobr s small strike strong tt
 // An inline end tag does not close these. All of them except LI_CLOSES_THROUGH also stop `<li>` closing an earlier item.
 const SPECIAL = new Set([...CLOSES_P, ...ROWS, ...SCOPE, ...DROPPED, 'body', 'button', 'head', 'html', 'iframe', 'select', 'textarea', 'title']);
 const LI_CLOSES_THROUGH = new Set(['address', 'div', 'p']);
+const HEADINGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'];
+// A tag inside one of these is text, not an element.
+const TEXT_ONLY = new Set(['textarea', 'title']);
+
+// Pixels in each CSS unit, close enough to tell readable text from hidden text.
+const UNIT_PX = { px: 1, pt: 4 / 3, pc: 16, rem: 16, in: 96, cm: 38, mm: 3.8, q: 0.95, vw: 10, vh: 8, vmin: 8, vmax: 10 };
+const DEFAULT_FONT_PX = 16;
+const MIN_FONT_PX = 3;
+// The size in a `font` shorthand comes before the font family, and before any line height.
+const FONT_SHORTHAND_SIZE = /(?:^|\s)((?:\d+(?:\.\d+)?|\.\d+)(?:[a-z]+|%)|0+|(?:x{0,3}-)?(?:small|large)|medium|smaller|larger)(?=\s*\/|\s+\S)/;
 
 const ENTITIES = {
   amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
@@ -65,27 +75,63 @@ function readAttributes(source) {
   return attributes;
 }
 
-/**
- * How an element affects whether its text shows. `always` hides everything in it.
- * The other two are inherited, so an element inside can set them back to visible.
- * They are undefined when the element does not set them.
- */
-function readHiding(source) {
-  if (!/hidden|style/i.test(source)) return {};
-  const attributes = readAttributes(source);
+/** A `font-size` in pixels, or undefined if it is not a size this can work out. */
+function readFontSize(text, parentPx) {
+  const [, number, unit] = /^(\d+(?:\.\d+)?|\.\d+)([a-z]+|%)?$/.exec(text) || [];
+  if (number !== undefined) {
+    if (Number(number) === 0) return 0;
+    if (unit === 'em') return number * parentPx;
+    if (unit === '%') return number * parentPx / 100;
+    if (unit === 'ex' || unit === 'ch') return number * parentPx / 2;
+    return Object.hasOwn(UNIT_PX, unit || '') ? number * UNIT_PX[unit] : undefined;
+  }
+  if (text === 'smaller') return parentPx / 1.2;
+  if (text === 'larger') return parentPx * 1.2;
+  return /^(?:(?:x{0,3}-)?(?:small|large)|medium|initial)$/.test(text) ? DEFAULT_FONT_PX : undefined;
+}
+
+/** The declarations in a `style` attribute. A later one wins, unless only the earlier one is `!important`. */
+function readStyle(style) {
   const css = new Map();
-  const plain = (attributes.get('style') || '')
+  const important = new Set();
+  const plain = style
     .replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '')
     .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex) => String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10FFFF)));
   for (const declaration of plain.toLowerCase().split(';')) {
     const colon = declaration.indexOf(':');
-    if (colon > 0) css.set(declaration.slice(0, colon).trim(), declaration.slice(colon + 1).replace('!important', '').trim());
+    if (colon <= 0) continue;
+    let name = declaration.slice(0, colon).trim();
+    const [, before, priority] = /^([^!]*)(!\s*important\s*$)?/.exec(declaration.slice(colon + 1));
+    let value = before.trim();
+    if (name === 'font') {
+      name = 'font-size';
+      value = FONT_SHORTHAND_SIZE.exec(value)?.[1];
+      if (value === undefined) continue;
+    }
+    if (important.has(name) && !priority) continue;
+    if (priority) important.add(name);
+    css.set(name, value);
   }
+  return css;
+}
+
+/**
+ * How an element affects whether its text shows. `always` hides everything in it.
+ * The other two are inherited, so an element inside can set them back to visible.
+ * They are undefined when the element does not set them. `parentPx` is the font size around it.
+ */
+function readHiding(source, parentPx) {
+  if (!/hidden|style/i.test(source)) return {};
+  const attributes = readAttributes(source);
+  const css = readStyle(attributes.get('style') || '');
   const value = name => css.get(name) || '';
   const isZero = name => /^0+(?:\.0+)?(?:[a-z]+|%)?$/.test(value(name));
   const isOffscreen = name => /^-\d{3,}(?:\.\d+)?(?:px|em|rem|vw|vh|%)$/.test(value(name));
 
-  const always = attributes.has('hidden')
+  // A `display` style overrides the `hidden` attribute.
+  const isDisplayed = /^(?:block|inline|flow-root|flex|grid|table|list-item|contents|ruby)(?:$|[\s-])/.test(value('display'));
+
+  const always = (attributes.has('hidden') && !isDisplayed)
     || value('display') === 'none'
     || (value('opacity') !== '' && parseFloat(value('opacity')) < 0.1)
     || value('color') === 'transparent'
@@ -99,11 +145,7 @@ function readHiding(source) {
   if (/^(?:hidden|collapse)$/.test(value('visibility'))) visibility = true;
   else if (value('visibility') === 'visible') visibility = false;
 
-  // A size in `em` or `%` is a share of the parent's, so it does not bring back text of size zero.
-  let fontSize;
-  if (isZero('font-size') || /^(?:[0-2](?:\.\d+)?|\.\d+)(?:px|pt)$/.test(value('font-size'))) fontSize = true;
-  else if (/^(?:\d+(?:\.\d+)?|\.\d+)(?:px|pt|pc|rem|cm|mm|in|vw|vh)$|^(?:x{0,2}-)?(?:small|large)$|^medium$/.test(value('font-size'))) fontSize = false;
-  return { always, visibility, fontSize };
+  return { always, visibility, fontSize: readFontSize(value('font-size'), parentPx) };
 }
 
 /** Index of the `>` that ends the tag, or -1. A quote only opens a value after `=`. */
@@ -124,6 +166,19 @@ function findTagEnd(source, start, limit) {
   return -1;
 }
 
+/** Where the end tag for `name` starts, or the end of the source. Only templates can hold another of the same name. */
+function findClosingTag(source, name, position) {
+  const tags = new RegExp(`<(/?)${name}(?=[\\s/>])`, 'gi');
+  tags.lastIndex = position;
+  let depth = 1;
+  for (let match = tags.exec(source); match; match = tags.exec(source)) {
+    if (match[1]) depth -= 1;
+    else if (name === 'template') depth += 1;
+    if (depth === 0) return match.index;
+  }
+  return source.length;
+}
+
 /** The elements that are open at one point in the page, and whether they hide the text there. */
 class OpenElements {
   constructor() {
@@ -135,11 +190,19 @@ class OpenElements {
     this.inherited = { visibility: [], fontSize: [] };
   }
 
+  /** The value of an inherited property at this point. */
+  current(property) {
+    const setters = this.inherited[property];
+    while (setters.length > 0 && setters.at(-1).closed) setters.pop();
+    return setters.at(-1)?.value;
+  }
+
+  get fontPx() {
+    return this.current('fontSize') ?? DEFAULT_FONT_PX;
+  }
+
   get isHidden() {
-    return this.always > 0 || Object.values(this.inherited).some(setters => {
-      while (setters.length > 0 && setters.at(-1).closed) setters.pop();
-      return setters.length > 0 && setters.at(-1).value;
-    });
+    return this.always > 0 || Boolean(this.current('visibility')) || this.fontPx < MIN_FONT_PX;
   }
 
   push(name, hiding) {
@@ -147,7 +210,7 @@ class OpenElements {
     const parent = this.stack.at(-1) || { special: -1, stopsLi: -1 };
     const element = {
       name, hiding, setters: [],
-      hides: Boolean(hiding.always || hiding.visibility || hiding.fontSize),
+      hides: Boolean(hiding.always || hiding.visibility || hiding.fontSize < MIN_FONT_PX),
       special: SPECIAL.has(name) ? index : parent.special,
       stopsLi: SPECIAL.has(name) && !LI_CLOSES_THROUGH.has(name) ? index : parent.stopsLi
     };
@@ -197,9 +260,8 @@ class OpenElements {
 
   /** Close what a start tag closes. */
   startTag(name) {
-    const isHeading = other => /^h[1-6]$/.test(other);
     if (name === 'a') this.endTag(name);
-    else if (isHeading(name) && isHeading(this.stack.at(-1)?.name)) this.closeFrom(this.stack.length - 1);
+    else if (HEADINGS.includes(name) && HEADINGS.includes(this.stack.at(-1)?.name)) this.closeFrom(this.stack.length - 1);
     else if (Object.hasOwn(CLOSED_BY_START, name)) {
       const isCell = ROWS.includes(name);
       let limit = this.find(isCell ? ['table'] : SCOPE);
@@ -217,7 +279,8 @@ class OpenElements {
 
   /** Close what an end tag closes. Returns whether that element was shown, or undefined if it closes nothing. */
   endTag(name) {
-    const index = this.find([name]);
+    // Any heading's end tag closes a heading, such as `<h1>` closed by `</h2>`.
+    const index = this.find(HEADINGS.includes(name) ? HEADINGS : [name]);
     if (index === -1) return undefined;
     if (!SPECIAL.has(name)) {
       if (index > this.stack.at(-1).special) return this.closeFrom(index);
@@ -257,7 +320,17 @@ function splitMarkup(source, isHtml) {
     position = start;
 
     if (commentsClose && source.startsWith('<!--', start)) {
-      const end = source.indexOf('-->', start + 4);
+      // Browsers also end a comment at `--!>`, and treat `<!-->` and `<!--->` as empty ones.
+      const empty = isHtml && /^<!---?>/.exec(source.slice(start, start + 6));
+      const closer = isHtml ? /--!?>/g : /-->/g;
+      closer.lastIndex = start + 4;
+      if (empty) {
+        position = start + empty[0].length;
+        removed.comments += 1;
+        continue;
+      }
+      const close = closer.exec(source);
+      const end = close ? close.index : -1;
       if (end === -1 && !isHtml) {
         // Plain text, not a comment. No later one can close either.
         commentsClose = false;
@@ -265,7 +338,7 @@ function splitMarkup(source, isHtml) {
       }
       hidden.push(source.slice(start + 4, end === -1 ? source.length : end), '\n');
       removed.comments += 1;
-      position = end === -1 ? source.length : end + 3;
+      position = close ? end + close[0].length : source.length;
       continue;
     }
 
@@ -308,14 +381,13 @@ function splitMarkup(source, isHtml) {
     }
 
     elements.startTag(name);
-    if (isHtml && DROPPED.has(name)) {
-      const closer = new RegExp(`</${name}(?=[\\s/>])`, 'gi');
-      closer.lastIndex = position;
-      const match = closer.exec(source);
-      const stop = match ? match.index : source.length;
+    // A template with `shadowrootmode` is shown as part of the element it is in.
+    const isShown = name === 'template' && /shadowrootmode/i.test(body) && /^(?:open|closed)$/i.test(readAttributes(body).get('shadowrootmode'));
+    if (isHtml && DROPPED.has(name) && !isShown) {
+      const stop = findClosingTag(source, name, position);
       // Scripts and styles are never shown or returned. The other two can hold prose.
       if (name === 'template' || name === 'noscript') hidden.push(source.slice(position, stop), '\n');
-      const closed = match ? source.indexOf('>', stop) : -1;
+      const closed = source.indexOf('>', stop);
       position = closed === -1 ? source.length : closed + 1;
       continue;
     }
@@ -324,7 +396,7 @@ function splitMarkup(source, isHtml) {
     const wasHidden = elements.isHidden;
     const isOutermost = elements.hiders === 0;
     const before = { position: start, visible: visible.length, hidden: hidden.length, removed: { ...removed } };
-    elements.push(name, readHiding(body));
+    elements.push(name, readHiding(body, elements.fontPx));
     const startsHidden = !wasHidden && elements.isHidden;
     if (isOutermost && elements.hiders > 0) beforeHidden = before;
     if (startsHidden) {
@@ -334,6 +406,11 @@ function splitMarkup(source, isHtml) {
       emit(isHtml ? separator : raw);
     }
     if (!hasContent) elements.closeFrom(elements.stack.length - 1);
+    if (isHtml && TEXT_ONLY.has(name)) {
+      const stop = findClosingTag(source, name, position);
+      emit(source.slice(position, stop));
+      position = stop;
+    }
   }
   if (elements.hiders > 0 && !isHtml) {
     // Plain text that mentions a tag, not an element. Keep it, and scan it as visible.
