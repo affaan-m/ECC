@@ -74,6 +74,18 @@ test('detects runtime frameworks in a Poetry dependency table',
 test('uses Poetry for dynamic dependencies without enabling optional frameworks',
   '[project]\ndynamic = ["dependencies"]\n[tool.poetry.dependencies]\nflask = "^3"\ndjango = { version = "^5", optional = true }\n',
   ['flask'], ['flask']);
+test('keeps a Poetry package only if at least one version constraint is required',
+  `[tool.poetry.dependencies]
+django = [
+  { version = "^4", python = "<3.12", optional = true },
+  { version = "^5", python = ">=3.12", optional = true },
+]
+flask = [
+  { version = "^2", python = "<3.11", optional = true },
+  { version = "^3", python = ">=3.11" },
+]
+`,
+  ['flask'], ['flask']);
 test('uses the project dependency array when Poetry provides extra locking information',
   '[project]\ndependencies = ["fastapi"]\n[tool.poetry.dependencies]\nfastapi = { source = "internal" }\n',
   ['fastapi'], ['fastapi']);

@@ -380,9 +380,10 @@ function readPoetryDependencies(content) {
   // Load lazily: SessionStart also runs in plugin installs without node_modules.
   const deps = require('@iarna/toml').parse(content).tool?.poetry?.dependencies;
   if (!deps || typeof deps !== 'object' || Array.isArray(deps)) return [];
-  return Object.keys(deps).filter(name =>
-    name.toLowerCase() !== 'python' && deps[name]?.optional !== true
-  );
+  return Object.keys(deps).filter(name => {
+    const constraints = Array.isArray(deps[name]) ? deps[name] : [deps[name]];
+    return name.toLowerCase() !== 'python' && constraints.some(entry => entry?.optional !== true);
+  });
 }
 
 /**
