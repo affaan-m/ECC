@@ -524,12 +524,19 @@ function runCommand(cmd, options = {}) {
     return { success: false, output: 'runCommand blocked: shell metacharacters not allowed' };
   }
 
-  // On Windows, cmd.exe only treats double quotes as quote delimiters and does
-  // not treat backslashes as escaping quotes or single quotes as delimiters.
+  // On Windows, cmd.exe only treats double quotes as quote delimiters, does
+  // not treat backslashes as escaping quotes or single quotes as delimiters,
+  // and treats `^` outside double quotes as escaping the next character.
   if (process.platform === 'win32') {
     let inWinDouble = false;
     for (let i = 0; i < cmd.length; i++) {
       const ch = cmd[i];
+      if (!inWinDouble && ch === '^' && i + 1 < cmd.length) {
+        if (cmd[i + 1] === '"') {
+          i++;
+          continue;
+        }
+      }
       if (ch === '"') {
         inWinDouble = !inWinDouble;
       } else if (!inWinDouble && (ch === '&' || ch === '|')) {

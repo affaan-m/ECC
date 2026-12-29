@@ -1507,6 +1507,7 @@ function runTests() {
 
   if (test('runCommand blocks Windows cmd.exe quoting bypasses on every host', () => {
     const originalDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+    const hostPlatform = process.platform;
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
     try {
       const cases = [
@@ -1514,13 +1515,16 @@ function runTests() {
         "node --version 'x | echo INJECTED'",
         'node --version "x\\" & echo INJECTED & rem "',
         'node --version \'"\' "& echo INJECTED"',
+        'node --version \'^"& echo INJECTED & rem ^"\'',
+        'node --version ^"& echo INJECTED ^"',
       ];
       for (const cmd of cases) {
         const result = utils.runCommand(cmd);
         assert.strictEqual(result.success, false, `Expected blocked on win32: ${cmd}`);
         assert.ok(result.output.includes('metacharacters not allowed'), `Unexpected output for ${cmd}: ${result.output}`);
       }
-      const benign = utils.runCommand('node -e "console.log(1);process.exit(0)"');
+      const execOptions = hostPlatform === 'win32' ? {} : { shell: process.env.SHELL || '/bin/sh' };
+      const benign = utils.runCommand('node -e "console.log(1);process.exit(0)"', execOptions);
       assert.strictEqual(benign.success, true, 'Benign double-quoted argument should remain allowed on win32');
     } finally {
       Object.defineProperty(process, 'platform', originalDescriptor);
