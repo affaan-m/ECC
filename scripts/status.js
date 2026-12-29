@@ -22,6 +22,14 @@ Use --exit-code to return 2 when readiness needs attention.
   process.exit(exitCode);
 }
 
+function readValue(args, index) {
+  const value = args[index + 1];
+  if (!value || value.startsWith('--') || value === '-h') {
+    throw new Error(`Missing value for ${args[index]}`);
+  }
+  return value;
+}
+
 function parseArgs(argv) {
   const args = argv.slice(2);
   const parsed = {
@@ -38,7 +46,7 @@ function parseArgs(argv) {
     const arg = args[index];
 
     if (arg === '--db') {
-      parsed.dbPath = args[index + 1] || null;
+      parsed.dbPath = readValue(args, index);
       index += 1;
     } else if (arg === '--json') {
       parsed.json = true;
@@ -47,10 +55,10 @@ function parseArgs(argv) {
     } else if (arg === '--exit-code') {
       parsed.exitCode = true;
     } else if (arg === '--write') {
-      parsed.writePath = args[index + 1] || null;
+      parsed.writePath = readValue(args, index);
       index += 1;
     } else if (arg === '--limit') {
-      parsed.limit = args[index + 1] || null;
+      parsed.limit = readValue(args, index);
       index += 1;
     } else if (arg === '--help' || arg === '-h') {
       parsed.help = true;
@@ -61,18 +69,6 @@ function parseArgs(argv) {
 
   if (parsed.json && parsed.markdown) {
     throw new Error('Choose only one output format: --json or --markdown');
-  }
-
-  if (args.includes('--db') && !parsed.dbPath) {
-    throw new Error('Missing value for --db');
-  }
-
-  if (args.includes('--write') && !parsed.writePath) {
-    throw new Error('Missing value for --write');
-  }
-
-  if (args.includes('--limit') && !parsed.limit) {
-    throw new Error('Missing value for --limit');
   }
 
   return parsed;
