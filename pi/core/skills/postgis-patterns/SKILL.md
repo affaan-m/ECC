@@ -143,12 +143,14 @@ GPS error makes a device near an edge flip in and out. Add hysteresis: enter whe
 
 ```sql
 -- True only when the device is more than 50 m outside the zone.
--- Keep the ST_Covers check: geography edges are arcs, so on a zone 1 degree wide
--- a point inside the drawn edge can measure over 100 m outside.
-SELECT NOT ST_Covers(z.area, ref.point)
-   AND NOT ST_DWithin(z.area::geography, ref.point::geography, 50) AS has_exited
-FROM zones AS z,
-     (SELECT ST_SetSRID(ST_MakePoint(13.4500, 52.5208), 4326) AS point) AS ref
+-- ST_Segmentize adds a vertex every 0.1 degree, so geography follows the drawn edge.
+-- Without it, the edge of a zone 1 degree wide can shift by over 100 m.
+SELECT NOT ST_DWithin(
+  ST_Segmentize(z.area, 0.1)::geography,
+  ST_SetSRID(ST_MakePoint(13.4500, 52.5208), 4326)::geography,
+  50
+) AS has_exited
+FROM zones AS z
 WHERE z.name = 'Berlin centre';
 ```
 
@@ -163,6 +165,8 @@ SELECT id, name
 FROM zones
 WHERE ST_DWithin(area::geography, ST_SetSRID(ST_MakePoint(13.4050, 52.5200), 4326)::geography, 500);
 ```
+
+For wide zones, index and query `(ST_Segmentize(area, 0.1)::geography)` instead, for the same reason as the exit check above.
 
 ### Convert from a projected SRID
 
