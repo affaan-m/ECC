@@ -18,6 +18,8 @@ const STRIP_RE = new RegExp('[' + TOKEN_OPEN + TOKEN_CLOSE + ']', 'g');
 
 const LIST_ITEM_RE = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const FENCE_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
+// Use markdown-it's per-table limit on the number of empty cells we add.
+const MAX_TABLE_PADDING = 65536;
 
 function fenceOpening(line) {
   const match = line.match(FENCE_RE);
@@ -412,12 +414,21 @@ function renderBlocks(text, ids) {
 
     // Table: header row followed by an alignment row
     if (line.includes('|') && isAlignmentRow(lines[i + 1] || '')) {
+      const header = splitTableRow(line);
       const aligns = splitTableRow(lines[i + 1]).map(cellAlign);
-      const row = (tag, cells) => '<tr>' + cells.map((cell, idx) => {
-        const style = aligns[idx] ? ' style="text-align:' + aligns[idx] + '"' : '';
-        return '<' + tag + style + '>' + renderInline(cell) + '</' + tag + '>';
-      }).join('') + '</tr>';
-      const head = row('th', splitTableRow(line));
+      let paddingLeft = MAX_TABLE_PADDING;
+      const row = (tag, cells) => {
+        const missing = Math.max(0, header.length - cells.length);
+        const useHeader = header.length === aligns.length && missing <= paddingLeft;
+        if (useHeader) paddingLeft -= missing;
+        const columns = useHeader ? header : cells;
+        return '<tr>' + columns.map((_, idx) => {
+          const style = aligns[idx] ? ' style="text-align:' + aligns[idx] + '"' : '';
+          const content = cells[idx] ? renderInline(cells[idx]) : '';
+          return '<' + tag + style + '>' + content + '</' + tag + '>';
+        }).join('') + '</tr>';
+      };
+      const head = row('th', header);
       const body = [];
       i += 2;
       while (i < lines.length && lines[i].includes('|') && !startsBlock(lines[i], lines[i + 1])) {
