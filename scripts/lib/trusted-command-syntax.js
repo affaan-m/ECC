@@ -13,7 +13,8 @@ function hasInvalidWindowsShellSyntax(cmd) {
     }
     if (ch === '"') {
       inWinDouble = !inWinDouble;
-    } else if (!inWinDouble && (ch === '&' || ch === '|')) {
+    } else if (!inWinDouble && /[;&|]/.test(ch)) {
+      // Keep the trusted-command separator policy consistent across shells.
       return true;
     }
   }
