@@ -22,19 +22,28 @@ function combineAdditionalContext(current, next) {
   return `${currentText}\n${nextText}`;
 }
 
-function buildPreToolUseAdditionalContext(value) {
+function buildAdditionalContext(hookEventName, value) {
   const additionalContext = normalizeAdditionalContext(value);
   if (!additionalContext) return '';
 
   return JSON.stringify({
     hookSpecificOutput: {
-      hookEventName: 'PreToolUse',
+      hookEventName,
       additionalContext,
     },
   });
 }
 
+function buildPreToolUseAdditionalContext(value) {
+  return buildAdditionalContext('PreToolUse', value);
+}
+
+function buildPostToolUseAdditionalContext(value) {
+  return buildAdditionalContext('PostToolUse', value);
+}
+
 module.exports = {
+  buildPostToolUseAdditionalContext,
   buildPreToolUseAdditionalContext,
   combineAdditionalContext,
   normalizeAdditionalContext,

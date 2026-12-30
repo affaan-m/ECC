@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 
+const { buildPostToolUseAdditionalContext } = require('./pretooluse-visible-output');
+
 const MAX_STDIN = 1024 * 1024;
 let raw = '';
 
@@ -10,8 +12,7 @@ function run(rawInput) {
     const cmd = String(input.tool_input?.command || '');
     if (/(npm run build|pnpm build|yarn build)/.test(cmd)) {
       return {
-        stdout: typeof rawInput === 'string' ? rawInput : JSON.stringify(rawInput),
-        stderr: '[Hook] Build completed - async analysis running in background',
+        additionalContext: '[Hook] Build completed - async analysis running in background',
         exitCode: 0,
       };
     }
@@ -37,7 +38,11 @@ if (require.main === module) {
       if (result.stderr) {
         process.stderr.write(`${result.stderr}\n`);
       }
-      process.stdout.write(String(result.stdout || ''));
+      process.stdout.write(
+        result.additionalContext
+          ? buildPostToolUseAdditionalContext(result.additionalContext)
+          : String(result.stdout || '')
+      );
       process.exitCode = Number.isInteger(result.exitCode) ? result.exitCode : 0;
       return;
     }
