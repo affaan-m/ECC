@@ -206,7 +206,8 @@ function runTests() {
     // hung `bash.exe -c :` kept findShellBinary() waiting for days. With the
     // probe timeout, the wedged candidate errors out and the loop moves on
     // within ~SHELL_PROBE_TIMEOUT_MS per candidate.
-    const hangPath = path.join(os.tmpdir(), `ecc-hung-shell-probe-${process.pid}.cjs`);
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-hung-shell-probe-'));
+    const hangPath = path.join(tempRoot, 'hang.cjs');
     fs.writeFileSync(
       hangPath,
       '// Block inside the candidate process so the timeout leaves no child behind.\n' +
@@ -234,7 +235,7 @@ function runTests() {
       const working = spawnSync(shell, ['-c', ':'], { stdio: 'ignore', timeout: 5000 });
       assert.strictEqual(working.status, 0, `findShellBinary must only return a working shell, got ${shell}`);
     } finally {
-      fs.rmSync(hangPath, { force: true });
+      fs.rmSync(tempRoot, { force: true, recursive: true });
     }
   })) passed++; else failed++;
 
