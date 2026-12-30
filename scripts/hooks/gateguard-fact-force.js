@@ -1549,7 +1549,7 @@ const TRUNCATE_SAFE_GIT_SUBCOMMANDS = new Set([
 ]);
 const TRUNCATE_BLOCKED_GIT_LONG_OPTIONS = [
   '--output', '--ext-diff', '--textconv', '--exec', '--receive-pack', '--upload-pack', '--strategy',
-  '--discard-changes', '--delete', '--prune', '--mirror', '--pathspec-from-file'
+  '--discard-changes', '--delete', '--prune', '--mirror'
 ];
 const TRUNCATE_BLOCKED_GIT_FORCE_OPTIONS = ['--force', '--force-with-lease', '--force-if-includes'];
 const TRUNCATE_BLOCKED_GIT_SHORT_FLAGS = {
@@ -1562,7 +1562,7 @@ const TRUNCATE_BLOCKED_GIT_SHORT_FLAGS = {
 };
 const TRUNCATE_JS_TEST_RUNNERS = new Set(['vitest', 'jest', 'mocha', 'playwright', 'ava', 'tap']);
 const TRUNCATE_BLOCKED_TEST_LONG_OPTIONS = [
-  '--output', '--outputfile', '--output-file', '--junitxml', '--junit-xml', '--resultlog', '--log-file',
+  '--output', '--outputfile', '--output-file', '--junitxml', '--junit-xml', '--resultlog', '--log-file', '--debug',
   '--basetemp', '--override-ini', '--preload', '--script-shell', '--userconfig', '--globalconfig',
   '--eval', '--print', '--require', '--import', '--loader', '--experimental-loader', '--exec', '--call',
   '--shell', '--config', '--file', '--setupfiles', '--setupfilesafterenv', '--globalsetup',
@@ -1636,6 +1636,7 @@ function isSafeTruncateGitCommand(argv) {
       }
     }
     if (subcommand !== 'add' && matchesLongOptionOrPrefix(arg, TRUNCATE_BLOCKED_GIT_FORCE_OPTIONS)) return false;
+    if (subcommand === 'checkout' && matchesLongOptionOrPrefix(arg, ['--pathspec-from-file'])) return false;
     if (matchesLongOptionOrPrefix(arg, TRUNCATE_BLOCKED_GIT_LONG_OPTIONS)) return false;
   }
   if (subcommand === 'checkout' && !sawCheckoutCreateBranch) return false;
@@ -1713,7 +1714,7 @@ function isBlockedTruncateTestArg(runner, args, idx) {
   if (runner === 'jest' || runner === 'vitest') return hasBlockedShortFlag(shortFlags, 'c', 't');
   if (runner === 'playwright') return hasBlockedShortFlag(shortFlags, 'c', 'gj');
   if (runner === 'bun-test') return hasBlockedShortFlag(shortFlags, 'r', 't');
-  if (runner === 'npm-test' || runner === 'test') return hasBlockedShortFlag(shortFlags, 'rcepoR');
+  if (runner === 'npm-test' || runner === 'test') return hasBlockedShortFlag(shortFlags, 'rcepoR', 't');
   if (runner === 'pytest') return hasBlockedShortFlag(shortFlags, 'poc', 'kmrWn');
   return false;
 }
