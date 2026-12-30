@@ -46,26 +46,34 @@ const FRONTMATTER_FIELDS = Object.freeze([
 const FRONTMATTER_KEYS = new Map(FRONTMATTER_FIELDS);
 const FATAL_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
-function isWithinUrlAuthority(text, position) {
-  const schemeEnd = text.lastIndexOf('://', position);
-  if (schemeEnd === -1) return false;
-  const authorityStart = schemeEnd + 3;
-  const boundary = text.slice(authorityStart).search(/[/\s?#]/);
-  return boundary === -1 || position < authorityStart + boundary;
+function isPlausibleJsonWebTokenHeader(value) {
+  try {
+    const header = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+    return header !== null && typeof header === 'object' && !Array.isArray(header);
+  } catch {
+    return false;
+  }
 }
 
 function hasJsonWebToken(text) {
   const segments = text.split('.');
-  let segmentStart = 0;
   for (let index = 0; index <= segments.length - 3; index += 1) {
-    const header = /(?:^|[^A-Za-z0-9_])((?:eyJ|eyA|ew)[A-Za-z0-9_-]+)$/.exec(segments[index]);
-    if (header) {
-      const candidateStart = segmentStart + header.index + header[0].length - header[1].length;
-      if (!isWithinUrlAuthority(text, candidateStart)
-        && /^[A-Za-z0-9_-]+$/.test(segments[index + 1])
-        && /^[A-Za-z0-9_-]{10,}/.test(segments[index + 2])) return true;
+    const segment = segments[index];
+    let tokenStart = segment.length;
+    while (tokenStart > 0 && /[A-Za-z0-9_-]/.test(segment[tokenStart - 1])) tokenStart -= 1;
+    let header;
+    for (let position = tokenStart; position < segment.length - 2; position += 1) {
+      const prefix = segment.slice(position, position + 3);
+      if ((prefix === 'eyJ' || prefix === 'eyA' || prefix === 'ew')
+        && (position === 0 || !/[A-Za-z0-9_]/.test(segment[position - 1]))
+        && position + 3 < segment.length) {
+        header = segment.slice(position);
+        break;
+      }
     }
-    segmentStart += segments[index].length + 1;
+    if (header && isPlausibleJsonWebTokenHeader(header)
+      && /^[A-Za-z0-9_-]+$/.test(segments[index + 1])
+      && /^[A-Za-z0-9_-]{10,}/.test(segments[index + 2])) return true;
   }
   return false;
 }

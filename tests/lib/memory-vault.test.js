@@ -521,7 +521,7 @@ test('rejects traversal IDs, oversized bodies, NUL bytes, and suspected secrets'
 test('rejects JWTs and credentials embedded in URLs as suspected secrets', () => {
   const fixture = createFixture();
   try {
-    const jwt = `eyJ${'h'.repeat(20)}.${'p'.repeat(24)}.${'s'.repeat(24)}`;
+    const jwt = `eyJhbGciOiJIUzI1NiJ9.${'p'.repeat(24)}.${'s'.repeat(24)}`;
     const shortClaimsJwt = `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.${'s'.repeat(43)}`;
     const spacedHeaderJwt = `eyAiYWxnIjoiSFMyNTYiLCJ0eXAiOiJKV1QiIH0.eyJzdWIiOiIxMjM0NTY3ODkwIn0.${'s'.repeat(43)}`;
     const hyphenDelimitedJwt = `session-${jwt}`;
@@ -532,6 +532,11 @@ test('rejects JWTs and credentials embedded in URLs as suspected secrets', () =>
         /suspected secret/i
       );
     }
+    assert.deepStrictEqual(
+      findPotentialSecrets(JSON.stringify({ url: 'https://example.invalid', token: jwt })),
+      ['JSON Web Token']
+    );
+    assert.deepStrictEqual(findPotentialSecrets(`https://${shortClaimsJwt}.example.invalid/`), ['JSON Web Token']);
     for (const url of [
       'https://deploy:fixture-pass@example.invalid/repo.git',
       'postgresql://fixture-token@db.example.invalid/app',
@@ -561,7 +566,7 @@ test('rejects JWTs and credentials embedded in URLs as suspected secrets', () =>
 });
 
 test('scans repeated token and scheme prefixes without quadratic backtracking', () => {
-  for (const input of ['eyJ-'.repeat(16000), `${'a-'.repeat(32000)}!://x`]) {
+  for (const input of ['eyJ-'.repeat(16000), `${'a-'.repeat(32000)}!://x`, `https://${'ewa.'.repeat(16000)}`]) {
     const started = Date.now();
     assert.deepStrictEqual(findPotentialSecrets(input), []);
     const elapsed = Date.now() - started;
