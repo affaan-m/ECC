@@ -94,6 +94,77 @@ function notifyWindows(pwshPath, title, body) {
   return { success: false, reason: errorMsg || `exit ${result.status}` };
 }
 
+function stripTags(text) {
+  const result = [];
+  let tagStarts = [];
+  for (const char of text) {
+    if (char === '<') tagStarts.push(result.length);
+    result.push(char);
+    if (char !== '>' || tagStarts.length === 0) continue;
+
+    const start = tagStarts.pop();
+    let cursor = start + 1;
+    if (result[cursor] === '/') cursor += 1;
+    const first = String(result[cursor]).charCodeAt(0);
+    let valid = (first >= 65 && first <= 90) || (first >= 97 && first <= 122);
+    if (valid) {
+      cursor += 1;
+      while (cursor < result.length - 1) {
+        const code = result[cursor].charCodeAt(0);
+        valid = (code >= 65 && code <= 90) || (code >= 97 && code <= 122) ||
+          (code >= 48 && code <= 57) || code === 95 || code === 58 || code === 45;
+        if (!valid) break;
+        cursor += 1;
+      }
+    }
+    if (valid && cursor === result.length - 1) {
+      result.length = start;
+    } else {
+      tagStarts = [];
+    }
+  }
+  return result.join('');
+}
+
+function stripMarkup(message) {
+  const runs = [];
+  let cursor = 0;
+  while (cursor < message.length) {
+    if (message[cursor] !== '`') {
+      cursor += 1;
+      continue;
+    }
+    let end = cursor + 1;
+    while (message[end] === '`') end += 1;
+    runs.push({ start: cursor, end, length: end - cursor });
+    cursor = end;
+  }
+
+  const nextMatching = new Array(runs.length);
+  const followingByLength = new Map();
+  for (let i = runs.length - 1; i >= 0; i -= 1) {
+    nextMatching[i] = followingByLength.get(runs[i].length);
+    followingByLength.set(runs[i].length, i);
+  }
+
+  const spans = [];
+  for (let i = 0; i < runs.length; i += 1) {
+    const closing = nextMatching[i];
+    if (closing === undefined) continue;
+    spans.push([runs[i].start, runs[closing].end]);
+    i = closing;
+  }
+
+  let result = '';
+  cursor = 0;
+  for (const [start, end] of spans) {
+    result += stripTags(message.slice(cursor, start));
+    result += message.slice(start, end);
+    cursor = end;
+  }
+  return result + stripTags(message.slice(cursor));
+}
+
 /**
  * Extract a short summary from the last assistant message.
  * Takes the first non-empty line and truncates to MAX_BODY_LENGTH chars.
@@ -104,25 +175,14 @@ function notifyWindows(pwshPath, title, body) {
 function extractSummary(message) {
   if (!message || typeof message !== 'string') return 'Done';
 
-  const firstLine = message
-    .split('\n')
-    .map(l => {
-      let line = l;
-      let previous;
-      do {
-        previous = line;
-        line = line.replace(/(`+)(.*?)\1|<\/?[a-zA-Z][\w:-]*>/g,
-          (match, backticks) => backticks ? match : '');
-      } while (line !== previous);
-      return line.trim();
-    })
-    .find(l => l.length > 0);
-
-  if (!firstLine) return 'Done';
-
-  return firstLine.length > MAX_BODY_LENGTH
-    ? `${firstLine.slice(0, MAX_BODY_LENGTH)}...`
-    : firstLine;
+  for (const line of stripMarkup(message).split('\n')) {
+    const firstLine = line.trim();
+    if (!firstLine) continue;
+    return firstLine.length > MAX_BODY_LENGTH
+      ? `${firstLine.slice(0, MAX_BODY_LENGTH)}...`
+      : firstLine;
+  }
+  return 'Done';
 }
 
 /**

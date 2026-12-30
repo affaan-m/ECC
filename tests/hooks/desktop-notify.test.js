@@ -3,6 +3,7 @@
 
 const assert = require('assert');
 const { spawnSync } = require('child_process');
+const { performance } = require('perf_hooks');
 
 const { extractSummary, quotePowerShellString } = require('../../scripts/hooks/desktop-notify');
 
@@ -88,6 +89,25 @@ function runTests() {
       extractSummary('<scr<script>ipt>Markup</scr</script>ipt>'),
       'Markup'
     );
+  }) ? passed++ : failed++);
+
+  (test('extractSummary preserves code spans across newlines', () => {
+    assert.strictEqual(
+      extractSummary('Fixed `Promise<void>\nreturn type` handling.'),
+      'Fixed `Promise<void>'
+    );
+  }) ? passed++ : failed++);
+
+  (test('extractSummary handles adversarial markup in bounded time', () => {
+    for (const input of [
+      `Ready\n${'`'.repeat(4000)}${'a'.repeat(4000)}`,
+      `Done\n${'<'.repeat(32000)}${'x>'.repeat(32000)}`,
+    ]) {
+      const start = performance.now();
+      extractSummary(input);
+      const elapsed = performance.now() - start;
+      assert.ok(elapsed < 500, `markup processing took ${elapsed.toFixed(1)} ms`);
+    }
   }) ? passed++ : failed++);
 
   (test('extractSummary leaves ordinary text and comparisons unchanged', () => {
