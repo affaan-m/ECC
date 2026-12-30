@@ -183,6 +183,10 @@ function runTests() {
         extractSummary('Explain the abbreviation e.g. Then report.'),
         'Explain the abbreviation e.g.'
       );
+      assert.strictEqual(
+        extractSummary('Recognize each marker e.g. TODO and FIXME. Then report.'),
+        'Recognize each marker e.g. TODO and FIXME.'
+      );
     })
   )
     passed++;
