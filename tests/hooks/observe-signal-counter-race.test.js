@@ -383,12 +383,14 @@ async function runWindowsLock(shell) {
 
 (async () => {
   if (isWindows) {
-    await asyncTest('native Windows waits for a busy lock and recovers from a terminated owner', async () => {
-      const shell = findShellBinary();
-      assert.ok(shell, 'Git Bash is required for this test');
-      assert.strictEqual(spawnSync('python', ['--version']).status, 0, 'python on PATH is required for this test');
-      await runWindowsLock(shell);
-    });
+    const shell = findShellBinary();
+    const hasWindowsPython = spawnSync('python', ['--version']).status === 0;
+    if (!shell || !hasWindowsPython) {
+      console.log('  - skipping native Windows lock test (requires Git Bash and python on PATH)');
+    } else {
+      await asyncTest('native Windows waits for a busy lock and recovers from a terminated owner',
+        () => runWindowsLock(shell));
+    }
   } else if (hasPython) {
     await asyncTest('sequential invocations increment the counter exactly once each', runSequential);
     await asyncTest('concurrent invocations never lose a counter increment', runConcurrent);
