@@ -55,6 +55,11 @@ function isPlausibleJsonWebTokenHeader(value) {
   }
 }
 
+function hasJsonObjectPrefix(value) {
+  const decoded = Buffer.from(value.slice(0, 24), 'base64url').toString('utf8');
+  return decoded.trimStart().startsWith('{');
+}
+
 function hasJsonWebToken(text) {
   const segments = text.split('.');
   for (let index = 0; index <= segments.length - 3; index += 1) {
@@ -65,12 +70,11 @@ function hasJsonWebToken(text) {
       || !/^[A-Za-z0-9_-]{10,}/.test(segments[index + 2])) continue;
     let attempts = 0;
     for (let position = tokenStart; position < segment.length - 2 && attempts < 8; position += 1) {
-      const prefix = segment.slice(position, position + 3);
-      if ((prefix === 'eyJ' || prefix === 'eyA' || segment.slice(position, position + 2) === 'ew')
-        && (position === 0 || !/[A-Za-z0-9_]/.test(segment[position - 1]))
+      if ((position === 0 || !/[A-Za-z0-9]/.test(segment[position - 1]))
         && position + 3 < segment.length) {
+        const header = segment.slice(position);
         attempts += 1;
-        if (isPlausibleJsonWebTokenHeader(segment.slice(position))) return true;
+        if (hasJsonObjectPrefix(header) && isPlausibleJsonWebTokenHeader(header)) return true;
       }
     }
   }
