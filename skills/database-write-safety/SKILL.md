@@ -20,7 +20,7 @@ discipline that prevents all three.
 ## When NOT to use
 
 - Schema changes and online DDL — [`database-migrations`](../database-migrations).
-- Application performance work outside the database — [`performance-optimization`](../performance-optimization).
+- Application performance work outside the database — [`postgres-patterns`](../postgres-patterns).
 
 ## Rule 0: Ambiguous scope stops the write — ask first
 
@@ -50,13 +50,17 @@ SELECT id, status, created_at FROM orders
  LIMIT 20;
 ```
 
+For a `MERGE`, the predicate to preview is not a single `WHERE`: preview each branch with its exact predicate — the `ON` join condition, every `WHEN MATCHED` / `WHEN NOT MATCHED` condition, and any additional `AND` filters — and count how many rows each branch will update, delete, or insert. A preview that only checks the `ON` clause can miss rows a branch condition adds or excludes.
+
+A plain preview `SELECT` takes no row locks and, under `READ COMMITTED` or snapshot isolation, does not reserve the rows it shows: concurrent transactions can change matching rows between preview and write. To make the previewed set the written set, run preview and write in one short transaction at an isolation level that prevents the relevant changes (for example `REPEATABLE READ` or `SERIALIZABLE`) or lock the target rows explicitly (for example `SELECT ... FOR UPDATE` or `WITH (UPDLOCK, HOLDLOCK)`), locking in a consistent order.
+
 - **No `WHERE`, no run.** A write with no predicate is a full-table change; it
   needs explicit confirmation that the whole table is intended, in writing.
 - **Predicate must be selective and literal.** `WHERE 1=1`, `WHERE id > 0`, or a
   variable that can be NULL are not predicates — they are accidents waiting for
   a parameter.
 - **Expected vs. actual.** State the expected row count before running. If the
-  statement reports a different number, roll back and investigate — do not
+  statement reports a different number, stop before committing and roll back and investigate — do not
   commit and hope.
 - **Wrap in a transaction** when the engine allows it, verify, then commit.
   Autocommit is how a typo becomes permanent.
@@ -71,7 +75,7 @@ A faster query that returns different rows is not tuned — it is wrong.
 
 - **Capture the baseline first:** row count, a checksum or aggregate of key
   columns, and the execution plan, before changing anything.
-- **Compare after:** same row count, same aggregates, no duplicates introduced
+- **Compare after:** same row count, complete results (every projected column, duplicates and multiplicity preserved; compare as multisets in both directions with a duplicate-aware count check, since EXCEPT/MINUS de-duplicates, or an order-insensitive hash over all columns), not merely the same aggregates, no duplicates introduced
   or removed. Joins are the usual suspect: a new join path can fan out rows
   (duplicates) or silently drop them (inner vs. outer join, NULL handling).
 - **Watch NULL semantics.** `NOT IN` with a NULL in the subquery returns no
@@ -107,8 +111,8 @@ A faster query that returns different rows is not tuned — it is wrong.
 ## Interaction with other skills
 
 - [`database-migrations`](../database-migrations) — schema change safety; this skill covers data writes and query tuning.
-- [`performance-optimization`](../performance-optimization) — measuring before tuning, beyond the database layer.
-- [`deploy-safety`](../deploy-safety) — shipping the code change that carries the SQL.
+- [`postgres-patterns`](../postgres-patterns) — measuring before tuning, beyond the database layer.
+- [`deployment-patterns`](../deployment-patterns) — shipping the code change that carries the SQL.
 
 ## Verification checklist
 
@@ -116,6 +120,6 @@ A faster query that returns different rows is not tuned — it is wrong.
 - [ ] Sample rows eyeballed; expected count stated before running
 - [ ] Transaction or batching in place; rollback path known
 - [ ] Script is idempotent or resumable
-- [ ] Tuning change compared: same rows, same aggregates, plan captured before/after
+- [ ] Tuning change compared: same rows, complete results (every projected column, duplicates and multiplicity preserved; compare as multisets in both directions with a duplicate-aware count check, since EXCEPT/MINUS de-duplicates, or an order-insensitive hash over all columns), not merely the same aggregates, plan captured before/after
 - [ ] Statistics checked before adding any index
 - [ ] Lock timeout set; blocking sessions checked after
