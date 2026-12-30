@@ -1,8 +1,8 @@
 'use strict';
 
-const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { readConfigText } = require('../config-text');
 
 // Codex stores MCP servers in ~/.codex/config.toml as TOML tables:
 //   [mcp_servers.NAME]
@@ -51,18 +51,13 @@ function readCodexMcp(options = {}) {
   const homeDir = options.homeDir || os.homedir();
   const configPath = options.configPath || path.join(homeDir, '.codex', 'config.toml');
 
-  if (!fs.existsSync(configPath) || !fs.statSync(configPath).isFile()) {
-    return [];
-  }
-
-  const parseToml = loadTomlParser(options.parseTomlImpl);
-  if (!parseToml) {
-    return [];
-  }
-
   let parsed;
   try {
-    parsed = parseToml(fs.readFileSync(configPath, 'utf8'));
+    const text = readConfigText(configPath);
+    if (text === null) return [];
+    const parseToml = loadTomlParser(options.parseTomlImpl);
+    if (!parseToml) return [];
+    parsed = parseToml(text);
   } catch {
     return [];
   }

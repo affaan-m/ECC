@@ -108,7 +108,8 @@ function deniedCallFields(entry) {
   return {
     call: entry.call, seen: isCallId(entry.seen) ? entry.seen : null,
     ...(isCallId(entry.batch) ? { batch: entry.batch } : {}),
-    ...(entry.inference_ended === true ? { inference_ended: true } : {})
+    ...(entry.inference_ended === true ? { inference_ended: true } : {}),
+    ...(entry.batch_over === true ? { batch_over: true } : {})
   };
 }
 
@@ -144,7 +145,8 @@ function mergeDeniedEntry(older, newer) {
   return {
     ...winner,
     ...(batch ? { batch } : {}),
-    ...(older.inference_ended === true || newer.inference_ended === true ? { inference_ended: true } : {})
+    ...(older.inference_ended === true || newer.inference_ended === true ? { inference_ended: true } : {}),
+    ...(older.batch_over === true || newer.batch_over === true ? { batch_over: true } : {})
   };
 }
 
