@@ -59,7 +59,13 @@ function hasJsonWebToken(text) {
 function hasUrlEmbeddedCredentials(text) {
   const segments = text.split('://');
   for (let index = 0; index < segments.length - 1; index += 1) {
-    if (!/(?:^|[^A-Za-z0-9_])[a-z][a-z0-9+.-]*$/i.test(segments[index])) continue;
+    const prefix = segments[index];
+    let schemeStart = prefix.length;
+    while (schemeStart > 0 && /[a-z0-9+.-]/i.test(prefix[schemeStart - 1])) schemeStart -= 1;
+    const scheme = prefix.slice(schemeStart);
+    const startsAtBoundary = /^[a-z]/i.test(scheme)
+      && (schemeStart === 0 || !/[a-z0-9_]/i.test(prefix[schemeStart - 1]));
+    if (!startsAtBoundary && !/[+.-][a-z]/i.test(scheme)) continue;
     if (/^[^/\s@?#]{1,2048}@/.test(segments[index + 1])) return true;
   }
   return false;

@@ -557,11 +557,13 @@ test('rejects JWTs and credentials embedded in URLs as suspected secrets', () =>
   }
 });
 
-test('scans repeated token prefixes without quadratic backtracking', () => {
-  const started = Date.now();
-  assert.deepStrictEqual(findPotentialSecrets('eyJ-'.repeat(16000)), []);
-  const elapsed = Date.now() - started;
-  assert.ok(elapsed < 500, `Secret scan took ${elapsed} ms`);
+test('scans repeated token and scheme prefixes without quadratic backtracking', () => {
+  for (const input of ['eyJ-'.repeat(16000), `${'a-'.repeat(32000)}!://x`]) {
+    const started = Date.now();
+    assert.deepStrictEqual(findPotentialSecrets(input), []);
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 500, `Secret scan took ${elapsed} ms`);
+  }
 });
 
 test('rejects GitHub user-to-server (ghu_) tokens as suspected secrets', () => {
