@@ -528,7 +528,8 @@ test('rejects JWTs and credentials embedded in URLs as suspected secrets', () =>
     const hyphenDelimitedJwt = `session-${jwt}`;
     const prefixedJwt = `ew-${jwt}`;
     const leadingSpaceJwt = `${Buffer.from(' {"alg":"HS256"}').toString('base64url')}.e30.${'s'.repeat(43)}`;
-    for (const candidate of [jwt, shortClaimsJwt, spacedHeaderJwt, newlineHeaderJwt, hyphenDelimitedJwt, prefixedJwt, leadingSpaceJwt, `_${jwt}_`, `__${jwt}__`]) {
+    const ordinaryPrefixesJwt = `${'note-'.repeat(8)}${jwt}`;
+    for (const candidate of [jwt, shortClaimsJwt, spacedHeaderJwt, newlineHeaderJwt, hyphenDelimitedJwt, prefixedJwt, leadingSpaceJwt, ordinaryPrefixesJwt, `_${jwt}_`, `__${jwt}__`]) {
       assert.deepStrictEqual(findPotentialSecrets(`Bearer ${candidate}`), ['JSON Web Token']);
       assert.throws(
         () => saveMemory({ title: 'JWT', body: `Authorization: Bearer ${candidate}` }, fixedOptions(fixture.roots)),

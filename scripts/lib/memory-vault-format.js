@@ -73,8 +73,10 @@ function hasJsonWebToken(text) {
       if ((position === 0 || !/[A-Za-z0-9]/.test(segment[position - 1]))
         && position + 3 < segment.length) {
         const header = segment.slice(position);
-        attempts += 1;
-        if (hasJsonObjectPrefix(header) && isPlausibleJsonWebTokenHeader(header)) return true;
+        if (hasJsonObjectPrefix(header)) {
+          attempts += 1;
+          if (isPlausibleJsonWebTokenHeader(header)) return true;
+        }
       }
     }
   }
