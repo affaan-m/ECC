@@ -109,7 +109,7 @@ function isMainWorktree(worktree, baseBranch, git) {
 }
 
 function verifyCleanupCandidate(git, worktree) {
-  if (worktree.state !== STATES.MERGED || git.headMatches?.(worktree.path, worktree.head)) {
+  if (worktree.state !== STATES.MERGED || git.headMatches?.(worktree.path, worktree.head, worktree.branch)) {
     return worktree;
   }
 

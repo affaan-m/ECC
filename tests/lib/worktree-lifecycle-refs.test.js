@@ -5,9 +5,26 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { test } = require('node:test');
+const { after, test: nodeTest } = require('node:test');
 const { createGitRunner } = require('../../scripts/lib/worktree-lifecycle/git');
 const { buildLifecycleReport, planCleanup, STATES } = require('../../scripts/lib/worktree-lifecycle/lifecycle');
+
+let passed = 0;
+let failed = 0;
+
+function test(name, fn) {
+  nodeTest(name, t => {
+    try {
+      fn(t);
+      passed += 1;
+    } catch (error) {
+      failed += 1;
+      throw error;
+    }
+  });
+}
+
+after(() => console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`));
 
 function createFixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-wl-refs-'));
@@ -84,4 +101,24 @@ test('cleanup keeps a worktree that gained a commit after it was listed', t => {
   assert.equal(worktree.ahead, null);
   assert.equal(worktree.behind, null);
   assert.equal(buildLifecycleReport(main).worktrees.find(w => w.branch === 'docs').ahead, 1);
+});
+
+test('cleanup handles a missing worktree without hiding a moved branch', t => {
+  const fixture = createFixture(t);
+  if (!fixture) return;
+  const { main, linked, git, commit } = fixture;
+  const runner = createGitRunner(main);
+  const snapshot = runner.listWorktrees();
+  const reportFromSnapshot = () => buildLifecycleReport(main, {}, {
+    git: { ...runner, listWorktrees: () => snapshot }
+  });
+
+  fs.rmSync(linked, { recursive: true, force: true });
+  assert.deepEqual(planCleanup(reportFromSnapshot()).remove.map(w => w.branch), ['docs']);
+
+  commit(main, 'main change');
+  git(main, 'update-ref', 'refs/heads/docs', 'main');
+  const moved = reportFromSnapshot().worktrees.find(w => w.branch === 'docs');
+  assert.equal(moved.state, STATES.IDLE);
+  assert.deepEqual(planCleanup(reportFromSnapshot()).remove, []);
 });

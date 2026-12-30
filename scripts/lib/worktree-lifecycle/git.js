@@ -184,10 +184,12 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
       return { behind: Number(match[1]), ahead: Number(match[2]) };
     },
 
-    headMatches(worktreePath, expectedHead) {
+    headMatches(worktreePath, expectedHead, branch) {
       if (!expectedHead) return false;
       const result = runImpl(['rev-parse', '--verify', 'HEAD'], { cwd: worktreePath });
-      return result.status === 0 && (result.stdout || '').trim() === expectedHead;
+      if (result.status === 0) return (result.stdout || '').trim() === expectedHead;
+      if (!branch || !isMissing(worktreePath)) return false;
+      return stdoutOf(['rev-parse', '--verify', `refs/heads/${branch}`]) === expectedHead;
     },
 
     // Last commit time (epoch ms) on a branch.

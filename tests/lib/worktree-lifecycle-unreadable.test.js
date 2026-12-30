@@ -5,9 +5,26 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { test } = require('node:test');
+const { after, test: nodeTest } = require('node:test');
 const { createGitRunner } = require('../../scripts/lib/worktree-lifecycle/git');
 const { planCleanup } = require('../../scripts/lib/worktree-lifecycle/lifecycle');
+
+let passed = 0;
+let failed = 0;
+
+function test(name, fn) {
+  nodeTest(name, t => {
+    try {
+      fn(t);
+      passed += 1;
+    } catch (error) {
+      failed += 1;
+      throw error;
+    }
+  });
+}
+
+after(() => console.log(`\n=== Results: ${passed} passed, ${failed} failed ===`));
 
 test('cleanup keeps a worktree whose status git cannot read', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-wl-unreadable-'));
