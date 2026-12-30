@@ -51,10 +51,12 @@ const cases = [
   ['normal appends add no empty lines and still honor the retention limit', (_root, file) => {
     fs.writeFileSync(file, '');
     const options = { runsFilePath: file, maxRecords: 2 };
-    for (const id of ['one', 'two', 'three']) recordSkillExecution(payload(id), options);
-    const lines = fs.readFileSync(file, 'utf8').split('\n');
-    assert.strictEqual(lines.pop(), '');
-    assert.deepStrictEqual(lines.map(line => JSON.parse(line).skill_id), ['two', 'three']);
+    const one = recordSkillExecution(payload('one'), options).record;
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), JSON.stringify(one) + '\n');
+    const two = recordSkillExecution(payload('two'), options).record;
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), `${JSON.stringify(one)}\n${JSON.stringify(two)}\n`);
+    const three = recordSkillExecution(payload('three'), options).record;
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), `${JSON.stringify(two)}\n${JSON.stringify(three)}\n`);
   }],
   ['concurrent retention preserves the latest run after another writer has taken a snapshot', async (root, file, children) => {
     recordSkillExecution(payload('seed-0'), { runsFilePath: file, maxRecords: 2 });
