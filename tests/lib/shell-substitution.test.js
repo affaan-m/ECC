@@ -249,6 +249,18 @@ test('deeply nested $() spans do not overflow the call stack when skipping subst
   assert.deepStrictEqual(extractSubshellGroups(`${deep}; (npm run dev)`), ['npm run dev']);
   assert.deepStrictEqual(extractBraceGroups(`${deep}; { rm -rf /tmp/x; }`), [' rm -rf /tmp/x; ']);
 });
+test('a backtick in a shell comment cannot hide following groups', () => {
+  const subshell = 'echo "$(echo ok # `\n)"; (rm -rf /tmp/x)';
+  const brace = 'echo "$(echo ok # `\n)"; { rm -rf /tmp/x; }';
+  assert.deepStrictEqual(extractSubshellGroups(subshell), ['rm -rf /tmp/x']);
+  assert.deepStrictEqual(extractBraceGroups(brace), [' rm -rf /tmp/x; ']);
+  assert.deepStrictEqual(extractCommandSubstitutions(subshell), ['echo ok # `\n']);
+});
+test('command substitutions in comments stay literal without hiding word hashes', () => {
+  assert.deepStrictEqual(extractCommandSubstitutions('echo ok # $(rm -rf /tmp/x)\necho safe'), []);
+  assert.deepStrictEqual(extractSubshellGroups('echo a#b; (npm run dev)'), ['npm run dev']);
+  assert.deepStrictEqual(extractSubshellGroups('echo "a#b"; (npm run dev)'), ['npm run dev']);
+});
 
 console.log('\nextractSubshellGroups - security-relevant:');
 test('surfaces a destructive command inside a subshell', () => {

@@ -58,6 +58,10 @@ function* iterateCommandSubstitutions(input, options = {}) {
       }
     }
     if (quotes.inSingle) continue;
+    if (!literalOuterQuotes && !quotes.inDouble && startsComment(source, i)) {
+      i = commentEnd(source, i);
+      continue;
+    }
     const span = ch === '`' ? readBacktickSubstitution(source, i, quotes.inDouble) : null;
     const substitution = ch === '$' && source[i + 1] === '(' ? readDollarSubstitution(source, i) : span;
     if (!substitution) continue;
@@ -105,6 +109,26 @@ function opensAnsiC(source, i) {
 // Backslash escapes apply outside single quotes and inside `$'...'`.
 function escapesActive(quotes) {
   return !quotes.inSingle || quotes.ansiC;
+}
+
+function isEscaped(source, index) {
+  let count = 0;
+  for (let i = index - 1; i >= 0 && source[i] === '\\'; i--) count += 1;
+  return count % 2 === 1;
+}
+
+function startsComment(source, index) {
+  if (source[index] !== '#') return false;
+  let before = index - 1;
+  while (before >= 1 && source[before] === '\n' && source[before - 1] === '\\' && !isEscaped(source, before - 1)) {
+    before -= 2;
+  }
+  return before < 0 || (/[ \t\n;&|(]/.test(source[before]) && !isEscaped(source, before));
+}
+
+function commentEnd(source, index) {
+  const newline = source.indexOf('\n', index);
+  return newline === -1 ? source.length : newline;
 }
 
 /**
@@ -157,6 +181,10 @@ function findParenSpanEnd(source, start) {
     if (toggled) {
       stack[topIndex] = { ...frame, quotes: toggled };
     } else if (!frame.quotes.inSingle) {
+      if (!frame.quotes.inDouble && startsComment(source, i)) {
+        i = commentEnd(source, i);
+        continue;
+      }
       if (inner === '$' && source[i + 1] === '(') {
         stack.push({ quotes: { inSingle: false, inDouble: false, ansiC: false }, depth: 1 });
         i += 2;
@@ -205,6 +233,7 @@ function skipOuterSpan(source, i, quotes) {
   const toggled = toggleQuote(source, i, quotes);
   if (toggled) return { skipped: i, quotes: toggled };
   if (quotes.inSingle) return { skipped: i, quotes };
+  if (!quotes.inDouble && startsComment(source, i)) return { skipped: commentEnd(source, i) - 1, quotes };
   const subEnd = findSubstitutionSpanEnd(source, i);
   if (subEnd !== -1) return { skipped: subEnd - 1, quotes };
   if (quotes.inDouble) return { skipped: i, quotes };
@@ -234,6 +263,12 @@ function readSubshellBody(source, start) {
     if (toggled) {
       quotes = toggled;
     } else if (!quotes.inSingle) {
+      if (!quotes.inDouble && startsComment(source, i)) {
+        const end = commentEnd(source, i);
+        body += source.slice(i, end);
+        i = end;
+        continue;
+      }
       const spanEnd = findSubstitutionSpanEnd(source, i);
       if (spanEnd !== -1) {
         body += source.slice(i, spanEnd);
@@ -342,6 +377,12 @@ function readBraceBody(source, start) {
     if (toggled || quotes.inSingle) {
       body += inner;
       i += 1;
+      continue;
+    }
+    if (!quotes.inDouble && startsComment(source, i)) {
+      const end = commentEnd(source, i);
+      body += source.slice(i, end);
+      i = end;
       continue;
     }
     const spanEnd = quotes.inDouble ? findSubstitutionSpanEnd(source, i) : findNestedSpanEnd(source, i);
