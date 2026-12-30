@@ -167,6 +167,32 @@ function runTests() {
     assert.ok(!out.includes('<em>'), `No <em> expected, got ${out}`);
   })) passed++; else failed++;
 
+  if (test('keeps marks that have spaces around them', () => {
+    for (const text of [
+      'cost = rows * columns * 8 bytes', 'SELECT * FROM a, then SELECT * FROM b',
+      'x ** 2 + y ** 2', 'a ~~ b ~~ c', 'a _ b _ c', '**not closed * here'
+    ]) {
+      assert.strictEqual(renderMarkdown(text), '<p>' + text + '</p>');
+    }
+    assert.strictEqual(renderMarkdown('**2 * 3** and *4 * 5*'), '<p><strong>2 * 3</strong> and <em>4 * 5</em></p>');
+  })) passed++; else failed++;
+
+  if (test('bold text may contain italics and the other way round', () => {
+    assert.strictEqual(
+      renderMarkdown('**Phase 1 (*optional*)**, *a **b** c*, **a *b***'),
+      '<p><strong>Phase 1 (<em>optional</em>)</strong>, <em>a <strong>b</strong> c</em>, <strong>a <em>b</em></strong></p>'
+    );
+    assert.strictEqual(renderMarkdown('***both***'), '<p><em><strong>both</strong></em></p>');
+    assert.strictEqual(renderMarkdown('**2*3** is 6'), '<p><strong>2*3</strong> is 6</p>');
+  })) passed++; else failed++;
+
+  if (test('a mark closes the nearest open one, so elements never overlap', () => {
+    assert.strictEqual(renderMarkdown('*a***b***a*'), '<p><em>a</em><strong>b</strong><em>a</em></p>');
+    assert.strictEqual(renderMarkdown('~~* c *b~~*'), '<p><del>* c *b</del>*</p>');
+    assert.strictEqual(renderMarkdown('*a ~~b* c~~'), '<p><em>a ~~b</em> c~~</p>');
+    assert.strictEqual(renderMarkdown('~~*b*~~ *~~b~~*'), '<p><del><em>b</em></del> <em><del>b</del></em></p>');
+  })) passed++; else failed++;
+
   if (test('inline code contents are not parsed further', () => {
     assert.strictEqual(renderMarkdown('`**x**`'), '<p><code>**x**</code></p>');
   })) passed++; else failed++;
@@ -395,6 +421,14 @@ function runTests() {
     assert.strictEqual(out, '<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>');
   })) passed++; else failed++;
 
+  if (test('asterisks in the label of a blocked link stay apart from those around it', () => {
+    assert.strictEqual(renderMarkdown('[*a](javascript:x)*'), '<p>*a*</p>');
+    assert.strictEqual(
+      renderMarkdown('*[~~a*~~](javascript:x)'),
+      '<p>*<del>a*</del></p>'
+    );
+  })) passed++; else failed++;
+
   if (test('javascript: link renders as plain label text', () => {
     const out = renderMarkdown('[x](javascript:alert(1))');
     assert.ok(!out.includes('<a'), 'No anchor expected');
@@ -447,6 +481,22 @@ function runTests() {
     const out = renderMarkdown('![x](javascript:alert(1))');
     assert.ok(!out.includes('<img'), 'No img expected');
     assert.ok(!out.includes('javascript'), 'Payload URL must be dropped');
+  })) passed++; else failed++;
+
+  if (test('backslash protocol-relative links and images are blocked', () => {
+    // Browsers normalize backslashes to slashes, so each of these resolves to
+    // https://evil.example/ instead of a path inside the plan canvas origin.
+    for (const target of ['\\\\evil.example/x', '/\\evil.example/x', '\\/evil.example/x', '\\evil.example']) {
+      const link = renderMarkdown(`[click](${target})`);
+      assert.ok(!link.includes('<a'), `No anchor expected for ${JSON.stringify(target)}, got ${link}`);
+      assert.ok(link.includes('click'), 'Label text should remain');
+      const image = renderMarkdown(`![pixel](${target})`);
+      assert.ok(!image.includes('<img'), `No image expected for ${JSON.stringify(target)}, got ${image}`);
+      assert.ok(image.includes('pixel'), 'Alt text should remain');
+    }
+    for (const target of ['a\\b.png', './diagram.png']) {
+      assert.ok(renderMarkdown(`![ok](${target})`).includes('<img'), `ordinary relative path should remain allowed: ${target}`);
+    }
   })) passed++; else failed++;
 
   if (test('raw <img onerror> HTML is escaped', () => {
