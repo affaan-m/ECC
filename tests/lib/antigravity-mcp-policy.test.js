@@ -20,7 +20,9 @@ for (const target of ['antigravity', 'antigravity-home']) {
       });
       const setup = operations.find(op => op.destinationPath.endsWith(path.join('ecc', 'setup.json')));
       assert.ok(setup, 'Hook installation must persist its runtime profile');
-      assert.deepEqual(setup.mergePayload, { hooks: { enabled: true, profile: 'minimal' } });
+      assert.deepEqual(setup.mergePayload, {
+        hooks: { enabled: true, profile: 'minimal', enabledOverrides: [], disabled: [] },
+      });
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

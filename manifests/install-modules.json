@@ -313,6 +313,7 @@
         "skills/jpa-patterns",
         "skills/mybatis-patterns",
         "skills/mysql-patterns",
+        "skills/postgis-patterns",
         "skills/postgres-patterns",
         "skills/prisma-patterns",
         "skills/redis-patterns"
@@ -585,7 +586,8 @@
         "skills/healthcare-emr-patterns",
         "skills/healthcare-eval-harness",
         "skills/safety-guard",
-        "skills/web-perimeter-owasp-2025-audit"
+        "skills/web-perimeter-owasp-2025-audit",
+        "skills/untrusted-content-scan"
       ],
       "targets": [
         "claude",

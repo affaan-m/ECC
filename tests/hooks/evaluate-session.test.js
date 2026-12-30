@@ -229,7 +229,7 @@ function runTests() {
 
     const result = runEvaluate({ transcript_path: filePath });
     assert.strictEqual(result.code, 0);
-    // countInFile looks for /"type"\s*:\s*"user"/ — no matches
+    // No entry has type "user"
     assert.ok(
       result.stderr.includes('too short') || result.stderr.includes('0 messages'),
       'Should report too short with 0 user messages'
@@ -252,7 +252,7 @@ function runTests() {
 
     const result = runEvaluate({ transcript_path: filePath });
     assert.strictEqual(result.code, 0);
-    // countInFile uses regex matching, not JSON parsing — counts all lines matching /"type"\s*:\s*"user"/
+    // Malformed lines are skipped, valid user entries are still counted
     // 12 user messages >= 10 threshold → should evaluate
     assert.ok(
       result.stderr.includes('evaluate') && result.stderr.includes('12 messages'),
@@ -298,14 +298,14 @@ function runTests() {
     cleanupTestDir(testDir);
   })) passed++; else failed++;
 
-  // ── Round 65: regex whitespace tolerance in countInFile ──
+  // ── Round 65: whitespace tolerance around the colon ──
   console.log('\nRound 65: regex whitespace tolerance around colon:');
 
   if (test('counts user messages when JSON has spaces around colon ("type" : "user")', () => {
     const testDir = createTestDir();
     const filePath = path.join(testDir, 'spaced.jsonl');
     // Manually write JSON with spaces around the colon — NOT JSON.stringify
-    // The regex /"type"\s*:\s*"user"/g should match these
+    // These are valid user entries and must be counted
     const lines = [];
     for (let i = 0; i < 12; i++) {
       lines.push(`{"type" : "user", "content": "msg ${i}"}`);
@@ -782,6 +782,30 @@ function runTests() {
       assert.strictEqual(result.stdout, '', 'Without a session id there is nothing to bind delivery to');
     } finally {
       cleanupTestDir(testDir);
+    }
+  })) passed++; else failed++;
+
+  if (test('delivers the Stop nudge for an Antigravity minute-scoped lease file', () => {
+    const testDir = createTestDir();
+    const transcript = createTranscript(testDir, 12);
+    const homunculusDir = fs.mkdtempSync(path.join(os.tmpdir(), 'eval-delivery-home-'));
+    const sessionId = 'delivery-antigravity-1';
+    const prevHarness = process.env.ECC_OBSERVER_LEASE_HARNESS;
+    try {
+      process.env.ECC_OBSERVER_LEASE_HARNESS = 'antigravity';
+      const leaseFile = registerLeaseFor(testDir, homunculusDir, sessionId);
+      assert.ok(leaseFile.endsWith('.antigravity.json'), `Expected antigravity lease file, got: ${leaseFile}`);
+      const result = withOptInConfig(true, () => runEvaluatePayload(
+        stopPayload(transcript, sessionId, testDir),
+        { CLV2_HOMUNCULUS_DIR: homunculusDir, CLAUDE_PROJECT_DIR: testDir }
+      ));
+      assert.strictEqual(result.code, 0);
+      assert.ok(result.stdout.includes('block') || result.stdout.includes('evaluate'), `Expected Stop nudge stdout, got: ${result.stdout}`);
+    } finally {
+      if (prevHarness === undefined) delete process.env.ECC_OBSERVER_LEASE_HARNESS;
+      else process.env.ECC_OBSERVER_LEASE_HARNESS = prevHarness;
+      cleanupTestDir(testDir);
+      fs.rmSync(homunculusDir, { recursive: true, force: true });
     }
   })) passed++; else failed++;
 
