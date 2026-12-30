@@ -261,6 +261,13 @@ test('command substitutions in comments stay literal without hiding word hashes'
   assert.deepStrictEqual(extractSubshellGroups('echo a#b; (npm run dev)'), ['npm run dev']);
   assert.deepStrictEqual(extractSubshellGroups('echo "a#b"; (npm run dev)'), ['npm run dev']);
 });
+test('parameter expansion text keeps substitutions after a hash visible', () => {
+  assert.deepStrictEqual(extractCommandSubstitutions('echo ${ECC_UNSET:- # $(npm run dev)}'), ['npm run dev']);
+  assert.deepStrictEqual(extractCommandSubstitutions('echo ${ECC_UNSET:- ${OTHER:- # $(npm run dev)}}'), ['npm run dev']);
+  assert.deepStrictEqual(extractCommandSubstitutions('echo ${ECC_UNSET:- "}" # $(npm run dev)}'), ['npm run dev']);
+  assert.deepStrictEqual(extractCommandSubstitutions('echo ${ECC_SET:-fallback}; # $(rm -rf /tmp/x)'), []);
+  assert.deepStrictEqual(extractCommandSubstitutions('# ${IGNORED}\necho safe; # $(rm -rf /tmp/x)'), []);
+});
 
 console.log('\nextractSubshellGroups - security-relevant:');
 test('surfaces a destructive command inside a subshell', () => {

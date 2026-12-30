@@ -83,6 +83,7 @@ test('quoted documentation of a dev command is not a dev server', () => {
 test('substitutions and subshells are scanned', () => {
   assert.strictEqual(isDevServerCommand('echo $(npm run dev)'), true);
   assert.strictEqual(isDevServerCommand('(pnpm dev)'), true);
+  assert.strictEqual(isDevServerCommand('echo ${ECC_UNSET:- # $(npm run dev)}'), true);
 });
 
 test('isDevServerSegment reads one segment', () => {

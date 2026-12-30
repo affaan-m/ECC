@@ -117,13 +117,50 @@ function isEscaped(source, index) {
   return count % 2 === 1;
 }
 
-function startsComment(source, index) {
-  if (source[index] !== '#') return false;
+function hasCommentBoundary(source, index) {
   let before = index - 1;
   while (before >= 1 && source[before] === '\n' && source[before - 1] === '\\' && !isEscaped(source, before - 1)) {
     before -= 2;
   }
   return before < 0 || (/[ \t\n;&|(]/.test(source[before]) && !isEscaped(source, before));
+}
+
+function insideParameterExpansion(source, index) {
+  const braces = [];
+  let quotes = { inSingle: false, inDouble: false, ansiC: false };
+  for (let i = 0; i < index; i++) {
+    const ch = source[i];
+    if (ch === '\\' && escapesActive(quotes)) {
+      i += 1;
+      continue;
+    }
+    const toggled = toggleQuote(source, i, quotes);
+    if (toggled) {
+      quotes = toggled;
+      continue;
+    }
+    if (quotes.inSingle) continue;
+    if (!quotes.inDouble && ch === '#' && !braces.some(brace => brace.parameter) && hasCommentBoundary(source, i)) {
+      i = commentEnd(source, i) - 1;
+      continue;
+    }
+    if (ch === '$' && source[i + 1] === '{') {
+      braces.push({ parameter: true, inDouble: quotes.inDouble });
+      i += 1;
+      continue;
+    }
+    if (!quotes.inDouble && ch === '{') {
+      braces.push({ parameter: false, inDouble: false });
+      continue;
+    }
+    const top = braces[braces.length - 1];
+    if (ch === '}' && top && (!quotes.inDouble || top.inDouble)) braces.pop();
+  }
+  return braces.some(brace => brace.parameter);
+}
+
+function startsComment(source, index) {
+  return source[index] === '#' && !insideParameterExpansion(source, index) && hasCommentBoundary(source, index);
 }
 
 function commentEnd(source, index) {
