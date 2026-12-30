@@ -106,9 +106,16 @@ function extractSummary(message) {
 
   const firstLine = message
     .split('\n')
-    .map(l => l
-      .replace(/(`[^`]*`)|<\/?[a-zA-Z][\w:-]*>/g, (match, code) => code || '')
-      .trim())
+    .map(l => {
+      let line = l;
+      let previous;
+      do {
+        previous = line;
+        line = line.replace(/(`+)(.*?)\1|<\/?[a-zA-Z][\w:-]*>/g,
+          (match, backticks) => backticks ? match : '');
+      } while (line !== previous);
+      return line.trim();
+    })
     .find(l => l.length > 0);
 
   if (!firstLine) return 'Done';

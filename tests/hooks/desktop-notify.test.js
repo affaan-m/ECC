@@ -76,6 +76,18 @@ function runTests() {
       extractSummary('<summary>Use `List<string>` for names.</summary>'),
       'Use `List<string>` for names.'
     );
+    assert.strictEqual(
+      extractSummary('Fixed ``Promise<void>`` return types'),
+      'Fixed ``Promise<void>`` return types'
+    );
+  }) ? passed++ : failed++);
+
+  (test('extractSummary removes markup revealed by earlier replacements', () => {
+    assert.strictEqual(extractSummary('<<summary>summary>'), 'Done');
+    assert.strictEqual(
+      extractSummary('<scr<script>ipt>Markup</scr</script>ipt>'),
+      'Markup'
+    );
   }) ? passed++ : failed++);
 
   (test('extractSummary leaves ordinary text and comparisons unchanged', () => {
