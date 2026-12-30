@@ -56,11 +56,12 @@ Needs Python and `pip install pedalboard numpy`. Pedalboard is an outside packag
 ```python
 """Does a VST3 effect come back with the settings and the sound it was saved with?
 
-    python reopen_check.py "build/My Effect.vst3"
+    python reopen_check.py "build/My Effect.vst3" [meter ...]
 
-Turns every knob away from where it starts, renders one second of a fixed test signal, saves, then opens the
-saved settings in a NEW process and compares. Loads native code: use it on plug-ins you built or trust.
-Exit 0 = came back, 1 = something was lost, 2 = the check could not run, which is not a pass.
+Turns every knob away from where it starts, saves, renders one second of a fixed test signal, then opens the
+saved settings in a NEW process and compares. Name read-only values such as meters after the path to leave them out.
+Loads native code: use it on plug-ins you built or trust.
+Exit 0 = came back, 1 = something was lost, 2 = the check could not run or left a knob out, which is not a pass.
 """
 import json, pathlib, subprocess, sys, tempfile
 
@@ -74,31 +75,46 @@ def signal():
     return np.stack([left, -0.5 * left]).astype("float32")
 
 
-def knobs(plugin):
-    skip = {"bypass", "program"}
+def knobs(plugin, skip):
+    skip = {"bypass", "program", *skip}
     return {k: p.raw_value for k, p in plugin.parameters.items() if k not in skip}
 
 
-def worker(phase, path, folder):
+def turn(knob, start, index):
+    """Give a knob a new value of its own, so that one restored into another's place shows. True if it took it."""
+    low = 0.05 + 0.4 * (index * 0.618034 % 1)
+    down = start > 0.75 or (start > 0.25 and index % 2 == 1)
+    # A switch or a stepped knob may snap back to its start: then try further away.
+    for value in (low, 0.25, 0.0, 1.0) if down else (1 - low, 0.75, 1.0, 0.0):
+        before = knob.raw_value
+        knob.raw_value = value
+        if abs(knob.raw_value - before) > 1e-4 and abs(knob.raw_value - start) > 1e-4:
+            return True
+    return False
+
+
+def worker(phase, path, folder, *meters):
     import numpy as np
     from pedalboard import load_plugin
     folder, plugin = pathlib.Path(folder), load_plugin(path)
     if not plugin.is_effect:
         sys.exit("this check covers effects, not instruments")
     if phase == "save":
-        (folder / "start.json").write_text(json.dumps(knobs(plugin)))
-        for name, start in knobs(plugin).items():
-            plugin.parameters[name].raw_value = 0.375 if start > 0.5 else 0.625
+        first = knobs(plugin, meters)
+        took = {name for index, (name, start) in enumerate(first.items()) if turn(plugin.parameters[name], start, index)}
+        plugin.process(signal(), RATE, buffer_size=BLOCK, reset=True)  # many plug-ins take new values only here
+        now = knobs(plugin, meters)
+        still = [k for k, start in first.items() if k not in took or abs(now.get(k, start) - start) < 1e-4]
+        (folder / "still.json").write_text(json.dumps(still))
+        (folder / "state").write_bytes(plugin.raw_state)
     else:
         plugin.raw_state = (folder / "state").read_bytes()
-    sound = plugin.process(signal(), RATE, buffer_size=BLOCK, reset=True)
-    if phase == "save":
-        (folder / "state").write_bytes(plugin.raw_state)
-    np.save(folder / f"{phase}.npy", sound)
-    (folder / f"{phase}.json").write_text(json.dumps(knobs(plugin)))
+    np.save(folder / f"{phase}.npy", plugin.process(signal(), RATE, buffer_size=BLOCK, reset=True))
+    # After the sound, both times: some plug-ins restore, and some lose a value, in the first block.
+    (folder / f"{phase}.json").write_text(json.dumps(knobs(plugin, meters)))
 
 
-def main(path):
+def main(path, meters):
     try:
         import numpy as np
     except ImportError:
@@ -107,38 +123,42 @@ def main(path):
     with tempfile.TemporaryDirectory() as folder:
         for phase in ("save", "open"):
             try:
-                done = subprocess.run([sys.executable, __file__, phase, path, folder], capture_output=True, text=True, timeout=TIMEOUT)
+                done = subprocess.run([sys.executable, __file__, "--worker", phase, path, folder, *meters], capture_output=True, text=True, timeout=TIMEOUT)
             except subprocess.TimeoutExpired:
                 print(f"NOT RUN  {phase} did not finish within {TIMEOUT} seconds")
                 return 2
             if done.returncode:
                 print(f"NOT RUN  {phase} stopped with {done.returncode}\n{done.stderr[-800:]}")
                 return 2
-        start, saved, opened = (json.loads(pathlib.Path(folder, f"{p}.json").read_text()) for p in ("start", "save", "open"))
+        still, saved, opened = (json.loads(pathlib.Path(folder, f"{p}.json").read_text()) for p in ("still", "save", "open"))
         before, after = (np.load(pathlib.Path(folder, f"{p}.npy")) for p in ("save", "open"))
     if not saved:
         print("NOT RUN  the plug-in shows no knobs")
         return 2
-    still = [k for k, v in saved.items() if abs(v - start[k]) < 1e-4]
-    if len(still) == len(saved):
-        print("NOT RUN  no knob took its new value, so coming back proves nothing")
-        return 2
-    if still:
-        print("NOT COVERED  did not take a new value: " + ", ".join(still))
     lost = [f"{k}: saved {v:.4f}, came back as {opened.get(k, float('nan')):.4f}" for k, v in saved.items() if not abs(opened.get(k, 9) - v) < 1e-4]
-    if not np.isfinite(before).all() or not np.abs(before).max() > 1e-6:
-        lost.append("the plug-in was silent or not finite, so its sound proves nothing")
-    elif not np.allclose(before, after, atol=1e-6):
+    heard = np.isfinite(before).all() and np.abs(before).max() > 1e-6
+    if before.shape != after.shape:
+        lost.append(f"the sound has another shape: {before.shape}, then {after.shape}")
+    elif heard and not np.allclose(before, after, atol=1e-6):
         lost.append(f"the sound differs by up to {np.abs(before - after).max():.6f}")
-    print("\n".join(["LOST"] + lost) if lost else f"CAME BACK  {len(saved)} knob(s), {FRAMES} samples per channel")
-    return int(bool(lost))
+    if lost:
+        print("\n".join(["LOST"] + lost))
+        return 1
+    if still:
+        print("NOT COVERED  did not take or keep a new value: " + ", ".join(still))
+    if not heard:
+        print("NOT RUN  silent or not finite with these settings, so the sound proves nothing")
+    if still or not heard:
+        return 2
+    print(f"CAME BACK  {len(saved)} knob(s), {FRAMES} samples per channel")
+    return 0
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4:
-        worker(*sys.argv[1:])
-    elif len(sys.argv) == 2:
-        sys.exit(main(sys.argv[1]))
+    if sys.argv[1:2] == ["--worker"]:
+        worker(*sys.argv[2:])
+    elif len(sys.argv) > 1:
+        sys.exit(main(sys.argv[1], sys.argv[2:]))
     else:
         print(__doc__)
         sys.exit(2)
@@ -150,7 +170,12 @@ Run it after every build:
 python reopen_check.py "build/My Effect.vst3"
 ```
 
-`CAME BACK` with exit 0 is the pass. `LOST` names the knob, or says how far the sound moved. `NOT RUN` with exit 2 is not a pass. `NOT COVERED` names knobs that did not take a new value: find out why, a meter may, a knob may not.
+`CAME BACK` with exit 0 is the pass. `LOST` names the knob, or says how far the sound moved. Exit 2 is not a pass:
+
+- `NOT COVERED` names knobs that did not take a new value, lost it before saving, or disappeared. Find out why. Only if it is a meter or another read-only value, name it after the path to leave it out: `python reopen_check.py "build/My Effect.vst3" output_level`
+- `NOT RUN` with a silent plug-in does not mean that settings were lost. A gate or a mute may be right to be silent here. Change the test signal or that knob's test value until you hear something.
+
+Each smooth knob gets its own test value, so that a mix-up between two of them shows. Any two controls that end on the same value, often switches and stepped knobs, can still be mixed up without a word from this check.
 
 A plug-in with random modulation or noise will differ in sound without a fault. Switch that part off for the test, or compare only the knobs and say so.
 
