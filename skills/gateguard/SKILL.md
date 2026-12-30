@@ -216,7 +216,8 @@ redirection, `tee`, substitution, backtick, variable, environment
 assignment, wrapper (`env`, `sudo`, `xargs`, `sh -c`), unknown command,
 `find -exec`/`-delete`, `fd -x`, `rg --pre`/`-z`, `tree -o`, `git` global option or
 write/execute option, or PowerShell `$`, `@`, `(`, `{` or `--%` makes the
-command ordinary. Destructive detection runs first, unchanged.
+command ordinary. So does `rg` without a leading `--no-config` while
+`RIPGREP_CONFIG_PATH` is set. Destructive detection runs first, unchanged.
 
 Session state expires after 8 idle hours when it is keyed by a session id or
 transcript path, and after 30 idle minutes when it falls back to the project
@@ -257,6 +258,13 @@ The same evidence covers new files. When a Write of a new file is denied, the
 other new files of that batch that would pass by
 [sibling collapse](#same-turn-sibling-creation-collapse) are denied too, with
 the `batch-deny` metric and reason `same-batch-dir`.
+
+It also covers shell commands. A Bash or PowerShell command from the batch of a
+denied edit is denied with reason `same-batch-shell`: a build, test run, commit
+or deploy would otherwise run without that edit. Commands that only read, by the
+list of the [routine gate](#routine-bash-gate-once-per-session), still pass.
+`GATEGUARD_BASH_ROUTINE_DISABLED` does not turn this off, a subagent's commands
+are never held, and a command placed before the denied edit has already run.
 
 Present the requested facts, then resend every denied call in a new assistant
 message. A retry in another message keeps the usual checked-file behavior. The
@@ -607,8 +615,9 @@ working.
   unchanged.
 - **Additional denials** apply to a subagent's first touch of a sensitive or
   hard-linked target, the first NotebookEdit of each notebook, and, in the
-  assistant batch of a first-touch denial, a same-file sibling or a new file
-  that would otherwise collapse as a directory sibling. Resend
+  assistant batch of a first-touch denial, a same-file sibling, a new file
+  that would otherwise collapse as a directory sibling, or a shell command
+  that does more than read. Resend
   those calls in another message after presenting the facts. The
   remaining rules remove denials and never return
   `permissionDecision: "allow"`, so other hooks and permission rules still apply.
@@ -644,7 +653,7 @@ load-bearing destructive-Bash checks keep running:
 
 | Variable | Default | Effect |
 |---|---|---|
-| `GATEGUARD_BASH_ROUTINE_DISABLED` | unset (gate on) | Disables the **routine-Bash** gate only. The destructive-Bash gate (`rm -rf`, `git reset --hard`, `drop table`, `dd if=`, …) is unaffected. |
+| `GATEGUARD_BASH_ROUTINE_DISABLED` | unset (gate on) | Disables the **routine-Bash** gate only. The destructive-Bash gate (`rm -rf`, `git reset --hard`, `drop table`, `dd if=`, …) is unaffected, and so is the denial of commands [sent in the batch of a denied edit](#parallel-batches-and-partial-application). |
 | `GATEGUARD_EXEMPT_GLOBS` | unset (no exemptions) | Comma-separated globs; a matching Edit/Write/MultiEdit/NotebookEdit target skips first-touch fact-forcing, even when it is sensitive or hard-linked. Intended for low-import-value trees (tests, generated artifacts, scratch dirs) where "who imports this / what schema" carries no signal. |
 | `GATEGUARD_FACT_FORCE_FULL_DENIALS` | `3` | How many denials emit the full fact block before later ones condense to a single line. `0` condenses from the very first denial. |
 | `GATEGUARD_FACT_FORCE_MAX_DENIALS` | unset (no cap) | A **denial budget**: caps how many first-touch Edit/Write/MultiEdit/NotebookEdit denials a session draws. Once that many denials have been issued, further new paths pass through instead of being denied (counted in `cap_allows`, not as denials); `0` passes from the first. Prior-search credit and sibling collapse run first and never use it up, and [sensitive](#sensitive-targets) and [hard-linked](#hard-linked-targets) targets are always denied. Destructive and routine Bash stay gated. The cap is best effort when hooks run concurrently: a lost count update can add a denial, but never lets a new path through early. Opt-in: unset, or any value that is not a whole non-negative integer (surrounding spaces allowed), keeps the deny-every-new-path behaviour; a malformed value is reported once on stderr (`ignoring malformed GATEGUARD_FACT_FORCE_MAX_DENIALS=…; the denial cap is not active.`). Unlike `GATEGUARD_FACT_FORCE_FULL_DENIALS`, a **message budget** that only changes how much text a denial carries, this changes whether the operation is blocked. Condensed denials name this variable. |
@@ -675,7 +684,7 @@ file it decided):
 | `tool` | `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `Bash` or `PowerShell` |
 | `class` | Target class, or `null` for shell commands |
 | `decision` | `deny`, `batch-deny`, `credit`, `sibling`, `cap`, `trivial`, `pass-checked`, `pass-exempt`, `pass-subagent`, `routine-deny`, `routine-readonly`, `destructive-deny` or `pass` |
-| `reason` | Short code: `first-touch`, `sensitive`, `hard-linked`, `near-miss:<code>`, `subagent-sensitive`, `subagent-hard-linked`, `prior-search`, `comment-whitespace`, `same-turn-dir`, `max-denials`, `checked`, `exempt-glob`, `claude-settings`, `no-path`, `subagent`, `readonly-git`, `readonly`, `first-command`, `routine-checked`, `routine-disabled`, `destructive`, `destructive-retry`, `same-batch`, `same-batch-dir`, `state-error` |
+| `reason` | Short code: `first-touch`, `sensitive`, `hard-linked`, `near-miss:<code>`, `subagent-sensitive`, `subagent-hard-linked`, `prior-search`, `comment-whitespace`, `same-turn-dir`, `max-denials`, `checked`, `exempt-glob`, `claude-settings`, `no-path`, `subagent`, `readonly-git`, `readonly`, `first-command`, `routine-checked`, `routine-disabled`, `destructive`, `destructive-retry`, `same-batch`, `same-batch-dir`, `same-batch-shell`, `state-error` |
 | `questions` | Question ids of a first-touch denial; `null` otherwise |
 | `sensitive` | Whether the target is a [sensitive target](#sensitive-targets) |
 | `profile` | Change-profile flags when the profile was computed; `null` otherwise |
