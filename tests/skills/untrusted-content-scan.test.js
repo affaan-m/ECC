@@ -140,6 +140,19 @@ test('works out inline styles the way browsers do', () => {
     [`<p style='font:0px "a!b"'>secret</p>shown`, 'shown'],
     [`<p style='font-family:"a;b";display:none'>secret</p>shown`, 'shown'],
     [`<p style='font-family:";display:none;"'>shown</p>`, 'shown'],
+    [`<p style='font-family:"a\\"b";display:none'>secret</p>shown`, 'shown'],
+    [`<p style='font-family:a\\"b;display:none'>secret</p>shown`, 'shown'],
+    [`<p style='background:url(a"b);display:none'>secret</p>shown`, 'shown'],
+    [`<p style='background:url(a;display:none)'>shown</p>`, 'shown'],
+    // Browsers ignore an invalid value, so the earlier declaration still counts
+    ['<p style="display:none;display:nonsense">secret</p>shown', 'shown'],
+    ['<p style="display:none;display:block}">secret</p>shown', 'shown'],
+    ['<p style="font-size:0;font-size:12">secret</p>shown', 'shown'],
+    ['<p style="opacity:0;opacity:1px">secret</p>shown', 'shown'],
+    // Neither is a `;` in brackets or an escaped one
+    ['<p style="display:none;--x:{;display:block}">secret</p>shown', 'shown'],
+    ['<p style="font-family:a\\3b display:none">shown</p>', 'shown'],
+    ['<p style="d\\isplay:n\\6fne">secret</p>shown', 'shown'],
     ['<p hidden style="display:nonsense">secret</p>shown', 'shown'],
     ['<div hidden><p style="display:block">secret</p></div>shown', 'shown'],
     // The font shorthand sets the size
