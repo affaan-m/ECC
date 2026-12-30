@@ -12,7 +12,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { selectActiveSessionPath } = require('../../scripts/hooks/pre-compact');
+const { selectActiveSessionPath, findOwnSessionPath } = require('../../scripts/hooks/pre-compact');
 
 let passed = 0;
 let failed = 0;
@@ -103,6 +103,23 @@ if (test('skips unreadable session files', () => {
 
 if (test('returns null for an empty session list', () => {
   assert.strictEqual(selectActiveSessionPath([], A, 'projA', reader({})), null);
+})) passed++; else failed++;
+
+if (test('does not use a legacy suffix match from another worktree', () => {
+  const transcript = path.join(A, '11111111-1111-4111-8111-1111aaaaaaaa.jsonl');
+  const foreign = '/sessions/2026-01-01-aaaaaaaa-session.tmp';
+  const sessions = [{ path: foreign }];
+  const map = { [foreign]: `**Worktree:** ${B}\n` };
+  assert.strictEqual(findOwnSessionPath(sessions, transcript, A, reader(map)), null);
+})) passed++; else failed++;
+
+if (test('uses full transcript identity even when the worktree changed', () => {
+  const uuid = '11111111-1111-4111-8111-1111aaaaaaaa';
+  const transcript = path.join(A, `${uuid}.jsonl`);
+  const own = '/sessions/2026-01-01-bbbbbbbb-session.tmp';
+  const sessions = [{ path: own }];
+  const map = { [own]: `**Worktree:** ${B}\n**Transcript ID:** ${uuid.toUpperCase()}\n` };
+  assert.strictEqual(findOwnSessionPath(sessions, transcript, A, reader(map)), own);
 })) passed++; else failed++;
 
 // Runs the real hook (no LLM call) over session files listed oldest first, all

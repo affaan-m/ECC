@@ -92,17 +92,31 @@ function selectActiveSessionPath(sessions, cwd, currentProject, readFn = readFil
 }
 
 /**
- * Path of the session file session-end.js named after this transcript
- * (`YYYY-MM-DD-<last 8 chars of the UUID>-session.tmp`), or null.
- * Mirrors session-end.js#sessionShortId, which cannot be imported because that
- * hook reads stdin on load.
+ * Path of the session file belonging to this transcript, or null. Full
+ * transcript identity survives working-directory changes. Older session files
+ * only have the short filename suffix, so those also require a worktree match.
  */
-function findOwnSessionPath(sessions, transcriptPath) {
+function findOwnSessionPath(sessions, transcriptPath, cwd, readFn = readFile) {
   const m = transcriptPath ? path.basename(transcriptPath).match(TRANSCRIPT_UUID) : null;
   if (!m) return null;
-  const suffix = `${m[1].slice(-8).toLowerCase()}-session.tmp`;
-  const own = sessions.find(s => path.basename(s.path).slice('YYYY-MM-DD-'.length) === suffix);
-  return own ? own.path : null;
+  const transcriptId = m[1].toLowerCase();
+  const suffix = `${transcriptId.slice(-8)}-session.tmp`;
+  const normalizedCwd = normalizePath(cwd);
+  let legacyMatch = null;
+
+  for (const session of sessions) {
+    const content = readFn(session.path);
+    if (!content) continue;
+    const identityMatch = content.match(/^\*\*Transcript ID:\*\*\s*([0-9a-f-]+)\s*$/mi);
+    if (identityMatch && identityMatch[1].toLowerCase() === transcriptId) return session.path;
+
+    if (legacyMatch || path.basename(session.path).slice('YYYY-MM-DD-'.length) !== suffix) continue;
+    const worktreeMatch = content.match(/\*\*Worktree:\*\*\s*(.*)$/m);
+    const sessionWorktree = worktreeMatch ? worktreeMatch[1].trim() : '';
+    if (sessionWorktree && normalizePath(sessionWorktree) === normalizedCwd) legacyMatch = session.path;
+  }
+
+  return legacyMatch;
 }
 
 const MAX_STDIN = 1024 * 1024;
@@ -155,7 +169,7 @@ async function main() {
   // merely the newest across all projects (the sessions dir is shared). Skip
   // when none matches rather than writing the summary into a foreign project's
   // session file.
-  const activeSession = findOwnSessionPath(sessions, transcriptPath) || selectActiveSessionPath(sessions, process.cwd(), getProjectName());
+  const activeSession = findOwnSessionPath(sessions, transcriptPath, process.cwd()) || selectActiveSessionPath(sessions, process.cwd(), getProjectName());
   if (!activeSession) {
     log('[PreCompact] No session matches the current worktree; skipping annotation');
     process.exit(0);
@@ -192,4 +206,4 @@ async function main() {
   process.exit(0);
 }
 
-module.exports = { selectActiveSessionPath, normalizePath };
+module.exports = { selectActiveSessionPath, findOwnSessionPath, normalizePath };
