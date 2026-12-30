@@ -201,7 +201,7 @@ const humanUSDC = (amount: bigint) =>
 let sessionSpent = 0n;
 let sessionApproval: Promise<boolean> | undefined;
 
-async function payOnce(url: string, init?: RequestInit): Promise<Response> {
+async function payOnce(url: string, init?: RequestInit, onSigned?: () => void): Promise<Response> {
   requireAllowedOrigin(url); // Before reservation, prompt, fetch, or signature.
   // Reserve the worst case the policy allows. Settlement responses do not
   // carry an amount, so counting MAX_AMOUNT per call is a deliberate
@@ -223,6 +223,7 @@ async function payOnce(url: string, init?: RequestInit): Promise<Response> {
     requireAllowedOrigin(req.url);
     if (req.headers.has("PAYMENT-SIGNATURE") || req.headers.has("X-PAYMENT")) {
       signedRequestSent = true;
+      onSigned?.();
     }
     const response = await fetch(req);
     // Also fail closed for adapters that expose a redirect response instead.
@@ -255,6 +256,80 @@ const res = await payOnce("https://api.example.com/data", { method: "GET" });
 
 注册该策略后，超预算金额、非预期代币或未注册的链都会故障关闭——所有候选项都被过滤掉，`createPaymentPayload` 会抛出异常而不是签名。开发网 USDC 是 `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`；仅在开发时把它加入 `ALLOWED_ASSETS`。对策略做对抗性测试——分别喂入要求 `5000000` 原子单位的挑战、报价另一种铸币地址的挑战，以及你从未注册的链上的挑战，并断言它们都不会产生签名。在 exact-SVM 方案中，结算器是交易费用支付方，因此买方钱包只需持有 USDC——无需 SOL 支付 gas。
 
+**付款前查卖方证据，付款后查响应正文。** 策略只能证明条款可以接受，不能证明卖方会交付；已付款的 HTTP 200 的正文仍可能为空或有误。在同一个私有模块中，用卖方检查函数和针对预期正文的解析器包装 `payOnce`：
+
+```typescript
+// "pay": good evidence. "ask": none, so a person decides. "refuse": stop.
+type SellerVerdict = "pay" | "ask" | "refuse";
+type SellerCheck = (resourceUrl: string, method: string) => Promise<SellerVerdict>;
+
+// Default: no outside service. Replace it with a lookup in your own purchase log.
+const askEveryTime: SellerCheck = async () => "ask";
+
+// Optional external example. It sends the origin and path to vet402, which
+// test-buys x402 endpoints. "Delivered" there means a 2xx with a non-empty body,
+// not a correct one. Use plain fetch: past the free daily allowance it answers 402.
+const checkWithVet402: SellerCheck = async (resourceUrl, method) => {
+  const query = new URLSearchParams({ url: resourceUrl, method });
+  const res = await fetch(`https://vet402.com/api/v1/check?${query}`, {
+    redirect: "error",
+    signal: AbortSignal.timeout(3_000),
+  });
+  if (res.status !== 200) return "ask";
+  const { recommendation, verified_pay_to_by_network: paid = [] } = await res.json();
+  if (recommendation === "BLOCK") return "refuse";
+  // ALLOW counts only if a recorded delivery was paid to a recipient you approved.
+  const approved = paid.some((t: { network: string; pay_to: string }) =>
+    ALLOWED_NETWORKS.has(t.network) && ALLOWED_PAY_TO.has(normalizeAddress(t.pay_to)));
+  return recommendation === "ALLOW" && approved ? "pay" : "ask";
+};
+
+// Purchases in progress, or signed with no usable result. Persist this: after a
+// restart an in-memory set has forgotten payments that may have settled.
+const unresolved = new Set<string>();
+
+async function buyChecked<T>(
+  url: string,
+  init: RequestInit | undefined,
+  checkSeller: SellerCheck,
+  parseBody: (body: string) => T, // throw when the body is not what you paid for
+): Promise<T> {
+  requireAllowedOrigin(url);
+  const method = (init?.method ?? "GET").toUpperCase();
+  const { origin, pathname } = new URL(url);
+  const resource = origin + pathname; // the query string can hold user data
+  const key = `${method} ${resource}`;
+  if (unresolved.has(key)) throw new Error("Purchase in progress or unresolved: do not pay again yet");
+  unresolved.add(key); // before any await, so two calls cannot both pay
+  let signed = false;
+  let usable = false;
+  try {
+    const verdict = await checkSeller(resource, method).catch((): SellerVerdict => "ask");
+    if (verdict === "refuse") throw new Error("Seller check refused: no payment attempted");
+    if (verdict !== "pay" && !await confirmWithUser(`No delivery evidence for ${key}. Pay anyway?`)) {
+      throw new Error("User declined: no payment attempted");
+    }
+    const res = await payOnce(url, init, () => { signed = true; });
+    const body = await res.text();
+    if (!res.ok) throw new Error(`Paid call returned HTTP ${res.status}`);
+    const value = parseBody(body);
+    usable = true;
+    return value;
+  } finally {
+    // A signed payment may settle even if the call failed, so keep it blocked.
+    if (usable || !signed) unresolved.delete(key);
+  }
+}
+
+const data = await buyChecked("https://api.example.com/data", { method: "GET" }, askEveryTime, body => {
+  const value = JSON.parse(body);
+  if (typeof value?.temperature !== "number") throw new Error("Paid response has no temperature");
+  return value;
+});
+```
+
+`"pay"` 结论不会放宽策略，过去的交付也不承诺下一次交付。只有在弄清那笔付款的结果之后（例如通过链上交易），才从 `unresolved` 中清除对应条目。
+
 **结算器选择。** 结算器代表资源服务器执行验证和结算，因此这是资源服务器的决定，而非买方的决定。按委托信任由少到多排列：
 
 | 选项 | 适用场景 |
@@ -266,7 +341,7 @@ const res = await payOnce("https://api.example.com/data", { method: "GET" });
 
 选择托管方案时，请从上游文档的[结算器列表](https://docs.x402.org/dev-tools/facilitators)中挑选，而不是照搬这里的名字——该列表有人维护、并不详尽，且覆盖范围会变化。撰写时它包含 Coinbase 的 CDP（对每笔交易执行 KYT/OFAC 筛查）、PayAI、Corbits、Dexter、Solvador 等，其中若干同时覆盖 EVM 与 Solana 主网。不在该列表中的其他结算器还包括 Roundhouse（`https://x402.roundhouseai.io`，无需 API 密钥，Base 主网 `exact` 示例——x402 v1 网络 `base` 与 v2 的 `eip155:8453`，不含 Base Sepolia——以 `/supported` 为准）。把 Roundhouse 加进上游表格的文档 PR 仍未合并：[x402-foundation/x402#4005](https://github.com/x402-foundation/x402/pull/4005)。无论选择哪一个，上线前都要在其 `/supported` 端点确认实时覆盖范围，并在新增网络时重新确认。
 
-> **披露**：本节部分内容由与 PayAI（位于上游列表中）和 Roundhouse（已在上文单独提及）有关联的人贡献，二者均为此处提到的结算器 / 索引。每一项都只是若干选项之一，上面的自托管与上游默认路径是有意排在前面的。
+> **披露**：本节部分内容由与 PayAI（位于上游列表中）和 Roundhouse（已在上文单独提及）有关联的人贡献，二者均为此处提到的结算器 / 索引。上面的卖方检查由 vet402 的作者贡献，vet402 是其中唯一点名的服务；该查询是可选的，并非默认。每个结算器 / 索引都只是若干选项之一，上面的自托管与上游默认路径是有意排在前面的。
 
 **卖方侧（API 向代理收费）。** 使用上游中间件；一条路由可以同时提供 Base 和 Solana（可运行版本参见 [`examples/typescript/servers`](https://github.com/x402-foundation/x402/tree/main/examples/typescript/servers)）：
 

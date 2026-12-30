@@ -201,7 +201,7 @@ const humanUSDC = (amount: bigint) =>
 let sessionSpent = 0n;
 let sessionApproval: Promise<boolean> | undefined;
 
-async function payOnce(url: string, init?: RequestInit): Promise<Response> {
+async function payOnce(url: string, init?: RequestInit, onSigned?: () => void): Promise<Response> {
   requireAllowedOrigin(url); // Before reservation, prompt, fetch, or signature.
   // Reserve the worst case the policy allows. Settlement responses do not
   // carry an amount, so counting MAX_AMOUNT per call is a deliberate
@@ -223,6 +223,7 @@ async function payOnce(url: string, init?: RequestInit): Promise<Response> {
     requireAllowedOrigin(req.url);
     if (req.headers.has("PAYMENT-SIGNATURE") || req.headers.has("X-PAYMENT")) {
       signedRequestSent = true;
+      onSigned?.();
     }
     const response = await fetch(req);
     // Also fail closed for adapters that expose a redirect response instead.
@@ -255,6 +256,80 @@ const res = await payOnce("https://api.example.com/data", { method: "GET" });
 
 ポリシーを登録すると、予算超過の金額、想定外のトークン、未登録のチェーンはすべてフェイルクローズドになる — 候補がすべて除外されるため、`createPaymentPayload` は署名せずに例外を投げる。デブネット USDC は `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`；開発時のみ `ALLOWED_ASSETS` に追加すること。ポリシーは敵対的にテストする — `5000000` アトミック単位を要求するチャレンジ、別のミントを提示するチャレンジ、登録していないチェーンのチャレンジを与え、いずれも署名が生成されないことを確認する。exact-SVM スキームではファシリテーターがトランザクション手数料支払者となるため、買い手のウォレットは USDC のみを保有すればよい — ガス用の SOL は不要。
 
+**支払い前に売り手の実績、支払い後に本文を確かめる。** ポリシーが示すのは条件が許容範囲にあることだけで、売り手が実際に届けることではない。支払い済みの HTTP 200 でも、本文が空だったり間違っていたりすることがある。同じ非公開モジュールで、売り手確認と、期待する本文のパーサーで `payOnce` を包む：
+
+```typescript
+// "pay": good evidence. "ask": none, so a person decides. "refuse": stop.
+type SellerVerdict = "pay" | "ask" | "refuse";
+type SellerCheck = (resourceUrl: string, method: string) => Promise<SellerVerdict>;
+
+// Default: no outside service. Replace it with a lookup in your own purchase log.
+const askEveryTime: SellerCheck = async () => "ask";
+
+// Optional external example. It sends the origin and path to vet402, which
+// test-buys x402 endpoints. "Delivered" there means a 2xx with a non-empty body,
+// not a correct one. Use plain fetch: past the free daily allowance it answers 402.
+const checkWithVet402: SellerCheck = async (resourceUrl, method) => {
+  const query = new URLSearchParams({ url: resourceUrl, method });
+  const res = await fetch(`https://vet402.com/api/v1/check?${query}`, {
+    redirect: "error",
+    signal: AbortSignal.timeout(3_000),
+  });
+  if (res.status !== 200) return "ask";
+  const { recommendation, verified_pay_to_by_network: paid = [] } = await res.json();
+  if (recommendation === "BLOCK") return "refuse";
+  // ALLOW counts only if a recorded delivery was paid to a recipient you approved.
+  const approved = paid.some((t: { network: string; pay_to: string }) =>
+    ALLOWED_NETWORKS.has(t.network) && ALLOWED_PAY_TO.has(normalizeAddress(t.pay_to)));
+  return recommendation === "ALLOW" && approved ? "pay" : "ask";
+};
+
+// Purchases in progress, or signed with no usable result. Persist this: after a
+// restart an in-memory set has forgotten payments that may have settled.
+const unresolved = new Set<string>();
+
+async function buyChecked<T>(
+  url: string,
+  init: RequestInit | undefined,
+  checkSeller: SellerCheck,
+  parseBody: (body: string) => T, // throw when the body is not what you paid for
+): Promise<T> {
+  requireAllowedOrigin(url);
+  const method = (init?.method ?? "GET").toUpperCase();
+  const { origin, pathname } = new URL(url);
+  const resource = origin + pathname; // the query string can hold user data
+  const key = `${method} ${resource}`;
+  if (unresolved.has(key)) throw new Error("Purchase in progress or unresolved: do not pay again yet");
+  unresolved.add(key); // before any await, so two calls cannot both pay
+  let signed = false;
+  let usable = false;
+  try {
+    const verdict = await checkSeller(resource, method).catch((): SellerVerdict => "ask");
+    if (verdict === "refuse") throw new Error("Seller check refused: no payment attempted");
+    if (verdict !== "pay" && !await confirmWithUser(`No delivery evidence for ${key}. Pay anyway?`)) {
+      throw new Error("User declined: no payment attempted");
+    }
+    const res = await payOnce(url, init, () => { signed = true; });
+    const body = await res.text();
+    if (!res.ok) throw new Error(`Paid call returned HTTP ${res.status}`);
+    const value = parseBody(body);
+    usable = true;
+    return value;
+  } finally {
+    // A signed payment may settle even if the call failed, so keep it blocked.
+    if (usable || !signed) unresolved.delete(key);
+  }
+}
+
+const data = await buyChecked("https://api.example.com/data", { method: "GET" }, askEveryTime, body => {
+  const value = JSON.parse(body);
+  if (typeof value?.temperature !== "number") throw new Error("Paid response has no temperature");
+  return value;
+});
+```
+
+`"pay"` の判定がポリシーを広げることはなく、過去の配送は次の配送を約束しない。`unresolved` の項目は、オンチェーンのトランザクションなどでその支払いがどうなったかを確認してから消すこと。
+
 **ファシリテーターの選択。** ファシリテーターはリソースサーバーに代わって検証と決済を行うため、これは買い手ではなくリソースサーバーの判断である。委ねる信頼が小さい順に：
 
 | 選択肢 | 適する場面 |
@@ -266,7 +341,7 @@ const res = await payOnce("https://api.example.com/data", { method: "GET" });
 
 ホスト型を選ぶ場合は、ここに書かれた名前ではなくアップストリームドキュメントの[ファシリテーターリスト](https://docs.x402.org/dev-tools/facilitators)から選ぶこと — メンテナンスされており、網羅的ではなく、カバレッジも変わる。執筆時点では Coinbase の CDP（全トランザクションに KYT/OFAC スクリーニング）、PayAI、Corbits、Dexter、Solvador などが掲載され、複数が EVM に加えて Solana メインネットをカバーしている。このリストに掲載されていない他のファシリテーターとしては Roundhouse（`https://x402.roundhouseai.io`、API キー不要、Base メインネットの `exact` の例 — x402 v1 のネットワーク `base` と v2 の `eip155:8453`、Base Sepolia は対象外 — `/supported` で確認）などがある。Roundhouse を上流の表へ載せるドキュメント PR は未マージのまま開いている: [x402-foundation/x402#4005](https://github.com/x402-foundation/x402/pull/4005)。どれを選ぶ場合も、本番前に `/supported` エンドポイントでライブカバレッジを確認し、ネットワークを追加したときは再確認すること。
 
-> **開示**: このセクションの一部は、ここで言及しているファシリテーター / インデックスである PayAI（アップストリームのリストに掲載）と Roundhouse（上記で別途言及）に関わる者が寄稿した。いずれも複数ある選択肢の 1 つとして記載しており、上記の自己ホストおよびアップストリームデフォルトのパスを意図的に先に挙げている。
+> **開示**: このセクションの一部は、ここで言及しているファシリテーター / インデックスである PayAI（アップストリームのリストに掲載）と Roundhouse（上記で別途言及）に関わる者が寄稿した。上記の売り手確認は、そこで唯一名前を挙げているサービスである vet402 の作者が寄稿した。この照会は任意であり、既定ではない。ファシリテーター / インデックスはいずれも複数ある選択肢の 1 つとして記載しており、上記の自己ホストおよびアップストリームデフォルトのパスを意図的に先に挙げている。
 
 **セラー側（API がエージェントに課金する）。** アップストリームのミドルウェアを使用する；1 つのルートで Base と Solana を同時に提示できる（実行可能なバージョンは [`examples/typescript/servers`](https://github.com/x402-foundation/x402/tree/main/examples/typescript/servers) を参照）：
 

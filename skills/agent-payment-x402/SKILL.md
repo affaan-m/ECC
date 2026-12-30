@@ -202,7 +202,7 @@ const humanUSDC = (amount: bigint) =>
 let sessionSpent = 0n;
 let sessionApproval: Promise<boolean> | undefined;
 
-async function payOnce(url: string, init?: RequestInit): Promise<Response> {
+async function payOnce(url: string, init?: RequestInit, onSigned?: () => void): Promise<Response> {
   requireAllowedOrigin(url); // Before reservation, prompt, fetch, or signature.
   // Reserve the worst case the policy allows. Settlement responses do not
   // carry an amount, so counting MAX_AMOUNT per call is a deliberate
@@ -224,6 +224,7 @@ async function payOnce(url: string, init?: RequestInit): Promise<Response> {
     requireAllowedOrigin(req.url);
     if (req.headers.has("PAYMENT-SIGNATURE") || req.headers.has("X-PAYMENT")) {
       signedRequestSent = true;
+      onSigned?.();
     }
     const response = await fetch(req);
     // Also fail closed for adapters that expose a redirect response instead.
@@ -256,6 +257,80 @@ const res = await payOnce("https://api.example.com/data", { method: "GET" });
 
 With the policy registered, an over-budget amount, an unexpected token, or an unregistered chain all fail closed — `createPaymentPayload` throws instead of signing, because every candidate was filtered out. Devnet USDC is `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`; add it to `ALLOWED_ASSETS` only for development. Test the policy adversarially — feed it a challenge demanding `5000000` atomic units, one quoting a different mint, and one on a chain you never registered, and assert that none of them produce a signature. In the exact-SVM scheme the facilitator is the transaction fee payer, so the buyer wallet holds USDC only — no SOL for gas.
 
+**Seller evidence before, body check after.** The policy proves the terms are acceptable, not that the seller delivers, and a paid HTTP 200 can carry an empty or wrong body. Wrap `payOnce` with a seller check and a parser for the body you expect, in the same private module:
+
+```typescript
+// "pay": good evidence. "ask": none, so a person decides. "refuse": stop.
+type SellerVerdict = "pay" | "ask" | "refuse";
+type SellerCheck = (resourceUrl: string, method: string) => Promise<SellerVerdict>;
+
+// Default: no outside service. Replace it with a lookup in your own purchase log.
+const askEveryTime: SellerCheck = async () => "ask";
+
+// Optional external example. It sends the origin and path to vet402, which
+// test-buys x402 endpoints. "Delivered" there means a 2xx with a non-empty body,
+// not a correct one. Use plain fetch: past the free daily allowance it answers 402.
+const checkWithVet402: SellerCheck = async (resourceUrl, method) => {
+  const query = new URLSearchParams({ url: resourceUrl, method });
+  const res = await fetch(`https://vet402.com/api/v1/check?${query}`, {
+    redirect: "error",
+    signal: AbortSignal.timeout(3_000),
+  });
+  if (res.status !== 200) return "ask";
+  const { recommendation, verified_pay_to_by_network: paid = [] } = await res.json();
+  if (recommendation === "BLOCK") return "refuse";
+  // ALLOW counts only if a recorded delivery was paid to a recipient you approved.
+  const approved = paid.some((t: { network: string; pay_to: string }) =>
+    ALLOWED_NETWORKS.has(t.network) && ALLOWED_PAY_TO.has(normalizeAddress(t.pay_to)));
+  return recommendation === "ALLOW" && approved ? "pay" : "ask";
+};
+
+// Purchases in progress, or signed with no usable result. Persist this: after a
+// restart an in-memory set has forgotten payments that may have settled.
+const unresolved = new Set<string>();
+
+async function buyChecked<T>(
+  url: string,
+  init: RequestInit | undefined,
+  checkSeller: SellerCheck,
+  parseBody: (body: string) => T, // throw when the body is not what you paid for
+): Promise<T> {
+  requireAllowedOrigin(url);
+  const method = (init?.method ?? "GET").toUpperCase();
+  const { origin, pathname } = new URL(url);
+  const resource = origin + pathname; // the query string can hold user data
+  const key = `${method} ${resource}`;
+  if (unresolved.has(key)) throw new Error("Purchase in progress or unresolved: do not pay again yet");
+  unresolved.add(key); // before any await, so two calls cannot both pay
+  let signed = false;
+  let usable = false;
+  try {
+    const verdict = await checkSeller(resource, method).catch((): SellerVerdict => "ask");
+    if (verdict === "refuse") throw new Error("Seller check refused: no payment attempted");
+    if (verdict !== "pay" && !await confirmWithUser(`No delivery evidence for ${key}. Pay anyway?`)) {
+      throw new Error("User declined: no payment attempted");
+    }
+    const res = await payOnce(url, init, () => { signed = true; });
+    const body = await res.text();
+    if (!res.ok) throw new Error(`Paid call returned HTTP ${res.status}`);
+    const value = parseBody(body);
+    usable = true;
+    return value;
+  } finally {
+    // A signed payment may settle even if the call failed, so keep it blocked.
+    if (usable || !signed) unresolved.delete(key);
+  }
+}
+
+const data = await buyChecked("https://api.example.com/data", { method: "GET" }, askEveryTime, body => {
+  const value = JSON.parse(body);
+  if (typeof value?.temperature !== "number") throw new Error("Paid response has no temperature");
+  return value;
+});
+```
+
+A `"pay"` verdict never widens the policy, and past deliveries do not promise the next one. Clear an entry from `unresolved` only after you know what happened to that payment, for example from the transaction onchain.
+
 **Facilitator choice.** A facilitator verifies and settles on the resource server's behalf, so this is the resource server's decision, not the buyer's. In rough order of least to most trust delegated:
 
 | Option | When it fits |
@@ -267,7 +342,7 @@ With the policy registered, an over-budget amount, an unexpected token, or an un
 
 For the hosted option, choose from the [facilitator list](https://docs.x402.org/dev-tools/facilitators) in the upstream docs rather than a name copied from here — it is maintained, it is not exhaustive, and coverage changes. As of writing it includes Coinbase's CDP (KYT/OFAC screening on every transaction), PayAI, Corbits, Dexter, Solvador, and others; several cover Solana mainnet alongside EVM. Other facilitators not on that list include Roundhouse (`https://x402.roundhouseai.io`, no API key, Base mainnet `exact` example — x402 v1 network `base` and v2 `eip155:8453`, not Base Sepolia — confirm `/supported`). A docs PR to add Roundhouse to the upstream table is open and unmerged: [x402-foundation/x402#4005](https://github.com/x402-foundation/x402/pull/4005). Whichever you pick, confirm live coverage at its `/supported` endpoint before production and re-check when you add a network.
 
-> **Disclosure**: parts of this section were contributed by people affiliated with PayAI (on the upstream list) and Roundhouse (mentioned separately above), two of the facilitators / indexes named here. Each is included as one option among several, and the self-hosted and upstream-default paths above are deliberately listed first.
+> **Disclosure**: parts of this section were contributed by people affiliated with PayAI (on the upstream list) and Roundhouse (mentioned separately above), two of the facilitators / indexes named here. The seller check above was contributed by the author of vet402, the only service it names. That lookup is optional and not the default. Each facilitator / index is included as one option among several, and the self-hosted and upstream-default paths above are deliberately listed first.
 
 **Seller side (API charges agents).** Use the upstream middleware; one route can advertise Base and Solana simultaneously (see [`examples/typescript/servers`](https://github.com/x402-foundation/x402/tree/main/examples/typescript/servers) for runnable versions):
 
