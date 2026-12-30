@@ -296,6 +296,10 @@ function runTests() {
     for (const marker of ['1.', '2)', '+', '-']) {
       assert.match(renderMarkdown(`- item\n${marker} A | B\n---|---\nx | y`), /^<ul>\n<li>item<\/li>\n<\/ul>\n<table>/);
     }
+    assert.strictEqual(
+      renderMarkdown('- parent\n  - A | B\n    ---|---\n    x | y\n  - next'),
+      '<ul>\n<li>parent\n<ul>\n<li>A | B\n---|---\nx | y</li>\n<li>next</li>\n</ul>\n</li>\n</ul>'
+    );
   })) passed++; else failed++;
 
   if (test('asterisk bullets work like hyphen bullets', () => {
