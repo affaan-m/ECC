@@ -36,6 +36,26 @@ function startWorker(root, role) {
 }
 
 const cases = [
+  ['appending to a complete final record without a line feed keeps both runs readable', (_root, file) => {
+    const first = JSON.stringify(payload('previous'));
+    fs.writeFileSync(file, first);
+    recordSkillExecution(payload('next'), { runsFilePath: file });
+    assert.deepStrictEqual(readSkillExecutionRecords({ runsFilePath: file }).map(row => row.skill_id), ['previous', 'next']);
+    assert.strictEqual(fs.readFileSync(file, 'utf8').split('\n')[0], first);
+  }],
+  ['an interrupted record cannot swallow the next run', (_root, file) => {
+    fs.writeFileSync(file, JSON.stringify(payload('previous')) + '\n{"skill_id":"interrupted');
+    recordSkillExecution(payload('next'), { runsFilePath: file });
+    assert.deepStrictEqual(readSkillExecutionRecords({ runsFilePath: file }).map(row => row.skill_id), ['previous', 'next']);
+  }],
+  ['normal appends add no empty lines and still honor the retention limit', (_root, file) => {
+    fs.writeFileSync(file, '');
+    const options = { runsFilePath: file, maxRecords: 2 };
+    for (const id of ['one', 'two', 'three']) recordSkillExecution(payload(id), options);
+    const lines = fs.readFileSync(file, 'utf8').split('\n');
+    assert.strictEqual(lines.pop(), '');
+    assert.deepStrictEqual(lines.map(line => JSON.parse(line).skill_id), ['two', 'three']);
+  }],
   ['concurrent retention preserves the latest run after another writer has taken a snapshot', async (root, file, children) => {
     recordSkillExecution(payload('seed-0'), { runsFilePath: file, maxRecords: 2 });
     recordSkillExecution(payload('seed-1'), { runsFilePath: file, maxRecords: 2 });
