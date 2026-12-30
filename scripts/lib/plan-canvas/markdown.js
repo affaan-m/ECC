@@ -257,7 +257,8 @@ function endsParagraph(line, nextLine) {
 function readListItems(lines, start) {
   const isItem = (line) => LIST_ITEM_RE.test(line);
   const isWrapped = (line, next) => line.trim() !== '' && !startsBlock(line, next);
-  const continues = (line, next) => !startsTable(line, next) && (isItem(line) || isWrapped(line, next));
+  const isNested = (line) => line.search(/\S/) > lines[start].search(/\S/);
+  const continues = (line, next) => (isItem(line) ? isNested(line) || !startsTable(line, next) : isWrapped(line, next));
   let end = start + 1;
   while (end < lines.length && continues(lines[end], lines[end + 1])) end += 1;
 
