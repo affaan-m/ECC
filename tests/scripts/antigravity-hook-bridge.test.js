@@ -93,7 +93,8 @@ async function main() {
         toolCall: { name: 'call_mcp_tool', args: { Cwd: toolCwd, ServerName: 'docs__team', ToolName: 'search_index' } },
       }),
     });
-    assert.equal(lazy.spawnCalls[0].args.length, 1);
+    assert.equal(lazy.spawnCalls[0].args.length, 2);
+    assert.equal(lazy.spawnCalls[0].args.at(-1), '--antigravity-lazy');
     assert.deepStrictEqual(JSON.parse(lazy.spawnOptions.input).tool_input, {
       server: 'docs__team', tool: 'search_index',
     });
@@ -214,8 +215,12 @@ async function main() {
   assert.strictEqual((await invoke({ mode: 'post-tool-use', hook: 'post:edit:accumulator', raw: JSON.stringify({ error: 'write failed' }) })).hookCalls, 0);
   assert.deepStrictEqual((await invoke({ mode: 'stop', hook: 'stop:format-typecheck', raw: JSON.stringify({ fullyIdle: false }) })).response, { decision: 'allow' });
   assert.deepStrictEqual((await invoke({ mode: 'stop', hook: 'stop:format-typecheck', raw: JSON.stringify({ continuation_active: true }), child: { status: 0, stderr: 'Should not run' } })).response, { decision: 'allow' });
-  assert.deepStrictEqual((await invoke({ mode: 'stop', hook: 'stop:cost-tracker', child: { status: 0, stderr: '[CostTracker] logged turn' } })).response, { decision: 'allow' });
-  assert.deepStrictEqual((await invoke({ mode: 'stop', hook: 'stop:session-end', child: { status: 0, stderr: '[SessionEnd] saved' } })).response, { decision: 'allow' });
+  for (const [hook, script] of [['stop:cost-tracker', 'cost-tracker.js'], ['stop:session-end', 'session-end.js']]) {
+    const stop = await invoke({ mode: 'stop', hook, child: { status: 0, stderr: 'saved' } });
+    assert.deepStrictEqual(stop.response, { decision: 'allow' });
+    assert.strictEqual(stop.spawnCalls.length, 1);
+    assert.strictEqual(stop.spawnCalls[0].args[0], path.join(path.dirname(bridgePath), script));
+  }
   assert.deepStrictEqual((await invoke({ mode: 'session-start', hook: 'session:start', child: { status: 0, stdout: JSON.stringify({ hookSpecificOutput: { additionalContext: 'Session ready' } }) } })).response, {
     injectSteps: [{ systemMessage: { systemMessage: 'Session ready' } }],
   });
@@ -341,7 +346,10 @@ async function main() {
     'post:skill:track', 'scripts/hooks/skill-run-tracker.js', 'minimal,standard,strict',
   ]);
   assert.strictEqual(skillReadTrack.spawnOptions.env.ECC_PLUGIN_ROOT, path.resolve(path.dirname(bridgePath), '../..'));
-  assert.strictEqual((await invoke({ mode: 'post-tool-use', hook: 'post:quality-gate', child: { status: 0, stderr: '' } })).response && typeof (await invoke({ mode: 'post-tool-use', hook: 'post:quality-gate', child: { status: 0, stderr: '' } })).response, 'object');
+  const qualityGate = await invoke({ mode: 'post-tool-use', hook: 'post:quality-gate', child: { status: 0, stderr: '' } });
+  assert.strictEqual(qualityGate.response && typeof qualityGate.response, 'object');
+  assert.strictEqual(qualityGate.spawnCalls.length, 1);
+  assert.strictEqual(qualityGate.spawnCalls[0].args[0], path.join(path.dirname(bridgePath), 'quality-gate.js'));
   assert.deepStrictEqual((await invoke({ mode: 'stop', hook: 'stop:format-typecheck', child: { status: 0, stderr: '' } })).response, { decision: 'allow' });
   for (const hook of ['stop:check-console-log', 'stop:format-typecheck']) {
     const stop = await invoke({ mode: 'stop', hook, child: { status: 0, stderr: 'Remove console.log' } });

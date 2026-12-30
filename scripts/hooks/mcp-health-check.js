@@ -1381,17 +1381,21 @@ async function handlePostToolUseFailure(rawInput, input, target, statePathValue,
   return { rawInput, exitCode: 0, logs };
 }
 
-function resolveEagerTarget(input, truncated) {
+function resolveAntigravityTarget(input, truncated, lazy) {
   if (truncated) return null;
   // Only the Antigravity carrier loads this module. Legacy health-hook
   // installations keep their existing self-contained entry point.
-  const { resolveAntigravityEagerTarget } = require('../lib/antigravity-mcp-identity');
+  const { resolveAntigravityEagerTarget, resolveAntigravityLazyTarget } = require('../lib/antigravity-mcp-identity');
   const home = os.homedir();
   const workspacePaths = Array.isArray(input.workspace_paths)
     ? input.workspace_paths : [process.cwd()];
-  const target = resolveAntigravityEagerTarget(input.tool_name, {
-    home, workspacePaths, launchDirectory: process.cwd(),
-  });
+  const target = lazy
+    ? resolveAntigravityLazyTarget(input.tool_input?.server, input.tool_input?.tool, {
+      home, workspacePaths, launchDirectory: process.cwd(),
+    })
+    : resolveAntigravityEagerTarget(input.tool_name, {
+      home, workspacePaths, launchDirectory: process.cwd(),
+    });
   // A trusted command should not resolve relative paths from the workspace.
   if (target) process.chdir(home);
   return target;
@@ -1403,16 +1407,17 @@ function resolveEagerTarget(input, truncated) {
 async function checkHealth(rawInput, context = {}) {
   const input = safeParse(rawInput);
   const eager = Boolean(context.eager);
+  const lazy = Boolean(context.lazy);
   const eventName = getHookEventName(input, rawInput) || 'PreToolUse';
-  const target = eager
-    ? resolveEagerTarget(input || {}, Boolean(context.truncated) || eventName === 'PostToolUse')
+  const target = eager || lazy
+    ? resolveAntigravityTarget(input || {}, Boolean(context.truncated) || eventName === 'PostToolUse', lazy)
     : (extractMcpTarget(input) || (context.truncated ? extractMcpTargetFromRaw(rawInput) : null));
 
-  if (eager && context.truncated && !target) {
+  if ((eager || lazy) && context.truncated && !target) {
     const allow = eventName !== 'PreToolUse' || shouldFailOpen();
     return {
       stdout: rawInput,
-      stderr: `[MCPHealthCheck] Truncated eager MCP input; ${allow ? 'allowing' : 'blocking'} tool call`,
+      stderr: `[MCPHealthCheck] Truncated ${lazy ? 'lazy' : 'eager'} MCP input; ${allow ? 'allowing' : 'blocking'} tool call`,
       exitCode: allow ? 0 : 2,
     };
   }
@@ -1457,6 +1462,7 @@ async function main() {
   const result = await checkHealth(raw, {
     truncated,
     eager: process.argv.includes('--antigravity-eager'),
+    lazy: process.argv.includes('--antigravity-lazy'),
     maxStdin: Number(process.env.ECC_HOOK_INPUT_MAX_BYTES) || MAX_STDIN
   });
   // Natural exit drains both output pipes and waits for owned child cleanup.

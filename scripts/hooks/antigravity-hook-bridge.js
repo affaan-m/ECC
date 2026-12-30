@@ -462,11 +462,11 @@ function runToolChildHook(entry, input, payload, cwd, env) {
     ...JSON.parse(input), cwd: hostCwd, workspace_paths: workspacePaths,
     ...(lazy && { tool_name: name, tool_input: lazy }),
   });
-  const mcpEntry = eager ? { ...entry, timeout: 8000, args: ['--antigravity-eager'] } : entry;
+  const mcpEntry = { ...entry, timeout: 8000, args: [eager ? '--antigravity-eager' : '--antigravity-lazy'] };
   const requestedTimeout = Number(process.env.ECC_MCP_HEALTH_TIMEOUT_MS);
   const probeTimeout = Number.isFinite(requestedTimeout) && requestedTimeout >= 0
     ? Math.min(requestedTimeout, 6000) : 5000;
-  const childEnv = eager ? { ...env, ECC_MCP_HEALTH_TIMEOUT_MS: String(probeTimeout) } : env;
+  const childEnv = { ...env, ECC_MCP_HEALTH_TIMEOUT_MS: String(probeTimeout) };
   return runChildHook(mcpEntry, mcpInput, hostCwd, childEnv);
 }
 

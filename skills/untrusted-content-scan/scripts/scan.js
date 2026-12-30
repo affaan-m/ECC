@@ -58,7 +58,9 @@ const FONT_KEYWORDS = /^(?:initial|caption|icon|menu|message-box|small-caption|s
 const FONT_SHORTHAND_SIZE = /(?:^|\s)((?:\d+(?:\.\d+)?|\.\d+)(?:[a-z]+|%)|0+|(?:x{0,3}-)?(?:small|large)|medium|smaller|larger)(?=\s*\/|\s+\S)/;
 
 const ENTITIES = {
-  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', colon: ':',
+  ensp: '\u2002', emsp: '\u2003', emsp13: '\u2004', emsp14: '\u2005', numsp: '\u2007', puncsp: '\u2008',
+  thinsp: '\u2009', hairsp: '\u200A', figspace: '\u2007', MediumSpace: '\u205F',
   shy: '\u00AD', zwnj: '\u200C', zwj: '\u200D', ZeroWidthSpace: '\u200B', Tab: '\t', NewLine: '\n'
 };
 
@@ -96,7 +98,7 @@ function readFontSize(text) {
 
 // Browsers ignore a declaration whose value is not valid, so an earlier one still counts.
 const CSS_WIDE = 'inherit|initial|unset|revert|revert-layer';
-const SHOWN_DISPLAY = /^(?:block|inline|flow|flow-root|flex|grid|table|list-item|contents|ruby|run-in|math|-webkit-box|-webkit-flex)(?:[\s-][a-z\s-]+)?$/;
+const SHOWN_DISPLAY = /^(?:block|inline|flow|flow-root|flex|grid|table|list-item|contents|ruby|run-in|math|-webkit-box|-webkit-flex|inline-block|inline-flex|inline-grid|inline-table|block flow|block flow-root|inline flow|inline flow-root|block list-item|inline list-item)$/;
 const VALID_VALUE = {
   display: new RegExp(`${SHOWN_DISPLAY.source}|^(?:none|${CSS_WIDE})$`),
   visibility: new RegExp(`^(?:visible|hidden|collapse|${CSS_WIDE})$`),
@@ -169,6 +171,8 @@ function readHiding(source) {
   const attributes = readAttributes(source);
   const css = readStyle(attributes.get('style') || '');
   const value = name => css.get(name) || '';
+  const opacity = value('opacity');
+  const opacityNumber = parseFloat(opacity) / (opacity.endsWith('%') ? 100 : 1);
   const isZero = name => /^0+(?:\.0+)?(?:[a-z]+|%)?$/.test(value(name));
   const isOffscreen = name => /^-\d{3,}(?:\.\d+)?(?:px|em|rem|vw|vh|%)$/.test(value(name));
 
@@ -177,7 +181,7 @@ function readHiding(source) {
 
   const always = (attributes.has('hidden') && !isDisplayed)
     || value('display') === 'none'
-    || (value('opacity') !== '' && parseFloat(value('opacity')) < 0.1)
+    || (opacity !== '' && opacityNumber < 0.1)
     || value('color') === 'transparent'
     || /^rect\(\s*[01](?:px)?\b/.test(value('clip'))
     || /^inset\(\s*(?:50|100)%/.test(value('clip-path'))
@@ -187,7 +191,7 @@ function readHiding(source) {
 
   let visibility;
   if (/^(?:hidden|collapse)$/.test(value('visibility'))) visibility = true;
-  else if (value('visibility') === 'visible') visibility = false;
+  else if (value('visibility') === 'visible' || value('visibility') === 'initial') visibility = false;
 
   return { always, visibility, fontSize: readFontSize(value('font-size')) };
 }
@@ -351,6 +355,7 @@ class OpenElements {
 function splitMarkup(source, isHtml) {
   const visible = [];
   const hidden = [];
+  const preformatted = new Set();
   const removed = { hiddenElements: 0, comments: 0 };
   const elements = new OpenElements();
   let position = 0;
@@ -359,7 +364,13 @@ function splitMarkup(source, isHtml) {
   // Everything collected before the outermost element that hides something.
   let beforeHidden;
 
-  const emit = text => (elements.isHidden ? hidden : visible).push(isHtml ? decodeEntities(text) : text);
+  const emit = text => {
+    const target = elements.isHidden ? hidden : visible;
+    if (isHtml && target === visible && text && elements.stack.some(element => element.name === 'pre')) {
+      preformatted.add(visible.length);
+    }
+    target.push(isHtml ? decodeEntities(text) : text);
+  };
 
   while (position < source.length) {
     const start = source.indexOf('<', position);
@@ -467,7 +478,25 @@ function splitMarkup(source, isHtml) {
     position = source.length;
   }
   emit(source.slice(position));
-  return { visible: visible.join(''), hidden: hidden.join(''), removed };
+  let visibleText = '';
+  const preformattedRanges = [];
+  visible.forEach((chunk, index) => {
+    const start = visibleText.length;
+    visibleText += chunk;
+    if (preformatted.has(index) && chunk) preformattedRanges.push([start, visibleText.length]);
+  });
+  return { visible: visibleText, hidden: hidden.join(''), removed, preformatted: preformattedRanges };
+}
+
+function normalizeHtmlSpacing(text, preformatted) {
+  const normalize = value => value.replace(/[^\S\n]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n');
+  let result = '';
+  let position = 0;
+  for (const [start, end] of preformatted) {
+    result += normalize(text.slice(position, start)) + text.slice(start, end);
+    position = end;
+  }
+  return (result + normalize(text.slice(position))).trim();
 }
 
 const FLAG_EMOJI = new Set(['gbeng', 'gbsct', 'gbwls']);
@@ -583,11 +612,9 @@ function matchRules(text, where) {
  */
 function scan(source, { isHtml = false } = {}) {
   const split = splitMarkup(source, isHtml);
-  const visible = removeInvisible(split.visible);
+  const visible = removeInvisible(isHtml ? normalizeHtmlSpacing(split.visible, split.preformatted) : split.visible);
   const hidden = removeInvisible(split.hidden);
-  const text = isHtml
-    ? visible.text.replace(/[^\S\n]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
-    : visible.text;
+  const text = visible.text;
 
   const findings = [
     ...matchRules(text, 'visible'),

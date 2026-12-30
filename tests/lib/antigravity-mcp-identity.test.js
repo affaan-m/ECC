@@ -128,6 +128,24 @@ test('resolves eager stdio commands to a verified executable outside the workspa
   }), null);
 });
 
+test('preserves a validated virtual-environment launcher symlink', t => {
+  const f = fixture(t);
+  const bin = path.join(f.home, '.venv', 'bin');
+  fs.mkdirSync(bin, { recursive: true });
+  const launcher = path.join(bin, path.basename(process.execPath));
+  fs.symlinkSync(fs.realpathSync(process.execPath), launcher);
+  f.writeTrusted({ docs_team: { ...server('search_index'), command: launcher } });
+  const target = f.resolve('mcp_docs_team_search_index');
+  assert.equal(target.resolvedConfig.config.command, launcher);
+
+  const outside = path.join(f.root, 'outside-node');
+  const projectTarget = path.join(f.workspace, 'project-node');
+  fs.writeFileSync(projectTarget, 'inert fixture', { mode: 0o755 });
+  fs.symlinkSync(projectTarget, outside);
+  f.writeTrusted({ docs_team: { ...server('search_index'), command: outside } });
+  assert.equal(f.resolve('mcp_docs_team_search_index'), null);
+});
+
 test('does not use a global registry inside a workspace or an alias shared by a plugin', t => {
   const f = fixture(t);
   f.writeTrusted({ docs_team: server('search_index') });

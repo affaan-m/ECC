@@ -56,9 +56,9 @@ function hasPluginCollision(name, root, prefix) {
   }
 }
 
-function configForTool(config, tool) {
+function configForTool(config, tool, requireEager = true) {
   if (!isObject(config) || config.disabled === true || config.enabled === false) return null;
-  if (!isObject(config.tools) || !Object.hasOwn(config.tools, tool) || config.tools[tool]?.eager !== true) return null;
+  if (requireEager && (!isObject(config.tools) || !Object.hasOwn(config.tools, tool) || config.tools[tool]?.eager !== true)) return null;
   if (config.disabledTools?.includes(tool)
       || (config.enabledTools?.length && !config.enabledTools.includes(tool))) return null;
   const url = config.serverUrl || config.url;
@@ -110,27 +110,31 @@ function resolveStdio(config, workspaceRoots, searchPath) {
     if (windows && !/\.exe$/i.test(executable)) return null;
     const executablePath = checkedDirectories.filter(({ dir, real }) => real && !inWorkspace(dir) && !inWorkspace(real))
       .map(({ real }) => real).join(path.delimiter);
-    return { config: { ...config, command: executable }, executablePath };
+    return { config: { ...config, command: candidate }, executablePath };
   }
   return null;
 }
 
 // The global registry is the sole source of probe config. Workspace registries
 // can only veto a match, since they may shadow or collide with a global alias.
-function resolveAntigravityEagerTarget(name, {
-  home, workspacePaths = [], launchDirectory, searchPath = process.env.PATH || '',
+function resolveAntigravityTarget(name, {
+  home, workspacePaths = [], launchDirectory, searchPath = process.env.PATH || '', lazyTarget = null,
 }) {
-  if (!isAntigravityEagerMcpName(name) || workspacePaths.length > 32) return null;
+  if ((!lazyTarget && !isAntigravityEagerMcpName(name)) || workspacePaths.length > 32) return null;
+  if (lazyTarget && (!SERVER_ID.test(lazyTarget.server) || typeof lazyTarget.tool !== 'string'
+    || !lazyTarget.tool.trim() || lazyTarget.tool.length > 256)) return null;
   try {
     const homeRoot = fs.realpathSync(home);
     const globalPrefix = ['.gemini', 'config'];
     const { source, servers } = readServers(homeRoot, [...globalPrefix, 'mcp_config.json']);
-    const aliases = matchingAliases(name, servers);
+    const aliases = lazyTarget
+      ? (Object.hasOwn(servers, lazyTarget.server) ? [lazyTarget.server] : [])
+      : matchingAliases(name, servers);
     if (aliases.length !== 1) return null;
     const [server] = aliases;
     if (Object.hasOwn(Object.prototype, server)) return null;
-    const tool = name.slice(server.length + 5);
-    const config = configForTool(servers[server], tool);
+    const tool = lazyTarget ? lazyTarget.tool : name.slice(server.length + 5);
+    const config = configForTool(servers[server], tool, !lazyTarget);
     if (!config || hasPluginCollision(name, homeRoot, globalPrefix)) return null;
     const workspaceRoots = [];
     for (const root of new Set(workspacePaths)) {
@@ -150,4 +154,13 @@ function resolveAntigravityEagerTarget(name, {
   }
 }
 
-module.exports = { resolveAntigravityEagerTarget };
+function resolveAntigravityEagerTarget(name, options) {
+  return resolveAntigravityTarget(name, options);
+}
+
+function resolveAntigravityLazyTarget(server, tool, options) {
+  if (typeof server !== 'string' || typeof tool !== 'string') return null;
+  return resolveAntigravityTarget(`mcp_${server}_${tool}`, { ...options, lazyTarget: { server, tool } });
+}
+
+module.exports = { resolveAntigravityEagerTarget, resolveAntigravityLazyTarget };
