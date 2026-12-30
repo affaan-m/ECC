@@ -499,55 +499,29 @@ function commandExists(cmd) {
   }
 }
 
-/**
- * Run a command and return output
- *
- * SECURITY NOTE: This function executes shell commands. Only use with
- * trusted, hardcoded commands. Never pass user-controlled input directly.
- * For user input, use spawnSync with argument arrays instead.
- *
- * @param {string} cmd - Command to execute (should be trusted/hardcoded)
- * @param {object} options - execSync options
- */
-function runCommand(cmd, options = {}) {
-  // Allowlist: only permit known-safe command prefixes
-  const allowedPrefixes = ['git ', 'node ', 'npx ', 'which ', 'where '];
-  if (!allowedPrefixes.some(prefix => cmd.startsWith(prefix))) {
-    return { success: false, output: 'runCommand blocked: unrecognized command prefix' };
-  }
-
-  // Reject shell metacharacters. $() and backticks are evaluated inside
-  // double quotes, so block $ and ` anywhere in cmd. Other operators
-  // (;|&) are literal inside quotes, so scan quote state in a single pass
-  // (avoiding naive regex quote-stripping desync on nested or escaped quotes).
-  if (/[`$\r\n]/.test(cmd)) {
-    return { success: false, output: 'runCommand blocked: shell metacharacters not allowed' };
-  }
-
-  // On Windows, cmd.exe only treats double quotes as quote delimiters, does
-  // not treat backslashes as escaping quotes or single quotes as delimiters,
-  // and treats `^` outside double quotes as escaping the next character.
-  if (process.platform === 'win32') {
-    let inWinDouble = false;
-    for (let i = 0; i < cmd.length; i++) {
-      const ch = cmd[i];
-      if (!inWinDouble && ch === '^' && i + 1 < cmd.length) {
-        if (cmd[i + 1] === '^' || cmd[i + 1] === '"') {
-          i++;
-          continue;
-        }
-      }
-      if (ch === '"') {
-        inWinDouble = !inWinDouble;
-      } else if (!inWinDouble && (ch === '&' || ch === '|')) {
-        return { success: false, output: 'runCommand blocked: shell metacharacters not allowed' };
+// On Windows, cmd.exe only treats double quotes as quote delimiters, does
+// not treat backslashes as escaping quotes or single quotes as delimiters,
+// and treats `^` outside double quotes as escaping the next character.
+function hasInvalidWindowsShellSyntax(cmd) {
+  let inWinDouble = false;
+  for (let i = 0; i < cmd.length; i++) {
+    const ch = cmd[i];
+    if (!inWinDouble && ch === '^' && i + 1 < cmd.length) {
+      if (cmd[i + 1] === '^' || cmd[i + 1] === '"') {
+        i++;
+        continue;
       }
     }
-    if (inWinDouble) {
-      return { success: false, output: 'runCommand blocked: shell metacharacters not allowed' };
+    if (ch === '"') {
+      inWinDouble = !inWinDouble;
+    } else if (!inWinDouble && (ch === '&' || ch === '|')) {
+      return true;
     }
   }
+  return inWinDouble;
+}
 
+function hasInvalidQuotedShellSyntax(cmd) {
   let unquoted = '';
   let inSingle = false;
   let inDouble = false;
@@ -580,7 +554,30 @@ function runCommand(cmd, options = {}) {
     }
   }
 
-  if (inSingle || inDouble || /[;|&]/.test(unquoted)) {
+  return inSingle || inDouble || /[;|&]/.test(unquoted);
+}
+
+/**
+ * Run a command and return output
+ *
+ * SECURITY NOTE: This function executes shell commands. Only use with
+ * trusted, hardcoded commands. Never pass user-controlled input directly.
+ * For user input, use spawnSync with argument arrays instead.
+ *
+ * @param {string} cmd - Command to execute (should be trusted/hardcoded)
+ * @param {object} options - execSync options
+ */
+function runCommand(cmd, options = {}) {
+  // Allowlist: only permit known-safe command prefixes
+  const allowedPrefixes = ['git ', 'node ', 'npx ', 'which ', 'where '];
+  if (!allowedPrefixes.some(prefix => cmd.startsWith(prefix))) {
+    return { success: false, output: 'runCommand blocked: unrecognized command prefix' };
+  }
+
+  // Check expansions and line breaks regardless of quote state.
+  if (/[`$\r\n]/.test(cmd) ||
+      (process.platform === 'win32' && hasInvalidWindowsShellSyntax(cmd)) ||
+      hasInvalidQuotedShellSyntax(cmd)) {
     return { success: false, output: 'runCommand blocked: shell metacharacters not allowed' };
   }
 
