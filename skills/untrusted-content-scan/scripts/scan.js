@@ -98,7 +98,8 @@ function readFontSize(text) {
 
 // Browsers ignore a declaration whose value is not valid, so an earlier one still counts.
 const CSS_WIDE = 'inherit|initial|unset|revert|revert-layer';
-const SHOWN_DISPLAY = /^(?:block|inline|flow|flow-root|flex|grid|table|list-item|contents|ruby|run-in|math|-webkit-box|-webkit-flex|inline-block|inline-flex|inline-grid|inline-table|block flow|block flow-root|inline flow|inline flow-root|block list-item|inline list-item)$/;
+const DISPLAY_COMBINATION = /^(?:(?:block|inline|run-in) (?:flow|flow-root|flex|grid|table|ruby|list-item)|list-item (?:block|inline|run-in)(?: (?:flow|flow-root|flex|grid|table|ruby))?)$/;
+const SHOWN_DISPLAY = new RegExp(`^(?:${DISPLAY_COMBINATION.source}|block|inline|flow|flow-root|flex|grid|table|list-item|contents|ruby|run-in|math|-webkit-box|-webkit-flex|inline-block|inline-flex|inline-grid|inline-table|table-row|table-row-group|table-cell|table-column|table-column-group|table-caption|table-header-group|table-footer-group|ruby-base|ruby-text|ruby-base-container|ruby-text-container)$`);
 const VALID_VALUE = {
   display: new RegExp(`${SHOWN_DISPLAY.source}|^(?:none|${CSS_WIDE})$`),
   visibility: new RegExp(`^(?:visible|hidden|collapse|${CSS_WIDE})$`),
@@ -366,7 +367,7 @@ function splitMarkup(source, isHtml) {
 
   const emit = text => {
     const target = elements.isHidden ? hidden : visible;
-    if (isHtml && target === visible && text && elements.stack.some(element => element.name === 'pre')) {
+    if (isHtml && target === visible && text && elements.find(['pre']) !== -1) {
       preformatted.add(visible.length);
     }
     target.push(isHtml ? decodeEntities(text) : text);

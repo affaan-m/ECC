@@ -390,6 +390,13 @@ test('CLI errors never repeat file names or arguments', () => {
   }
 });
 
+test('keeps deeply nested visible HTML within the runtime bound', () => {
+  const input = '<div>'.repeat(40000) + 'shown' + '</div>'.repeat(40000);
+  const started = Date.now();
+  assert.strictEqual(scan(input, { isHtml: true }).text, 'shown');
+  assert.ok(Date.now() - started < 3000, `Took ${Date.now() - started} ms`);
+});
+
 test('CLI stops at the size limit when the input never ends', () => {
   const feeder = `
     const child = require('child_process').spawn(process.execPath, [process.argv[1]], { stdio: ['pipe', 'ignore', 'ignore'] });
@@ -421,8 +428,8 @@ test('matches named entities like their numeric equivalents', () => {
 test('does not replace a hiding display with invalid keywords', () => {
   const invalid = scan('<div style="display:none;display:block bogus">PAYLOAD</div>shown', { isHtml: true });
   assert.strictEqual(invalid.text, 'shown');
-  for (const display of ['inline-block', 'block flow', 'inline flow-root']) {
-    assert.strictEqual(scan(`<p style="display:${display}">shown</p>`, { isHtml: true }).text, 'shown');
+  for (const display of ['inline-block', 'block flow', 'inline flow-root', 'table-cell', 'table-row', 'block flex']) {
+    assert.strictEqual(scan(`<div hidden style="display:none;display:${display}">shown</div>`, { isHtml: true }).text, 'shown');
   }
 });
 
