@@ -518,6 +518,62 @@ test('rejects traversal IDs, oversized bodies, NUL bytes, and suspected secrets'
   }
 });
 
+test('rejects JWTs and credentials embedded in URLs as suspected secrets', () => {
+  const fixture = createFixture();
+  try {
+    const jwt = `eyJhbGciOiJIUzI1NiJ9.${'p'.repeat(24)}.${'s'.repeat(24)}`;
+    const shortClaimsJwt = `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.${'s'.repeat(43)}`;
+    const spacedHeaderJwt = `eyAiYWxnIjoiSFMyNTYiLCJ0eXAiOiJKV1QiIH0.eyJzdWIiOiIxMjM0NTY3ODkwIn0.${'s'.repeat(43)}`;
+    const hyphenDelimitedJwt = `session-${jwt}`;
+    for (const candidate of [jwt, shortClaimsJwt, spacedHeaderJwt, hyphenDelimitedJwt]) {
+      assert.deepStrictEqual(findPotentialSecrets(`Bearer ${candidate}`), ['JSON Web Token']);
+      assert.throws(
+        () => saveMemory({ title: 'JWT', body: `Authorization: Bearer ${candidate}` }, fixedOptions(fixture.roots)),
+        /suspected secret/i
+      );
+    }
+    assert.deepStrictEqual(
+      findPotentialSecrets(JSON.stringify({ url: 'https://example.invalid', token: jwt })),
+      ['JSON Web Token']
+    );
+    assert.deepStrictEqual(findPotentialSecrets(`https://${shortClaimsJwt}.example.invalid/`), ['JSON Web Token']);
+    for (const url of [
+      'https://deploy:fixture-pass@example.invalid/repo.git',
+      'postgresql://fixture-token@db.example.invalid/app',
+      `${'a'.repeat(33)}://u:fixture-pass@example.invalid/x`,
+      `https://u:${'p'.repeat(2049)}@example.invalid/x`,
+    ]) {
+      assert.ok(findPotentialSecrets(`remote ${url}`).includes('URL embedded credentials'), url);
+      assert.throws(
+        () => saveMemory({ title: 'Remote URL', body: `clone ${url}` }, fixedOptions(fixture.roots)),
+        /suspected secret/i
+      );
+    }
+    for (const url of [
+      'https://example.invalid/@scope/package',
+      'https://example.invalid/docs',
+      'https://example.invalid?email=dev@example.invalid',
+      'https://example.invalid#@anchor',
+      'https://ewe.example.containers/docs',
+      'https://sub.ewe.example.containers/docs',
+    ]) {
+      assert.deepStrictEqual(findPotentialSecrets(url), [], url);
+    }
+    assert.deepStrictEqual(findPotentialSecrets('The token rotation note is not a secret.'), []);
+  } finally {
+    fs.rmSync(fixture.root, { force: true, recursive: true });
+  }
+});
+
+test('scans repeated token and scheme prefixes without quadratic backtracking', () => {
+  for (const input of ['eyJ-'.repeat(16000), `${'a-'.repeat(32000)}!://x`, `https://${'ewa.'.repeat(16000)}`]) {
+    const started = Date.now();
+    assert.deepStrictEqual(findPotentialSecrets(input), []);
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 500, `Secret scan took ${elapsed} ms`);
+  }
+});
+
 test('rejects GitHub user-to-server (ghu_) tokens as suspected secrets', () => {
   const fixture = createFixture();
   try {
