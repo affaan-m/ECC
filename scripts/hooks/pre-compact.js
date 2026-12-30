@@ -37,6 +37,17 @@ function normalizePath(p) {
   }
 }
 
+function readSessionTranscriptId(content) {
+  const header = content.split(/\r?\n---\r?\n/, 1)[0];
+  const match = header.match(/^\*\*Transcript ID:\*\*\s*([0-9a-f-]+)\s*$/mi);
+  return match ? match[1].toLowerCase() : null;
+}
+
+function transcriptIdFromPath(transcriptPath) {
+  const match = transcriptPath ? path.basename(transcriptPath).match(TRANSCRIPT_UUID) : null;
+  return match ? match[1].toLowerCase() : null;
+}
+
 /**
  * Pick the session file that belongs to the CURRENT worktree.
  *
@@ -55,16 +66,20 @@ function normalizePath(p) {
  * @param {string} cwd
  * @param {string} currentProject
  * @param {(p: string) => (string|null)} [readFn]
+ * @param {string|null} [transcriptPath] exclude a different known transcript identity
  * @returns {string|null} path of the chosen session, or null if none match
  */
-function selectActiveSessionPath(sessions, cwd, currentProject, readFn = readFile) {
+function selectActiveSessionPath(sessions, cwd, currentProject, readFn = readFile, transcriptPath = null) {
   if (!sessions || sessions.length === 0) return null;
   const normalizedCwd = normalizePath(cwd);
+  const transcriptId = transcriptIdFromPath(transcriptPath);
   let projectMatch = null;
 
   for (const session of sessions) {
     const content = readFn(session.path);
     if (!content) continue;
+    const sessionTranscriptId = readSessionTranscriptId(content);
+    if (transcriptId && sessionTranscriptId && sessionTranscriptId !== transcriptId) continue;
 
     // (.*) not (.+): an explicit but empty header (`**Worktree:**` / `**Worktree:**\n`)
     // must still register as present (hasWorktreeHeader) so it does not fall back
@@ -97,9 +112,8 @@ function selectActiveSessionPath(sessions, cwd, currentProject, readFn = readFil
  * only have the short filename suffix, so those also require a worktree match.
  */
 function findOwnSessionPath(sessions, transcriptPath, cwd, readFn = readFile) {
-  const m = transcriptPath ? path.basename(transcriptPath).match(TRANSCRIPT_UUID) : null;
-  if (!m) return null;
-  const transcriptId = m[1].toLowerCase();
+  const transcriptId = transcriptIdFromPath(transcriptPath);
+  if (!transcriptId) return null;
   const suffix = `${transcriptId.slice(-8)}-session.tmp`;
   const normalizedCwd = normalizePath(cwd);
   let legacyMatch = null;
@@ -107,10 +121,10 @@ function findOwnSessionPath(sessions, transcriptPath, cwd, readFn = readFile) {
   for (const session of sessions) {
     const content = readFn(session.path);
     if (!content) continue;
-    const identityMatch = content.match(/^\*\*Transcript ID:\*\*\s*([0-9a-f-]+)\s*$/mi);
-    if (identityMatch && identityMatch[1].toLowerCase() === transcriptId) return session.path;
+    const sessionTranscriptId = readSessionTranscriptId(content);
+    if (sessionTranscriptId === transcriptId) return session.path;
 
-    if (legacyMatch || path.basename(session.path).slice('YYYY-MM-DD-'.length) !== suffix) continue;
+    if (sessionTranscriptId || legacyMatch || path.basename(session.path).slice('YYYY-MM-DD-'.length) !== suffix) continue;
     const worktreeMatch = content.match(/\*\*Worktree:\*\*\s*(.*)$/m);
     const sessionWorktree = worktreeMatch ? worktreeMatch[1].trim() : '';
     if (sessionWorktree && normalizePath(sessionWorktree) === normalizedCwd) legacyMatch = session.path;
@@ -169,7 +183,7 @@ async function main() {
   // merely the newest across all projects (the sessions dir is shared). Skip
   // when none matches rather than writing the summary into a foreign project's
   // session file.
-  const activeSession = findOwnSessionPath(sessions, transcriptPath, process.cwd()) || selectActiveSessionPath(sessions, process.cwd(), getProjectName());
+  const activeSession = findOwnSessionPath(sessions, transcriptPath, process.cwd()) || selectActiveSessionPath(sessions, process.cwd(), getProjectName(), readFile, transcriptPath);
   if (!activeSession) {
     log('[PreCompact] No session matches the current worktree; skipping annotation');
     process.exit(0);

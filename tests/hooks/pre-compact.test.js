@@ -122,6 +122,24 @@ if (test('uses full transcript identity even when the worktree changed', () => {
   assert.strictEqual(findOwnSessionPath(sessions, transcript, A, reader(map)), own);
 })) passed++; else failed++;
 
+if (test('does not suffix-match a session with a different known transcript identity', () => {
+  const transcript = path.join(A, '11111111-1111-4111-8111-1111aaaaaaaa.jsonl');
+  const other = '/sessions/2026-01-01-aaaaaaaa-session.tmp';
+  const sessions = [{ path: other }];
+  const map = { [other]: `**Worktree:** ${A}\n**Transcript ID:** 22222222-2222-4222-8222-2222aaaaaaaa\n` };
+  assert.strictEqual(findOwnSessionPath(sessions, transcript, A, reader(map)), null);
+  assert.strictEqual(selectActiveSessionPath(sessions, A, 'projA', reader(map), transcript), null);
+})) passed++; else failed++;
+
+if (test('ignores a transcript identity quoted in a foreign session body', () => {
+  const uuid = '11111111-1111-4111-8111-1111aaaaaaaa';
+  const transcript = path.join(A, `${uuid}.jsonl`);
+  const foreign = '/sessions/2026-01-01-bbbbbbbb-session.tmp';
+  const sessions = [{ path: foreign }];
+  const map = { [foreign]: `**Worktree:** ${B}\n---\n## Notes\n\`\`\`\n**Transcript ID:** ${uuid}\n\`\`\`\n` };
+  assert.strictEqual(findOwnSessionPath(sessions, transcript, A, reader(map)), null);
+})) passed++; else failed++;
+
 // Runs the real hook (no LLM call) over session files listed oldest first, all
 // for the same worktree, and returns the name of the one it annotated.
 function annotatedSession(transcriptName, sessionNames) {
