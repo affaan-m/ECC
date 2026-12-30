@@ -1510,6 +1510,9 @@ test('clears bounded Get-Command probes under GATEGUARD_ALLOW_COMMAND_PROBES (#4
     '$p = (Get-Command python).Source; & $p -c"open(\'victim\',\'w\').close()"',
     '$p = (Get-Command python).Source; & $p --version --help',
     '$p = (Get-Command python).Source; & $p "$flag"',
+    '$p = (Get-Command python).Source; & $p -H',
+    '$p = (Get-Command python).Source; & $p --HELP',
+    '$p = (Get-Command python).Source; & $p --VERSION',
   ]) {
     assert.deepStrictEqual(
       classifyProbes(command),

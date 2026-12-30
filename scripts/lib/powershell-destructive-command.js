@@ -2819,6 +2819,12 @@ function flagUnresolvedVariableInvocations(findings, state) {
  * command, so the allowance is opt-in via GATEGUARD_ALLOW_COMMAND_PROBES.
  */
 const COMMAND_PROBE_PATTERN = /^[ \t]*\$([a-z_]\w*)[ \t]*=[ \t]*\([ \t]*Get-Command[ \t]+[a-z0-9_.-]+[ \t]*\)\.Source[ \t]*;[ \t]*&[ \t]+\$\1[ \t]+(--version|-v|-V|--help|-h)[ \t]*$/i;
+const COMMAND_PROBE_FLAGS = new Set(['--version', '-v', '-V', '--help', '-h']);
+
+function isCommandResolutionProbe(command) {
+  const match = COMMAND_PROBE_PATTERN.exec(command);
+  return match !== null && COMMAND_PROBE_FLAGS.has(match[2]);
+}
 
 function commandResolutionProbesAllowed(env) {
   const value = env
@@ -2858,7 +2864,7 @@ function classifyPowerShellDestructiveCommand(command, options = {}) {
     findings.size === 1 &&
     findings.has(RULE_IDS.DYNAMIC_EXECUTION) &&
     commandResolutionProbesAllowed(options.env) &&
-    COMMAND_PROBE_PATTERN.test(command)
+    isCommandResolutionProbe(command)
   ) {
     return [];
   }
