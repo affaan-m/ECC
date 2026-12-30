@@ -132,6 +132,7 @@ skills:
   - plan-canvas
   - ui-canvas
   - plan-orchestrate
+  - postgis-patterns
   - postgres-patterns
   - product-lens
   - production-scheduling
