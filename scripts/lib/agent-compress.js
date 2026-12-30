@@ -248,7 +248,8 @@ function extractSummary(body, maxSentences = 1) {
     // even when the period is followed by closing Markdown emphasis.
     if (match[0][0] === '.' && end < firstParagraph.length) {
       const prefix = firstParagraph.slice(Math.max(0, match.index - 4), match.index);
-      if (/(?:^|[^a-z0-9])(?:e\.g|i\.e)$/i.test(prefix)) continue;
+      const hasClosingMark = /["'’”)\]]/.test(match[0]);
+      if (!hasClosingMark && /(?:^|[^a-z0-9])(?:e\.g|i\.e)$/i.test(prefix)) continue;
     }
     sentences.push(firstParagraph.slice(start, end).trim());
     if (sentences.length === maxSentences) return sentences.join(' ');

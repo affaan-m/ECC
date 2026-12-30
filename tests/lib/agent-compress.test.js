@@ -171,6 +171,14 @@ function runTests() {
         assert.strictEqual(extractSummary(example + ' Then report.'), example);
       }
       assert.strictEqual(extractSummary('Use Vue.js. Next.'), 'Use Vue.js.');
+      assert.strictEqual(
+        extractSummary('Explain the abbreviation "e.g." Then report.'),
+        'Explain the abbreviation "e.g."'
+      );
+      assert.strictEqual(
+        extractSummary('Explain the marker (i.e.) Then report.'),
+        'Explain the marker (i.e.)'
+      );
     })
   )
     passed++;
