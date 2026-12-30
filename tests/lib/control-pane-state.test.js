@@ -541,6 +541,36 @@ async function runTests() {
   else failed++;
 
   if (
+    await test('prefers closer child directory ecc2.toml over parent directory ecc2.toml', async () => {
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-control-pane-ancestor-precedence-'));
+      const homeDir = path.join(tempDir, 'home');
+      const repoDir = path.join(homeDir, 'repo');
+      const pkgDir = path.join(repoDir, 'packages', 'web');
+      const homeDbPath = path.join(tempDir, 'home.db');
+      const parentDbPath = path.join(tempDir, 'parent.db');
+      const childDbPath = path.join(tempDir, 'child.db');
+
+      try {
+        fs.mkdirSync(pkgDir, { recursive: true });
+        fs.writeFileSync(path.join(homeDir, 'ecc2.toml'), `db_path = "${homeDbPath.replace(/\\/g, '\\\\')}"\n`, 'utf8');
+        fs.writeFileSync(path.join(repoDir, 'ecc2.toml'), `db_path = "${parentDbPath.replace(/\\/g, '\\\\')}"\n`, 'utf8');
+        fs.writeFileSync(path.join(pkgDir, 'ecc2.toml'), `db_path = "${childDbPath.replace(/\\/g, '\\\\')}"\n`, 'utf8');
+
+        const config = resolveControlPaneConfig({
+          cwd: pkgDir,
+          env: { HOME: homeDir }
+        });
+
+        assert.strictEqual(config.dbPath, childDbPath);
+      } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     await test('shows configured connectors even when the SQLite database is missing', async () => {
       const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-control-pane-missing-db-'));
 

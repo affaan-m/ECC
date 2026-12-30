@@ -31,6 +31,10 @@ const COMMANDS = {
     script: 'consult.js',
     description: 'Recommend ECC components and profiles from a natural language query',
   },
+  'mcp-inventory': {
+    script: 'mcp-inventory.js',
+    description: 'Inventory MCP servers across Claude Code, Codex, and OpenCode',
+  },
   profile: {
     script: 'profile.js',
     description: 'Inspect Lean/Full profiles, stage managed generations, and resolve task context',
@@ -116,6 +120,7 @@ const PRIMARY_COMMANDS = [
   'plan',
   'catalog',
   'consult',
+  'mcp-inventory',
   'profile',
   'control-pane',
   'ito',
@@ -172,6 +177,7 @@ Examples:
   ecc catalog components --family language
   ecc catalog show framework:nextjs
   ecc consult "security reviews"
+  ecc mcp-inventory --fragmented
   ecc profile preview lean@1 --target codex --selection auto --json
   ecc control-pane --port 8765
   ecc ito login [--no-browser]

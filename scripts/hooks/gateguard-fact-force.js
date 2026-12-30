@@ -402,9 +402,13 @@ function tokenizeAllowlistedShellWords(input) {
 }
 
 const SHELL_SEGMENT_SEPARATORS = new Set([';', '|', '&', '\n', '\r']);
-// Keep only the lexical information needed for Bash's reserved word `time`.
-// Quoted/escaped `time` is an external command, not a shell pipeline prefix.
+// Keep only the lexical information needed for Bash's reserved word `time`
+// and the command prefix words below. Quoted/escaped, each is an external
+// command, not shell syntax.
 const SHELL_TIME_TOKENS = new WeakMap();
+// Shell reserved words that a command can follow in the same segment:
+// `if x; then rm -rf dist; fi` splits into `then rm -rf dist`.
+const SHELL_COMMAND_PREFIX_WORDS = new Set(['!', 'if', 'then', 'elif', 'else', 'while', 'until', 'do', 'coproc']);
 
 /**
  * Quote-aware split of a command line into segments, with quotes removed from
@@ -430,7 +434,7 @@ function quoteAwareSegments(input) {
 
   const flushWord = () => {
     if (hasWord) {
-      if (literalWord && ['time', '-p', '--'].includes(current)) timeTokens.add(words.length);
+      if (literalWord && (['time', '-p', '--'].includes(current) || SHELL_COMMAND_PREFIX_WORDS.has(current))) timeTokens.add(words.length);
       words.push(current);
     }
     current = '';
@@ -440,7 +444,7 @@ function quoteAwareSegments(input) {
   const flushSegment = () => {
     flushWord();
     if (words.length) {
-      if (timeTokens.size) SHELL_TIME_TOKENS.set(words, timeTokens);
+      SHELL_TIME_TOKENS.set(words, timeTokens);
       segments.push(words);
     }
     words = [];
@@ -865,6 +869,10 @@ function unwrapLeadWrappers(tokens, allowShellBuiltins = true, allowDdLaunchers 
     if (argv[index] === '--' && timeTokens.has(index)) index += 1;
     return false;
   }
+  function skipReservedWord() {
+    index += 1;
+    return false;
+  }
   function skipCommandBuiltin() {
     allowShellTime = false;
     index += 1;
@@ -969,6 +977,10 @@ function unwrapLeadWrappers(tokens, allowShellBuiltins = true, allowDdLaunchers 
   }
   function leadWrapperFor(base) {
     if (isReservedTime()) return skipReservedTime;
+    // Like `time`, these are reserved only as raw words (a quoted or escaped
+    // one names a program) and only until a wrapper or an assignment. Tokens
+    // that carry no lexical information are read as raw, so they stay covered.
+    if (allowShellTime && SHELL_COMMAND_PREFIX_WORDS.has(argv[index]) && (!timeTokens || timeTokens.has(index))) return skipReservedWord;
     if (allowShellBuiltins && base === 'command') return skipCommandBuiltin;
     if (allowShellBuiltins && base === 'exec') return skipExecBuiltin;
     if (allowDdLaunchers && Object.prototype.hasOwnProperty.call(DD_LAUNCHER_OPTIONS, base)) return skipDdLauncher;
