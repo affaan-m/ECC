@@ -366,6 +366,7 @@ test('TDD projection preserves non-Markdown assets and canonical source bytes', 
       'scripts/setup-package-manager.js',
       'scripts/lib/package-manager.js',
       'scripts/lib/utils.js',
+      'scripts/lib/trusted-command-syntax.js',
       'scripts/lib/agent-data-home.js',
       'scripts/lib/path-safety.js',
     ];
@@ -413,7 +414,7 @@ test('TDD skill omits workflow path projection unless the complete detector clos
   const complete = planFor([
     { id: 'workflow-quality', paths: ['skills/tdd-workflow'] },
     { id: 'platform-configs', paths: ['scripts/setup-package-manager.js', 'scripts/lib/package-manager.js'] },
-    { id: 'shared-script-utils', paths: ['scripts/lib/utils.js', 'scripts/lib/agent-data-home.js', 'scripts/lib/path-safety.js'] },
+    { id: 'shared-script-utils', paths: ['scripts/lib/utils.js', 'scripts/lib/trusted-command-syntax.js', 'scripts/lib/agent-data-home.js', 'scripts/lib/path-safety.js'] },
   ]);
   const completeSkill = complete.find(operation => operation.sourceRelativePath === 'skills/tdd-workflow');
   assert.strictEqual(completeSkill.contentTransform, 'antigravity-workflow-paths');
@@ -422,7 +423,7 @@ test('TDD skill omits workflow path projection unless the complete detector clos
   const bulkSkills = planFor([
     { id: 'all-skills', paths: ['skills'] },
     { id: 'platform-configs', paths: ['scripts/setup-package-manager.js', 'scripts/lib/package-manager.js'] },
-    { id: 'shared-script-utils', paths: ['scripts/lib/utils.js', 'scripts/lib/agent-data-home.js', 'scripts/lib/path-safety.js'] },
+    { id: 'shared-script-utils', paths: ['scripts/lib/utils.js', 'scripts/lib/trusted-command-syntax.js', 'scripts/lib/agent-data-home.js', 'scripts/lib/path-safety.js'] },
   ]);
   assert.strictEqual(bulkSkills.find(operation => operation.sourceRelativePath === 'skills').contentTransform, 'antigravity-workflow-paths');
 });
