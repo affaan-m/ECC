@@ -46,6 +46,7 @@ function* iterateCommandSubstitutions(input, options = {}) {
   const source = String(input || '');
   const literalOuterQuotes = options.literalOuterQuotes === true;
   let quotes = { inSingle: false, inDouble: false, ansiC: false };
+  let parameters = [];
   for (let i = 0; i < source.length; i += 1) {
     const ch = source[i];
     if (ch === '\\' && escapesActive(quotes)) {
@@ -60,7 +61,13 @@ function* iterateCommandSubstitutions(input, options = {}) {
       }
     }
     if (quotes.inSingle) continue;
-    if (!literalOuterQuotes && !quotes.inDouble && ch === '#' && startsComment(source, i, insideHeredocBody(source, i))) {
+    const parameter = parameterStep(source, i, quotes, parameters);
+    parameters = parameter.parameters;
+    if (parameter.skip) {
+      i += 1;
+      continue;
+    }
+    if (!literalOuterQuotes && !quotes.inDouble && startsComment(source, i, parameters)) {
       i = commentEnd(source, i);
       continue;
     }
@@ -127,43 +134,21 @@ function hasCommentBoundary(source, index) {
   return before < 0 || (/[ \t\n;&|(]/.test(source[before]) && !isEscaped(source, before));
 }
 
-function insideParameterExpansion(source, index) {
-  const braces = [];
-  let quotes = { inSingle: false, inDouble: false, ansiC: false };
-  for (let i = 0; i < index; i++) {
-    const ch = source[i];
-    if (ch === '\\' && escapesActive(quotes)) {
-      i += 1;
-      continue;
-    }
-    const toggled = toggleQuote(source, i, quotes);
-    if (toggled) {
-      quotes = toggled;
-      continue;
-    }
-    if (quotes.inSingle) continue;
-    if (!quotes.inDouble && ch === '#' && !braces.some(brace => brace.parameter) && hasCommentBoundary(source, i)) {
-      i = commentEnd(source, i) - 1;
-      continue;
-    }
-    if (ch === '$' && source[i + 1] === '{') {
-      braces.push({ parameter: true, inDouble: quotes.inDouble });
-      i += 1;
-      continue;
-    }
-    if (!quotes.inDouble && ch === '{') {
-      braces.push({ parameter: false, inDouble: false });
-      continue;
-    }
-    const top = braces[braces.length - 1];
-    if (ch === '}' && top && (!quotes.inDouble || top.inDouble)) braces.pop();
+function parameterStep(source, index, quotes, parameters) {
+  if (source[index] === '$' && source[index + 1] === '{') {
+    return { parameters: [...parameters, { inDouble: quotes.inDouble }], skip: 1 };
   }
-  return braces.some(brace => brace.parameter);
+  const top = parameters[parameters.length - 1];
+  if (source[index] === '}' && top && (!quotes.inDouble || top.inDouble)) {
+    return { parameters: parameters.slice(0, -1), skip: 0 };
+  }
+  return { parameters, skip: 0 };
 }
 
 function heredocOpeners(source, start, end) {
   const openers = [];
   let quotes = { inSingle: false, inDouble: false, ansiC: false };
+  let parameters = [];
   for (let i = start; i < end; i++) {
     const ch = source[i];
     if (ch === '\\' && escapesActive(quotes)) {
@@ -176,7 +161,13 @@ function heredocOpeners(source, start, end) {
       continue;
     }
     if (quotes.inSingle) continue;
-    if (!quotes.inDouble && ch === '#' && !insideParameterExpansion(source, i) && hasCommentBoundary(source, i)) break;
+    const parameter = parameterStep(source, i, quotes, parameters);
+    parameters = parameter.parameters;
+    if (parameter.skip) {
+      i += 1;
+      continue;
+    }
+    if (!quotes.inDouble && ch === '#' && parameters.length === 0 && hasCommentBoundary(source, i)) break;
     if (!quotes.inDouble && ch === '<' && source[i + 1] === '<') {
       const heredoc = heredocAt(source, i);
       if (heredoc) {
@@ -189,6 +180,7 @@ function heredocOpeners(source, start, end) {
 }
 
 function insideHeredocBody(source, index) {
+  if (!source.includes('\n') || source.lastIndexOf('<<', index) === -1) return false;
   let pending = [];
   let inBody = false;
   let start = 0;
@@ -212,8 +204,9 @@ function insideHeredocBody(source, index) {
   return inBody && pending.length > 0;
 }
 
-function startsComment(source, index, heredocBody = false) {
-  return source[index] === '#' && !heredocBody && !insideParameterExpansion(source, index) && hasCommentBoundary(source, index);
+function startsComment(source, index, parameters) {
+  if (source[index] !== '#' || parameters.length > 0 || !hasCommentBoundary(source, index)) return false;
+  return !insideHeredocBody(source, index);
 }
 
 function commentEnd(source, index) {
@@ -257,7 +250,7 @@ function findSubstitutionSpanEnd(source, i) {
  * so deep `$()` nesting cannot overflow the JS call stack.
  */
 function findParenSpanEnd(source, start) {
-  const stack = [{ quotes: { inSingle: false, inDouble: false, ansiC: false }, depth: 1 }];
+  const stack = [{ quotes: { inSingle: false, inDouble: false, ansiC: false }, parameters: [], depth: 1 }];
   let i = start;
   while (i < source.length && stack.length > 0) {
     const topIndex = stack.length - 1;
@@ -271,12 +264,18 @@ function findParenSpanEnd(source, start) {
     if (toggled) {
       stack[topIndex] = { ...frame, quotes: toggled };
     } else if (!frame.quotes.inSingle) {
-      if (!frame.quotes.inDouble && inner === '#' && startsComment(source, i, insideHeredocBody(source, i))) {
+      const parameter = parameterStep(source, i, frame.quotes, frame.parameters);
+      if (parameter.parameters !== frame.parameters) stack[topIndex] = { ...frame, parameters: parameter.parameters };
+      if (parameter.skip) {
+        i += 2;
+        continue;
+      }
+      if (!frame.quotes.inDouble && startsComment(source, i, frame.parameters)) {
         i = commentEnd(source, i);
         continue;
       }
       if (inner === '$' && source[i + 1] === '(') {
-        stack.push({ quotes: { inSingle: false, inDouble: false, ansiC: false }, depth: 1 });
+        stack.push({ quotes: { inSingle: false, inDouble: false, ansiC: false }, parameters: [], depth: 1 });
         i += 2;
         continue;
       }
@@ -317,17 +316,20 @@ function findBacktickEnd(source, start) {
  * `skipped`, the last index consumed so a `for` loop's `i++` resumes after it,
  * or -1 when the caller must inspect `source[i]`.
  */
-function skipOuterSpan(source, i, quotes) {
+function skipOuterSpan(source, i, quotes, parameters) {
   const ch = source[i];
-  if (ch === '\\' && escapesActive(quotes)) return { skipped: i + 1, quotes };
+  if (ch === '\\' && escapesActive(quotes)) return { skipped: i + 1, quotes, parameters };
   const toggled = toggleQuote(source, i, quotes);
-  if (toggled) return { skipped: i, quotes: toggled };
-  if (quotes.inSingle) return { skipped: i, quotes };
-  if (!quotes.inDouble && startsComment(source, i)) return { skipped: commentEnd(source, i) - 1, quotes };
+  if (toggled) return { skipped: i, quotes: toggled, parameters };
+  if (quotes.inSingle) return { skipped: i, quotes, parameters };
+  const parameter = parameterStep(source, i, quotes, parameters);
+  if (parameter.skip) return { skipped: i + 1, quotes, parameters: parameter.parameters };
+  parameters = parameter.parameters;
+  if (!quotes.inDouble && startsComment(source, i, parameters)) return { skipped: commentEnd(source, i) - 1, quotes, parameters };
   const subEnd = findSubstitutionSpanEnd(source, i);
-  if (subEnd !== -1) return { skipped: subEnd - 1, quotes };
-  if (quotes.inDouble) return { skipped: i, quotes };
-  return { skipped: -1, quotes };
+  if (subEnd !== -1) return { skipped: subEnd - 1, quotes, parameters };
+  if (quotes.inDouble) return { skipped: i, quotes, parameters };
+  return { skipped: -1, quotes, parameters };
 }
 
 /**
@@ -337,6 +339,7 @@ function skipOuterSpan(source, i, quotes) {
  */
 function readSubshellBody(source, start) {
   let quotes = { inSingle: false, inDouble: false, ansiC: false };
+  let parameters = [];
   let depth = 1;
   let body = '';
   let i = start;
@@ -353,7 +356,14 @@ function readSubshellBody(source, start) {
     if (toggled) {
       quotes = toggled;
     } else if (!quotes.inSingle) {
-      if (!quotes.inDouble && inner === '#' && startsComment(source, i, insideHeredocBody(source, i))) {
+      const parameter = parameterStep(source, i, quotes, parameters);
+      parameters = parameter.parameters;
+      if (parameter.skip) {
+        body += source.slice(i, i + 2);
+        i += 2;
+        continue;
+      }
+      if (!quotes.inDouble && startsComment(source, i, parameters)) {
         const end = commentEnd(source, i);
         body += source.slice(i, end);
         i = end;
@@ -397,10 +407,12 @@ function extractSubshellGroups(input) {
   const source = String(input || '');
   const groups = [];
   let quotes = { inSingle: false, inDouble: false, ansiC: false };
+  let parameters = [];
 
   for (let i = 0; i < source.length; i++) {
-    const step = skipOuterSpan(source, i, quotes);
+    const step = skipOuterSpan(source, i, quotes, parameters);
     quotes = step.quotes;
+    parameters = step.parameters;
     if (step.skipped !== -1) {
       i = step.skipped;
       continue;
@@ -452,6 +464,7 @@ function braceDepthDelta(source, i) {
  */
 function readBraceBody(source, start) {
   let quotes = { inSingle: false, inDouble: false, ansiC: false };
+  let parameters = [];
   let depth = 1;
   let body = '';
   let i = start;
@@ -469,7 +482,14 @@ function readBraceBody(source, start) {
       i += 1;
       continue;
     }
-    if (!quotes.inDouble && startsComment(source, i)) {
+    const parameter = parameterStep(source, i, quotes, parameters);
+    parameters = parameter.parameters;
+    if (parameter.skip) {
+      body += source.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (!quotes.inDouble && startsComment(source, i, parameters)) {
       const end = commentEnd(source, i);
       body += source.slice(i, end);
       i = end;
@@ -516,10 +536,12 @@ function extractBraceGroups(input) {
   const source = String(input || '');
   const groups = [];
   let quotes = { inSingle: false, inDouble: false, ansiC: false };
+  let parameters = [];
 
   for (let i = 0; i < source.length; i++) {
-    const step = skipOuterSpan(source, i, quotes);
+    const step = skipOuterSpan(source, i, quotes, parameters);
     quotes = step.quotes;
+    parameters = step.parameters;
     if (step.skipped !== -1) {
       i = step.skipped;
       continue;

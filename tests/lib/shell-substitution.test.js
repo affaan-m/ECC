@@ -272,6 +272,15 @@ test('expanded heredoc bodies keep substitutions after a hash visible', () => {
   const outer = 'cat <<EOF\n# $(npm run dev)\nEOF\n';
   assert.deepStrictEqual(extractCommandSubstitutions(`echo "$(${outer})"`), [outer, 'npm run dev']);
 });
+test('closed parameters and quoted parameter text do not hide real comments', () => {
+  assert.deepStrictEqual(extractCommandSubstitutions('echo ${ECC_UNSET:-{}; # $(npm run dev)'), []);
+  assert.deepStrictEqual(extractCommandSubstitutions('echo "$(printf \'%s\' \'${X\')"; # $(npm run dev)'), ["printf '%s' '${X'"]);
+});
+test('nested substitutions keep independent parameter and comment state', () => {
+  assert.deepStrictEqual(extractCommandSubstitutions('echo ${ECC_UNSET:-$(printf }) # $(npm run dev)}'), ['printf }', 'npm run dev']);
+  const outer = 'echo hi # )\nnpm run dev';
+  assert.deepStrictEqual(extractCommandSubstitutions(`echo \${ECC_UNSET:-$(${outer})}`), [outer]);
+});
 
 console.log('\nextractSubshellGroups - security-relevant:');
 test('surfaces a destructive command inside a subshell', () => {

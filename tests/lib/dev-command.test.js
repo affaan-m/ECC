@@ -84,6 +84,10 @@ test('substitutions and subshells are scanned', () => {
   assert.strictEqual(isDevServerCommand('echo $(npm run dev)'), true);
   assert.strictEqual(isDevServerCommand('(pnpm dev)'), true);
   assert.strictEqual(isDevServerCommand('echo ${ECC_UNSET:- # $(npm run dev)}'), true);
+  assert.strictEqual(isDevServerCommand('echo ${ECC_UNSET:-$(printf }) # $(npm run dev)}'), true);
+  assert.strictEqual(isDevServerCommand('echo ${ECC_UNSET:-$(echo hi # )\nnpm run dev)}'), true);
+  assert.strictEqual(isDevServerCommand('echo ${ECC_UNSET:-{}; # $(npm run dev)'), false);
+  assert.strictEqual(isDevServerCommand('echo "$(printf \'%s\' \'${X\')"; # $(npm run dev)'), false);
 });
 
 test('isDevServerSegment reads one segment', () => {
