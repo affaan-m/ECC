@@ -94,15 +94,50 @@ function readFontSize(text) {
   return /^(?:(?:x{0,3}-)?(?:small|large)|medium|initial)$/.test(text) ? { px: DEFAULT_FONT_PX } : undefined;
 }
 
+// Browsers ignore a declaration whose value is not valid, so an earlier one still counts.
+const CSS_WIDE = 'inherit|initial|unset|revert|revert-layer';
+const SHOWN_DISPLAY = /^(?:block|inline|flow|flow-root|flex|grid|table|list-item|contents|ruby|run-in|math|-webkit-box|-webkit-flex)(?:[\s-][a-z\s-]+)?$/;
+const VALID_VALUE = {
+  display: new RegExp(`${SHOWN_DISPLAY.source}|^(?:none|${CSS_WIDE})$`),
+  visibility: new RegExp(`^(?:visible|hidden|collapse|${CSS_WIDE})$`),
+  opacity: new RegExp(`^(?:[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)%?|[a-z-]+\\(.*\\)|${CSS_WIDE})$`),
+  'font-size': /^(?:0+(?:\.0+)?|(?:\d+(?:\.\d+)?|\.\d+)(?:[a-z]+|%)|[a-z-]+|[a-z-]+\(.*\))$/
+};
+
+// The parts of a style that can hold a `;`, a `!` or a quote without it meaning anything: comments, quoted text,
+// unquoted URLs and escapes. Each repeated group always matches, so this never backtracks.
+const CSS_OPAQUE = /\/\*[\s\S]*?(?:\*\/|$)|"(?:[^"\\\n]+|\\[\s\S]?)*"?|'(?:[^'\\\n]+|\\[\s\S]?)*'?|\burl\(\s*(?!["'\s])(?:[^)\\]+|\\[\s\S]?)*\)?|\\(?:([0-9a-f]{1,6})\s?|([\s\S]?))/gi;
+
+/** Split a style at each `;` that is not inside brackets, with the parts above made harmless. */
+function splitStyle(style) {
+  const plain = style.replace(CSS_OPAQUE, (match, hex, literal) => {
+    if (match.startsWith('/*')) return '';
+    if (match[0] !== '\\') return '""';
+    // An escaped letter is that letter, as in `d\69splay`. Any other escaped character is never part of a name this looks for.
+    const ch = hex ? String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10FFFF)) : literal;
+    return /^[a-z-]$/i.test(ch) ? ch : '_';
+  }).toLowerCase();
+
+  const declarations = [];
+  const closers = [];
+  let start = 0;
+  for (let i = 0; i < plain.length; i++) {
+    const opener = '([{'.indexOf(plain[i]);
+    if (opener !== -1) closers.push(')]}'[opener]);
+    else if (plain[i] === closers.at(-1)) closers.pop();
+    else if (plain[i] === ';' && closers.length === 0) {
+      declarations.push(plain.slice(start, i));
+      start = i + 1;
+    }
+  }
+  return [...declarations, plain.slice(start)];
+}
+
 /** The declarations in a `style` attribute. A later one wins, unless only the earlier one is `!important`. */
 function readStyle(style) {
   const css = new Map();
   const important = new Set();
-  const plain = style
-    // Quoted text, such as a font name, never affects whether the element shows, but it can hold a `;` or `!`.
-    .replace(/\/\*[\s\S]*?(?:\*\/|$)|"[^"\n]*(?:"|$|(?=\n))|'[^'\n]*(?:'|$|(?=\n))/g, match => (match[0] === '/' ? '' : '""'))
-    .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex) => String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10FFFF)));
-  for (const declaration of plain.toLowerCase().split(';')) {
+  for (const declaration of splitStyle(style)) {
     const colon = declaration.indexOf(':');
     if (colon <= 0) continue;
     let name = declaration.slice(0, colon).trim();
@@ -116,7 +151,8 @@ function readStyle(style) {
       value = FONT_KEYWORDS.test(value) ? 'medium' : FONT_SHORTHAND_SIZE.exec(value)?.[1];
       if (value === undefined) continue;
     }
-    if (important.has(name) && !priority) continue;
+    const isValid = Object.hasOwn(VALID_VALUE, name) ? VALID_VALUE[name].test(value) : /^[^"'{}[\]_:;]+$/.test(value);
+    if (!isValid || (important.has(name) && !priority)) continue;
     if (priority) important.add(name);
     css.set(name, value);
   }
@@ -137,7 +173,7 @@ function readHiding(source) {
   const isOffscreen = name => /^-\d{3,}(?:\.\d+)?(?:px|em|rem|vw|vh|%)$/.test(value(name));
 
   // A `display` style overrides the `hidden` attribute.
-  const isDisplayed = /^(?:block|inline|flow-root|flex|grid|table|list-item|contents|ruby)(?:$|[\s-])/.test(value('display'));
+  const isDisplayed = SHOWN_DISPLAY.test(value('display'));
 
   const always = (attributes.has('hidden') && !isDisplayed)
     || value('display') === 'none'
