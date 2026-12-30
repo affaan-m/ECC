@@ -527,9 +527,8 @@ and build from it, or edit a source file, commit and deploy. The command would
 otherwise run on the old state before the model has read the denial (#4176).
 
 - The batch decides, not the command text: `npm run dist` reads `package.json`
-  without naming it. Membership follows [Same-batch siblings](#same-batch-siblings),
-  judged against the newest lock only. Calls run in order, so a command that
-  shares its batch with any denial shares it with the newest one.
+  without naming it. Membership follows [Same-batch siblings](#same-batch-siblings).
+  Every live lock is checked so equal or backward timestamps cannot hide a matching batch.
 - [Read-only introspection](#read-only-first-shell-command) passes.
 - The check runs where the shell gates would let the command through, so the
   destructive and routine denials come first and ask their own questions. It

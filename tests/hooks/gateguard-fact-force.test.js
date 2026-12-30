@@ -5141,6 +5141,24 @@ process.on('exit', () => write(process.env.GATEGUARD_TEST_COUNTER, String(count)
       assertBatchPass(batchRun('Bash', build, t, 'toolu_oo_c', optOut, { agent_id: 'agent-1' }), 'subagent command');
     });
 
+    batchCase('an equal-timestamp older lock cannot hide the active shell batch (#4176)', () => {
+      const t = writeBatchTranscript([userText('go')]);
+      const build = { command: 'npm run build' };
+      passRoutineGate();
+      assert.strictEqual(batchRun('Edit', editInput(target, 'x'), t, 'toolu_tie_current').decision, 'deny');
+      const locked = readBatchState();
+      const key = stateKey(target);
+      const current = locked.batch_locks[key];
+      locked.batch_locks = {
+        '/proj-batch/src/older.js': {
+          call: 'toolu_tie_old', seen: 'toolu_tie_old', batch: 'msg_tie_old', turn: 'older-turn', at: current.at
+        },
+        [key]: current
+      };
+      writeState(locked);
+      assertShellBatchDenial(batchRun('Bash', build, t, 'toolu_tie_shell'), 'equal timestamps retain the active denial');
+    });
+
     batchCase('without a recorded batch, or once it is over, shell commands pass as before (#4176)', () => {
       const edit = editInput(target, 'x');
       const build = { command: 'npm run build' };

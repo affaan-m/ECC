@@ -2721,22 +2721,28 @@ function sameBatchDenial(ctx, filePath, fileKey) {
 /**
  * Deny a shell command from the batch of a denied edit (#4176). `npm run dist`
  * does not name the `package.json` it builds from, so any denied file holds the
- * commands of its batch. Calls run in order, so a command that shares its batch
- * with a denial shares it with the newest one. A subagent's command never does.
+ * commands of its batch. Every live lock is checked because timestamps can tie
+ * or move backward. A subagent's command never belongs to the parent's batch.
  * see docs/gateguard/design-notes.md#same-batch-shell-commands
  */
 function sameBatchShellDenial(ctx, command) {
-  const [newest] = Object.values(getBatchLocks(loadState())).sort((a, b) => b.at - a.at);
-  if (!newest || newest.batch_over || ctx.inSubagent || isReadOnlyShellCommand(ctx.toolName, command)) {
+  const locks = Object.values(getBatchLocks(loadState())).sort((a, b) => b.at - a.at);
+  if (!locks.length || locks.every(lock => lock.batch_over) || ctx.inSubagent || isReadOnlyShellCommand(ctx.toolName, command)) {
     return { denial: null, persisted: true };
   }
-  const { sameBatch, persisted } = inDeniedBatch(ctx, newest);
-  const scan = ctx.getTurnScan();
-  // Results alone fill the scanned tail: the command may come from a later message, so it passes.
-  const unknown = scan && scan.clipped && !scan.newestMessageId;
-  if (!sameBatch || unknown) return { denial: null, persisted };
-  recordDecision('batch-deny', 'same-batch-shell');
-  return { denial: denyResult(sameBatchShellGateMsg(), { includeRecoveryHint: false }), persisted };
+  let persisted = true;
+  for (const denied of locks) {
+    if (denied.batch_over) continue;
+    const result = inDeniedBatch(ctx, denied);
+    persisted = result.persisted && persisted;
+    const scan = ctx.getTurnScan();
+    // Results alone fill the scanned tail: the command may come from a later message, so it passes.
+    const unknown = scan && scan.clipped && !scan.newestMessageId;
+    if (!result.sameBatch || unknown) continue;
+    recordDecision('batch-deny', 'same-batch-shell');
+    return { denial: denyResult(sameBatchShellGateMsg(), { includeRecoveryHint: false }), persisted };
+  }
+  return { denial: null, persisted };
 }
 
 function singleEditProfile(ctx, filePath, cls, restricted) {
