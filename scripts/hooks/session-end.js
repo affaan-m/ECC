@@ -138,14 +138,15 @@ function runMain() {
   });
 }
 
-function getSessionMetadata() {
+function getSessionMetadata(transcriptPath) {
   const branchResult = runCommand('git rev-parse --abbrev-ref HEAD');
 
   return {
     project: getProjectName() || 'unknown',
     branch: branchResult.success ? branchResult.output : 'unknown',
     worktree: process.cwd(),
-    repo: getRepoIdentity()
+    repo: getRepoIdentity(),
+    transcriptId: sessionTranscriptId(transcriptPath)
   };
 }
 
@@ -159,6 +160,7 @@ function buildSessionHeader(today, currentTime, metadata, existingContent = '') 
   const heading = headingMatch ? headingMatch[0] : `# Session: ${today}`;
   const date = extractHeaderField(existingContent, 'Date') || today;
   const started = extractHeaderField(existingContent, 'Started') || currentTime;
+  const transcriptId = metadata.transcriptId || extractHeaderField(existingContent, 'Transcript ID');
 
   const lines = [
     heading,
@@ -169,6 +171,9 @@ function buildSessionHeader(today, currentTime, metadata, existingContent = '') 
     `**Branch:** ${metadata.branch}`,
     `**Worktree:** ${metadata.worktree}`
   ];
+  if (transcriptId) {
+    lines.push(`**Transcript ID:** ${transcriptId}`);
+  }
   if (metadata.repo) {
     lines.push(`**Repo:** ${metadata.repo}`);
   }
@@ -216,11 +221,16 @@ function resolveTranscriptPath() {
  * another Stop hook share the project-name fallback filename, and the subprocess
  * overwrites the parent's summary. See issue #1494 for full repro details.
  */
-function sessionShortId(transcriptPath) {
+function sessionTranscriptId(transcriptPath) {
   const m = transcriptPath ? path.basename(transcriptPath).match(TRANSCRIPT_UUID) : null;
+  return m ? m[1].toLowerCase() : null;
+}
+
+function sessionShortId(transcriptPath) {
+  const transcriptId = sessionTranscriptId(transcriptPath);
   // Run through sanitizeSessionId() for byte-for-byte parity with
   // getSessionIdShort(sessionId.slice(-8)).
-  const derived = m ? sanitizeSessionId(m[1].slice(-8).toLowerCase()) : null;
+  const derived = transcriptId ? sanitizeSessionId(transcriptId.slice(-8)) : null;
   return derived || getSessionIdShort();
 }
 
@@ -356,7 +366,7 @@ async function main() {
   const today = getDateString();
   const shortId = sessionShortId(transcriptPath);
   const sessionFile = path.join(sessionsDir, `${today}-${shortId}-session.tmp`);
-  const metadata = getSessionMetadata();
+  const metadata = getSessionMetadata(transcriptPath);
 
   ensureDir(sessionsDir);
 

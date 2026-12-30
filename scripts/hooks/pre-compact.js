@@ -19,6 +19,7 @@ const { generateSessionSummary } = require('../lib/llm-summary');
 
 const SUMMARY_START_MARKER = '<!-- ECC:SUMMARY:START -->';
 const SUMMARY_END_MARKER = '<!-- ECC:SUMMARY:END -->';
+const TRANSCRIPT_UUID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 
 function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -34,6 +35,17 @@ function normalizePath(p) {
   } catch {
     return p;
   }
+}
+
+function readSessionTranscriptId(content) {
+  const header = content.split(/\r?\n---\r?\n/, 1)[0];
+  const match = header.match(/^\*\*Transcript ID:\*\*\s*([0-9a-f-]+)\s*$/mi);
+  return match ? match[1].toLowerCase() : null;
+}
+
+function transcriptIdFromPath(transcriptPath) {
+  const match = transcriptPath ? path.basename(transcriptPath).match(TRANSCRIPT_UUID) : null;
+  return match ? match[1].toLowerCase() : null;
 }
 
 /**
@@ -54,16 +66,20 @@ function normalizePath(p) {
  * @param {string} cwd
  * @param {string} currentProject
  * @param {(p: string) => (string|null)} [readFn]
+ * @param {string|null} [transcriptPath] exclude a different known transcript identity
  * @returns {string|null} path of the chosen session, or null if none match
  */
-function selectActiveSessionPath(sessions, cwd, currentProject, readFn = readFile) {
+function selectActiveSessionPath(sessions, cwd, currentProject, readFn = readFile, transcriptPath = null) {
   if (!sessions || sessions.length === 0) return null;
   const normalizedCwd = normalizePath(cwd);
+  const transcriptId = transcriptIdFromPath(transcriptPath);
   let projectMatch = null;
 
   for (const session of sessions) {
     const content = readFn(session.path);
     if (!content) continue;
+    const sessionTranscriptId = readSessionTranscriptId(content);
+    if (transcriptId && sessionTranscriptId && sessionTranscriptId !== transcriptId) continue;
 
     // (.*) not (.+): an explicit but empty header (`**Worktree:**` / `**Worktree:**\n`)
     // must still register as present (hasWorktreeHeader) so it does not fall back
@@ -88,6 +104,33 @@ function selectActiveSessionPath(sessions, cwd, currentProject, readFn = readFil
   }
 
   return projectMatch;
+}
+
+/**
+ * Path of the session file belonging to this transcript, or null. Full
+ * transcript identity survives working-directory changes. Older session files
+ * only have the short filename suffix, so those also require a worktree match.
+ */
+function findOwnSessionPath(sessions, transcriptPath, cwd, readFn = readFile) {
+  const transcriptId = transcriptIdFromPath(transcriptPath);
+  if (!transcriptId) return null;
+  const suffix = `${transcriptId.slice(-8)}-session.tmp`;
+  const normalizedCwd = normalizePath(cwd);
+  let legacyMatch = null;
+
+  for (const session of sessions) {
+    const content = readFn(session.path);
+    if (!content) continue;
+    const sessionTranscriptId = readSessionTranscriptId(content);
+    if (sessionTranscriptId === transcriptId) return session.path;
+
+    if (sessionTranscriptId || legacyMatch || path.basename(session.path).slice('YYYY-MM-DD-'.length) !== suffix) continue;
+    const worktreeMatch = content.match(/\*\*Worktree:\*\*\s*(.*)$/m);
+    const sessionWorktree = worktreeMatch ? worktreeMatch[1].trim() : '';
+    if (sessionWorktree && normalizePath(sessionWorktree) === normalizedCwd) legacyMatch = session.path;
+  }
+
+  return legacyMatch;
 }
 
 const MAX_STDIN = 1024 * 1024;
@@ -135,10 +178,12 @@ async function main() {
     process.exit(0);
   }
 
-  // Select the session for THIS worktree, not merely the newest across all
-  // projects (the sessions dir is shared). Skip when none matches rather than
-  // writing the summary into a foreign project's session file.
-  const activeSession = selectActiveSessionPath(sessions, process.cwd(), getProjectName());
+  // Prefer the file of the session being compacted: another session may be open
+  // in the same worktree. Otherwise select the session for THIS worktree, not
+  // merely the newest across all projects (the sessions dir is shared). Skip
+  // when none matches rather than writing the summary into a foreign project's
+  // session file.
+  const activeSession = findOwnSessionPath(sessions, transcriptPath, process.cwd()) || selectActiveSessionPath(sessions, process.cwd(), getProjectName(), readFile, transcriptPath);
   if (!activeSession) {
     log('[PreCompact] No session matches the current worktree; skipping annotation');
     process.exit(0);
@@ -175,4 +220,4 @@ async function main() {
   process.exit(0);
 }
 
-module.exports = { selectActiveSessionPath, normalizePath };
+module.exports = { selectActiveSessionPath, findOwnSessionPath, normalizePath };

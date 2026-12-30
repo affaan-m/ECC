@@ -20,6 +20,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
+const { sameFileIdentity } = require('../path-safety');
 const { canonicalJson, hashValue, sha256Hex } = require('./canonical');
 const envelope = require('./envelope');
 
@@ -82,7 +83,7 @@ function releaseOwnedLock(lockPath, fd, identity) {
         inspectionDenied = error;
       }
       if (!inspectionDenied) {
-        if (!current.isFile() || current.dev !== identity.dev || current.ino !== identity.ino) {
+        if (!current.isFile() || !sameFileIdentity(current, identity)) {
           throw new CapsuleError('capsule.lock_lost', 'append lock ownership changed before release');
         }
         fs.unlinkSync(lockPath);
