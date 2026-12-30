@@ -12,60 +12,7 @@ const { spawnSync } = require('child_process');
 
 const hook = require('../../scripts/hooks/pre-bash-commit-quality');
 
-// A Git hook sets these for its own repository. Left in place, they would send
-// the fixture repositories' Git calls, and the hook's own, there instead.
-// tests/run-all.js drops them too.
-for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX']) delete process.env[key];
-
-function test(name, fn) {
-  try {
-    fn();
-    console.log(`  ✓ ${name}`);
-    return true;
-  } catch (err) {
-    console.log(`  ✗ ${name}`);
-    console.log(`    Error: ${err.message}`);
-    return false;
-  }
-}
-
-function inTempRepo(fn) {
-  const prevCwd = process.cwd();
-  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pre-bash-commit-quality-'));
-
-  try {
-    spawnSync('git', ['init'], { cwd: repoDir, stdio: 'pipe', encoding: 'utf8' });
-    spawnSync('git', ['config', 'user.name', 'ECC Test'], { cwd: repoDir, stdio: 'pipe', encoding: 'utf8' });
-    spawnSync('git', ['config', 'user.email', 'ecc@example.com'], { cwd: repoDir, stdio: 'pipe', encoding: 'utf8' });
-    process.chdir(repoDir);
-    return fn(repoDir);
-  } finally {
-    process.chdir(prevCwd);
-    fs.rmSync(repoDir, { recursive: true, force: true });
-  }
-}
-
-function captureConsoleError(fn) {
-  const previousError = console.error;
-  const lines = [];
-  console.error = (...args) => {
-    lines.push(args.join(' '));
-  };
-
-  try {
-    const result = fn();
-    return { result, stderr: lines.join('\n') };
-  } finally {
-    console.error = previousError;
-  }
-}
-
-function writeAndStage(repoDir, relativePath, content) {
-  const filePath = path.join(repoDir, relativePath);
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, content, 'utf8');
-  spawnSync('git', ['add', relativePath], { cwd: repoDir, stdio: 'pipe', encoding: 'utf8' });
-}
+const { test, inTempRepo, captureConsoleError, writeAndStage, withEnv } = require('./pre-bash-commit-quality-helpers');
 
 function executableName(name) {
   return process.platform === 'win32' ? `${name}.cmd` : name;
@@ -82,26 +29,6 @@ function writeFakeExecutable(filePath, output, exitCode) {
 
 function pathEnvKey() {
   return Object.keys(process.env).find(key => key.toLowerCase() === 'path') || 'PATH';
-}
-
-function withEnv(overrides, fn) {
-  const previous = {};
-  for (const key of Object.keys(overrides)) {
-    previous[key] = process.env[key];
-    process.env[key] = overrides[key];
-  }
-
-  try {
-    return fn();
-  } finally {
-    for (const key of Object.keys(overrides)) {
-      if (typeof previous[key] === 'string') {
-        process.env[key] = previous[key];
-      } else {
-        delete process.env[key];
-      }
-    }
-  }
 }
 
 let passed = 0;
@@ -122,6 +49,31 @@ if (test('evaluate blocks commits when staged snapshot contains debugger', () =>
 
     assert.strictEqual(result.output, input, 'should preserve stdin payload');
     assert.strictEqual(result.exitCode, 2, 'should block commit when staged snapshot has debugger');
+  });
+})) passed++; else failed++;
+
+if (test('evaluate allows the word debugger in languages without a debugger statement', () => {
+  inTempRepo(repoDir => {
+    writeAndStage(repoDir, 'tool.py', 'def attach():\n    """Attach a debugger to the running process."""\n    return True\n');
+    writeAndStage(repoDir, 'main.go', 'package main\n\nvar debugger = "dlv"\n');
+    writeAndStage(repoDir, 'lib.rs', 'pub fn attach(debugger: &str) {}\n');
+
+    // An unstaged file has no issues either, so check that all three were staged.
+    const staged = spawnSync('git', ['diff', '--cached', '--name-only'], { cwd: repoDir, encoding: 'utf8' }).stdout.trim().split('\n').sort();
+    assert.deepStrictEqual(staged, ['lib.rs', 'main.go', 'tool.py']);
+
+    for (const file of staged) {
+      assert.deepStrictEqual(hook.findFileIssues(file), [], `${file} should have no issues`);
+    }
+  });
+})) passed++; else failed++;
+
+if (test('findFileIssues reports debugger statements in every JavaScript and TypeScript extension', () => {
+  inTempRepo(repoDir => {
+    for (const file of ['a.js', 'b.jsx', 'c.ts', 'd.tsx']) {
+      writeAndStage(repoDir, file, 'debugger;\n');
+      assert.deepStrictEqual(hook.findFileIssues(file).map(i => i.type), ['debugger'], `${file} should report debugger`);
+    }
   });
 })) passed++; else failed++;
 

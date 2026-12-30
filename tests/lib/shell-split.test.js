@@ -48,6 +48,13 @@ test('>& stays as one segment', () => {
   const segs = splitShellSegments('cmd >& /dev/null');
   assert.strictEqual(segs.length, 1);
 });
+test('<& stays as one segment', () => {
+  assert.deepStrictEqual(splitShellSegments('read line <&3; exec 3<&-'), ['read line <&3', 'exec 3<&-']);
+});
+test('& after an escaped < or > splits (background)', () => {
+  assert.deepStrictEqual(splitShellSegments('echo \\<& npm run dev'), ['echo \\<', 'npm run dev']);
+  assert.deepStrictEqual(splitShellSegments('echo \\>& npm run dev'), ['echo \\>', 'npm run dev']);
+});
 
 // Quoting
 console.log('\nQuoting:');

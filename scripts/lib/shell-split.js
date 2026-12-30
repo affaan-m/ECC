@@ -234,7 +234,7 @@ function endLine(command, index, current, heredocs, segments) {
 /**
  * Split a shell command into segments by operators (&&, ||, ;, &) and by
  * newlines, while respecting quoting (single/double) and escaped characters.
- * Redirection operators (&>, >&, 2>&1) are NOT treated as separators, and the
+ * Redirection operators (&>, >&, <&, 2>&1) are NOT treated as separators, and the
  * body of a here-document, which is data, is left out of the segments.
  */
 function splitShellSegments(command) {
@@ -338,9 +338,9 @@ function splitShellSegments(command) {
       continue;
     }
 
-    // Single & — but skip redirection patterns (&>, >&, digit>&)
+    // Single & — but skip redirection patterns (&>, >&, <&, digit>&)
     if (ch === '&' && next !== '&') {
-      if (next === '>' || prev === '>') {
+      if (next === '>' || ((prev === '>' || prev === '<') && !isEscaped(command, i - 1))) {
         current += ch;
         continue;
       }
@@ -356,4 +356,4 @@ function splitShellSegments(command) {
   return segments;
 }
 
-module.exports = { splitShellSegments };
+module.exports = { decodeAnsiC, readWord, splitShellSegments };
