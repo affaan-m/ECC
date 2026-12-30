@@ -14,7 +14,7 @@ const { loadContextRegistry } = require('./context-pack-registry');
 const { getStoreStatus, ownership } = require('./context-profile-store');
 const { DEFAULT_REPO_ROOT, stableStringify } = require('./context-profile-support');
 const claudeHome = require('./install-targets/claude-home');
-const { parseSettings, readSettings, runWithSettingsLock, updateSettingsAtomic } = require('./install/claude-settings');
+const { readSettings, runWithSettingsLock, updateSettingsAtomic } = require('./install/claude-settings');
 const { assertWithinTrustedRoot } = require('./path-safety');
 
 const SCHEMA = 'ecc.context-listing-projection.v1';
@@ -181,20 +181,6 @@ function withOverrides(settings, outcome, createdOverrides) {
   return next;
 }
 
-function removeEmptySettings(settingsPath) {
-  const contents = () => {
-    try { return fs.readFileSync(settingsPath, 'utf8'); }
-    catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-      return null;
-    }
-  };
-  const before = contents();
-  if (before === null || Object.keys(parseSettings(before, settingsPath)).length) return;
-  // The settings lock only holds off ECC writers, so look again before deleting.
-  if (contents() === before) fs.unlinkSync(settingsPath);
-}
-
 function removeEmptyFolder(folder) {
   // Tidying only: a folder that is in use, not empty or already gone stays as it is.
   try { fs.rmdirSync(folder); } catch { /* left in place */ }
@@ -277,14 +263,13 @@ function removeListing(target, dryRun) {
     const current = readReceipt(receiptPath, settingsPath);
     if (!current) return withoutReceipt();
     let outcome = evaluate(current, readSettings(settingsPath));
-    if (outcome.remove.length) {
+    if (outcome.remove.length && fs.existsSync(settingsPath)) {
       updateSettingsAtomic(settingsPath, settings => {
         outcome = evaluate(current, settings);
         return { settings: withOverrides(settings, outcome, current.createdOverrides) };
       }, { lockHeld: true });
       checkpoint('settings-written');
     }
-    if (current.createdSettingsFile) removeEmptySettings(settingsPath);
     fs.unlinkSync(receiptPath);
     io.syncDirectory(path.dirname(receiptPath));
     createdClaudeDir = current.createdClaudeDir;

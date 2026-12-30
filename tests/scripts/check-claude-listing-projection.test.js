@@ -214,6 +214,18 @@ test('cleanup removes only the unchanged copy and the folders it had to create',
   assert.equal(fs.readFileSync(file, 'utf8'), 'edited meanwhile');
 }));
 
+test('cleanup retains a same-byte replacement with a different identity', () => sandbox(({ skillsDir }) => {
+  const created = check.prepareUserSkill({ skillsDir, content: Buffer.from('ecc') });
+  const folder = path.join(skillsDir, 'python-patterns');
+  const replacement = path.join(skillsDir, 'replacement');
+  fs.mkdirSync(replacement);
+  fs.writeFileSync(path.join(replacement, 'SKILL.md'), 'ecc');
+  fs.renameSync(folder, `${folder}.original`);
+  fs.renameSync(replacement, folder);
+  assert.match(created.cleanup(), /left in place/);
+  assert.equal(fs.readFileSync(path.join(folder, 'SKILL.md'), 'utf8'), 'ecc');
+}));
+
 test('cleanup leaves the whole folder when a file was added to it', () => sandbox(({ skillsDir }) => {
   const created = check.prepareUserSkill({ skillsDir, content: Buffer.from('ecc') });
   const folder = path.join(skillsDir, 'python-patterns');
@@ -284,6 +296,16 @@ test('user-skill mode installs into the resolved user folder and cleans it up', 
   assert.equal(fs.existsSync(path.join(box.homeDir, '.claude', 'skills')), false);
   const session = fake.calls.find(call => call.args.includes('--session-id'));
   assert.equal(session.args[session.args.indexOf('--setting-sources') + 1], 'user,project,local');
+}));
+
+test('a relative CLAUDE_CONFIG_DIR is resolved for every child process', () => sandbox(async box => {
+  const configDir = path.join(box.homeDir, '.claude');
+  const relative = path.relative(process.cwd(), configDir);
+  const env = { CLAUDE_CONFIG_DIR: relative };
+  const fake = fakeSpawn(box);
+  const report = await execute(box, ['--run', '--user-skill'], fake, { env });
+  assert.equal(report.status, 'pass', report.failures.join('\n'));
+  for (const call of fake.calls) assert.equal(call.options.env.CLAUDE_CONFIG_DIR, configDir);
 }));
 
 test('user-skill mode refuses before starting anything', () => sandbox(async box => {

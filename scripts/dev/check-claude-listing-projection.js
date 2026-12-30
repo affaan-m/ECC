@@ -153,6 +153,10 @@ function refuseExisting(destination) {
   }
 }
 
+function sameIdentity(left, right) {
+  return left.dev === right.dev && left.ino === right.ino;
+}
+
 // Creates <skillsDir>/python-patterns exclusively. cleanup() returns null, or
 // says where something was left because it is no longer what this run wrote.
 function prepareUserSkill({ skillsDir, content }) {
@@ -166,6 +170,8 @@ function prepareUserSkill({ skillsDir, content }) {
     missing.push(current);
   }
   fs.mkdirSync(skillsDir, { recursive: true });
+  let directoryIdentity;
+  let fileIdentity;
 
   const removeCreatedParents = () => {
     for (const directory of missing) {
@@ -177,11 +183,11 @@ function prepareUserSkill({ skillsDir, content }) {
     const stat = lstatIfPresent(destination);
     if (stat) {
       const left = `${destination} was left in place because it changed during the run`;
-      if (!stat.isDirectory()) return left;
+      if (!stat.isDirectory() || (directoryIdentity && !sameIdentity(stat, directoryIdentity))) return left;
       const fileStat = lstatIfPresent(file);
       if (fileStat) {
-        if (!fileStat.isFile() || !fs.readFileSync(file).equals(content)
-          || fs.readdirSync(destination).length > 1) return left;
+        if (!fileStat.isFile() || (fileIdentity && !sameIdentity(fileStat, fileIdentity))
+          || !fs.readFileSync(file).equals(content) || fs.readdirSync(destination).length > 1) return left;
         fs.unlinkSync(file);
       }
       if (!removeIfEmpty(destination)) return left;
@@ -190,13 +196,17 @@ function prepareUserSkill({ skillsDir, content }) {
     return null;
   };
 
-  try { fs.mkdirSync(destination); }
-  catch (error) {
+  try {
+    fs.mkdirSync(destination);
+    directoryIdentity = lstatIfPresent(destination);
+  } catch (error) {
     removeCreatedParents();
     throw error;
   }
-  try { fs.writeFileSync(file, content, { flag: 'wx' }); }
-  catch (error) {
+  try {
+    fs.writeFileSync(file, content, { flag: 'wx' });
+    fileIdentity = lstatIfPresent(file);
+  } catch (error) {
     const left = cleanup();
     if (left) error.message = `${error.message}; ${left}`;
     throw error;
@@ -319,10 +329,13 @@ async function runCheck(options, dependencies = {}) {
   let userSkill = null;
   try {
     const configDir = claudeHomeAdapter.resolveRoot({ homeDir, env });
+    const childEnv = typeof env.CLAUDE_CONFIG_DIR === 'string' && env.CLAUDE_CONFIG_DIR.trim()
+      ? { ...env, CLAUDE_CONFIG_DIR: configDir }
+      : env;
     const skillsDir = path.join(configDir, 'skills');
     if (options.userSkill) refuseExisting(path.join(skillsDir, ROUTED));
     report.claudeVersion = (await runner.exec('claude --version', options.claude, ['--version'],
-      { env, timeout: CLI_TIMEOUT_MS })).trim();
+      { env: childEnv, timeout: CLI_TIMEOUT_MS })).trim();
 
     temporary = fs.mkdtempSync(path.join(fs.realpathSync(tmpDir), 'ecc-listing-check-'));
     const project = path.join(temporary, 'project');
@@ -334,9 +347,9 @@ async function runCheck(options, dependencies = {}) {
         content: fs.readFileSync(path.join(repoRoot, 'skills', ROUTED, 'SKILL.md')) });
     } else copySkill(repoRoot, ROUTED, path.join(project, '.claude', 'skills'));
 
-    await runPhases({ runner, options, report, project, env, configDir, repoRoot,
+    await runPhases({ runner, options, report, project, env: childEnv, configDir, repoRoot,
       stateRoot: path.join(temporary, 'state'),
-      cliEnv: options.userSkill ? env : { ...env, CLAUDE_CONFIG_DIR: emptyConfig } });
+      cliEnv: options.userSkill ? childEnv : { ...env, CLAUDE_CONFIG_DIR: emptyConfig } });
   } catch (error) {
     report.failures.push(error.message);
   } finally {

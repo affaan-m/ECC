@@ -331,11 +331,12 @@ for (const point of ['intent-written', 'settings-written']) {
     }
   });
 
-  test(`a first apply interrupted at ${point} leaves no file behind after remove`, () => installed(({ settings, run }) => {
+  test(`a first apply interrupted at ${point} handles settings retention after remove`, () => installed(({ settings, run }) => {
     assert.throws(() => run(crash(point)), /crash/);
     const removed = run({ remove: true });
     assert.equal(removed.status, 'removed');
-    assert.equal(fs.existsSync(settings), false);
+    if (point === 'intent-written') assert.equal(fs.existsSync(settings), false);
+    else assert.deepEqual(readJson(settings), {});
     assert.equal(fs.existsSync(removed.receiptPath), false);
   }));
 }
@@ -344,7 +345,7 @@ test('a remove interrupted after the settings write finishes on rerun', () => in
   const applied = run();
   assert.throws(() => run({ remove: true, ...crash('settings-written') }), /crash/);
   assert.equal(run({ remove: true }).status, 'removed');
-  assert.equal(fs.existsSync(settings), false);
+  assert.deepEqual(readJson(settings), {});
   assert.equal(fs.existsSync(applied.receiptPath), false);
 }));
 
@@ -356,7 +357,7 @@ test('the file ECC created stays ECC\'s across applies, and survives once the us
       assert.equal(readJson(run().receiptPath).createdSettingsFile, true);
       if (addition) saveSettings(settings, { ...readJson(settings), ...addition });
       assert.equal(run({ remove: true }).status, 'removed');
-      assert.deepEqual(addition ? readJson(settings) : fs.existsSync(settings), addition || false);
+      assert.deepEqual(readJson(settings), addition || {});
     });
   }
 });
@@ -408,7 +409,7 @@ test('remove works when the profile is stale, needs recovery, or no ECC copy rem
   assert.deepEqual([preview.status, preview.remove], ['proposed', ['feature', 'shared']]);
   assert.equal(fs.existsSync(settings), true);
   assert.equal(run({ remove: true }).status, 'removed');
-  assert.equal(fs.existsSync(settings), false);
+  assert.deepEqual(readJson(settings), {});
 }));
 
 test('once every copy is gone, apply refuses and points at --remove', () => installed(({ projectSkills, settings, run }) => {
@@ -447,14 +448,17 @@ test('remove without a receipt says so and names what it left', () => installed(
   check({ projectDir: moved }, path.join(moved, '.claude', 'settings.local.json'));
 }));
 
-test('remove leaves no .claude that apply had to create, and keeps one that was there', () => fixture(({ project, userSkills, run, install }) => {
+test('remove retains an ECC-created empty settings file and preserves other files', () => fixture(({ project, userSkills, run, install }) => {
   const claudeDir = path.join(project, '.claude');
+  const settings = path.join(claudeDir, 'settings.local.json');
   install(userSkills, 'feature');
   run();
   install(userSkills, 'alpha');
   assert.deepEqual(run().add, ['alpha']);
   run({ remove: true });
-  assert.equal(fs.existsSync(claudeDir), false);
+  assert.deepEqual(readJson(settings), {});
+  saveSettings(settings, { model: 'opus' });
+  assert.deepEqual(readJson(settings), { model: 'opus' }, 'a later user write has a live file to retain');
   // The user deleted the folder; undoing must not bring an empty one back.
   run();
   fs.rmSync(claudeDir, { recursive: true });
@@ -464,16 +468,7 @@ test('remove leaves no .claude that apply had to create, and keeps one that was 
   run();
   write(claudeDir, 'notes.md', 'mine');
   run({ remove: true });
-  assert.deepEqual(fs.readdirSync(claudeDir), ['notes.md']);
-  fs.rmSync(path.join(claudeDir, 'notes.md'));
-  run();
-  run({ remove: true });
-  assert.deepEqual(fs.readdirSync(claudeDir), []);
-  // There before ECC, then deleted by the user: again nothing to bring back.
-  run();
-  fs.rmSync(claudeDir, { recursive: true });
-  run({ remove: true });
-  assert.equal(fs.existsSync(claudeDir), false);
+  assert.deepEqual(fs.readdirSync(claudeDir).sort(), ['notes.md', 'settings.local.json']);
 }));
 
 test('a changed stored selection moves the keys with it, and remove works for any stored target', () => installed(({ repoRoot, stateRoot, projectSkills, settings, run, install }) => {
@@ -485,7 +480,7 @@ test('a changed stored selection moves the keys with it, and remove works for an
   store.applyStore({ repoRoot, stateRoot, target: 'codex' });
   assert.throws(() => run(), /--target claude/);
   assert.equal(run({ remove: true }).status, 'removed');
-  assert.equal(fs.existsSync(settings), false);
+  assert.deepEqual(readJson(settings), {});
 }));
 
 // Runs `action` once, the first time the projection reaches `point`.
@@ -512,7 +507,7 @@ test('two removes at once end with one removed and one with nothing to do', () =
   run();
   const second = run({ remove: true, ...during('planned', () => assert.equal(run({ remove: true }).status, 'removed')) });
   assert.equal(second.status, 'unchanged');
-  assert.equal(fs.existsSync(settings), false);
+  assert.deepEqual(readJson(settings), {});
 }));
 
 test('an edit made while the settings are being written is merged, not lost', () => installed(({ settings, run }) => {
@@ -629,11 +624,11 @@ test('projects sharing one state root stay independent', () => installed(({ repo
   const second = otherRun();
   assert.notEqual(first.receiptPath, second.receiptPath);
   run({ remove: true });
-  assert.equal(fs.existsSync(settings), false);
+  assert.deepEqual(readJson(settings), {});
   assert.deepEqual(readJson(second.settingsPath), { skillOverrides: { alpha: 'name-only' } });
   assert.equal(otherRun().status, 'unchanged');
   assert.equal(otherRun({ remove: true }).status, 'removed');
-  assert.equal(fs.existsSync(second.settingsPath), false);
+  assert.deepEqual(readJson(second.settingsPath), {});
 }));
 
 test('a tampered receipt is refused and nothing is changed', () => installed(({ settings, run }) => {

@@ -63,7 +63,7 @@ test('dry run proposes name-only for the routed ECC copy and writes nothing', ()
   assert.deepEqual(fs.readdirSync(path.join(project, '.claude')), ['skills']);
 }));
 
-test('apply writes only owned keys, is idempotent, and remove restores a project ECC created the file for', () => listingFixture(({ settingsPath, listing, readSettings }) => {
+test('apply writes only owned keys, is idempotent, and remove retains an empty ECC-created file', () => listingFixture(({ settingsPath, listing, readSettings }) => {
   const applied = listing();
   assert.equal(applied.code, 0, applied.response.summary);
   assert.equal(applied.response.listing.status, 'applied');
@@ -78,7 +78,7 @@ test('apply writes only owned keys, is idempotent, and remove restores a project
   const removed = listing('--remove');
   assert.equal(removed.code, 0, removed.response.summary);
   assert.equal(removed.response.listing.status, 'removed');
-  assert.equal(fs.existsSync(settingsPath), false);
+  assert.deepEqual(readSettings(), {});
 }));
 
 test('existing settings and user-owned override keys survive apply and remove', () => listingFixture(({ settingsPath, listing, readSettings }) => {
