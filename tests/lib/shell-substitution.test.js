@@ -272,6 +272,9 @@ test('expanded heredoc bodies keep substitutions after a hash visible', () => {
   const outer = 'cat <<EOF\n# $(npm run dev)\nEOF\n';
   assert.deepStrictEqual(extractCommandSubstitutions(`echo "$(${outer})"`), [outer, 'npm run dev']);
 });
+test('quoted heredoc bodies keep substitutions literal', () => {
+  assert.deepStrictEqual(extractCommandSubstitutions("cat <<'EOF'\n# $(npm run dev)\n`npm run dev`\nEOF\n"), []);
+});
 test('closed parameters and quoted parameter text do not hide real comments', () => {
   assert.deepStrictEqual(extractCommandSubstitutions('echo ${ECC_UNSET:-{}; # $(npm run dev)'), []);
   assert.deepStrictEqual(extractCommandSubstitutions('echo "$(printf \'%s\' \'${X\')"; # $(npm run dev)'), ["printf '%s' '${X'"]);

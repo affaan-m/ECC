@@ -61,6 +61,10 @@ function* iterateCommandSubstitutions(input, options = {}) {
       }
     }
     if (quotes.inSingle) continue;
+    if (substitutionIsLiteral(source, i)) {
+      i = commentEnd(source, i);
+      continue;
+    }
     const parameter = parameterStep(source, i, quotes, parameters);
     parameters = parameter.parameters;
     if (parameter.skip) {
@@ -179,8 +183,8 @@ function heredocOpeners(source, start, end) {
   return openers;
 }
 
-function insideHeredocBody(source, index) {
-  if (!source.includes('\n') || source.lastIndexOf('<<', index) === -1) return false;
+function heredocBodyAt(source, index) {
+  if (!source.includes('\n') || source.lastIndexOf('<<', index) === -1) return null;
   let pending = [];
   let inBody = false;
   let start = 0;
@@ -201,12 +205,18 @@ function insideHeredocBody(source, index) {
     if (pending.length > 0) inBody = true;
     start = newline + 1;
   }
-  return inBody && pending.length > 0;
+  return inBody ? pending[0] : null;
 }
 
 function startsComment(source, index, parameters) {
   if (source[index] !== '#' || parameters.length > 0 || !hasCommentBoundary(source, index)) return false;
-  return !insideHeredocBody(source, index);
+  return !heredocBodyAt(source, index);
+}
+
+function substitutionIsLiteral(source, index) {
+  if (source[index] !== '$' && source[index] !== '`') return false;
+  const heredoc = heredocBodyAt(source, index);
+  return Boolean(heredoc && !heredoc.expands);
 }
 
 function commentEnd(source, index) {
@@ -264,6 +274,10 @@ function findParenSpanEnd(source, start) {
     if (toggled) {
       stack[topIndex] = { ...frame, quotes: toggled };
     } else if (!frame.quotes.inSingle) {
+      if (substitutionIsLiteral(source, i)) {
+        i = commentEnd(source, i);
+        continue;
+      }
       const parameter = parameterStep(source, i, frame.quotes, frame.parameters);
       if (parameter.parameters !== frame.parameters) stack[topIndex] = { ...frame, parameters: parameter.parameters };
       if (parameter.skip) {
@@ -356,6 +370,12 @@ function readSubshellBody(source, start) {
     if (toggled) {
       quotes = toggled;
     } else if (!quotes.inSingle) {
+      if (substitutionIsLiteral(source, i)) {
+        const end = commentEnd(source, i);
+        body += source.slice(i, end);
+        i = end;
+        continue;
+      }
       const parameter = parameterStep(source, i, quotes, parameters);
       parameters = parameter.parameters;
       if (parameter.skip) {
