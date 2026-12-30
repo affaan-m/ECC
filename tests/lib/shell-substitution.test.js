@@ -279,6 +279,10 @@ test('multiline quotes and arithmetic do not become heredoc openers', () => {
   assert.deepStrictEqual(extractCommandSubstitutions('printf "%s\\n" "\n<<\'EOF\'\n$(npm run dev)\n"'), ['npm run dev']);
   assert.deepStrictEqual(extractCommandSubstitutions("echo $((1<<'2'))\necho $(npm run dev)"), ["(1<<'2')", 'npm run dev']);
 });
+test('nested substitution quotes do not hide a later quoted heredoc', () => {
+  const input = 'echo "$(printf \'%s\' \'"\')"\ncat <<\'EOF\'\n$(npm run dev)\nEOF\n';
+  assert.deepStrictEqual(extractCommandSubstitutions(input), [`printf '%s' '"'`]);
+});
 test('heredoc opener and expanded nested-body substitutions stay executable', () => {
   const opener = `cat <<'EOF' "$(bash -c 'rm -rf /tmp/x')"\nx\nEOF\n`;
   assert.deepStrictEqual(extractCommandSubstitutions(opener), ["bash -c 'rm -rf /tmp/x'"]);

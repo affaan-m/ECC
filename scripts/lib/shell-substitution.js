@@ -149,13 +149,14 @@ function parameterStep(source, index, quotes, parameters) {
   return { parameters, skip: 0 };
 }
 
-let heredocCache = { source: null, ranges: [] };
+const heredocCaches = new Map();
 
 function heredocBodyAt(source, index) {
-  if (source !== heredocCache.source) {
-    heredocCache = { source, ranges: heredocBodyRanges(source) };
+  if (!heredocCaches.has(source)) {
+    if (heredocCaches.size >= 16) heredocCaches.delete(heredocCaches.keys().next().value);
+    heredocCaches.set(source, heredocBodyRanges(source));
   }
-  return heredocCache.ranges.find(range => index >= range.start && index < range.end) || null;
+  return heredocCaches.get(source).find(range => index >= range.start && index < range.end) || null;
 }
 
 function startsComment(source, index, parameters) {

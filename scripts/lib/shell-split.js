@@ -252,6 +252,25 @@ function splitShellSegments(command, ranges = null) {
     // backslash escapes, including an apostrophe that must not close them.
     // Inside double quotes, a backslash escapes only $, `, ", \\ and newline.
     if (quote) {
+      if (quote === '"' && ch === '$' && command[i + 1] === '(') {
+        const end = endOfParens(command, i + 1);
+        if (end !== -1) {
+          current += command.slice(i, end);
+          i = end - 1;
+          continue;
+        }
+      }
+      if (quote === '"' && ch === '`') {
+        let closing = i + 1;
+        while (closing < command.length && command[closing] !== '`') {
+          closing += command[closing] === '\\' ? 2 : 1;
+        }
+        if (closing < command.length) {
+          current += command.slice(i, closing + 1);
+          i = closing;
+          continue;
+        }
+      }
       if (ch === '\\' && i + 1 < command.length &&
           (quote === "$'" || (quote === '"' && '$`"\\\n'.includes(command[i + 1])))) {
         current += ch + command[i + 1];
