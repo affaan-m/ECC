@@ -2849,6 +2849,15 @@ function runTests() {
   else failed++;
 
   if (
+    test('denies substitutions on quoted heredoc openers and in expanded nested bodies', () => {
+      expectDestructiveDeny(`cat <<'EOF' "$(bash -c 'rm -rf /tmp/x')"\nx\nEOF\n`, 'quoted heredoc opener substitution');
+      expectDestructiveDeny("cat <<OUTER\ncat <<'INNER'\n$(bash -c 'rm -rf /tmp/x')\nINNER\nOUTER\n", 'expanded heredoc nested marker');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('denies line-continued command substitutions inside an unquoted heredoc', () => {
       expectDestructiveDeny(
         ['cat <<EOF', '$\\', '(', 'rm -rf /tmp/expanded-target', ')', 'EOF'].join('\n'),
