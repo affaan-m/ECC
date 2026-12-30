@@ -191,7 +191,7 @@ test('keeps the shim when it is the only Python and its interpreter is not found
 test('does not follow a version file that names a path', () => withTree(dirs => {
   writePython(dirs.shims, 'python3', 'shim');
   writePython(path.join(dirs.root, 'elsewhere'), 'python.exe', 'elsewhere');
-  fs.writeFileSync(path.join(dirs.pyenv, 'version'), '../../../elsewhere\n');
+  installVersion(dirs, '3.11.9', { versionFile: '../../../../elsewhere\n' });
   assert.deepStrictEqual(run(dirs, [dirs.shims]).map(c => c[0]), ['shim']);
 }));
 
