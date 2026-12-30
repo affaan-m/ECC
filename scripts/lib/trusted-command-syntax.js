@@ -40,7 +40,7 @@ function hasInvalidQuotedShellSyntax(cmd) {
       }
       continue;
     }
-    if (ch === '\\' && process.platform !== 'win32' && i + 1 < cmd.length) {
+    if (ch === '\\' && i + 1 < cmd.length) {
       i++;
       continue;
     }
@@ -58,9 +58,10 @@ function hasInvalidQuotedShellSyntax(cmd) {
 
 function hasInvalidShellSyntax(cmd) {
   // Check expansions and line breaks regardless of quote state.
-  return /[`$\r\n]/.test(cmd) ||
-    (process.platform === 'win32' && hasInvalidWindowsShellSyntax(cmd)) ||
-    hasInvalidQuotedShellSyntax(cmd);
+  if (/[`$\r\n]/.test(cmd)) return true;
+  return process.platform === 'win32'
+    ? hasInvalidWindowsShellSyntax(cmd)
+    : hasInvalidQuotedShellSyntax(cmd);
 }
 
 module.exports = { hasInvalidShellSyntax };
