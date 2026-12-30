@@ -266,6 +266,12 @@ function runTests() {
     assert.match(renderMarkdown('Intro\n2. a | b\n---|---\nc | d'), /^<p>Intro<\/p>\n<table>/);
   })) passed++; else failed++;
 
+  if (test('a table right after a list item stays a table', () => {
+    for (const marker of ['1.', '2)', '+', '-']) {
+      assert.match(renderMarkdown(`- item\n${marker} A | B\n---|---\nx | y`), /^<ul>\n<li>item<\/li>\n<\/ul>\n<table>/);
+    }
+  })) passed++; else failed++;
+
   if (test('asterisk bullets work like hyphen bullets', () => {
     assert.strictEqual(renderMarkdown('* a\n* b'), '<ul>\n<li>a</li>\n<li>b</li>\n</ul>');
   })) passed++; else failed++;
