@@ -251,7 +251,7 @@ function runTests() {
         enabledPlugins: { 'zeta@market': true, 'ecc@ecc': true, 'off-plugin@market': false },
       }));
 
-      const plugins = readInstalledPlugins(tmpDir);
+      const plugins = readInstalledPlugins(tmpDir, tmpDir);
       assert.strictEqual(plugins.length, 2);
       assert.strictEqual(plugins[0].name, 'ecc');
       assert.strictEqual(plugins[0].version, '2.2.0');
@@ -302,7 +302,7 @@ function runTests() {
         enabledPlugins: { 'ecc@ecc': true, 'off-plugin@market': false },
       }));
 
-      assert.deepStrictEqual(readInstalledPlugins(tmpDir), [{ name: 'ecc', version: '2.2.3' }]);
+      assert.deepStrictEqual(readInstalledPlugins(tmpDir, tmpDir), [{ name: 'ecc', version: '2.2.3' }]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
