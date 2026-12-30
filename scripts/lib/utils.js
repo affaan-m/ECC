@@ -8,6 +8,7 @@ const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
 const { execSync, spawnSync } = require('child_process');
+const { hasInvalidShellSyntax } = require('./trusted-command-syntax');
 
 // Platform detection
 const isWindows = process.platform === 'win32';
@@ -499,64 +500,6 @@ function commandExists(cmd) {
   }
 }
 
-// On Windows, cmd.exe only treats double quotes as quote delimiters, does
-// not treat backslashes as escaping quotes or single quotes as delimiters,
-// and treats `^` outside double quotes as escaping the next character.
-function hasInvalidWindowsShellSyntax(cmd) {
-  let inWinDouble = false;
-  for (let i = 0; i < cmd.length; i++) {
-    const ch = cmd[i];
-    if (!inWinDouble && ch === '^' && i + 1 < cmd.length) {
-      if (cmd[i + 1] === '^' || cmd[i + 1] === '"') {
-        i++;
-        continue;
-      }
-    }
-    if (ch === '"') {
-      inWinDouble = !inWinDouble;
-    } else if (!inWinDouble && (ch === '&' || ch === '|')) {
-      return true;
-    }
-  }
-  return inWinDouble;
-}
-
-function hasInvalidQuotedShellSyntax(cmd) {
-  let unquoted = '';
-  let inSingle = false;
-  let inDouble = false;
-  for (let i = 0; i < cmd.length; i++) {
-    const ch = cmd[i];
-    if (inSingle) {
-      if (ch === "'") {
-        inSingle = false;
-      }
-      continue;
-    }
-    if (inDouble) {
-      if (ch === '\\' && i + 1 < cmd.length) {
-        i++;
-      } else if (ch === '"') {
-        inDouble = false;
-      }
-      continue;
-    }
-    if (ch === '\\' && process.platform !== 'win32' && i + 1 < cmd.length) {
-      i++;
-      continue;
-    }
-    if (ch === "'") {
-      inSingle = true;
-    } else if (ch === '"') {
-      inDouble = true;
-    } else {
-      unquoted += ch;
-    }
-  }
-
-  return inSingle || inDouble || /[;|&]/.test(unquoted);
-}
-
 /**
  * Run a command and return output
  *
@@ -574,10 +517,7 @@ function runCommand(cmd, options = {}) {
     return { success: false, output: 'runCommand blocked: unrecognized command prefix' };
   }
 
-  // Check expansions and line breaks regardless of quote state.
-  if (/[`$\r\n]/.test(cmd) ||
-      (process.platform === 'win32' && hasInvalidWindowsShellSyntax(cmd)) ||
-      hasInvalidQuotedShellSyntax(cmd)) {
+  if (hasInvalidShellSyntax(cmd)) {
     return { success: false, output: 'runCommand blocked: shell metacharacters not allowed' };
   }
 
