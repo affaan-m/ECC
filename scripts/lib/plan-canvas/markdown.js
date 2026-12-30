@@ -238,7 +238,18 @@ function startsBlock(line, nextLine) {
     HR_RE.test(line) ||
     /^ {0,3}>/.test(line) ||
     LIST_ITEM_RE.test(line) ||
-    (line.includes('|') && isAlignmentRow(nextLine || ''));
+    startsTable(line, nextLine);
+}
+
+function startsTable(line, nextLine) {
+  return line.includes('|') && isAlignmentRow(nextLine || '');
+}
+
+// A numbered line is only a list right after a paragraph when it starts at 1,
+// so a wrapped "in\n2026. More" stays text.
+function endsParagraph(line, nextLine) {
+  const number = Number.parseInt(line.match(LIST_ITEM_RE)?.[2], 10);
+  return number >= 0 && number !== 1 ? startsTable(line, nextLine) : startsBlock(line, nextLine);
 }
 
 // Read the run of list items that begins at `start`. A wrapped line has no
@@ -375,7 +386,7 @@ function renderBlocks(text, ids) {
     // Paragraph: run of plain lines up to a blank line or block start
     const para = [line];
     i += 1;
-    while (i < lines.length && lines[i].trim() && !startsBlock(lines[i], lines[i + 1])) {
+    while (i < lines.length && lines[i].trim() && !endsParagraph(lines[i], lines[i + 1])) {
       para.push(lines[i]);
       i += 1;
     }
