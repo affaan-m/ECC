@@ -179,6 +179,10 @@ function runTests() {
         extractSummary('Explain the marker (i.e.) Then report.'),
         'Explain the marker (i.e.)'
       );
+      assert.strictEqual(
+        extractSummary('Explain the abbreviation e.g. Then report.'),
+        'Explain the abbreviation e.g.'
+      );
     })
   )
     passed++;

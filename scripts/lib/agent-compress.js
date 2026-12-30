@@ -245,11 +245,13 @@ function extractSummary(body, maxSentences = 1) {
     if (match[2] && !closers.has(end - match[2].length)) end -= match[2].length;
     if (match[1] && !closers.has(end - match[1].length)) continue;
     // Example and clarification markers introduce the rest of this sentence,
-    // even when the period is followed by closing Markdown emphasis.
+    // unless closing punctuation or a metadata noun marks a literal abbreviation.
     if (match[0][0] === '.' && end < firstParagraph.length) {
       const prefix = firstParagraph.slice(Math.max(0, match.index - 4), match.index);
       const hasClosingMark = /["'’”)\]]/.test(match[0]);
-      if (!hasClosingMark && /(?:^|[^a-z0-9])(?:e\.g|i\.e)$/i.test(prefix)) continue;
+      const beforeMarker = firstParagraph.slice(Math.max(0, match.index - 40), match.index);
+      const isLiteralTerm = /\b(?:abbreviation|acronym|initialism|marker|phrase|shorthand|term)\s+(?:e\.g|i\.e)$/i.test(beforeMarker);
+      if (!hasClosingMark && !isLiteralTerm && /(?:^|[^a-z0-9])(?:e\.g|i\.e)$/i.test(prefix)) continue;
     }
     sentences.push(firstParagraph.slice(start, end).trim());
     if (sentences.length === maxSentences) return sentences.join(' ');
