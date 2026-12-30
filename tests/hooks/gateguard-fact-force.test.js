@@ -9633,32 +9633,38 @@ process.on('exit', () => write(process.env.GATEGUARD_TEST_COUNTER, String(count)
         '  fs.writeFileSync(resultFile, JSON.stringify({ code: 1, error: String((err && err.stack) || err) }), "utf8");',
         '}'
       ].join('\n');
-      const repair = spawn('node', ['-e', repairDriver], { cwd: repoRoot, stdio: 'ignore' });
-      assert.ok(waitForFile(flagFile, 5000), 'repair must pause at the retirement rename');
-      const publisher = spawn('node', ['-e', publisherDriver], { cwd: repoRoot, stdio: 'ignore' });
-      assert.ok(waitForEither(atLockFile, publisherResultFile, 10000), 'publisher must reach the held lock or finish its save while the repair is paused');
-      fs.writeFileSync(releaseFile, 'go', 'utf8');
-      assert.ok(waitForFile(repairResultFile, 10000), 'repair must finish and report its result');
-      assert.ok(waitForFile(publisherResultFile, 10000), 'publisher must finish and report its result');
-      try { repair.kill(); } catch (_) { /* already gone */ }
-      try { publisher.kill(); } catch (_) { /* already gone */ }
-      const repairResult = JSON.parse(fs.readFileSync(repairResultFile, 'utf8'));
-      const publisherResult = JSON.parse(fs.readFileSync(publisherResultFile, 'utf8'));
-      assert.strictEqual(repairResult.code, 0, repairResult.error || 'repair failed');
-      assert.strictEqual(publisherResult.code, 0, publisherResult.error || 'publisher failed');
-      const repairOutput = parseOutput(repairResult.out);
-      assert.ok(repairOutput && repairOutput.hookSpecificOutput, 'repair must produce JSON output');
-      assert.strictEqual(repairOutput.hookSpecificOutput.permissionDecision, 'deny', 'repair first touch must be denied');
-      assert.ok(!String(repairResult.err || '').includes('could not be persisted'), 'repair must not warn of a persistence failure');
-      const publisherOutput = parseOutput(publisherResult.out);
-      assert.ok(publisherOutput && publisherOutput.hookSpecificOutput, 'publisher must produce JSON output');
-      assert.strictEqual(publisherOutput.hookSpecificOutput.permissionDecision, 'deny', 'publisher first touch must be denied');
-      assert.ok(!String(publisherResult.err || '').includes('could not be persisted'), 'publisher must not warn of a persistence failure');
-      assert.ok(!fs.existsSync(lockPath), 'repair lock must be released');
-      assert.ok(HMAC_HEX_RE.test(fs.readFileSync(keyPath, 'utf8').trim()), 'one published key must survive');
-      assert.ok(repairResult.snapshot && stateTextVerifies(repairResult.snapshot), 'the repair save must verify with the published key');
-      assert.ok(publisherResult.snapshot && stateTextVerifies(publisherResult.snapshot), 'the publisher save must verify with the published key — a repair must never retire a valid key');
-      assert.ok(persistedStateVerifies(), 'the final state must verify with the published key');
+      let repair;
+      let publisher;
+      try {
+        repair = spawn('node', ['-e', repairDriver], { cwd: repoRoot, stdio: 'ignore' });
+        assert.ok(waitForFile(flagFile, 5000), 'repair must pause at the retirement rename');
+        publisher = spawn('node', ['-e', publisherDriver], { cwd: repoRoot, stdio: 'ignore' });
+        assert.ok(waitForEither(atLockFile, publisherResultFile, 10000), 'publisher must reach the held lock or finish its save while the repair is paused');
+        fs.writeFileSync(releaseFile, 'go', 'utf8');
+        assert.ok(waitForFile(repairResultFile, 10000), 'repair must finish and report its result');
+        assert.ok(waitForFile(publisherResultFile, 10000), 'publisher must finish and report its result');
+        const repairResult = JSON.parse(fs.readFileSync(repairResultFile, 'utf8'));
+        const publisherResult = JSON.parse(fs.readFileSync(publisherResultFile, 'utf8'));
+        assert.strictEqual(repairResult.code, 0, repairResult.error || 'repair failed');
+        assert.strictEqual(publisherResult.code, 0, publisherResult.error || 'publisher failed');
+        const repairOutput = parseOutput(repairResult.out);
+        assert.ok(repairOutput && repairOutput.hookSpecificOutput, 'repair must produce JSON output');
+        assert.strictEqual(repairOutput.hookSpecificOutput.permissionDecision, 'deny', 'repair first touch must be denied');
+        assert.ok(!String(repairResult.err || '').includes('could not be persisted'), 'repair must not warn of a persistence failure');
+        const publisherOutput = parseOutput(publisherResult.out);
+        assert.ok(publisherOutput && publisherOutput.hookSpecificOutput, 'publisher must produce JSON output');
+        assert.strictEqual(publisherOutput.hookSpecificOutput.permissionDecision, 'deny', 'publisher first touch must be denied');
+        assert.ok(!String(publisherResult.err || '').includes('could not be persisted'), 'publisher must not warn of a persistence failure');
+        assert.ok(!fs.existsSync(lockPath), 'repair lock must be released');
+        assert.ok(HMAC_HEX_RE.test(fs.readFileSync(keyPath, 'utf8').trim()), 'one published key must survive');
+        assert.ok(repairResult.snapshot && stateTextVerifies(repairResult.snapshot), 'the repair save must verify with the published key');
+        assert.ok(publisherResult.snapshot && stateTextVerifies(publisherResult.snapshot), 'the publisher save must verify with the published key — a repair must never retire a valid key');
+        assert.ok(persistedStateVerifies(), 'the final state must verify with the published key');
+      } finally {
+        try { fs.writeFileSync(releaseFile, 'go', 'utf8'); } catch (_) { /* already released or gone */ }
+        try { if (repair) repair.kill(); } catch (_) { /* already gone */ }
+        try { if (publisher) publisher.kill(); } catch (_) { /* already gone */ }
+      }
     })
   )
     passed++;
@@ -9934,32 +9940,38 @@ process.on('exit', () => write(process.env.GATEGUARD_TEST_COUNTER, String(count)
         '  fs.writeFileSync(resultFile, JSON.stringify({ code: 1, error: String((err && err.stack) || err) }), "utf8");',
         '}'
       ].join('\n');
-      const publisher = spawn('node', ['-e', publisherDriver], { cwd: repoRoot, stdio: 'ignore' });
-      assert.ok(waitForFile(flagFile, 5000), 'publisher must hold the lock before the competing save runs');
-      const contender = spawn('node', ['-e', contenderDriver], { cwd: repoRoot, stdio: 'ignore' });
-      assert.ok(waitForFile(atLockFile, 5000), 'contender must reach the held lock before the publisher is released');
-      fs.writeFileSync(releaseFile, 'go', 'utf8');
-      assert.ok(waitForFile(publisherResultFile, 10000), 'publisher must finish and report its result');
-      assert.ok(waitForFile(contenderResultFile, 10000), 'contender must finish and report its result');
-      try { publisher.kill(); } catch (_) { /* already gone */ }
-      try { contender.kill(); } catch (_) { /* already gone */ }
-      const publisherResult = JSON.parse(fs.readFileSync(publisherResultFile, 'utf8'));
-      const contenderResult = JSON.parse(fs.readFileSync(contenderResultFile, 'utf8'));
-      assert.strictEqual(publisherResult.code, 0, publisherResult.error || 'publisher failed');
-      assert.strictEqual(contenderResult.code, 0, contenderResult.error || 'contender failed');
-      const publisherOutput = parseOutput(publisherResult.out);
-      assert.ok(publisherOutput && publisherOutput.hookSpecificOutput, 'publisher must produce JSON output');
-      assert.strictEqual(publisherOutput.hookSpecificOutput.permissionDecision, 'deny', 'publisher first touch must be denied');
-      assert.ok(!String(publisherResult.err || '').includes('could not be persisted'), 'publisher must not warn of a persistence failure');
-      const contenderOutput = parseOutput(contenderResult.out);
-      assert.ok(contenderOutput && contenderOutput.hookSpecificOutput, 'contender must produce JSON output');
-      assert.strictEqual(contenderOutput.hookSpecificOutput.permissionDecision, 'deny', 'competing first touch must be denied, not warned through');
-      assert.ok(!String(contenderResult.err || '').includes('could not be persisted'), 'competing save must not warn of a persistence failure');
-      assert.ok(!fs.existsSync(lockPath), 'fallback publication lock must be released');
-      assert.ok(HMAC_HEX_RE.test(fs.readFileSync(keyPath, 'utf8').trim()), 'one published key must survive');
-      assert.ok(publisherResult.snapshot && stateTextVerifies(publisherResult.snapshot), 'the publisher save must verify with the published key');
-      assert.ok(contenderResult.snapshot && stateTextVerifies(contenderResult.snapshot), 'the competing save must verify with the published key');
-      assert.ok(persistedStateVerifies(), 'the final state must verify with the published key');
+      let publisher;
+      let contender;
+      try {
+        publisher = spawn('node', ['-e', publisherDriver], { cwd: repoRoot, stdio: 'ignore' });
+        assert.ok(waitForFile(flagFile, 5000), 'publisher must hold the lock before the competing save runs');
+        contender = spawn('node', ['-e', contenderDriver], { cwd: repoRoot, stdio: 'ignore' });
+        assert.ok(waitForFile(atLockFile, 5000), 'contender must reach the held lock before the publisher is released');
+        fs.writeFileSync(releaseFile, 'go', 'utf8');
+        assert.ok(waitForFile(publisherResultFile, 10000), 'publisher must finish and report its result');
+        assert.ok(waitForFile(contenderResultFile, 10000), 'contender must finish and report its result');
+        const publisherResult = JSON.parse(fs.readFileSync(publisherResultFile, 'utf8'));
+        const contenderResult = JSON.parse(fs.readFileSync(contenderResultFile, 'utf8'));
+        assert.strictEqual(publisherResult.code, 0, publisherResult.error || 'publisher failed');
+        assert.strictEqual(contenderResult.code, 0, contenderResult.error || 'contender failed');
+        const publisherOutput = parseOutput(publisherResult.out);
+        assert.ok(publisherOutput && publisherOutput.hookSpecificOutput, 'publisher must produce JSON output');
+        assert.strictEqual(publisherOutput.hookSpecificOutput.permissionDecision, 'deny', 'publisher first touch must be denied');
+        assert.ok(!String(publisherResult.err || '').includes('could not be persisted'), 'publisher must not warn of a persistence failure');
+        const contenderOutput = parseOutput(contenderResult.out);
+        assert.ok(contenderOutput && contenderOutput.hookSpecificOutput, 'contender must produce JSON output');
+        assert.strictEqual(contenderOutput.hookSpecificOutput.permissionDecision, 'deny', 'competing first touch must be denied, not warned through');
+        assert.ok(!String(contenderResult.err || '').includes('could not be persisted'), 'competing save must not warn of a persistence failure');
+        assert.ok(!fs.existsSync(lockPath), 'fallback publication lock must be released');
+        assert.ok(HMAC_HEX_RE.test(fs.readFileSync(keyPath, 'utf8').trim()), 'one published key must survive');
+        assert.ok(publisherResult.snapshot && stateTextVerifies(publisherResult.snapshot), 'the publisher save must verify with the published key');
+        assert.ok(contenderResult.snapshot && stateTextVerifies(contenderResult.snapshot), 'the competing save must verify with the published key');
+        assert.ok(persistedStateVerifies(), 'the final state must verify with the published key');
+      } finally {
+        try { fs.writeFileSync(releaseFile, 'go', 'utf8'); } catch (_) { /* already released or gone */ }
+        try { if (publisher) publisher.kill(); } catch (_) { /* already gone */ }
+        try { if (contender) contender.kill(); } catch (_) { /* already gone */ }
+      }
     })
   )
     passed++;
@@ -9998,46 +10010,50 @@ process.on('exit', () => write(process.env.GATEGUARD_TEST_COUNTER, String(count)
         '  throw err;',
         '}'
       ].join('\n');
-      const holder = spawn('node', ['-e', holderDriver], { cwd: repoRoot, stdio: 'ignore' });
-      const waitCell = new Int32Array(new SharedArrayBuffer(4));
-      const holdDeadline = Date.now() + 5000;
-      while (!fs.existsSync(holdingFile) && Date.now() < holdDeadline) Atomics.wait(waitCell, 0, 0, 10);
-      assert.ok(fs.existsSync(holdingFile), 'holder must take the lock before the competing save runs');
-      const hook = loadDirectHook();
-      const originalLinkSync = fs.linkSync;
-      const originalOpenSync = fs.openSync;
-      fs.linkSync = () => { const err = new Error('link unavailable'); err.code = 'EPERM'; throw err; };
-      fs.openSync = function (target, flags, ...rest) {
-        try {
-          return originalOpenSync.apply(fs, [target, flags, ...rest]);
-        } catch (err) {
-          if (err && err.code === 'EEXIST' && path.resolve(String(target)) === path.resolve(lockPath)) {
-            try { fs.writeFileSync(attemptedFile, 'attempted', 'utf8'); } catch (_) { /* ignore */ }
-          }
-          throw err;
-        }
-      };
-      let result;
+      let holder;
       try {
-        result = hook.run({ tool_name: 'Edit', tool_input: { file_path: '/src/lock-released.js', old_string: 'a', new_string: 'b' } });
+        holder = spawn('node', ['-e', holderDriver], { cwd: repoRoot, stdio: 'ignore' });
+        const waitCell = new Int32Array(new SharedArrayBuffer(4));
+        const holdDeadline = Date.now() + 5000;
+        while (!fs.existsSync(holdingFile) && Date.now() < holdDeadline) Atomics.wait(waitCell, 0, 0, 10);
+        assert.ok(fs.existsSync(holdingFile), 'holder must take the lock before the competing save runs');
+        const hook = loadDirectHook();
+        const originalLinkSync = fs.linkSync;
+        const originalOpenSync = fs.openSync;
+        fs.linkSync = () => { const err = new Error('link unavailable'); err.code = 'EPERM'; throw err; };
+        fs.openSync = function (target, flags, ...rest) {
+          try {
+            return originalOpenSync.apply(fs, [target, flags, ...rest]);
+          } catch (err) {
+            if (err && err.code === 'EEXIST' && path.resolve(String(target)) === path.resolve(lockPath)) {
+              try { fs.writeFileSync(attemptedFile, 'attempted', 'utf8'); } catch (_) { /* ignore */ }
+            }
+            throw err;
+          }
+        };
+        let result;
+        try {
+          result = hook.run({ tool_name: 'Edit', tool_input: { file_path: '/src/lock-released.js', old_string: 'a', new_string: 'b' } });
+        } finally {
+          fs.linkSync = originalLinkSync;
+          fs.openSync = originalOpenSync;
+        }
+        // The holder signals completion with a file: polling exitCode from
+        // this blocked thread never observes the exit, so that loop always
+        // ran out its full deadline.
+        const doneDeadline = Date.now() + 5000;
+        while (!fs.existsSync(doneFile) && Date.now() < doneDeadline) Atomics.wait(waitCell, 0, 0, 10);
+        assert.ok(fs.existsSync(doneFile), 'holder must release the lock and finish');
+        const output = parseOutput(result.stdout);
+        assert.ok(output && output.hookSpecificOutput, 'hook must produce JSON output');
+        assert.strictEqual(output.hookSpecificOutput.permissionDecision, 'deny', 'first touch must be denied after retrying acquisition');
+        assert.ok(!String(result.stderr || '').includes('could not be persisted'), 'retried save must not warn of a persistence failure');
+        assert.ok(HMAC_HEX_RE.test(fs.readFileSync(keyPath, 'utf8').trim()), 'the retried writer must publish the key');
+        assert.ok(!fs.existsSync(lockPath), 'fallback publication lock must be released');
+        assert.ok(persistedStateVerifies(), 'state saved after retrying acquisition must verify');
       } finally {
-        fs.linkSync = originalLinkSync;
-        fs.openSync = originalOpenSync;
+        try { if (holder) holder.kill(); } catch (_) { /* already gone */ }
       }
-      // The holder signals completion with a file: polling exitCode from
-      // this blocked thread never observes the exit, so that loop always
-      // ran out its full deadline.
-      const doneDeadline = Date.now() + 5000;
-      while (!fs.existsSync(doneFile) && Date.now() < doneDeadline) Atomics.wait(waitCell, 0, 0, 10);
-      assert.ok(fs.existsSync(doneFile), 'holder must release the lock and finish');
-      try { holder.kill(); } catch (_) { /* already gone */ }
-      const output = parseOutput(result.stdout);
-      assert.ok(output && output.hookSpecificOutput, 'hook must produce JSON output');
-      assert.strictEqual(output.hookSpecificOutput.permissionDecision, 'deny', 'first touch must be denied after retrying acquisition');
-      assert.ok(!String(result.stderr || '').includes('could not be persisted'), 'retried save must not warn of a persistence failure');
-      assert.ok(HMAC_HEX_RE.test(fs.readFileSync(keyPath, 'utf8').trim()), 'the retried writer must publish the key');
-      assert.ok(!fs.existsSync(lockPath), 'fallback publication lock must be released');
-      assert.ok(persistedStateVerifies(), 'state saved after retrying acquisition must verify');
     })
   )
     passed++;
