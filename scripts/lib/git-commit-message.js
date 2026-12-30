@@ -47,6 +47,8 @@ const WRAPPER_VALUE_OPTIONS = {
 const ENV_SPLIT_STRING = /^(?:-S|--split-string=?)/;
 // The backslash escapes of an env -S string that stand for another character.
 const ENV_ESCAPES = { f: '\f', n: '\n', r: '\r', t: '\t', v: '\v', _: ' ' };
+// The characters that separate env -S arguments: C's isspace, not Unicode spaces.
+const ENV_BLANK = /[ \t\n\v\f\r]/;
 
 /** The escape at the backslash at `index` of an env -S string: { text, end }, { separator, end }, or null. */
 function envEscape(text, index, quoted) {
@@ -79,7 +81,7 @@ function envQuoted(text, index) {
 }
 
 /**
- * The arguments of an env -S string, split the way env splits it: blanks separate them,
+ * The arguments of an env -S string, split the way env splits it: ASCII blanks separate them,
  * quotes group them, a backslash escapes, and # at the start of an argument starts a
  * comment. Null when a quote or an escape does not close, which env rejects.
  */
@@ -89,7 +91,7 @@ function splitEnvString(text) {
   let i = 0;
   while (i < text.length) {
     const ch = text[i];
-    if (/\s/.test(ch) || (ch === '#' && current === null)) {
+    if (ENV_BLANK.test(ch) || (ch === '#' && current === null)) {
       if (current !== null) args.push(current);
       current = null;
       i = ch === '#' ? text.length : i + 1;

@@ -194,6 +194,9 @@ test('env -S splits its payload into arguments, and the words after it follow th
   }
   assert.strictEqual(messageText(`env -S 'git commit' -m "fix: a"`), '"fix: a"');
   assert.strictEqual(messageText(`env -S 'git commit -m' "fix: a"`), '"fix: a"');
+  // env splits on ASCII blanks only, so a non-breaking space stays in the message.
+  assert.deepStrictEqual(findCommitMessage("env -S 'git commit -m fix:\u00a0support'"), { message: 'fix:\u00a0support' });
+  assert.deepStrictEqual(findCommitMessage("env -S 'git\vcommit\f-m\rfix'"), { message: 'fix' });
   // env runs no shell: `;` is an argument of echo.
   assert.strictEqual(findCommitMessage(`env -S 'echo ok; git commit -m "fix: a"'`), null);
   assert.strictEqual(findCommitMessage(`env -S 'echo -m x'`), null);
@@ -229,6 +232,7 @@ test('substitutions run in an unquoted here-document, in backquotes and in ${...
   assert.strictEqual(messageText('cat <<EOF\nE\\\nOF\ngit commit -m "fix: a"\nEOF'), '"fix: a"\nEOF');
   assert.strictEqual(findCommitMessage("cat <<'EOF'\n$(git commit -m \"x\")\nEOF"), null);
   assert.strictEqual(findCommitMessage("cat <<'EOF'\nE\\\nOF\ngit commit -m x\nEOF"), null);
+  assert.strictEqual(findCommitMessage('cat <<`git commit -m Bad.`\nx\n`git commit -m Bad.`'), null);
   assert.strictEqual(messageText('echo `git commit -m "fix: a"`'), '"fix: a"`');
   assert.strictEqual(messageText('echo ${u:-$(git commit -m "fix: a")}'), '"fix: a")}');
   assert.deepStrictEqual(findCommitMessage('echo `git commit -m \\$x`'), { message: '$x' });

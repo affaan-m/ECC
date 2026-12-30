@@ -239,28 +239,45 @@ function skipLiteralBody(state, { delimiter, stripTabs }) {
   }
 }
 
-/** Read one line of an unquoted body from state.pos, joining continued lines and reading substitutions. */
+/** The line at `from` with backslash-newlines joined, as text, and the index after its newline. */
+function joinedLine(src, from, stripTabs) {
+  let i = from;
+  while (stripTabs && src[i] === '\t') i++;
+  let line = '';
+  while (i < src.length && src[i] !== '\n') {
+    const next = src[i] === '\\' ? Math.min(i + 2, src.length) : i + 1;
+    if (src.slice(i, next) !== '\\\n') line += src.slice(i, next);
+    i = next;
+  }
+  return { line, end: Math.min(i + 1, src.length) };
+}
+
+/** Read past one line of an unquoted body, with its continued lines, reading the substitutions in it. */
 function readExpandedLine(state, stripTabs) {
   const { src } = state;
-  let line = '';
   let i = state.pos;
   while (stripTabs && src[i] === '\t') i++;
   while (i < src.length && src[i] !== '\n') {
-    const start = i;
-    if (src[i] === '\\') i = src[i + 1] === '\n' ? i + 2 : Math.min(i + 2, src.length);
+    if (src[i] === '\\') i = Math.min(i + 2, src.length);
     else if (src[i] === '$' || src[i] === '`') i = expansionEnd(state, i);
     else i++;
     if (i === -1) i = src.length;
-    if (src.slice(start, i) !== '\\\n') line += src.slice(start, i);
   }
   state.pos = Math.min(i + 1, src.length);
-  return line;
 }
 
-/** Read an unquoted here-document's body: its substitutions run, so their commands are read. */
+/**
+ * Read an unquoted here-document's body: its substitutions run, so their commands are read.
+ * The delimiter line is matched as text first, since Bash does not expand it.
+ */
 function readExpandedBody(state, { delimiter, stripTabs }) {
   while (state.pos < state.src.length) {
-    if (readExpandedLine(state, stripTabs) === delimiter) return;
+    const plain = joinedLine(state.src, state.pos, stripTabs);
+    if (plain.line === delimiter) {
+      state.pos = plain.end;
+      return;
+    }
+    readExpandedLine(state, stripTabs);
   }
 }
 
@@ -304,12 +321,19 @@ function nextToken(state) {
 /** Read a redirection's target, which is not a word of the command. A here-document's body is skipped later. */
 function readRedirectionTarget(state, op) {
   const before = state.pos;
+  const listed = { commands: state.commands.length, deferred: state.deferred.length };
   const token = nextToken(state);
   if (token.type !== 'word') {
     state.pos = before;
     return;
   }
-  if ((op === '<<' || op === '<<-') && token.word.value !== null) {
+  const heredoc = op === '<<' || op === '<<-';
+  if (heredoc) {
+    // Bash does not expand a here-document delimiter, so the commands written in it do not run.
+    state.commands.length = listed.commands;
+    state.deferred.length = listed.deferred;
+  }
+  if (heredoc && token.word.value !== null) {
     // Any quoting in the delimiter keeps the body literal.
     const expands = !/['"\\]/.test(state.src.slice(token.word.start, token.word.end));
     state.heredocs.push({ delimiter: token.word.value, stripTabs: op === '<<-', expands });

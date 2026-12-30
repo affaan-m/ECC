@@ -107,6 +107,11 @@ test('an unquoted here-document runs its substitutions, a quoted one does not', 
   }
 });
 
+test('a here-document delimiter is not expanded, so its substitutions do not run', () => {
+  assert.deepStrictEqual(values('cat <<`a -m x`\nbody\n`a -m x`\nb'), [['cat'], ['b']]);
+  assert.deepStrictEqual(values('cat <<$(a)\n$(b)\n$(a)\nc'), [['b'], ['cat'], ['c']]);
+});
+
 test('an unquoted here-document joins continued lines before looking for its delimiter', () => {
   assert.deepStrictEqual(values('cat <<EOF\nE\\\nOF\nb\nEOF'), [['cat'], ['b'], ['EOF']]);
   assert.deepStrictEqual(values("cat <<'EOF'\nE\\\nOF\nb\nEOF"), [['cat']]);
