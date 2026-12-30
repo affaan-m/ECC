@@ -63,7 +63,7 @@ saved settings in a NEW process and compares. Name read-only values such as mete
 Loads native code: use it on plug-ins you built or trust.
 Exit 0 = came back, 1 = something was lost, 2 = the check could not run or left a knob out, which is not a pass.
 """
-import json, pathlib, subprocess, sys, tempfile
+import json, math, pathlib, subprocess, sys, tempfile
 
 RATE, FRAMES, BLOCK, TIMEOUT = 48000, 48000, 512, 120
 
@@ -93,6 +93,12 @@ def turn(knob, start, index):
     return False
 
 
+def held(start, now, kept, after):
+    """True if a knob left its start and stayed away, and the saving did not move it. NaN is never held."""
+    readings = (now, kept, after)
+    return all(map(math.isfinite, (start, *readings))) and all(abs(v - start) >= 1e-4 for v in readings) and abs(kept - now) < 1e-4
+
+
 def worker(phase, path, folder, *meters):
     import numpy as np
     from pedalboard import load_plugin
@@ -104,14 +110,17 @@ def worker(phase, path, folder, *meters):
         took = {name for index, (name, start) in enumerate(first.items()) if turn(plugin.parameters[name], start, index)}
         plugin.process(signal(), RATE, buffer_size=BLOCK, reset=True)  # many plug-ins take new values only here
         now = knobs(plugin, meters)
-        still = [k for k, start in first.items() if k not in took or abs(now.get(k, start) - start) < 1e-4]
-        (folder / "still.json").write_text(json.dumps(still))
         (folder / "state").write_bytes(plugin.raw_state)
+        kept = knobs(plugin, meters)
     else:
         plugin.raw_state = (folder / "state").read_bytes()
     np.save(folder / f"{phase}.npy", plugin.process(signal(), RATE, buffer_size=BLOCK, reset=True))
     # After the sound, both times: some plug-ins restore, and some lose a value, in the first block.
-    (folder / f"{phase}.json").write_text(json.dumps(knobs(plugin, meters)))
+    after = knobs(plugin, meters)
+    (folder / f"{phase}.json").write_text(json.dumps(after))
+    if phase == "save":
+        still = [k for k, start in first.items() if k not in took or not held(start, *(seen.get(k, start) for seen in (now, kept, after)))]
+        (folder / "still.json").write_text(json.dumps(still))
 
 
 def main(path, meters):
@@ -172,7 +181,7 @@ python reopen_check.py "build/My Effect.vst3"
 
 `CAME BACK` with exit 0 is the pass. `LOST` names the knob, or says how far the sound moved. Exit 2 is not a pass:
 
-- `NOT COVERED` names knobs that did not take a new value, lost it before saving, or disappeared. Find out why. Only if it is a meter or another read-only value, name it after the path to leave it out: `python reopen_check.py "build/My Effect.vst3" output_level`
+- `NOT COVERED` names knobs that did not take a new value, went back to their start, disappeared, or moved while the plug-in saved. Find out why. A plug-in that only rounds the shown value while saving loses nothing, but this check cannot tell: compare that knob by hand. Only if it is a meter or another read-only value, name it after the path to leave it out: `python reopen_check.py "build/My Effect.vst3" output_level`
 - `NOT RUN` with a silent plug-in does not mean that settings were lost. A gate or a mute may be right to be silent here. Change the test signal or that knob's test value until you hear something.
 
 Each smooth knob gets its own test value, so that a mix-up between two of them shows. Any two controls that end on the same value, often switches and stepped knobs, can still be mixed up without a word from this check.
