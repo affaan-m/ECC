@@ -539,20 +539,9 @@ function parseSessionMetadata(content) {
   }
 
   // Extract control-plane metadata
-  const projectMatch = content.match(/\*\*Project:\*\*\s*(.+)$/m);
-  if (projectMatch) {
-    metadata.project = projectMatch[1].trim();
-  }
-
-  const branchMatch = content.match(/\*\*Branch:\*\*\s*(.+)$/m);
-  if (branchMatch) {
-    metadata.branch = branchMatch[1].trim();
-  }
-
-  const worktreeMatch = content.match(/\*\*Worktree:\*\*\s*(.+)$/m);
-  if (worktreeMatch) {
-    metadata.worktree = worktreeMatch[1].trim();
-  }
+  metadata.project = content.match(/\*\*Project:\*\*(.*)$/m)?.[1].trim() || null;
+  metadata.branch = content.match(/\*\*Branch:\*\*(.*)$/m)?.[1].trim() || null;
+  metadata.worktree = content.match(/\*\*Worktree:\*\*(.*)$/m)?.[1].trim() || null;
 
   metadata.completed = extractChecklistItems(
     extractSessionSection(content, 'Completed'),
