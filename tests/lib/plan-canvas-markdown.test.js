@@ -284,6 +284,14 @@ function runTests() {
     );
   })) passed++; else failed++;
 
+  if (test('only a list that starts at 1 ends a paragraph', () => {
+    assert.strictEqual(renderMarkdown('Intro\n2) more'), '<p>Intro\n2) more</p>');
+    assert.strictEqual(renderMarkdown('Released in\n2026. More'), '<p>Released in\n2026. More</p>');
+    assert.strictEqual(renderMarkdown('Intro\n1) a'), '<p>Intro</p>\n<ol>\n<li>a</li>\n</ol>');
+    assert.strictEqual(renderMarkdown('Intro\n- a'), '<p>Intro</p>\n<ul>\n<li>a</li>\n</ul>');
+    assert.match(renderMarkdown('Intro\n2. a | b\n---|---\nc | d'), /^<p>Intro<\/p>\n<table>/);
+  })) passed++; else failed++;
+
   if (test('asterisk bullets work like hyphen bullets', () => {
     assert.strictEqual(renderMarkdown('* a\n* b'), '<ul>\n<li>a</li>\n<li>b</li>\n</ul>');
   })) passed++; else failed++;
