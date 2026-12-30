@@ -216,6 +216,33 @@ function runTests() {
     assert.ok(out.includes('<li>step one\n<ul>\n<li>detail</li>\n</ul>\n</li>'), `Nested <ul> expected, got ${out}`);
   })) passed++; else failed++;
 
+  if (test('keeps wrapped lines inside their list item', () => {
+    assert.strictEqual(
+      renderMarkdown('1. Add the columns\n   and an index\n2. Backfill\nold rows\n3. Switch reads'),
+      '<ol>\n<li>Add the columns\nand an index</li>\n<li>Backfill\nold rows</li>\n<li>Switch reads</li>\n</ol>'
+    );
+    assert.strictEqual(
+      renderMarkdown('- parent\n  goes on\n  - child  \n    **goes** on\n- [ ] open\n  task\n\nAfter'),
+      '<ul>\n<li>parent\ngoes on\n<ul>\n<li>child<br>\n<strong>goes</strong> on</li>\n</ul>\n</li>\n' +
+      '<li class="task"><input type="checkbox" disabled> open\ntask</li>\n</ul>\n<p>After</p>'
+    );
+  })) passed++; else failed++;
+
+  if (test('a task without text keeps its checkbox', () => {
+    const task = (attributes, text) => '<li class="task"><input type="checkbox" ' + attributes + '> ' + text + '</li>\n';
+    assert.strictEqual(
+      renderMarkdown('- [ ] \n- [x] \n- [ ] \n  wrapped'),
+      '<ul>\n' + task('disabled', '') + task('disabled checked', '') + task('disabled', '\nwrapped') + '</ul>'
+    );
+  })) passed++; else failed++;
+
+  if (test('a quote, table or rule right after an item still ends the list', () => {
+    const list = '<ul>\n<li>item</li>\n</ul>\n';
+    assert.strictEqual(renderMarkdown('- item\n> quote'), list + '<blockquote>\n<p>quote</p>\n</blockquote>');
+    assert.ok(renderMarkdown('- item\nA | B\n---|---\n1 | 2').startsWith(list + '<table>'));
+    assert.strictEqual(renderMarkdown('- item\n---'), list + '<hr>');
+  })) passed++; else failed++;
+
   if (test('renders task list items (checked and unchecked)', () => {
     const out = renderMarkdown('- [ ] draft plan\n- [x] review plan');
     assert.ok(out.includes('<li class="task"><input type="checkbox" disabled> draft plan</li>'), `Unchecked task expected, got ${out}`);
@@ -387,6 +414,28 @@ function runTests() {
     assert.ok(!out.includes('script:'), 'Payload URL must be dropped');
   })) passed++; else failed++;
 
+  if (test('a title or angle brackets cannot hide a blocked scheme', () => {
+    for (const target of [
+      'javascript:alert(1) "t"', '<javascript:alert(1)>', "<java script:alert(1)> 't'", '<data:text/html,x>', '<//evil.example>'
+    ]) {
+      assert.strictEqual(renderMarkdown(`[x](${target})`), '<p>x</p>', target);
+      assert.strictEqual(renderMarkdown(`![x](${target})`), '<p>x</p>', target);
+    }
+    assert.strictEqual(renderMarkdown('![a [b]](data:x)(c)'), '<p>a [b](c)</p>');
+    assert.strictEqual(renderMarkdown('![**x**](data:x)'), '<p><strong>x</strong></p>');
+  })) passed++; else failed++;
+
+  if (test('an image or code span cannot be part of an address', () => {
+    for (const target of ['![javascript:alert(1)](data:x)', '![a](b.png)', '`a`', 'docs/`a`.md "t"', '<`a b`>']) {
+      assert.strictEqual(renderMarkdown(`[x](${target})`), '<p>x</p>', target);
+    }
+    assert.strictEqual(renderMarkdown('![x](`a`.png)'), '<p>x</p>');
+    assert.strictEqual(
+      renderMarkdown('[![a](b.png) `c`](d.md)'),
+      '<p><a href="d.md"><img src="b.png" alt="a"> <code>c</code></a></p>'
+    );
+  })) passed++; else failed++;
+
   if (test('data: and vbscript: links are blocked', () => {
     assert.strictEqual(renderMarkdown('[x](data:text/html;base64,AAAA)'), '<p>x</p>');
     const vb = renderMarkdown('[x](vbscript:msgbox(1))');
@@ -454,6 +503,49 @@ function runTests() {
       renderMarkdown('![diagram](assets/plan.png)'),
       '<p><img src="assets/plan.png" alt="diagram"></p>'
     );
+  })) passed++; else failed++;
+
+  if (test('links to paths with brackets keep the whole path', () => {
+    assert.strictEqual(
+      renderMarkdown('Edit [app/blog/[slug]/page.tsx](app/(site)/blog/[slug]/page.tsx).'),
+      '<p>Edit <a href="app/(site)/blog/[slug]/page.tsx">app/blog/[slug]/page.tsx</a>.</p>'
+    );
+    assert.strictEqual(
+      renderMarkdown('(see [Rust](https://example.com/Rust_(language)))'),
+      '<p>(see <a href="https://example.com/Rust_(language)" target="_blank" rel="noopener">Rust</a>)</p>'
+    );
+    assert.strictEqual(renderMarkdown('![a [b]](img(1).png)'), '<p><img src="img(1).png" alt="a [b]"></p>');
+    assert.strictEqual(renderMarkdown('[a](b(c'), '<p>[a](b(c</p>');
+  })) passed++; else failed++;
+
+  if (test('angle-bracketed addresses keep unmatched closing parentheses', () => {
+    assert.strictEqual(
+      renderMarkdown('[spec](<docs/a)1.md>)'),
+      '<p><a href="docs/a)1.md">spec</a></p>'
+    );
+    assert.strictEqual(
+      renderMarkdown('![diagram](<assets/plan)1.png>)'),
+      '<p><img src="assets/plan)1.png" alt="diagram"></p>'
+    );
+  })) passed++; else failed++;
+
+  if (test('a link title is not part of the address', () => {
+    for (const title of ['"The docs"', "'The docs'", '(The docs)']) {
+      assert.strictEqual(renderMarkdown(`[docs](a.md ${title})`), '<p><a href="a.md">docs</a></p>');
+      assert.strictEqual(renderMarkdown(`![docs](a.png ${title})`), '<p><img src="a.png" alt="docs"></p>');
+    }
+    assert.strictEqual(renderMarkdown('[spec](<docs/my spec.md> "Spec")'), '<p><a href="docs/my spec.md">spec</a></p>');
+    assert.strictEqual(
+      renderMarkdown('[docs](a(1).md "Step 1)") and ![docs](a.png \'2) or (3\')'),
+      '<p><a href="a(1).md">docs</a> and <img src="a.png" alt="docs"></p>'
+    );
+  })) passed++; else failed++;
+
+  if (test('a long gap in a link target does not stall the page', () => {
+    const started = Date.now();
+    for (const md of ['[a](' + ' '.repeat(80000) + 'x)', '![a](' + '\t'.repeat(80000) + 'x']) renderMarkdown(md);
+    assert.ok(Date.now() - started < 1000, `Took ${Date.now() - started} ms`);
+    assert.strictEqual(renderMarkdown('[a](   b.md   "T"   )'), '<p><a href="b.md">a</a></p>');
   })) passed++; else failed++;
 
   if (test('inline formatting works inside link labels', () => {

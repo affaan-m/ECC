@@ -15,6 +15,7 @@ const path = require('node:path');
 const yaml = require('js-yaml');
 const { scoreExternal, tokenize } = require('./context-retrieval');
 const { DEFAULT_REPO_ROOT, digestObject } = require('./context-profile-support');
+const { sameFileIdentity } = require('./path-safety');
 
 const SCHEMA = 'ecc.context-neighbors.v1';
 // The envelope `ecc profile <command> --json` prints around a successful result.
@@ -104,7 +105,7 @@ function readBoundedBytes(file, maxBytes) {
       length += count;
     }
     const after = fs.fstatSync(fd, { bigint: true });
-    const sameFile = stat => stat.isFile() && stat.dev === before.dev && stat.ino === before.ino
+    const sameFile = stat => stat.isFile() && sameFileIdentity(stat, before)
       && stat.size === before.size && stat.mtimeNs === before.mtimeNs && stat.ctimeNs === before.ctimeNs;
     if (length > maxBytes || BigInt(length) !== before.size || !sameFile(after)
       || fs.realpathSync(file) !== canonical || !sameFile(fs.statSync(canonical, { bigint: true }))) {

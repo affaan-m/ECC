@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { SUPPORTED_INSTALL_TARGETS } = require('./install-manifests');
+const { sameFileIdentity } = require('./path-safety');
 
 const DEFAULT_REPO_ROOT = path.resolve(__dirname, '../..');
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
@@ -55,7 +56,7 @@ function validateRelativePath(relativePath) {
 }
 
 function sameIdentity(before, after) {
-  return before.dev === after.dev && before.ino === after.ino && before.mode === after.mode;
+  return sameFileIdentity(before, after) && before.mode === after.mode;
 }
 
 function inspectSource(state, relativePath, kind) {
@@ -202,7 +203,8 @@ function validateTarget(target = 'codex') {
 function compilerDigest() {
   const sources = [
     'scripts/lib/context-profile-support.js', 'scripts/lib/context-pack-registry.js',
-    'scripts/lib/context-profiles.js', 'schemas/context-pack-registry.schema.json',
+    'scripts/lib/context-profiles.js', 'scripts/lib/path-safety.js',
+    'schemas/context-pack-registry.schema.json',
     'schemas/context-profile.schema.json', 'scripts/lib/install-manifests.js',
   ];
   const reader = createSourceReader(DEFAULT_REPO_ROOT);
