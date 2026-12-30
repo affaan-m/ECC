@@ -1565,7 +1565,7 @@ const TRUNCATE_BLOCKED_GIT_LONG_OPTIONS = [
 ];
 const TRUNCATE_BLOCKED_GIT_FORCE_OPTIONS = ['--force', '--force-with-lease', '--force-if-includes'];
 const TRUNCATE_BLOCKED_GIT_SHORT_FLAGS = {
-  branch: ['fDdM', ''],
+  branch: ['fDdMC', ''],
   checkout: ['fB', 'b'],
   switch: ['fC', 'c'],
   push: ['fd', ''],
@@ -1587,7 +1587,7 @@ const TRUNCATE_SQL_FILE_EXT = /\.(?:sql|cql|hql|ddl)$/i;
 
 function matchesLongOptionOrPrefix(token, blockedOptions) {
   if (!token.startsWith('--') || token === '--') return false;
-  const optName = token.split('=')[0].toLowerCase();
+  const optName = token.split('=')[0].toLowerCase().split('.')[0];
   return optName.length >= 3 && blockedOptions.some(blocked => blocked.startsWith(optName));
 }
 
@@ -1635,6 +1635,7 @@ function isSafeTruncateGitCommand(argv) {
   let sawCheckoutCreateBranch = false;
   for (let i = 0; i < rest.length; i += 1) {
     const arg = rest[i];
+    if (subcommand === 'push' && arg.startsWith(':')) return false;
     if (arg === '--') {
       if (subcommand === 'checkout') return false;
       break;
@@ -1689,6 +1690,8 @@ function readLongOptionValue(args, idx) {
 
 function checkReporterOption(runner, args, idx) {
   const opt = args[idx].split('=')[0].toLowerCase();
+  if ((runner === 'npm-test' || runner === 'test')
+    && (opt === '--test-reporter' || opt.startsWith('--test-reporter-'))) return 'block';
   if (runner === 'node-test') {
     if (opt.startsWith('--test-reporter-')) return 'block';
     if (opt === '--test-reporter') {
@@ -1718,7 +1721,7 @@ function isBlockedTruncateTestArg(runner, args, idx) {
   if (reporterDecision === 'block') return true;
   if (reporterDecision === 'allow') return false;
   if (matchesLongOptionOrPrefix(arg, TRUNCATE_BLOCKED_TEST_LONG_OPTIONS)) return true;
-  if (runner === 'go-test') return /^--?(?:test\.)?(?:exec|o|trace|outputdir|[a-z]*profile)(?:=|$)/i.test(arg);
+  if (runner === 'go-test') return /^--?(?:test\.)?(?:exec|toolexec|o|trace|outputdir|[a-z]*profile)(?:=|$)/i.test(arg);
   const shortFlags = arg.startsWith('-') && !arg.startsWith('--') ? arg.slice(1) : '';
   if (!shortFlags) return false;
   if (runner === 'node-test') return hasBlockedShortFlag(shortFlags, 'eprc');

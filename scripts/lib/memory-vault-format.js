@@ -64,7 +64,7 @@ function hasJsonWebToken(text) {
     let header;
     for (let position = tokenStart; position < segment.length - 2; position += 1) {
       const prefix = segment.slice(position, position + 3);
-      if ((prefix === 'eyJ' || prefix === 'eyA' || prefix === 'ew')
+      if ((prefix === 'eyJ' || prefix === 'eyA' || segment.slice(position, position + 2) === 'ew')
         && (position === 0 || !/[A-Za-z0-9_]/.test(segment[position - 1]))
         && position + 3 < segment.length) {
         header = segment.slice(position);
@@ -86,9 +86,14 @@ function hasUrlEmbeddedCredentials(text) {
     while (schemeStart > 0 && /[a-z0-9+.-]/i.test(prefix[schemeStart - 1])) schemeStart -= 1;
     const scheme = prefix.slice(schemeStart);
     const startsAtBoundary = /^[a-z]/i.test(scheme)
-      && (schemeStart === 0 || !/[a-z0-9_]/i.test(prefix[schemeStart - 1]));
+      && (schemeStart === 0 || !/[a-z0-9]/i.test(prefix[schemeStart - 1]));
     if (!startsAtBoundary && !/[+.-][a-z]/i.test(scheme)) continue;
-    if (/^[^/\s@?#]+@/.test(segments[index + 1])) return true;
+    const userinfo = /^[^/\s@?#]+@/.exec(segments[index + 1]);
+    if (userinfo) {
+      const passwordlessSsh = ['ssh', 'git+ssh'].includes(scheme.toLowerCase())
+        && !userinfo[0].slice(0, -1).includes(':');
+      if (!passwordlessSsh) return true;
+    }
   }
   return false;
 }

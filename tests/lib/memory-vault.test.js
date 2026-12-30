@@ -524,8 +524,9 @@ test('rejects JWTs and credentials embedded in URLs as suspected secrets', () =>
     const jwt = `eyJhbGciOiJIUzI1NiJ9.${'p'.repeat(24)}.${'s'.repeat(24)}`;
     const shortClaimsJwt = `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e30.${'s'.repeat(43)}`;
     const spacedHeaderJwt = `eyAiYWxnIjoiSFMyNTYiLCJ0eXAiOiJKV1QiIH0.eyJzdWIiOiIxMjM0NTY3ODkwIn0.${'s'.repeat(43)}`;
+    const newlineHeaderJwt = `${Buffer.from(JSON.stringify({ alg: 'HS256' }, null, 2)).toString('base64url')}.e30.${'s'.repeat(43)}`;
     const hyphenDelimitedJwt = `session-${jwt}`;
-    for (const candidate of [jwt, shortClaimsJwt, spacedHeaderJwt, hyphenDelimitedJwt]) {
+    for (const candidate of [jwt, shortClaimsJwt, spacedHeaderJwt, newlineHeaderJwt, hyphenDelimitedJwt]) {
       assert.deepStrictEqual(findPotentialSecrets(`Bearer ${candidate}`), ['JSON Web Token']);
       assert.throws(
         () => saveMemory({ title: 'JWT', body: `Authorization: Bearer ${candidate}` }, fixedOptions(fixture.roots)),
@@ -542,6 +543,9 @@ test('rejects JWTs and credentials embedded in URLs as suspected secrets', () =>
       'postgresql://fixture-token@db.example.invalid/app',
       `${'a'.repeat(33)}://u:fixture-pass@example.invalid/x`,
       `https://u:${'p'.repeat(2049)}@example.invalid/x`,
+      '_https://u:fixture-pass@example.invalid/x_',
+      'ssh://git:fixture-pass@example.invalid/org/repo.git',
+      'git+ssh://git:fixture-pass@example.invalid/org/repo.git',
     ]) {
       assert.ok(findPotentialSecrets(`remote ${url}`).includes('URL embedded credentials'), url);
       assert.throws(
@@ -556,6 +560,8 @@ test('rejects JWTs and credentials embedded in URLs as suspected secrets', () =>
       'https://example.invalid#@anchor',
       'https://ewe.example.containers/docs',
       'https://sub.ewe.example.containers/docs',
+      'ssh://git@example.invalid/org/repo.git',
+      'git+ssh://git@example.invalid/org/repo.git',
     ]) {
       assert.deepStrictEqual(findPotentialSecrets(url), [], url);
     }

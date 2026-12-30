@@ -163,6 +163,13 @@ const blocked = [
   ['Bash', 'pytest -vptruncate tests/truncate.py'],
   ['Bash', 'go test -exec truncate ./pkg/truncate'],
   ['Bash', 'go test ./pkg/truncate -test.cpuprofile=data.db'],
+  ['Bash', 'git branch -C existing fix/truncate'],
+  ['Bash', 'git push origin :fix/truncate'],
+  ['Bash', 'vitest run truncate.test.ts --reporter=junit --outputFile.junit=data.db'],
+  ['Bash', 'npm test -- --test-reporter=./truncate.cjs'],
+  ['Bash', 'npm test -- --test-reporter-destination=truncate.txt'],
+  ['Bash', 'go test -toolexec=./truncate.sh ./...'],
+  ['Bash', 'go test -toolexec truncate ./pkg/truncate'],
   ['Bash', 'cat src/utils/truncate.ts | rg --pre=sh x'],
 ];
 
@@ -192,6 +199,7 @@ const allowed = [
   'git add src/utils/truncate.ts',
   'git add --force src/utils/truncate.ts',
   'git checkout -btruncateBranch',
+  'git branch -c existing fix/truncate',
   'cat src/utils/truncate.ts',
   'npx vitest run truncate.test.ts',
   'git checkout -b fix/truncate-names',
