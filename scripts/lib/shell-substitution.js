@@ -1,5 +1,7 @@
 'use strict';
 
+const { heredocAt } = require('./shell-split');
+
 /** @returns {{ body: string, endIndex: number }} */
 function readBacktickSubstitution(source, startIndex, inDouble = false) {
   let body = '';
@@ -58,7 +60,7 @@ function* iterateCommandSubstitutions(input, options = {}) {
       }
     }
     if (quotes.inSingle) continue;
-    if (!literalOuterQuotes && !quotes.inDouble && startsComment(source, i)) {
+    if (!literalOuterQuotes && !quotes.inDouble && ch === '#' && startsComment(source, i, insideHeredocBody(source, i))) {
       i = commentEnd(source, i);
       continue;
     }
@@ -159,8 +161,59 @@ function insideParameterExpansion(source, index) {
   return braces.some(brace => brace.parameter);
 }
 
-function startsComment(source, index) {
-  return source[index] === '#' && !insideParameterExpansion(source, index) && hasCommentBoundary(source, index);
+function heredocOpeners(source, start, end) {
+  const openers = [];
+  let quotes = { inSingle: false, inDouble: false, ansiC: false };
+  for (let i = start; i < end; i++) {
+    const ch = source[i];
+    if (ch === '\\' && escapesActive(quotes)) {
+      i += 1;
+      continue;
+    }
+    const toggled = toggleQuote(source, i, quotes);
+    if (toggled) {
+      quotes = toggled;
+      continue;
+    }
+    if (quotes.inSingle) continue;
+    if (!quotes.inDouble && ch === '#' && !insideParameterExpansion(source, i) && hasCommentBoundary(source, i)) break;
+    if (!quotes.inDouble && ch === '<' && source[i + 1] === '<') {
+      const heredoc = heredocAt(source, i);
+      if (heredoc) {
+        openers.push(heredoc);
+        i += heredoc.text.length - 1;
+      }
+    }
+  }
+  return openers;
+}
+
+function insideHeredocBody(source, index) {
+  let pending = [];
+  let inBody = false;
+  let start = 0;
+  while (start < index) {
+    const newline = source.indexOf('\n', start);
+    const end = newline === -1 ? source.length : newline;
+    if (inBody && pending.length > 0) {
+      const heredoc = pending[0];
+      const line = source.slice(start, end);
+      if ((heredoc.stripTabs ? line.replace(/^\t+/, '') : line) === heredoc.delimiter) {
+        pending.shift();
+        if (pending.length === 0) inBody = false;
+      }
+    } else if (!inBody) {
+      pending = heredocOpeners(source, start, end);
+    }
+    if (newline === -1) break;
+    if (pending.length > 0) inBody = true;
+    start = newline + 1;
+  }
+  return inBody && pending.length > 0;
+}
+
+function startsComment(source, index, heredocBody = false) {
+  return source[index] === '#' && !heredocBody && !insideParameterExpansion(source, index) && hasCommentBoundary(source, index);
 }
 
 function commentEnd(source, index) {
@@ -218,7 +271,7 @@ function findParenSpanEnd(source, start) {
     if (toggled) {
       stack[topIndex] = { ...frame, quotes: toggled };
     } else if (!frame.quotes.inSingle) {
-      if (!frame.quotes.inDouble && startsComment(source, i)) {
+      if (!frame.quotes.inDouble && inner === '#' && startsComment(source, i, insideHeredocBody(source, i))) {
         i = commentEnd(source, i);
         continue;
       }
@@ -300,7 +353,7 @@ function readSubshellBody(source, start) {
     if (toggled) {
       quotes = toggled;
     } else if (!quotes.inSingle) {
-      if (!quotes.inDouble && startsComment(source, i)) {
+      if (!quotes.inDouble && inner === '#' && startsComment(source, i, insideHeredocBody(source, i))) {
         const end = commentEnd(source, i);
         body += source.slice(i, end);
         i = end;

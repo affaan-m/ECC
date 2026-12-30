@@ -268,6 +268,10 @@ test('parameter expansion text keeps substitutions after a hash visible', () => 
   assert.deepStrictEqual(extractCommandSubstitutions('echo ${ECC_SET:-fallback}; # $(rm -rf /tmp/x)'), []);
   assert.deepStrictEqual(extractCommandSubstitutions('# ${IGNORED}\necho safe; # $(rm -rf /tmp/x)'), []);
 });
+test('expanded heredoc bodies keep substitutions after a hash visible', () => {
+  const outer = 'cat <<EOF\n# $(npm run dev)\nEOF\n';
+  assert.deepStrictEqual(extractCommandSubstitutions(`echo "$(${outer})"`), [outer, 'npm run dev']);
+});
 
 console.log('\nextractSubshellGroups - security-relevant:');
 test('surfaces a destructive command inside a subshell', () => {

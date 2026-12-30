@@ -356,4 +356,4 @@ function splitShellSegments(command) {
   return segments;
 }
 
-module.exports = { splitShellSegments };
+module.exports = { splitShellSegments, heredocAt };
