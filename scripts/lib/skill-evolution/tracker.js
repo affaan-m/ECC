@@ -122,6 +122,24 @@ function readJsonl(filePath) {
     }, []);
 }
 
+// A valid final record can lack a newline. An interrupted write can leave
+// a partial one. In either case the next run must start on its own line.
+function runLogNeedsSeparator(runsFilePath) {
+  let descriptor;
+  try {
+    descriptor = fs.openSync(runsFilePath, 'r');
+    const { size } = fs.fstatSync(descriptor);
+    if (size === 0) return false;
+    const lastByte = Buffer.alloc(1);
+    return fs.readSync(descriptor, lastByte, 0, 1, size - 1) === 1 && lastByte[0] !== 0x0a;
+  } catch (error) {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  } finally {
+    if (descriptor !== undefined) fs.closeSync(descriptor);
+  }
+}
+
 // Append one record to the JSONL sink with owner-only permissions, then
 // enforce the retention cap. `fs.appendFileSync`'s mode only applies when it
 // creates the file, so an existing world-readable sink is chmod'd on the way
@@ -138,7 +156,8 @@ function appendRunRecord(runsFilePath, record, options = {}) {
     label: 'skill run history', timeoutMs: options.lockTimeoutMs ?? 5000,
   });
   try {
-    fs.appendFileSync(runsFilePath, `${JSON.stringify(record)}\n`, { encoding: 'utf8', mode: RUNS_FILE_MODE });
+    const separator = runLogNeedsSeparator(runsFilePath) ? '\n' : '';
+    fs.appendFileSync(runsFilePath, `${separator}${JSON.stringify(record)}\n`, { encoding: 'utf8', mode: RUNS_FILE_MODE });
 
     try {
       fs.chmodSync(runsFilePath, RUNS_FILE_MODE);
