@@ -1587,7 +1587,7 @@ const TRUNCATE_SQL_FILE_EXT = /\.(?:sql|cql|hql|ddl)$/i;
 
 function matchesLongOptionOrPrefix(token, blockedOptions) {
   if (!token.startsWith('--') || token === '--') return false;
-  const optName = token.split('=')[0].toLowerCase().split('.')[0];
+  const optName = token.split('=')[0].toLowerCase();
   return optName.length >= 3 && blockedOptions.some(blocked => blocked.startsWith(optName));
 }
 
@@ -1720,7 +1720,8 @@ function isBlockedTruncateTestArg(runner, args, idx) {
   const reporterDecision = checkReporterOption(runner, args, idx);
   if (reporterDecision === 'block') return true;
   if (reporterDecision === 'allow') return false;
-  if (matchesLongOptionOrPrefix(arg, TRUNCATE_BLOCKED_TEST_LONG_OPTIONS)) return true;
+  const option = runner === 'vitest' ? arg.split('.')[0] : arg;
+  if (matchesLongOptionOrPrefix(option, TRUNCATE_BLOCKED_TEST_LONG_OPTIONS)) return true;
   if (runner === 'go-test') return /^--?(?:test\.)?(?:exec|toolexec|o|trace|outputdir|[a-z]*profile)(?:=|$)/i.test(arg);
   const shortFlags = arg.startsWith('-') && !arg.startsWith('--') ? arg.slice(1) : '';
   if (!shortFlags) return false;

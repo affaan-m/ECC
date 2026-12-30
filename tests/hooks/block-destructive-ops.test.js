@@ -231,6 +231,7 @@ const allowed = [
   'pytest -vkcheck tests/truncate.py',
   'cargo test --package utils truncate',
   'go test ./pkg/truncate',
+  'go test --test.run=Truncate ./...',
 ];
 
 for (const command of allowed) {

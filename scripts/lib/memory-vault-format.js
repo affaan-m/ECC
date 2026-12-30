@@ -61,19 +61,18 @@ function hasJsonWebToken(text) {
     const segment = segments[index];
     let tokenStart = segment.length;
     while (tokenStart > 0 && /[A-Za-z0-9_-]/.test(segment[tokenStart - 1])) tokenStart -= 1;
-    let header;
-    for (let position = tokenStart; position < segment.length - 2; position += 1) {
+    if (!/^[A-Za-z0-9_-]+$/.test(segments[index + 1])
+      || !/^[A-Za-z0-9_-]{10,}/.test(segments[index + 2])) continue;
+    let attempts = 0;
+    for (let position = tokenStart; position < segment.length - 2 && attempts < 8; position += 1) {
       const prefix = segment.slice(position, position + 3);
       if ((prefix === 'eyJ' || prefix === 'eyA' || segment.slice(position, position + 2) === 'ew')
         && (position === 0 || !/[A-Za-z0-9_]/.test(segment[position - 1]))
         && position + 3 < segment.length) {
-        header = segment.slice(position);
-        break;
+        attempts += 1;
+        if (isPlausibleJsonWebTokenHeader(segment.slice(position))) return true;
       }
     }
-    if (header && isPlausibleJsonWebTokenHeader(header)
-      && /^[A-Za-z0-9_-]+$/.test(segments[index + 1])
-      && /^[A-Za-z0-9_-]{10,}/.test(segments[index + 2])) return true;
   }
   return false;
 }
