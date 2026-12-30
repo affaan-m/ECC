@@ -434,6 +434,25 @@ if (test('afterFileEdit forwards user-visible console warnings', () => {
   }
 })) passed++; else failed++;
 
+if (test('afterFileEdit forwards user-visible design warnings', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-cursor-design-'));
+  const editedFile = path.join(tempRoot, 'Hero.tsx');
+  writeFile(editedFile, 'export const Hero = () => <div>Get Started</div>;\n');
+
+  try {
+    const result = runHook(AFTER_FILE_EDIT, { file_path: editedFile }, {
+      ECC_DISABLED_HOOKS: [
+        'post:edit:accumulator',
+        'post:edit:console-warn',
+      ].join(','),
+    }, tempRoot);
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.match(result.stderr, /DESIGN CHECK/);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+})) passed++; else failed++;
+
 if (test('Stop reserves time for lifecycle hooks before the format batch', () => {
   const fixture = createInstalledCursorFixture();
   try {

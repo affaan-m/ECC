@@ -12,7 +12,7 @@ function run(rawInput) {
     const cmd = String(input.tool_input?.command || '');
     if (/(npm run build|pnpm build|yarn build)/.test(cmd)) {
       return {
-        additionalContext: '[Hook] Build completed - async analysis running in background',
+        additionalContext: '[Hook] Build completed',
         exitCode: 0,
       };
     }

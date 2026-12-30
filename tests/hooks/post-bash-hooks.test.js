@@ -48,7 +48,7 @@ console.log('====================================\n');
 
 console.log('Build command detection:');
 
-if (test('additionalContext contains \"Build completed\" for npm run build command', () => {
+if (test('additionalContext contains "Build completed" for npm run build command', () => {
   const input = JSON.stringify({ tool_input: { command: 'npm run build' } });
   const result = runScript(buildCompleteScript, input);
   assert.strictEqual(result.status, 0, 'Should exit with code 0');
@@ -56,7 +56,7 @@ if (test('additionalContext contains \"Build completed\" for npm run build comma
   assert.strictEqual(result.stderr, '', 'stderr should be empty');
 })) passed++; else failed++;
 
-if (test('additionalContext contains \"Build completed\" for pnpm build command', () => {
+if (test('additionalContext contains "Build completed" for pnpm build command', () => {
   const input = JSON.stringify({ tool_input: { command: 'pnpm build' } });
   const result = runScript(buildCompleteScript, input);
   assert.strictEqual(result.status, 0, 'Should exit with code 0');
@@ -64,7 +64,7 @@ if (test('additionalContext contains \"Build completed\" for pnpm build command'
   assert.strictEqual(result.stderr, '', 'stderr should be empty');
 })) passed++; else failed++;
 
-if (test('additionalContext contains \"Build completed\" for yarn build command', () => {
+if (test('additionalContext contains "Build completed" for yarn build command', () => {
   const input = JSON.stringify({ tool_input: { command: 'yarn build' } });
   const result = runScript(buildCompleteScript, input);
   assert.strictEqual(result.status, 0, 'Should exit with code 0');
