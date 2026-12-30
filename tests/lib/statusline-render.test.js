@@ -237,6 +237,7 @@ function runTests() {
   t('reads v2 plugin file and filters disabled plugins, ecc first', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-render-test-'));
     try {
+      fs.mkdirSync(path.join(tmpDir, '.git'));
       fs.mkdirSync(path.join(tmpDir, 'plugins'), { recursive: true });
       fs.writeFileSync(path.join(tmpDir, 'plugins', 'installed_plugins.json'), JSON.stringify({
         version: 2,
@@ -288,6 +289,7 @@ function runTests() {
   t('reads plugin inventory and settings saved with a UTF-8 BOM', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-render-bom-test-'));
     try {
+      fs.mkdirSync(path.join(tmpDir, '.git'));
       fs.mkdirSync(path.join(tmpDir, 'plugins'), { recursive: true });
       fs.writeFileSync(path.join(tmpDir, 'plugins', 'installed_plugins.json'), '\uFEFF' + JSON.stringify({
         version: 2,
