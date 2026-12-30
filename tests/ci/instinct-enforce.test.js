@@ -118,11 +118,11 @@ async function runTests() {
   let passed = 0;
   let failed = 0;
 
-  if (await test('hooks.json registers a Write|Edit|MultiEdit|Bash PreToolUse matcher through run-with-flags', () => {
+  if (await test('hooks.json registers a Write|Edit|Bash PreToolUse matcher through run-with-flags', () => {
     const hooks = readHooksConfig(hooksJsonPath);
     const entry = hooks.hooks.PreToolUse.find(item => item.id === 'pre:edit-write:instinct-enforce');
     assert.ok(entry, 'Should register pre:edit-write:instinct-enforce');
-    assert.strictEqual(entry.matcher, 'Write|Edit|MultiEdit|Bash');
+    assert.strictEqual(entry.matcher, 'Write|Edit|Bash');
     assert.strictEqual(entry.hooks[0].timeout, 5);
     const command = entry.hooks[0].command;
     assert.ok(command.includes('run-with-flags.js pre:edit-write:instinct-enforce scripts/hooks/instinct-enforce.js standard,strict'));

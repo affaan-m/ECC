@@ -1,6 +1,6 @@
 ---
 name: instinct-enforce
-description: Re-check learned instincts on Write, Edit, MultiEdit, and Bash so high-confidence corrections actually block the tool call instead of living only in the SessionStart preamble.
+description: Re-check learned instincts on Write, Edit, and Bash so high-confidence corrections actually block the tool call instead of living only in the SessionStart preamble.
 origin: ECC
 ---
 
@@ -8,7 +8,7 @@ origin: ECC
 
 SessionStart injects the top instincts as text. After compaction, or when the model ignores that preamble, a high-confidence instinct such as `NEVER foo prefix` does not bind `Write` / `Edit` / `Bash`. This skill is the PreToolUse consumer of the same store.
 
-The hook is `scripts/hooks/instinct-enforce.js`, registered on `Write|Edit|MultiEdit|Bash` through `run-with-flags.js`.
+The hook is `scripts/hooks/instinct-enforce.js`, registered on `Write|Edit|Bash` through `run-with-flags.js`.
 
 ## When to Activate
 
