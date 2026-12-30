@@ -89,6 +89,7 @@ test('substitutions and subshells are scanned', () => {
   assert.strictEqual(isDevServerCommand('echo ${ECC_UNSET:-{}; # $(npm run dev)'), false);
   assert.strictEqual(isDevServerCommand('echo "$(printf \'%s\' \'${X\')"; # $(npm run dev)'), false);
   assert.strictEqual(isDevServerCommand("cat <<'EOF' > notes.md\n# $(npm run dev)\nEOF\n"), false);
+  assert.strictEqual(isDevServerCommand('printf "%s\\n" "\n<<\'EOF\'\n$(npm run dev)\n"'), true);
 });
 
 test('isDevServerSegment reads one segment', () => {

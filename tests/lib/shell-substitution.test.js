@@ -275,6 +275,16 @@ test('expanded heredoc bodies keep substitutions after a hash visible', () => {
 test('quoted heredoc bodies keep substitutions literal', () => {
   assert.deepStrictEqual(extractCommandSubstitutions("cat <<'EOF'\n# $(npm run dev)\n`npm run dev`\nEOF\n"), []);
 });
+test('multiline quotes and arithmetic do not become heredoc openers', () => {
+  assert.deepStrictEqual(extractCommandSubstitutions('printf "%s\\n" "\n<<\'EOF\'\n$(npm run dev)\n"'), ['npm run dev']);
+  assert.deepStrictEqual(extractCommandSubstitutions("echo $((1<<'2'))\necho $(npm run dev)"), ["(1<<'2')", 'npm run dev']);
+});
+test('heredoc opener and expanded nested-body substitutions stay executable', () => {
+  const opener = `cat <<'EOF' "$(bash -c 'rm -rf /tmp/x')"\nx\nEOF\n`;
+  assert.deepStrictEqual(extractCommandSubstitutions(opener), ["bash -c 'rm -rf /tmp/x'"]);
+  const nested = "cat <<OUTER\ncat <<'INNER'\n$(bash -c 'rm -rf /tmp/x')\nINNER\nOUTER\n";
+  assert.deepStrictEqual(extractCommandSubstitutions(nested, { literalOuterQuotes: true }), ["bash -c 'rm -rf /tmp/x'"]);
+});
 test('closed parameters and quoted parameter text do not hide real comments', () => {
   assert.deepStrictEqual(extractCommandSubstitutions('echo ${ECC_UNSET:-{}; # $(npm run dev)'), []);
   assert.deepStrictEqual(extractCommandSubstitutions('echo "$(printf \'%s\' \'${X\')"; # $(npm run dev)'), ["printf '%s' '${X'"]);

@@ -1,6 +1,6 @@
 'use strict';
 
-const { heredocAt } = require('./shell-split');
+const { heredocBodyRanges } = require('./shell-split');
 
 /** @returns {{ body: string, endIndex: number }} */
 function readBacktickSubstitution(source, startIndex, inDouble = false) {
@@ -61,7 +61,7 @@ function* iterateCommandSubstitutions(input, options = {}) {
       }
     }
     if (quotes.inSingle) continue;
-    if (substitutionIsLiteral(source, i)) {
+    if (!literalOuterQuotes && substitutionIsLiteral(source, i)) {
       i = commentEnd(source, i);
       continue;
     }
@@ -149,63 +149,13 @@ function parameterStep(source, index, quotes, parameters) {
   return { parameters, skip: 0 };
 }
 
-function heredocOpeners(source, start, end) {
-  const openers = [];
-  let quotes = { inSingle: false, inDouble: false, ansiC: false };
-  let parameters = [];
-  for (let i = start; i < end; i++) {
-    const ch = source[i];
-    if (ch === '\\' && escapesActive(quotes)) {
-      i += 1;
-      continue;
-    }
-    const toggled = toggleQuote(source, i, quotes);
-    if (toggled) {
-      quotes = toggled;
-      continue;
-    }
-    if (quotes.inSingle) continue;
-    const parameter = parameterStep(source, i, quotes, parameters);
-    parameters = parameter.parameters;
-    if (parameter.skip) {
-      i += 1;
-      continue;
-    }
-    if (!quotes.inDouble && ch === '#' && parameters.length === 0 && hasCommentBoundary(source, i)) break;
-    if (!quotes.inDouble && ch === '<' && source[i + 1] === '<') {
-      const heredoc = heredocAt(source, i);
-      if (heredoc) {
-        openers.push(heredoc);
-        i += heredoc.text.length - 1;
-      }
-    }
-  }
-  return openers;
-}
+let heredocCache = { source: null, ranges: [] };
 
 function heredocBodyAt(source, index) {
-  if (!source.includes('\n') || source.lastIndexOf('<<', index) === -1) return null;
-  let pending = [];
-  let inBody = false;
-  let start = 0;
-  while (start < index) {
-    const newline = source.indexOf('\n', start);
-    const end = newline === -1 ? source.length : newline;
-    if (inBody && pending.length > 0) {
-      const heredoc = pending[0];
-      const line = source.slice(start, end);
-      if ((heredoc.stripTabs ? line.replace(/^\t+/, '') : line) === heredoc.delimiter) {
-        pending.shift();
-        if (pending.length === 0) inBody = false;
-      }
-    } else if (!inBody) {
-      pending = heredocOpeners(source, start, end);
-    }
-    if (newline === -1) break;
-    if (pending.length > 0) inBody = true;
-    start = newline + 1;
+  if (source !== heredocCache.source) {
+    heredocCache = { source, ranges: heredocBodyRanges(source) };
   }
-  return inBody ? pending[0] : null;
+  return heredocCache.ranges.find(range => index >= range.start && index < range.end) || null;
 }
 
 function startsComment(source, index, parameters) {
