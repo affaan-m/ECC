@@ -31,8 +31,8 @@ origin: ECC
 必须安装 AgentShield。检查并在需要时安装：
 
 ```bash
-# Check if installed
-npx ecc-agentshield --version
+# Check for a local, global, or cached copy without installing
+npx --no-install ecc-agentshield --version
 
 # Install globally (recommended)
 npm install -g ecc-agentshield

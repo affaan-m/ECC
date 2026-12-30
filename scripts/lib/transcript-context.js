@@ -84,7 +84,9 @@ function extractUsageTokens(record) {
  * @param {string} transcriptPath - Absolute path to the transcript JSONL.
  * @param {object} [options]
  * @param {number} [options.tailBytes] - How many trailing bytes to scan.
- * @returns {{ tokens: number, model: string } | null} Latest context size, or
+ * @param {boolean} [options.ignoreSidechain] - Ignore sidechain usage for a main-session signal.
+ * @param {boolean} [options.includePreviousUsage] - Include the previous distinct usage total, if visible.
+ * @returns {{ tokens: number, model: string, previousTokens?: number | null } | null} Latest context size, or
  *   null when the transcript is missing, unreadable, or has no usage records.
  */
 function readLatestContextTokens(transcriptPath, options = {}) {
@@ -105,6 +107,7 @@ function readLatestContextTokens(transcriptPath, options = {}) {
   // Discard the extra boundary byte and any partial record containing it.
   const firstLine = tail.truncated || tail.byteLength > tailBytes ? 1 : 0;
 
+  let latest = null;
   for (let i = lines.length - 1; i >= firstLine; i--) {
     const line = lines[i].trim();
     if (!line) continue;
@@ -116,14 +119,17 @@ function readLatestContextTokens(transcriptPath, options = {}) {
       continue;
     }
 
+    if (options.ignoreSidechain && record && record.isSidechain === true) continue;
     const tokens = extractUsageTokens(record);
     if (tokens > 0) {
       const model = record.message && typeof record.message.model === 'string' ? record.message.model : '';
-      return { tokens, model };
+      if (!options.includePreviousUsage) return { tokens, model };
+      if (!latest) latest = { tokens, model };
+      else if (tokens !== latest.tokens) return { ...latest, previousTokens: tokens };
     }
   }
 
-  return null;
+  return latest ? { ...latest, previousTokens: null } : null;
 }
 
 /**

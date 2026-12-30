@@ -236,6 +236,8 @@ Dependencies:
 
 ### コメントテンプレート
 
+テストのステータス、合格数、カバレッジは、このセッションで実際に見たテスト実行か、ユーザーから渡された結果からのみ記入する。どちらもない場合は `All tests passing` やカバレッジの数値ではなく `Not run yet` と書く（または数値を省く）。
+
 **作業開始:**
 ```
 Starting implementation for this ticket.

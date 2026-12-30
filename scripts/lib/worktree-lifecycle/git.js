@@ -1,5 +1,6 @@
 'use strict';
 
+const fs = require('fs');
 const { spawnSync } = require('child_process');
 
 // Thin, injectable git command layer. All git interaction in the lifecycle
@@ -29,8 +30,51 @@ function defaultRunImpl(args, options = {}) {
   return {
     status: typeof result.status === 'number' ? result.status : 1,
     stdout: result.stdout || '',
-    stderr: result.stderr || ''
+    stderr: result.stderr || (result.error ? result.error.message : '')
   };
+}
+
+function isDirectory(targetPath) {
+  try {
+    return Boolean(targetPath) && fs.statSync(targetPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+// `git merge-tree --write-tree --name-only -z` writes the tree OID, then each
+// conflicted path, then an empty record before its messages. Records are kept
+// verbatim: a path is a filename, not a pattern, so 40- and 64-character hex
+// names and names holding tabs or newlines come back exactly as git wrote them.
+function parseModernConflictFiles(stdout) {
+  const records = String(stdout || '').split('\0');
+  const files = [];
+  for (let i = 1; i < records.length; i += 1) {
+    if (records[i] === '') {
+      break;
+    }
+    files.push(records[i]);
+  }
+  return files;
+}
+
+function legacyDeletionConflict(output) {
+  for (const match of String(output || '').matchAll(/^removed in (?:local|remote)\n((?: {2}.+\n?)+)/gm)) {
+    const entries = new Map();
+    for (const [line] of match[1].matchAll(/[^\n]+/g)) {
+      const parsed = /^ {2}(base|our|their)\s+(.+)$/.exec(line);
+      if (!parsed) return true;
+      const [, stage, entry] = parsed;
+      if (entries.has(stage)) return true;
+      entries.set(stage, entry);
+    }
+    const base = entries.get('base');
+    const survivors = ['our', 'their'].filter(stage => entries.has(stage));
+    if (survivors.length !== 1) return true;
+    const surviving = entries.get(survivors[0]);
+    if (!base || !surviving || base !== surviving) return true;
+  }
+  return false;
 }
 
 function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
@@ -76,7 +120,14 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
           if (current) {
             worktrees.push(current);
           }
-          current = { path: line.slice('worktree '.length), branch: null, head: null, detached: false, bare: false };
+          current = {
+            path: line.slice('worktree '.length),
+            branch: null,
+            head: null,
+            detached: false,
+            bare: false,
+            isMain: worktrees.length === 0
+          };
         } else if (current && line.startsWith('branch ')) {
           current.branch = line.slice('branch '.length).replace(/^refs\/heads\//, '').trim();
         } else if (current && line.startsWith('HEAD ')) {
@@ -97,7 +148,7 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
 
     // Uncommitted changes in a worktree (status --porcelain over its own path).
     isDirty(worktreePath) {
-      const result = runImpl(['status', '--porcelain'], { cwd: worktreePath });
+      const result = runImpl(['status', '--porcelain', '--untracked-files=normal'], { cwd: worktreePath });
       return result.status === 0 ? (result.stdout || '').trim().length > 0 : false;
     },
 
@@ -122,24 +173,51 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
     // Predict merge conflicts WITHOUT touching the working tree using
     // `git merge-tree`. Prefers the modern --write-tree form (Git 2.38+),
     // which exits non-zero and lists conflicted paths on conflict.
-    predictMergeConflicts(branch, baseBranch) {
-      const modern = run(['merge-tree', '--write-tree', '--name-only', baseBranch, branch]);
+    predictMergeConflicts(branch, baseBranch, cwd = repoRoot) {
+      // merge-tree reads only refs, so an unavailable linked worktree
+      // directory falls back to the repository root instead of failing the
+      // probe. A probe that cannot run is reported, never read as a clean merge.
+      const probeCwd = isDirectory(cwd) ? cwd : repoRoot;
+      const modern = runImpl(['merge-tree', '--write-tree', '--name-only', '-z', baseBranch, branch], { cwd: probeCwd });
       if (modern.status === 0) {
         return { conflicted: false, files: [], method: 'merge-tree' };
       }
 
       // Non-zero with parseable output => real conflict (modern form).
-      if (modern.stdout && /\S/.test(modern.stdout)) {
-        const lines = modern.stdout.split('\n').map(l => l.trim()).filter(Boolean);
-        // First line is the tree oid; subsequent lines are conflicted paths.
-        const files = lines.slice(1).filter(line => !/^[0-9a-f]{40}$/i.test(line));
-        return { conflicted: true, files, method: 'merge-tree' };
+      if (modern.status === 1 && modern.stdout && /\S/.test(modern.stdout)) {
+        return {
+          conflicted: true,
+          files: parseModernConflictFiles(modern.stdout),
+          method: 'merge-tree'
+        };
       }
 
-      // Fallback to the legacy form (older Git): conflict markers in output.
-      const legacy = run(['merge-tree', baseBranch, baseBranch, branch]);
+      // Fallback to the legacy form only when this Git has no --write-tree.
+      // Any other failure (for example "refusing to merge unrelated histories")
+      // is a probe that could not run, never a clean merge.
+      const modernUnsupported = modern.status === 129
+        || /unknown option|unknown switch|usage:/i.test(modern.stderr || '');
+      if (!modernUnsupported) {
+        return { conflicted: true, files: [], method: 'merge-tree-error' };
+      }
+
+      // Legacy form (Git 2.36/2.37): `merge-tree <base> <branch1> <branch2>`
+      // takes the merge base as its first argument. Passing the base branch
+      // twice merges it with itself and always reports a clean result, so ask
+      // git for the real merge base first.
+      const mergeBase = runImpl(['merge-base', baseBranch, branch], { cwd: probeCwd });
+      const mergeBaseSha = String(mergeBase.stdout || '').trim();
+      if (mergeBase.status !== 0 || !mergeBaseSha) {
+        return { conflicted: true, files: [], method: 'merge-tree-error' };
+      }
+      const legacy = runImpl(['merge-tree', mergeBaseSha, baseBranch, branch], { cwd: probeCwd });
+      if (legacy.status !== 0) {
+        return { conflicted: true, files: [], method: 'merge-tree-error' };
+      }
       const hasMarkers = /^<{7}|^={7}|^>{7}/m.test(legacy.stdout || '')
-        || /\+<{7}|changed in both/m.test(legacy.stdout || '');
+        || /\+<{7}/m.test(legacy.stdout || '')
+        || legacyDeletionConflict(legacy.stdout)
+        || /Cannot merge binary files:/m.test(legacy.stderr || '');
       return { conflicted: hasMarkers, files: [], method: 'merge-tree-legacy' };
     }
   };

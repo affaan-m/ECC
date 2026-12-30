@@ -11,6 +11,7 @@
 'use strict';
 
 const fs = require('fs');
+const { stripVTControlCharacters } = require('node:util');
 const os = require('os');
 const path = require('path');
 const { sanitizeSessionId, readBridge, writeContextObservation } = require('../lib/session-bridge');
@@ -26,13 +27,19 @@ const MAX_STDIN = 1024 * 1024;
 function formatDuration(isoTimestamp) {
   if (!isoTimestamp) return '?';
   const elapsed = Math.floor((Date.now() - new Date(isoTimestamp).getTime()) / 1000);
-  if (elapsed < 0) return '?';
+  if (!Number.isFinite(elapsed) || elapsed < 0) return '?';
   if (elapsed < 60) return `${elapsed}s`;
   const mins = Math.floor(elapsed / 60);
   if (mins < 60) return `${mins}m`;
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
   return remMins > 0 ? `${hours}h${remMins}m` : `${hours}h`;
+}
+
+function contextRemaining(context) {
+  const valid = value => Number.isFinite(value) && value >= 0 && value <= 100;
+  if (valid(context?.remaining_percentage)) return context.remaining_percentage;
+  return valid(context?.used_percentage) ? 100 - context.used_percentage : null;
 }
 
 /**
@@ -70,20 +77,31 @@ function readCurrentTask(sessionId) {
     const todosDir = path.join(claudeDir, 'todos');
     if (!fs.existsSync(todosDir)) return '';
 
-    const files = fs
-      .readdirSync(todosDir)
-      .filter(f => f.startsWith(safeSessionId) && f.includes('-agent-') && f.endsWith('.json'))
-      .map(f => ({ name: f, mtime: fs.statSync(path.join(todosDir, f)).mtime }))
-      .sort((a, b) => b.mtime - a.mtime);
+    let latest;
+    for (const file of fs.readdirSync(todosDir, { withFileTypes: true })) {
+      if (!file.isFile() || !file.name.startsWith(`${safeSessionId}-agent-`) || !file.name.endsWith('.json')) continue;
+      const filename = path.join(todosDir, file.name);
+      try {
+        const { mtimeMs } = fs.statSync(filename);
+        if (!latest || mtimeMs > latest.mtimeMs) latest = { filename, mtimeMs };
+      } catch {
+        // An agent may have removed its file since readdir.
+      }
+    }
+    if (!latest) return '';
 
-    if (files.length === 0) return '';
-
-    const todos = JSON.parse(fs.readFileSync(path.join(todosDir, files[0].name), 'utf8'));
+    const todos = JSON.parse(fs.readFileSync(latest.filename, 'utf8'));
     const inProgress = todos.find(t => t.status === 'in_progress');
     return inProgress?.activeForm || '';
   } catch {
     return '';
   }
+}
+
+// Keep terminal formatting under the renderer's control, even for multiline tasks.
+function displayText(value) {
+  if (typeof value !== 'string') return '';
+  return stripVTControlCharacters(value).replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim();
 }
 
 function getEccVersion(plugins) {
@@ -115,13 +133,15 @@ function sessionDurationMs(cost, bridge) {
  */
 function buildUsageLines(data, bridge, task) {
   const render = require('../lib/statusline-render');
-  const remaining = data.context_window?.remaining_percentage;
+  const remaining = contextRemaining(data.context_window);
   const cost = data.cost || {};
-  const dirname = path.basename(data.workspace?.current_dir || process.cwd());
+  const dirname = displayText(path.basename(data.workspace?.current_dir || process.cwd()));
+  const model = displayText(data.model?.display_name) || 'Claude';
+  const taskLabel = displayText(task);
 
   if (process.env.ECC_STATUSLINE_COMPACT === '1') {
-    const segments = [`\x1b[2m${data.model?.display_name || 'Claude'}\x1b[0m`];
-    if (task) segments.push(`\x1b[1;97m${task}\x1b[0m`);
+    const segments = [`\x1b[2m${model}\x1b[0m`];
+    if (taskLabel) segments.push(`\x1b[1;97m${taskLabel}\x1b[0m`);
     const usage = render.buildUsageLine(data.rate_limits, null, { compact: true });
     if (usage) segments.push(usage);
     segments.push(`\x1b[2m${dirname}\x1b[0m`);
@@ -135,8 +155,8 @@ function buildUsageLines(data, bridge, task) {
 
   const durationMs = sessionDurationMs(cost, bridge);
   const sessionLine = render.buildSessionLine({
-    model: data.model?.display_name,
-    effort: data.effort?.level,
+    model,
+    effort: displayText(data.effort?.level),
     fastMode: data.fast_mode === true,
     ctxBar: buildContextBar(remaining, render.G),
     ctxWindowSize: data.context_window?.context_window_size,
@@ -144,18 +164,42 @@ function buildUsageLines(data, bridge, task) {
     linesAdded: cost.total_lines_added || 0,
     linesRemoved: cost.total_lines_removed || 0,
     durationMs,
-    task,
+    task: taskLabel,
   });
 
   const plugins = render.readInstalledPlugins(undefined, data.workspace?.current_dir || process.cwd());
   const eccLine = render.buildEccLine({
-    eccVersion: getEccVersion(plugins),
+    eccVersion: displayText(getEccVersion(plugins)),
     hooks: render.getHooksSummary(),
-    plugins,
+    plugins: plugins.map(p => ({ name: displayText(p.name), version: displayText(p.version) })),
     dirname,
   });
 
   return [usageLine, sessionLine, eccLine].filter(Boolean);
+}
+
+function writeStatusline(output) {
+  const plain = process.env.NO_COLOR !== undefined || process.env.TERM === 'dumb';
+  process.stdout.write(plain ? stripVTControlCharacters(output) : output);
+}
+
+function bridgeMetrics(bridge) {
+  if (!bridge) return '';
+  const parts = [];
+  if (Number.isFinite(bridge.total_cost_usd) && bridge.total_cost_usd > 0) {
+    parts.push(`$${bridge.total_cost_usd.toFixed(2)}`);
+  }
+  if (Number.isSafeInteger(bridge.tool_count) && bridge.tool_count > 0) {
+    parts.push(`${bridge.tool_count}t`);
+  }
+  if (Number.isSafeInteger(bridge.files_modified_count) && bridge.files_modified_count > 0) {
+    parts.push(`${bridge.files_modified_count}f`);
+  }
+  const dur = formatDuration(bridge.first_timestamp);
+  if (dur !== '?') {
+    parts.push(dur);
+  }
+  return parts.length ? `\x1b[38;5;117m${parts.join(' ')}\x1b[0m` : '';
 }
 
 function runStatusline() {
@@ -171,10 +215,10 @@ function runStatusline() {
     clearTimeout(stdinTimeout);
     try {
       const data = JSON.parse(input);
-      const model = data.model?.display_name || 'Claude';
+      const model = displayText(data.model?.display_name) || 'Claude';
       const dir = data.workspace?.current_dir || process.cwd();
       const session = data.session_id || '';
-      const remaining = data.context_window?.remaining_percentage;
+      const remaining = contextRemaining(data.context_window);
 
       const sessionId = sanitizeSessionId(session);
       const bridge = sessionId ? readBridge(sessionId) : null;
@@ -192,48 +236,28 @@ function runStatusline() {
       const task = sessionId ? readCurrentTask(sessionId) : '';
 
       if (process.env.ECC_STATUSLINE_USAGE === '1') {
-        process.stdout.write(buildUsageLines(data, bridge, task).join('\n'));
+        writeStatusline(buildUsageLines(data, bridge, task).join('\n'));
         return;
       }
 
-      // Metrics from bridge
-      let metricsStr = '';
-      if (bridge) {
-        const parts = [];
-        if (bridge.total_cost_usd > 0) {
-          parts.push(`$${bridge.total_cost_usd.toFixed(2)}`);
-        }
-        if (bridge.tool_count > 0) {
-          parts.push(`${bridge.tool_count}t`);
-        }
-        if (bridge.files_modified_count > 0) {
-          parts.push(`${bridge.files_modified_count}f`);
-        }
-        const dur = formatDuration(bridge.first_timestamp);
-        if (dur !== '?') {
-          parts.push(dur);
-        }
-        if (parts.length > 0) {
-          metricsStr = `\x1b[38;5;117m${parts.join(' ')}\x1b[0m`;
-        }
-      }
+      const metricsStr = bridgeMetrics(bridge);
 
       // Context bar
       const ctx = buildContextBar(remaining);
 
       // Build output
-      const dirname = path.basename(dir);
+      const dirname = displayText(path.basename(dir));
       const segments = [`\x1b[2m${model}\x1b[0m`];
 
       if (task) {
-        segments.push(`\x1b[1;97m${task}\x1b[0m`);
+        segments.push(`\x1b[1;97m${displayText(task)}\x1b[0m`);
       }
       if (metricsStr) {
         segments.push(metricsStr);
       }
       segments.push(`\x1b[2m${dirname}\x1b[0m`);
 
-      process.stdout.write(segments.join(' \x1b[2m\u2502\x1b[0m ') + ctx);
+      writeStatusline(segments.join(' \x1b[2m\u2502\x1b[0m ') + ctx);
     } catch {
       // Silent fail
     }

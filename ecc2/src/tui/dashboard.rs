@@ -9,7 +9,7 @@ use ratatui::{
 };
 use regex::Regex;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::time::UNIX_EPOCH;
+use std::time::{Instant, UNIX_EPOCH};
 
 use super::widgets::{budget_state, format_currency, format_token_count, BudgetState, TokenMeter};
 use crate::comms;
@@ -175,8 +175,7 @@ pub struct Dashboard {
     active_completion_popup: Option<SessionCompletionSummary>,
     queued_completion_popups: VecDeque<SessionCompletionSummary>,
     session_table_state: TableState,
-    last_cost_metrics_signature: Option<(u64, u128)>,
-    last_tool_activity_signature: Option<(u64, u128)>,
+    metrics_import: MetricsImport,
     last_budget_alert_state: BudgetState,
     last_session_states: HashMap<String, SessionState>,
     last_seen_approval_message_id: Option<i64>,
@@ -530,16 +529,9 @@ impl Dashboard {
     /// Builds the dashboard and hydrates its initial bounded output snapshot.
     pub fn new(db: StateStore, cfg: Config) -> Self {
         let pane_size_percent = configured_pane_size(&cfg, cfg.pane_layout);
-        let initial_cost_metrics_signature = metrics_file_signature(&cfg.cost_metrics_path());
-        let initial_tool_activity_signature =
-            metrics_file_signature(&cfg.tool_activity_metrics_path());
         let _ = db.refresh_session_durations();
-        if initial_cost_metrics_signature.is_some() {
-            let _ = db.sync_cost_tracker_metrics(&cfg.cost_metrics_path());
-        }
-        if initial_tool_activity_signature.is_some() {
-            let _ = db.sync_tool_activity_metrics(&cfg.tool_activity_metrics_path());
-        }
+        let mut metrics_import = MetricsImport::default();
+        metrics_import.refresh(&db, &cfg);
         let sessions = db.list_sessions().unwrap_or_default();
         let session_harnesses = load_session_harnesses(&db, &cfg, &sessions);
         let initial_session_states = sessions
@@ -633,8 +625,7 @@ impl Dashboard {
             active_completion_popup: None,
             queued_completion_popups: VecDeque::new(),
             session_table_state,
-            last_cost_metrics_signature: initial_cost_metrics_signature,
-            last_tool_activity_signature: initial_tool_activity_signature,
+            metrics_import,
             last_budget_alert_state: BudgetState::Normal,
             last_session_states: initial_session_states,
             last_seen_approval_message_id: initial_approval_message_id,
@@ -2283,6 +2274,7 @@ impl Dashboard {
     pub fn toggle_output_mode(&mut self) {
         match self.output_mode {
             OutputMode::SessionOutput => {
+                self.sync_selected_worktree_patch();
                 if self.selected_diff_patch.is_some() || self.selected_diff_summary.is_some() {
                     self.output_mode = OutputMode::WorktreeDiff;
                     self.selected_pane = Pane::Output;
@@ -2314,9 +2306,9 @@ impl Dashboard {
                 self.set_operator_note("showing session output".to_string());
             }
             OutputMode::GitStatus => {
+                self.output_mode = OutputMode::GitPatch;
                 self.sync_selected_git_patch();
                 if self.selected_git_patch.is_some() {
-                    self.output_mode = OutputMode::GitPatch;
                     self.selected_pane = Pane::Output;
                     self.output_follow = false;
                     self.output_scroll_offset = self.current_diff_hunk_offset();
@@ -4034,27 +4026,7 @@ impl Dashboard {
             tracing::warn!("Failed to refresh session durations: {error}");
         }
 
-        let metrics_path = self.cfg.cost_metrics_path();
-        let signature = metrics_file_signature(&metrics_path);
-        if signature != self.last_cost_metrics_signature {
-            self.last_cost_metrics_signature = signature;
-            if signature.is_some() {
-                if let Err(error) = self.db.sync_cost_tracker_metrics(&metrics_path) {
-                    tracing::warn!("Failed to sync cost tracker metrics: {error}");
-                }
-            }
-        }
-
-        let activity_path = self.cfg.tool_activity_metrics_path();
-        let activity_signature = metrics_file_signature(&activity_path);
-        if activity_signature != self.last_tool_activity_signature {
-            self.last_tool_activity_signature = activity_signature;
-            if activity_signature.is_some() {
-                if let Err(error) = self.db.sync_tool_activity_metrics(&activity_path) {
-                    tracing::warn!("Failed to sync tool activity metrics: {error}");
-                }
-            }
-        }
+        self.metrics_import.refresh(&self.db, &self.cfg);
 
         let heartbeat_enforcement = match manager::enforce_session_heartbeats(&self.db, &self.cfg) {
             Ok(outcome) => Some(outcome),
@@ -4706,6 +4678,44 @@ impl Dashboard {
         self.selected_diff_preview = worktree
             .and_then(|worktree| worktree::diff_file_preview(worktree, MAX_DIFF_PREVIEW_LINES).ok())
             .unwrap_or_default();
+        self.selected_merge_readiness =
+            worktree.and_then(|worktree| worktree::merge_readiness(worktree).ok());
+        self.selected_conflict_protocol = session.and_then(|selected_session| {
+            worktree
+                .zip(self.selected_merge_readiness.as_ref())
+                .and_then(|(worktree, merge_readiness)| {
+                    build_conflict_protocol(&selected_session.id, worktree, merge_readiness)
+                })
+                .or_else(|| {
+                    let incidents = self
+                        .db
+                        .list_open_conflict_incidents_for_session(&selected_session.id, 5)
+                        .unwrap_or_default();
+                    build_session_conflict_protocol(&selected_session.id, &incidents)
+                })
+        });
+        if self.output_mode == OutputMode::WorktreeDiff {
+            self.sync_selected_worktree_patch();
+            if self.selected_diff_patch.is_none() {
+                self.output_mode = OutputMode::SessionOutput;
+            }
+        }
+        if self.output_mode == OutputMode::ConflictProtocol
+            && self.selected_conflict_protocol.is_none()
+        {
+            self.output_mode = OutputMode::SessionOutput;
+        }
+        self.sync_selected_git_status();
+        if self.output_mode == OutputMode::GitPatch {
+            self.sync_selected_git_patch();
+        }
+    }
+
+    fn sync_selected_worktree_patch(&mut self) {
+        let worktree = self
+            .sessions
+            .get(self.selected_session)
+            .and_then(|session| session.worktree.as_ref());
         self.selected_diff_patch = worktree.and_then(|worktree| {
             worktree::diff_patch_preview(worktree, MAX_DIFF_PATCH_LINES)
                 .ok()
@@ -4724,32 +4734,6 @@ impl Dashboard {
         if self.selected_diff_hunk >= self.current_diff_hunk_offsets().len() {
             self.selected_diff_hunk = 0;
         }
-        self.selected_merge_readiness =
-            worktree.and_then(|worktree| worktree::merge_readiness(worktree).ok());
-        self.selected_conflict_protocol = session.and_then(|selected_session| {
-            worktree
-                .zip(self.selected_merge_readiness.as_ref())
-                .and_then(|(worktree, merge_readiness)| {
-                    build_conflict_protocol(&selected_session.id, worktree, merge_readiness)
-                })
-                .or_else(|| {
-                    let incidents = self
-                        .db
-                        .list_open_conflict_incidents_for_session(&selected_session.id, 5)
-                        .unwrap_or_default();
-                    build_session_conflict_protocol(&selected_session.id, &incidents)
-                })
-        });
-        if self.output_mode == OutputMode::WorktreeDiff && self.selected_diff_patch.is_none() {
-            self.output_mode = OutputMode::SessionOutput;
-        }
-        if self.output_mode == OutputMode::ConflictProtocol
-            && self.selected_conflict_protocol.is_none()
-        {
-            self.output_mode = OutputMode::SessionOutput;
-        }
-        self.sync_selected_git_status();
-        self.sync_selected_git_patch();
     }
 
     fn sync_selected_git_status(&mut self) {
@@ -4834,6 +4818,8 @@ impl Dashboard {
     fn refresh_after_git_status_action(&mut self, preferred_path: Option<&str>) {
         let keep_patch_view = self.output_mode == OutputMode::GitPatch;
         let preferred_hunk = self.selected_git_patch_hunk;
+        // Refresh the status list before generating a patch for the preferred path.
+        self.output_mode = OutputMode::GitStatus;
         self.refresh();
         self.selected_pane = Pane::Output;
         self.output_follow = false;
@@ -4846,12 +4832,14 @@ impl Dashboard {
                 self.selected_git_status = index;
             }
         }
-        self.sync_selected_git_patch();
-        if keep_patch_view && self.selected_git_patch.is_some() {
+        if keep_patch_view {
             self.output_mode = OutputMode::GitPatch;
-            let max_index = self.current_diff_hunk_offsets().len().saturating_sub(1);
-            self.selected_git_patch_hunk = preferred_hunk.min(max_index);
-            self.output_scroll_offset = self.current_diff_hunk_offset();
+            self.sync_selected_git_patch();
+            if self.selected_git_patch.is_some() {
+                let max_index = self.current_diff_hunk_offsets().len().saturating_sub(1);
+                self.selected_git_patch_hunk = preferred_hunk.min(max_index);
+                self.output_scroll_offset = self.current_diff_hunk_offset();
+            }
         } else {
             self.output_mode = OutputMode::GitStatus;
         }
@@ -9477,6 +9465,64 @@ fn format_duration(duration_secs: u64) -> String {
     format!("{hours:02}:{minutes:02}:{seconds:02}")
 }
 
+#[derive(Default)]
+struct MetricsImport {
+    cost: MetricsLog,
+    tool_activity: MetricsLog,
+}
+
+impl MetricsImport {
+    fn refresh(&mut self, db: &StateStore, cfg: &Config) {
+        self.cost
+            .refresh(&cfg.cost_metrics_path(), "cost tracker", |path| {
+                db.sync_cost_tracker_metrics(path)
+            });
+        self.tool_activity
+            .refresh(&cfg.tool_activity_metrics_path(), "tool activity", |path| {
+                db.sync_tool_activity_metrics(path)
+            });
+    }
+}
+
+#[derive(Default)]
+struct MetricsLog {
+    imported_signature: Option<(u64, u128)>,
+    retry_after: Option<Instant>,
+}
+
+impl MetricsLog {
+    fn refresh(
+        &mut self,
+        path: &std::path::Path,
+        label: &str,
+        import: impl FnOnce(&std::path::Path) -> anyhow::Result<()>,
+    ) {
+        let signature = metrics_file_signature(path);
+        if signature.is_none() {
+            *self = Self::default();
+            return;
+        }
+        if signature == self.imported_signature
+            || self
+                .retry_after
+                .is_some_and(|deadline| Instant::now() < deadline)
+        {
+            return;
+        }
+
+        if let Err(error) = import(path) {
+            // An import can update some rows before failing. Only trust the
+            // signature again after a complete replay, and back off between retries.
+            self.imported_signature = None;
+            self.retry_after = Some(Instant::now() + std::time::Duration::from_secs(1));
+            tracing::warn!("Failed to sync {label} metrics: {error}");
+        } else {
+            self.imported_signature = signature;
+            self.retry_after = None;
+        }
+    }
+}
+
 fn metrics_file_signature(path: &std::path::Path) -> Option<(u64, u128)> {
     let metadata = std::fs::metadata(path).ok()?;
     let modified = metadata
@@ -9852,26 +9898,35 @@ mod tests {
     }
 
     #[test]
-    fn toggle_output_mode_switches_to_worktree_diff_preview() {
-        let mut dashboard = test_dashboard(
-            vec![sample_session(
-                "focus-12345678",
-                "planner",
-                SessionState::Running,
-                Some("ecc/focus"),
-                512,
-                42,
-            )],
-            0,
+    fn toggle_output_mode_switches_to_worktree_diff_preview() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("ecc2-worktree-diff-view-{}", Uuid::new_v4()));
+        init_git_repo(&root)?;
+        run_git(&root, &["branch", "-M", "main"])?;
+        fs::write(root.join("README.md"), "new line\n")?;
+
+        let mut session = sample_session(
+            "focus-12345678",
+            "planner",
+            SessionState::Running,
+            Some("ecc/focus"),
+            512,
+            42,
         );
-        dashboard.selected_diff_summary = Some("1 file changed".to_string());
-        dashboard.selected_diff_patch = Some(
-            "--- Branch diff vs main ---\ndiff --git a/src/lib.rs b/src/lib.rs\n@@ -1 +1 @@\n-old line\n+new line".to_string(),
-        );
+        session.working_dir = root.clone();
+        session.worktree = Some(WorktreeInfo {
+            path: root.clone(),
+            branch: "main".to_string(),
+            base_branch: "main".to_string(),
+        });
+        let mut dashboard = test_dashboard(vec![session.clone()], 0);
+        dashboard.db.insert_session(&session)?;
+        worktree::reset_patch_call_counts();
 
         dashboard.toggle_output_mode();
 
         assert_eq!(dashboard.output_mode, OutputMode::WorktreeDiff);
+        assert_eq!(worktree::diff_patch_preview_call_count(), 1);
+        assert_eq!(worktree::git_status_patch_view_call_count(), 0);
         assert_eq!(
             dashboard.operator_note.as_deref(),
             Some("showing selected worktree diff")
@@ -9880,8 +9935,68 @@ mod tests {
         assert!(rendered.contains("Diff"));
         assert!(rendered.contains("Removals"));
         assert!(rendered.contains("Additions"));
-        assert!(rendered.contains("-old line"));
+        assert!(rendered.contains("-hello"));
         assert!(rendered.contains("+new line"));
+
+        fs::write(root.join("README.md"), "refreshed worktree line\n")?;
+        worktree::reset_patch_call_counts();
+        dashboard.refresh();
+        assert_eq!(dashboard.output_mode, OutputMode::WorktreeDiff);
+        assert_eq!(worktree::diff_patch_preview_call_count(), 1);
+        assert_eq!(worktree::git_status_patch_view_call_count(), 0);
+        let rendered = dashboard.rendered_output_text(180, 30);
+        assert!(rendered.contains("+refreshed worktree line"));
+        assert!(!rendered.contains("+new line"));
+
+        fs::write(root.join("README.md"), "hello\n")?;
+        dashboard.refresh();
+        assert_eq!(dashboard.output_mode, OutputMode::SessionOutput);
+
+        let _ = fs::remove_dir_all(root);
+        Ok(())
+    }
+
+    #[test]
+    fn refresh_skips_hidden_patches_in_session_output_and_git_status() -> Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("ecc2-hidden-patch-refresh-{}", Uuid::new_v4()));
+        init_git_repo(&root)?;
+        run_git(&root, &["branch", "-M", "main"])?;
+        fs::write(root.join("README.md"), "changed but not previewed\n")?;
+
+        let mut session = sample_session(
+            "focus-12345678",
+            "planner",
+            SessionState::Running,
+            Some("ecc/focus"),
+            512,
+            42,
+        );
+        session.working_dir = root.clone();
+        session.worktree = Some(WorktreeInfo {
+            path: root.clone(),
+            branch: "main".to_string(),
+            base_branch: "main".to_string(),
+        });
+        let mut dashboard = test_dashboard(vec![session.clone()], 0);
+        dashboard.db.insert_session(&session)?;
+        assert_eq!(dashboard.output_mode, OutputMode::SessionOutput);
+
+        for mode in [OutputMode::SessionOutput, OutputMode::GitStatus] {
+            if mode == OutputMode::GitStatus {
+                dashboard.toggle_git_status_mode();
+            }
+            worktree::reset_patch_call_counts();
+            dashboard.refresh();
+            dashboard.refresh();
+            assert_eq!(dashboard.output_mode, mode);
+            assert_eq!(worktree::diff_patch_preview_call_count(), 0, "{mode:?}");
+            assert_eq!(worktree::git_status_patch_view_call_count(), 0, "{mode:?}");
+            assert_eq!(dashboard.selected_git_status_entries.len(), 1);
+        }
+
+        let _ = fs::remove_dir_all(root);
+        Ok(())
     }
 
     #[test]
@@ -9968,6 +10083,7 @@ mod tests {
     fn toggle_output_mode_from_git_status_opens_selected_file_patch() -> Result<()> {
         let root = std::env::temp_dir().join(format!("ecc2-git-patch-view-{}", Uuid::new_v4()));
         init_git_repo(&root)?;
+        run_git(&root, &["branch", "-M", "main"])?;
         fs::write(
             root.join("README.md"),
             "line 1\nline 2\nline 3\nline 4\nline 5\nline 6 updated\n",
@@ -9992,9 +10108,12 @@ mod tests {
         dashboard.db.insert_session(&stored)?;
 
         dashboard.toggle_git_status_mode();
+        worktree::reset_patch_call_counts();
         dashboard.toggle_output_mode();
 
         assert_eq!(dashboard.output_mode, OutputMode::GitPatch);
+        assert_eq!(worktree::diff_patch_preview_call_count(), 0);
+        assert_eq!(worktree::git_status_patch_view_call_count(), 1);
         assert_eq!(
             dashboard.operator_note.as_deref(),
             Some("showing selected file patch")
@@ -10003,6 +10122,20 @@ mod tests {
         let rendered = dashboard.rendered_output_text(180, 30);
         assert!(rendered.contains("Git patch README.md"));
         assert!(rendered.contains("+line 6 updated"));
+
+        fs::write(root.join("README.md"), "refreshed selected file line\n")?;
+        worktree::reset_patch_call_counts();
+        dashboard.refresh();
+        assert_eq!(dashboard.output_mode, OutputMode::GitPatch);
+        assert_eq!(worktree::diff_patch_preview_call_count(), 0);
+        assert_eq!(worktree::git_status_patch_view_call_count(), 1);
+        let rendered = dashboard.rendered_output_text(180, 30);
+        assert!(rendered.contains("+refreshed selected file line"));
+        assert!(!rendered.contains("+line 6 updated"));
+
+        fs::write(root.join("README.md"), "hello\n")?;
+        dashboard.refresh();
+        assert_eq!(dashboard.output_mode, OutputMode::GitStatus);
 
         let _ = fs::remove_dir_all(root);
         Ok(())
@@ -10050,7 +10183,10 @@ mod tests {
 
         dashboard.toggle_git_status_mode();
         dashboard.toggle_output_mode();
+        worktree::reset_patch_call_counts();
         dashboard.stage_selected_git_status();
+
+        assert_eq!(worktree::git_status_patch_view_call_count(), 1);
 
         assert_eq!(dashboard.output_mode, OutputMode::GitPatch);
         assert_eq!(
@@ -10278,7 +10414,7 @@ diff --git a/src/lib.rs b/src/lib.rs\n\
         dashboard.selected_diff_hunk_offsets_split =
             build_worktree_diff_columns(&patch, dashboard.theme_palette()).hunk_offsets;
         dashboard.selected_diff_hunk_offsets_unified = build_unified_diff_hunk_offsets(&patch);
-        dashboard.toggle_output_mode();
+        dashboard.output_mode = OutputMode::WorktreeDiff;
 
         dashboard.toggle_diff_view_mode();
 
@@ -12645,6 +12781,114 @@ diff --git a/src/lib.rs b/src/lib.rs
         assert_eq!(dashboard.sessions[0].metrics.files_changed, 1);
 
         let _ = fs::remove_dir_all(tempdir);
+    }
+
+    #[test]
+    fn refresh_retries_unchanged_metrics_after_startup_and_runtime_failures() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("ecc2-metrics-retry-{}", Uuid::new_v4()));
+        fs::create_dir_all(root.join("metrics"))?;
+        let cfg = build_config(&root);
+        let db = StateStore::open(&cfg.db_path)?;
+        let mut session =
+            sample_session("retry-session", "claude", SessionState::Running, None, 0, 0);
+        session.metrics = SessionMetrics::default();
+        db.insert_session(&session)?;
+        let connection = rusqlite::Connection::open(&cfg.db_path)?;
+        let count_events = || {
+            connection.query_row(
+                "SELECT COUNT(*) FROM tool_log WHERE session_id = 'retry-session'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+        };
+        let reject_imports = |blocked_event| {
+            format!(
+                "
+            CREATE TRIGGER reject_cost_import BEFORE UPDATE OF input_tokens ON sessions
+            BEGIN SELECT RAISE(ABORT, 'temporary cost import failure'); END;
+            CREATE TRIGGER reject_activity_import BEFORE INSERT ON tool_log
+            WHEN NEW.hook_event_id = 'retry-{blocked_event}'
+            BEGIN SELECT RAISE(ABORT, 'temporary activity import failure'); END;
+        "
+            )
+        };
+        let cost_path = cfg.cost_metrics_path();
+        let activity_path = cfg.tool_activity_metrics_path();
+        let cost_row = "{\"session_id\":\"retry-session\",\"input_tokens\":100,\"output_tokens\":25,\"estimated_cost_usd\":0.1}\n";
+        let activity_row = |id| {
+            format!(
+            "{{\"id\":\"retry-{id}\",\"session_id\":\"retry-session\",\"tool_name\":\"Read\",\"input_summary\":\"Read README.md\",\"file_paths\":[\"README.md\"],\"timestamp\":\"2026-04-09T00:00:00Z\"}}\n"
+        )
+        };
+        let activity_rows = |count| (1..=count).map(activity_row).collect::<String>();
+        fs::write(&cost_path, cost_row.repeat(2))?;
+        fs::write(&activity_path, activity_rows(2))?;
+        connection.execute_batch(&reject_imports(2))?;
+        let mut dashboard = Dashboard::new(db, cfg);
+
+        for expected_calls in [2_u64, 4] {
+            if expected_calls == 4 {
+                // A changed feed starts another import while the database is
+                // temporarily rejecting writes, exercising the runtime path.
+                connection.execute_batch(&reject_imports(4))?;
+                fs::write(&cost_path, cost_row.repeat(4))?;
+                fs::write(&activity_path, activity_rows(4))?;
+                dashboard.refresh();
+            }
+            let previous_calls = expected_calls - 2;
+            assert_eq!(
+                dashboard.sessions[0].metrics.input_tokens,
+                previous_calls * 100
+            );
+            assert_eq!(dashboard.sessions[0].metrics.tool_calls, previous_calls);
+            assert_eq!(count_events()?, (expected_calls - 1) as i64);
+            connection.execute_batch(
+                "DROP TRIGGER reject_cost_import; DROP TRIGGER reject_activity_import;",
+            )?;
+
+            // Keep both JSONL feeds untouched and control the retry window
+            // directly so a slow test machine cannot expire it between steps.
+            let later = Instant::now() + std::time::Duration::from_secs(60);
+            for log in [
+                &mut dashboard.metrics_import.cost,
+                &mut dashboard.metrics_import.tool_activity,
+            ] {
+                assert!(log.retry_after.is_some());
+                log.retry_after = Some(later);
+            }
+            dashboard.refresh();
+            assert_eq!(
+                dashboard.sessions[0].metrics.input_tokens,
+                previous_calls * 100
+            );
+            assert_eq!(dashboard.sessions[0].metrics.tool_calls, previous_calls);
+            let now = Instant::now();
+            dashboard.metrics_import.cost.retry_after = Some(now);
+            dashboard.metrics_import.tool_activity.retry_after = Some(now);
+            dashboard.refresh();
+
+            assert_eq!(
+                dashboard.sessions[0].metrics.input_tokens,
+                expected_calls * 100
+            );
+            assert_eq!(
+                dashboard.sessions[0].metrics.output_tokens,
+                expected_calls * 25
+            );
+            assert_eq!(dashboard.sessions[0].metrics.tool_calls, expected_calls);
+            assert_eq!(dashboard.sessions[0].metrics.files_changed, 1);
+            dashboard.refresh();
+            assert_eq!(
+                count_events()?,
+                expected_calls as i64,
+                "retry must not duplicate tool events"
+            );
+        }
+
+        drop(dashboard);
+        drop(connection);
+        fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]
@@ -15335,8 +15579,7 @@ diff --git a/src/lib.rs b/src/lib.rs
             active_completion_popup: None,
             queued_completion_popups: VecDeque::new(),
             session_table_state,
-            last_cost_metrics_signature: None,
-            last_tool_activity_signature: None,
+            metrics_import: MetricsImport::default(),
             last_budget_alert_state: BudgetState::Normal,
             last_session_states,
             last_seen_approval_message_id: None,

@@ -18,7 +18,7 @@ redis.port=6379
 ```
 
 ### Server-Sent Events (SSE)
-Built-in support for real-time push. The `HttpServer` automatically handles the SSE lifecycle when it detects the `Accept: text/event-stream` header. Connections are tracked by session ID in `SSEPushManager`.
+Built-in support for real-time push. The `HttpServer` automatically handles the SSE lifecycle when it detects the `Accept: text/event-stream` header. Connections are tracked by session ID in `SSEPushManager`. A client is deregistered when it disconnects, and all clients are closed when the server shuts down.
 
 ### Outbound Networking
 Use `URLRequest` and `HTTPHandler` for making HTTP requests to external services.
@@ -39,11 +39,28 @@ public String echo() {
 ### Session Management
 ```java
 @Action(value = "login", mode = Mode.HTTP_POST)
-public String login(Request<?, ?> request) {
-    request.getSession().setAttribute("userId", "42");
+public String login(Request<?, ?> request) throws ApplicationException {
+    String userId = authenticate(request.getParameter("username"), request.getParameter("password"));
+    if (userId == null) throw new ApplicationException("Invalid credentials", 401);
+
+    // New server-issued id on privilege change; attributes are kept and the cookie is resent.
+    request.regenerateSession().setAttribute("userId", userId);
     return "Logged in";
 }
 ```
+
+- Session ids are issued by the server only. A `JSESSIONID` the client made up is ignored and a new session is created.
+- Call `regenerateSession()` on login, logout and role changes, before the response headers are sent.
+- Writing an attribute refreshes the session's expiry.
+
+### Error Status Codes
+- Throw `new ApplicationException(message, status)` to choose the HTTP status (for example 401, 404); it is kept.
+- Malformed arguments (for example a path segment that is not a valid `int`) return 400.
+- Outside `system.environment=development`, 5xx bodies are a generic `Internal Server Error`; the full error is logged. 4xx messages are sent as written, so keep internal details out of them.
+
+### Request Limits
+- Request bodies larger than `default.http.max_content_length` (bytes, default 4 MB) are rejected with 413. Raise it for large uploads.
+- The request language (the `language` context attribute) must be one of the framework's `Language` values; anything else falls back to `default.language`.
 
 ### Server-Sent Events (SSE)
 ```java

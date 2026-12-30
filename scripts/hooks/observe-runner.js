@@ -194,6 +194,7 @@ if (require.main === module) {
 }
 
 module.exports = {
+  DEFAULT_TIMEOUT_MS,
   OBSERVE_RELATIVE_PATH,
   findShellBinary,
   getPhaseFromHookId,

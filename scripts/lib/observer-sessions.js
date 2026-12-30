@@ -42,11 +42,17 @@ function readProjectRegistry() {
 }
 
 function runGit(args, cwd) {
+  const deadline = Number(process.env.ECC_HOOK_DEADLINE_MS);
+  const bounded = Number.isSafeInteger(deadline) && deadline > 0;
+  const remaining = deadline - Date.now();
+  if (bounded && remaining <= 0) throw new Error('Observer Git deadline expired');
   const result = spawnSync('git', args, {
     cwd,
     encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore']
+    stdio: ['ignore', 'pipe', 'ignore'],
+    ...(bounded ? { timeout: Math.min(remaining, 300000), killSignal: 'SIGKILL' } : {})
   });
+  if (bounded && result.error?.code === 'ETIMEDOUT') throw new Error('Observer Git deadline expired');
   if (result.status !== 0) return '';
   return (result.stdout || '').trim();
 }
@@ -258,6 +264,20 @@ function listSessionLeases(context) {
     .map(name => path.join(leaseDir, name));
 }
 
+function removeSessionLeaseEverywhere(rawSessionId) {
+  const sessionId = resolveSessionId(rawSessionId);
+  if (!sessionId) return 0;
+  const projectsDir = getProjectsDir();
+  if (!fs.existsSync(projectsDir)) return 0;
+  let removed = 0;
+  for (const entry of fs.readdirSync(projectsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !isSafeProjectId(entry.name)) continue;
+    const context = { projectId: entry.name, projectDir: path.join(getProjectsDir(), entry.name) };
+    if (removeSessionLease(context, sessionId)) removed += 1;
+  }
+  return removed;
+}
+
 function stopObserverForContext(context) {
   const pidFile = getObserverPidFile(context);
   if (!fs.existsSync(pidFile)) return false;
@@ -296,6 +316,7 @@ module.exports = {
   getSessionLeaseDir,
   writeSessionLease,
   removeSessionLease,
+  removeSessionLeaseEverywhere,
   listSessionLeases,
   stopObserverForContext,
   resolveSessionId

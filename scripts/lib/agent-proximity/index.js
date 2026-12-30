@@ -12,10 +12,16 @@
  */
 
 const crypto = require('crypto');
+const path = require('path');
 const { advise, collisionRisk, DEFAULTS } = require('./distance');
 const { buildDependencyGraph, buildDependencyGraphFromSources } = require('./graph');
 
 const { normalizePath, segments } = require('./distance')._internal;
+
+function canonicalPath(filePath) {
+  const normalized = normalizePath(filePath);
+  return normalized && path.posix.normalize(normalized);
+}
 
 /**
  * Deterministic hash of a string to a unit-ish vector in R^dims (components in
@@ -40,7 +46,7 @@ function hashVec(str, dims) {
  * wants the visualization to show.
  */
 function fileCoordinate(filePath, dims = 3) {
-  const segs = segments(filePath);
+  const segs = segments(canonicalPath(filePath));
   const v = new Array(dims).fill(0);
   let prefix = '';
   for (let i = 0; i < segs.length; i += 1) {
@@ -58,11 +64,15 @@ function fileCoordinate(filePath, dims = 3) {
  * closer in space — the dependency channel made visible.
  */
 function smoothByDependency(coords, graph, alpha = 0.35) {
-  const adj = (graph && graph.adjacency) || {};
+  const adj = Object.create(null);
+  for (const [file, edges] of Object.entries((graph && graph.adjacency) || {})) {
+    const key = canonicalPath(file);
+    adj[key] = [...new Set([...(adj[key] || []), ...edges.map(canonicalPath)])];
+  }
   const out = {};
   for (const file of Object.keys(coords)) {
     const base = coords[file];
-    const neighbours = (adj[file] || []).map(normalizePath).filter(n => coords[n]);
+    const neighbours = (adj[canonicalPath(file)] || []).map(canonicalPath).filter(n => coords[n]);
     if (neighbours.length === 0) {
       out[file] = base.slice();
       continue;
@@ -80,7 +90,7 @@ function weightedCentroid(files, fileCoords, dims) {
   const v = new Array(dims).fill(0);
   let wsum = 0;
   for (const f of files) {
-    const c = fileCoords[normalizePath(f.path)];
+    const c = fileCoords[canonicalPath(f.path)];
     if (!c) continue;
     const w = f.weight ?? 1;
     for (let d = 0; d < dims; d += 1) v[d] += c[d] * w;
@@ -100,7 +110,7 @@ function embedAgents(agents, graph = {}, options = {}) {
   const fileCoords = {};
   for (const agent of agents) {
     for (const f of agent.files || []) {
-      const p = normalizePath(f.path);
+      const p = canonicalPath(f.path);
       if (!fileCoords[p]) fileCoords[p] = fileCoordinate(p, dims);
     }
   }

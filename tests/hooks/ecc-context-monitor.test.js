@@ -37,6 +37,24 @@ function withEnv(name, value, fn) {
   }
 }
 
+// Settings that change how the context gate sizes the window or picks its
+// thresholds. A host harness can export them (Claude Code sets
+// CLAUDE_CODE_AUTO_COMPACT_WINDOW, for example), which would move the gate
+// band under the gate tests. Clear them so those tests see the defaults.
+const HOST_CONTEXT_WINDOW_ENV = [
+  'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
+  'ECC_CONTEXT_WINDOW_TOKENS',
+  'ECC_CONTEXT_GATE_PCT',
+  'ECC_CONTEXT_GATE_EMERGENCY_PCT',
+  'ECC_DISABLED_HOOKS'
+];
+
+function withoutHostContextWindowEnv(fn) {
+  return withEnv('ECC_HOOKS_ENABLED', 'true', () => withEnv('ECC_HOOK_PROFILE', 'standard', () =>
+    HOST_CONTEXT_WINDOW_ENV.reduceRight((next, name) => () => withEnv(name, undefined, next), fn)()
+  ));
+}
+
 function runTests() {
   console.log('\n=== Testing ecc-context-monitor.js ===\n');
 
@@ -166,7 +184,7 @@ function runTests() {
         // gateOwnsTranscript reads process.env — enforcement is opt-in.
         process.env.ECC_CONTEXT_GATE_MODE = 'enforce';
         writeBridgeAtomic(sessionId, { context_remaining_pct: 8, last_timestamp: new Date().toISOString() });
-        const result = run(input);
+        const result = withoutHostContextWindowEnv(() => run(input));
         assert.strictEqual(result, input, 'Monitor must defer to the confirmed-active gate');
       } finally {
         if (originalMode === undefined) delete process.env.ECC_CONTEXT_GATE_MODE;
@@ -201,7 +219,7 @@ function runTests() {
       try {
         delete process.env.ECC_CONTEXT_GATE_MODE;
         writeBridgeAtomic(sessionId, { context_remaining_pct: 8, last_timestamp: new Date().toISOString() });
-        const result = JSON.parse(run(input));
+        const result = withoutHostContextWindowEnv(() => JSON.parse(run(input)));
         assert.ok(
           result.hookSpecificOutput.additionalContext.includes('CONTEXT CRITICAL'),
           'Critical warning must stand on a default install (advisory gate)'

@@ -112,7 +112,7 @@ test('actual registry: suggestions need a name or trigger anchor like implicit a
     store.applyStore({ stateRoot, target: 'claude' });
     routing.writeRoutingIndex({ stateRoot });
     const index = routing.readRoutingIndex(stateRoot);
-    assert.deepEqual(routing.suggestContext(index, 'two services both think they own the same record'), []);
+    assert.deepEqual(routing.suggestContext(index, 'two services both report a paper jam'), []);
     assert.equal(routing.suggestContext(index, 'add keyboard focus handling to our react settings form')[0].id, 'skill:frontend-a11y');
   } finally { fs.rmSync(parent, { recursive: true, force: true }); }
 });
@@ -275,3 +275,13 @@ test('one weak name-term overlap is ranking noise rather than a suggestion', () 
   const index = { entries: [{ id: 'skill:schema-tool', name: 'schema-tool', description: 'Generic helper' }] };
   assert.deepEqual(routing.suggestContext(index, 'migrate schema records carefully'), []);
 });
+
+test('an intact index built under another routing policy reads as stale, not corrupt', () => fixture(({ repoRoot, stateRoot }) => {
+  store.applyStore({ repoRoot, stateRoot, target: 'claude' });
+  routing.writeRoutingIndex({ repoRoot, stateRoot });
+  const { ROUTING_POLICY_VERSION } = require('../../scripts/lib/context-selection');
+  assert.equal(routing.readRoutingIndex(stateRoot).routingPolicyVersion, ROUTING_POLICY_VERSION);
+  // The same intact index, read by a newer policy, is stale rather than corrupt.
+  assert.equal(routing.readRoutingIndex(stateRoot, undefined, { policyVersion: ROUTING_POLICY_VERSION + 1 }), null);
+  assert.equal(routing.readRoutingIndex(stateRoot, undefined, { policyVersion: ROUTING_POLICY_VERSION - 1 }), null);
+}));

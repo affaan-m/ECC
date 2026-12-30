@@ -8,8 +8,21 @@ const path = require('path');
 
 const { validateGrokPin } = require('../../scripts/ci/validate-grok-pin');
 
+const GIT_ENV_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-grok-config-'));
+const EMPTY_GIT_CONFIG = path.join(GIT_ENV_ROOT, 'gitconfig');
+fs.writeFileSync(EMPTY_GIT_CONFIG, '');
+process.on('exit', () => fs.rmSync(GIT_ENV_ROOT, { recursive: true, force: true }));
+
+function isolatedGitEnv(extra = {}) {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('GIT_')) delete env[key];
+  }
+  return { ...env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: EMPTY_GIT_CONFIG, ...extra };
+}
+
 function git(root, ...args) {
-  return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
+  return execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', env: isolatedGitEnv() }).trim();
 }
 
 function writeMarketplace(root, sha) {
@@ -22,9 +35,12 @@ function writeMarketplace(root, sha) {
 
 function createFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-grok-pin-'));
-  git(root, 'init', '--quiet');
+  git(root, 'init', '--quiet', '--template=');
+  fs.mkdirSync(path.join(root, '.git', 'hooks'), { recursive: true });
   git(root, 'config', 'user.name', 'ECC test');
   git(root, 'config', 'user.email', 'ecc-test@example.invalid');
+  // Pin hooks to the fixture's own .git/hooks so a global core.hooksPath cannot override test hooks.
+  git(root, 'config', 'core.hooksPath', '.git/hooks');
   const validatorPath = path.join(root, 'scripts/ci/validate-grok-pin.js');
   fs.mkdirSync(path.dirname(validatorPath), { recursive: true });
   fs.copyFileSync(path.resolve(__dirname, '../../scripts/ci/validate-grok-pin.js'), validatorPath);
@@ -144,10 +160,12 @@ test('CLI rejects unknown options instead of silently disabling release validati
 
 // release.sh is a POSIX entrypoint; the validator and updater tests above run on all platforms.
 if (process.platform !== 'win32') {
-  for (const scenario of ['valid', 'contaminated', 'signing-failure']) {
+  for (const scenario of ['valid', 'contaminated', 'signing-failure', 'unsigned-success', 'untrusted-signature']) {
     const name = scenario === 'valid' ? 'release signs and verifies the annotated pin-only tag'
       : scenario === 'contaminated' ? 'release blocks tagging when a commit hook changes source'
-        : 'release stops without a tag when signing fails';
+        : scenario === 'unsigned-success' ? 'release removes an unsigned tag even when signing reports success'
+          : scenario === 'untrusted-signature' ? 'release refuses a signed tag without a configured trusted signer'
+            : 'release stops without a tag when signing fails';
     test(name, () => {
       const fixture = createFixture();
       try {
@@ -161,6 +179,9 @@ if (process.platform !== 'win32') {
         git(fixture.root, 'config', 'gpg.ssh.allowedSignersFile', allowedSigners);
         git(fixture.root, 'config', 'tag.gpgSign', 'false');
         git(fixture.root, 'config', 'commit.gpgSign', 'false');
+        if (scenario === 'untrusted-signature') {
+          git(fixture.root, 'config', '--unset', 'gpg.ssh.allowedSignersFile');
+        }
         if (scenario === 'signing-failure') {
           fs.rmSync(signingKey);
           fs.rmSync(`${signingKey}.pub`);
@@ -178,11 +199,22 @@ if (process.platform !== 'win32') {
         const start = source.indexOf('GROK_SOURCE_SHA=$(git rev-parse HEAD)');
         const end = source.indexOf('git push origin main', start);
         assert.ok(start >= 0 && end > start);
+        // Model a signer that falsely reports success without invoking any remote.
+        const unsignedSigner = scenario === 'unsigned-success' ? `
+git() {
+  if [ "$1" = tag ] && [ "\${2:-}" = -s ]; then
+    shift 2
+    command git tag -a "$@"
+  else
+    command git "$@"
+  fi
+}
+` : '';
         const result = spawnSync('bash', ['-euo', 'pipefail'], {
           cwd: fixture.root,
-          input: source.slice(start, end),
+          input: unsignedSigner + source.slice(start, end),
           encoding: 'utf8',
-          env: { ...process.env, GROK_MARKETPLACE_JSON: '.grok-plugin/marketplace.json', VERSION: '9.9.9' },
+          env: isolatedGitEnv({ GROK_MARKETPLACE_JSON: '.grok-plugin/marketplace.json', VERSION: '9.9.9' }),
         });
         if (scenario !== 'valid') {
           assert.notStrictEqual(result.status, 0, result.stderr);
@@ -191,6 +223,9 @@ if (process.platform !== 'win32') {
             assert.match(result.stderr, /pin .* is stale/);
           } else {
             assert.match(result.stderr, /sign|key/i);
+            if (scenario === 'unsigned-success' || scenario === 'untrusted-signature') {
+              assert.match(result.stderr, /signature verification failed/);
+            }
             assert.strictEqual(validateGrokPin(fixture.root, { release: true }).sha, sourceSha);
           }
           assert.strictEqual(git(fixture.root, 'tag', '--list'), '');

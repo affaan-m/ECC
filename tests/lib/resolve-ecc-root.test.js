@@ -91,6 +91,32 @@ function runTests() {
     assert.strictEqual(result, '/trimmed/root');
   })) passed++; else failed++;
 
+  if (test('checks a requested probe before using an explicit environment root', () => {
+    const homeDir = createTempDir();
+    try {
+      const install = setupStandardInstall(homeDir);
+      const envRoot = path.join(homeDir, 'plugin');
+      const probe = path.join('scripts', 'harness-audit.js');
+      fs.mkdirSync(path.join(envRoot, 'scripts'), { recursive: true });
+      fs.writeFileSync(path.join(install, probe), '// installed probe');
+      assert.strictEqual(resolveEccRoot({ envRoot, probe, homeDir, configDir: install }), install);
+      fs.mkdirSync(path.join(envRoot, probe));
+      assert.strictEqual(resolveEccRoot({ envRoot, probe, homeDir, configDir: install }), install);
+      fs.rmdirSync(path.join(envRoot, probe));
+      fs.writeFileSync(path.join(envRoot, probe), '// plugin probe');
+      assert.strictEqual(resolveEccRoot({ envRoot, probe, homeDir, configDir: install }), envRoot);
+      if (process.platform === 'win32') {
+        const gitBashRoot = '/' + envRoot[0].toLowerCase() + envRoot.slice(2).replace(/\\/g, '/');
+        assert.strictEqual(
+          path.normalize(resolveEccRoot({ envRoot: gitBashRoot, probe, homeDir, configDir: install })),
+          envRoot
+        );
+      }
+    } finally {
+      fs.rmSync(homeDir, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
   if (test('skips empty CLAUDE_PLUGIN_ROOT', () => {
     const homeDir = createTempDir();
     try {
@@ -425,6 +451,21 @@ function runTests() {
       normalizePluginRootForPlatform('/workspace/ecc', 'win32'),
       '/workspace/ecc'
     );
+  })) passed++; else failed++;
+
+  if (test('normalizes absolute Windows plugin roots under WSL only', () => {
+    const { setWSLForTesting, resetWSLDetection } = require('../../scripts/lib/install-targets/helpers');
+    try {
+      setWSLForTesting(true);
+      assert.strictEqual(normalizePluginRootForPlatform('C:\\Users\\me\\ecc', 'linux'), '/mnt/c/Users/me/ecc');
+      assert.strictEqual(normalizePluginRootForPlatform('D:/tools/ecc', 'linux'), '/mnt/d/tools/ecc');
+      assert.strictEqual(normalizePluginRootForPlatform('C:relative', 'linux'), 'C:relative');
+      assert.strictEqual(normalizePluginRootForPlatform('/srv/ecc', 'linux'), '/srv/ecc');
+      setWSLForTesting(false);
+      assert.strictEqual(normalizePluginRootForPlatform('C:/tools/ecc', 'linux'), 'C:/tools/ecc');
+    } finally {
+      resetWSLDetection();
+    }
   })) passed++; else failed++;
 
   if (test('INLINE_RESOLVE does not contain spread, nested arrays, or escaped quotes', () => {

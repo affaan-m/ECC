@@ -146,13 +146,17 @@ module.exports = createInstallTargetAdapter({
       }
 
       if (sourceRelativePath === 'rules') {
-        return takeUniqueOperations(createFlatRuleOperations({
+        const operations = createFlatRuleOperations({
           moduleId: module.id,
           repoRoot,
           sourceRelativePath,
           destinationDir: path.join(targetRoot, 'rules'),
           destinationNameTransform: toCursorRuleFileName,
-        }));
+        });
+        return takeUniqueOperations(operations.map(operation =>
+          operation.sourceRelativePath.endsWith('.md')
+            ? { ...operation, contentTransform: 'cursor-rule-frontmatter' }
+            : operation));
       }
 
       if (sourceRelativePath === 'agents') {

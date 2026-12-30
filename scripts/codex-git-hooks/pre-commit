@@ -17,8 +17,13 @@ if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   exit 0
 fi
 
-staged_files="$(git diff --cached --name-only --diff-filter=ACMR || true)"
-if [[ -z "$staged_files" ]]; then
+# NUL-separated: without -z, Git quotes names with special or (by default)
+# non-ASCII characters, and a quoted name matches no file.
+staged_files=()
+while IFS= read -r -d '' file; do
+  staged_files+=("$file")
+done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+if [[ ${#staged_files[@]} -eq 0 ]]; then
   exit 0
 fi
 
@@ -31,7 +36,12 @@ scan_added_lines() {
   local added_lines
   local hits
 
-  added_lines="$(git diff --cached -U0 -- "$file" | awk '/^\+\+\+ /{next} /^\+/{print substr($0,2)}')"
+  # Literal, so a name such as ':notes.txt' is not read as pathspec magic.
+  # Plain unified diff even if the user's config sets color.ui=always or an
+  # external diff tool (diff.external), either of which hides the added lines.
+  # Added lines are read from the first hunk on: an added '++ x' shows up as
+  # '+++ x', which a header filter would drop.
+  added_lines="$(git --literal-pathspecs diff --cached --no-color --no-ext-diff -U0 -- "$file" | awk '/^@@/{in_hunk=1; next} in_hunk && /^\+/{print substr($0,2)}')"
   if [[ -z "$added_lines" ]]; then
     return 0
   fi
@@ -54,9 +64,7 @@ scan_added_lines() {
   fi
 }
 
-while IFS= read -r file; do
-  [[ -z "$file" ]] && continue
-
+for file in "${staged_files[@]}"; do
   case "$file" in
     *.png|*.jpg|*.jpeg|*.gif|*.svg|*.pdf|*.zip|*.gz|*.lock|pnpm-lock.yaml|package-lock.json|yarn.lock|bun.lockb)
       continue
@@ -69,7 +77,7 @@ while IFS= read -r file; do
   scan_added_lines "$file" "AWS access key" 'AKIA[0-9A-Z]{16}'
   scan_added_lines "$file" "private key block" '-----BEGIN (RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----'
   scan_added_lines "$file" "generic credential assignment" "(?i)\\b(api[_-]?key|secret|password|token)\\b\\s*[:=]\\s*['\\\"][^'\\\"]{12,}['\\\"]"
-done <<< "$staged_files"
+done
 
 if [[ "$has_findings" -eq 1 ]]; then
   cat >&2 <<'EOF'

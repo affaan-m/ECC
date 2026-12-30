@@ -8,13 +8,16 @@ const DEFAULT_TRANSCRIPT_TAIL_BYTES = 256 * 1024;
 function readFileTail(filePath, tailBytes, options = {}) {
   let fd;
   try {
-    fd = fs.openSync(filePath, 'r');
+    // Read-only flags never create a file; keep the descriptor mode explicit.
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0), 0o600);
   } catch {
     return null;
   }
 
   try {
-    const size = fs.fstatSync(fd).size;
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return null;
+    const size = stat.size;
     const start = Math.max(0, size - tailBytes);
     const length = size - start;
     if (length <= 0) {

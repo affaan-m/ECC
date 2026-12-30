@@ -30,8 +30,8 @@ description: AgentShield を使用して、Claude Code の設定（.claude/ デ�
 AgentShield がインストールされている必要があります。確認し、必要に応じてインストールします：
 
 ```bash
-# インストール済みか確認
-npx ecc-agentshield --version
+# インストールせずにローカル、グローバル、またはキャッシュ済みのコピーを確認
+npx --no-install ecc-agentshield --version
 
 # グローバルにインストール（推奨）
 npm install -g ecc-agentshield

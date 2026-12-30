@@ -53,7 +53,22 @@ const MIN_ANCHOR_TERMS = 1;
 // v10: illustrative instructions do not supply or withdraw a direct request.
 // v11: a contrastive current-task instruction ends the preceding example scope.
 // v12: preserve current-main evidence floors and anchor checks.
-const ROUTING_POLICY_VERSION = 12;
+// v13: dynamic-content detection follows the host grammar: inline !`cmd` only at
+//      line start or after whitespace, plus the host-recognized ```! form.
+const ROUTING_POLICY_VERSION = 13;
+// Claude Code runs the inline form only when "!" starts a line or follows
+// whitespace (`KEY=!`cmd`` stays literal), so `assert_eq!` or `update!` code
+// spans are not dynamic. The fenced form is a code fence opened with ```!.
+// Source: code.claude.com/docs/en/skills, "Inject dynamic context".
+const DYNAMIC_INLINE = /(?:^|\s)!`[^`\n]*`/m;
+// The host parser also recognizes fences with deeper indentation or inline
+// prefixes. Keep every opening marker out of implicit admission, rather than
+// applying Markdown indentation rules the host does not enforce.
+const DYNAMIC_FENCED = /```!/;
+
+function hasDynamicContent(source) {
+  return DYNAMIC_INLINE.test(source) || DYNAMIC_FENCED.test(source);
+}
 const TASK_KEYS = new Set(['sessionId', 'taskId', 'revision', 'phase', 'query', 'explicitIds', 'proposedIds', 'noWorkflow']);
 
 const DIRECTIVE_VERB = /\b(use|apply|invoke|run|follow|load)\s+(the\s+)?/i;
@@ -257,7 +272,7 @@ function policyFor(entry, reader) {
     manualOnly ||= document?.policy?.allow_implicit_invocation === false;
   }
   return { manualOnly, authority: ['allowed-tools', 'tools', 'context', 'agent', 'hooks'].some(key => metadata[key] !== undefined),
-    dynamic: /!`/.test(source) };
+    dynamic: hasDynamicContent(source) };
 }
 
 // Admission denials carry stable codes so callers can tell a skill that may
@@ -471,4 +486,5 @@ function resolveDeclinedFallback(options, selection) {
     receipt: { ...receiptValue, receiptDigest: digestObject(receiptValue) } };
 }
 
-module.exports = { companionsFor, hasSuggestionEvidence, resolveTaskContext, resolveDeclinedFallback, routingEntries };
+module.exports = { ROUTING_POLICY_VERSION, companionsFor, hasDynamicContent, hasSuggestionEvidence, resolveTaskContext, resolveDeclinedFallback,
+  routingEntries };

@@ -32,8 +32,8 @@ Audit your Claude Code configuration for security issues using [AgentShield](htt
 AgentShield must be installed. Check and install if needed:
 
 ```bash
-# Check if installed
-npx ecc-agentshield --version
+# Check for a local, global, or cached copy without installing
+npx --no-install ecc-agentshield --version
 
 # Install globally (recommended)
 npm install -g ecc-agentshield

@@ -470,6 +470,35 @@ test('resolveProjectContext retains root comparison when the native realpath API
   }
 });
 
+test('observer Git uses the remaining lifecycle budget and fails closed on timeout', () => {
+  const childProcess = require('child_process');
+  const modulePath = require.resolve('../../scripts/lib/observer-sessions');
+  const originalSpawn = childProcess.spawnSync;
+  const originalModule = require.cache[modulePath];
+  let calls = 0;
+  try {
+    delete require.cache[modulePath];
+    childProcess.spawnSync = (command, args, options) => {
+      calls += 1;
+      assert.strictEqual(command, 'git');
+      assert.ok(options.timeout > 0 && options.timeout <= 2000, String(options.timeout));
+      assert.strictEqual(options.killSignal, 'SIGKILL');
+      return { status: null, error: { code: 'ETIMEDOUT' } };
+    };
+    const observer = require(modulePath);
+    withEnv({ ECC_HOOK_DEADLINE_MS: String(Date.now() + 2000) }, () => {
+      assert.throws(() => observer.resolveProjectContext(process.cwd()), /Observer Git deadline expired/);
+    });
+    withEnv({ ECC_HOOK_DEADLINE_MS: String(Date.now() - 1) }, () => {
+      assert.throws(() => observer.resolveProjectContext(process.cwd()), /Observer Git deadline expired/);
+    });
+    assert.strictEqual(calls, 1, 'an expired budget must not start another Git command');
+  } finally {
+    childProcess.spawnSync = originalSpawn;
+    require.cache[modulePath] = originalModule;
+  }
+});
+
 console.log(`\nPassed: ${passed}`);
 console.log(`Failed: ${failed}`);
 process.exit(failed > 0 ? 1 : 0);

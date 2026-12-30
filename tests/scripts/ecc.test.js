@@ -7,7 +7,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const { createInstallState, writeInstallState } = require('../../scripts/lib/install-state');
 
 const SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'ecc.js');
@@ -29,7 +29,7 @@ function runCli(args, options = {}) {
   return spawnSync('node', [SCRIPT, ...args], {
     encoding: 'utf8',
     cwd: options.cwd || process.cwd(),
-    maxBuffer: 10 * 1024 * 1024,
+    maxBuffer: options.maxBuffer || 10 * 1024 * 1024,
     env,
   });
 }
@@ -71,6 +71,7 @@ function main() {
       assert.match(result.stdout, /auto-update/);
       assert.match(result.stdout, /consult/);
       assert.match(result.stdout, /control-pane/);
+      assert.match(result.stdout, /mcp-inventory/);
       assert.match(result.stdout, /loop-status/);
       assert.match(result.stdout, /work-items/);
       assert.match(result.stdout, /platform-audit/);
@@ -322,6 +323,41 @@ function main() {
       assert.strictEqual(result.status, 0, result.stderr);
       assert.match(result.stdout, /Usage: node scripts\/platform-audit\.js/);
     }],
+    ['passes a platform-audit report larger than 10 MB through', () => {
+      if (process.platform === 'win32') {
+        console.log('    (skipped on Windows: these paths are longer than Git for Windows reads by default)');
+        return;
+      }
+
+      const projectRoot = createTempDir('ecc-cli-platform-audit-');
+      const absent = path.join(projectRoot, 'absent');
+      const env = { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: absent, XDG_CONFIG_HOME: absent };
+      const gitEnv = {
+        ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_'))),
+        ...env
+      };
+      try {
+        execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: projectRoot, env: gitEnv, stdio: 'pipe' });
+        // The JSON report lists each blocking file three times, and Git prints
+        // each byte of an accented letter as a three-digit escape, so these
+        // 1,500 files make a report of over 13 MB.
+        const word = '\u00e9'.repeat(100);
+        const folder = path.join(projectRoot, word, word);
+        fs.mkdirSync(folder, { recursive: true });
+        for (let index = 0; index < 1500; index += 1) {
+          fs.writeFileSync(path.join(folder, `${word}-${index}.md`), '');
+        }
+
+        const result = runCli(['platform-audit', `--root=${projectRoot}`, '--skip-github', '--json'], {
+          env,
+          maxBuffer: 256 * 1024 * 1024
+        });
+        assert.strictEqual(result.status, 0, result.stderr);
+        assert.strictEqual(parseJson(result.stdout).git.blockingDirtyCount, 1500);
+      } finally {
+        fs.rmSync(projectRoot, { recursive: true, force: true });
+      }
+    }],
     ['supports help for the security-ioc-scan subcommand', () => {
       const result = runCli(['help', 'security-ioc-scan']);
       assert.strictEqual(result.status, 0, result.stderr);
@@ -338,6 +374,34 @@ function main() {
       assert.strictEqual(result.status, 0, result.stderr);
       const payload = parseJson(result.stdout);
       assert.deepStrictEqual(payload.findings, []);
+    }],
+    ['delegates mcp-inventory command', () => {
+      const homeDir = createTempDir('ecc-cli-mcp-home-');
+      try {
+        fs.writeFileSync(path.join(homeDir, '.claude.json'), JSON.stringify({
+          mcpServers: { github: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'] } }
+        }), 'utf8');
+        const result = runCli(['mcp-inventory', '--json'], {
+          env: {
+            HOME: homeDir,
+            USERPROFILE: homeDir,
+            CLAUDE_CONFIG_DIR: path.join(homeDir, 'claude-config'),
+            OPENCODE_CONFIG_DIR: '',
+            XDG_CONFIG_HOME: path.join(homeDir, 'xdg-config'),
+          },
+        });
+        assert.strictEqual(result.status, 0, result.stderr);
+        const payload = parseJson(result.stdout);
+        assert.strictEqual(payload.schemaVersion, 'ecc.mcp.v1');
+        assert.ok(payload.servers.some(server => server.name === 'github'));
+      } finally {
+        fs.rmSync(homeDir, { force: true, recursive: true });
+      }
+    }],
+    ['supports help for the mcp-inventory subcommand', () => {
+      const result = runCli(['help', 'mcp-inventory']);
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.match(result.stdout, /Usage: mcp-inventory/);
     }],
     ['fails on unknown commands instead of treating them as installs', () => {
       const result = runCli(['bogus']);

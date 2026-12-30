@@ -153,7 +153,8 @@ test('an incomplete corpus fails before any prompt is resolved', () => {
   try {
     for (const corpus of [{}, { paraphrased: [prompt] }, { direct: [], paraphrased: [] }, { direct: [prompt], paraphrased: [] },
       { direct: [{ query: 'x' }], paraphrased: [prompt] }, { direct: [{ query: 42, expected: ['skill:a'] }], paraphrased: [prompt] },
-      { direct: [{ query: 'x', expected: [] }], paraphrased: [prompt] }]) {
+      { direct: [{ query: 'x', expected: [] }], paraphrased: [prompt] },
+      ...[[null], [42], [''], ['agent:a'], ['skill:bad--id']].map(expected => ({ direct: [{ query: 'q', expected }], paraphrased: [prompt] }))]) {
       const corpusPath = path.join(directory, 'corpus.json');
       fs.writeFileSync(corpusPath, JSON.stringify(corpus));
       const errors = [];
@@ -170,4 +171,74 @@ test('the gate has an npm entry point but stays out of the default test chain', 
   assert.equal(scripts['routing:check'], 'node scripts/ci/evaluate-context-routing.js');
   assert.ok(!scripts.test.includes('evaluate-context-routing'));
   assert.ok(!scripts.test.includes('routing:check'));
+});
+
+test('--holdout reports the held-out set and a held-out wrong load fails the run', () => {
+  const { main } = evaluator();
+  const healthy = { schemaVersion: 'ecc.routing-quality.v1', status: 'pass', breaches: [], wrongLoads: [],
+    sets: { direct: { prompts: 1, top1: 1, top3: 1, top1Rate: 1, top3Rate: 1, admissionPrecision: 1 },
+      paraphrased: { prompts: 1, top1: 0, top3: 0, top1Rate: 0, top3Rate: 0, admissionPrecision: null } } };
+  const logs = [];
+  const holdout = { prompts: 2, top1: 1, top3: 2, admitted: 0, wrongLoads: 0, top1Rate: 0.5, top3Rate: 1, admissionPrecision: null, wrongLoadDetails: [] };
+  assert.equal(main(['--holdout'], { evaluate: () => healthy, evaluateHoldout: () => holdout, log: line => logs.push(line), error: line => logs.push(line) }), 0);
+  assert.match(logs.join('\n'), /holdout top-1 1\/2, top-3 2\/2/);
+  const wrong = { ...holdout, admitted: 1, wrongLoads: 1,
+    wrongLoadDetails: [{ set: 'holdout', query: 'q', selectedIds: ['skill:x'], expected: ['skill:y'] }] };
+  const errors = [];
+  assert.equal(main(['--holdout'], { evaluate: () => healthy, evaluateHoldout: () => wrong, log: () => {}, error: line => errors.push(line) }), 1);
+  assert.match(errors.join('\n'), /holdout\.wrongLoads/);
+});
+
+test('evaluateHoldout scores real resolver output: ranks, wrong loads and their details', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { evaluateHoldout } = evaluator();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-holdout-'));
+  try {
+    const corpusPath = path.join(dir, 'holdout.json');
+    fs.writeFileSync(corpusPath, JSON.stringify({ paraphrased: [
+      { query: 'first prompt', expected: ['skill:a'] },
+      { query: 'second prompt', expected: ['skill:b'] },
+      { query: 'third prompt', expected: ['skill:c'] },
+    ] }));
+    const answers = {
+      'first prompt': { candidates: ['skill:a', 'skill:x'], selected: ['skill:a'] },
+      'second prompt': { candidates: ['skill:x', 'skill:y', 'skill:b'], selected: [] },
+      'third prompt': { candidates: ['skill:x'], selected: ['skill:x'] },
+    };
+    const calls = [];
+    const resolve = input => {
+      calls.push(input);
+      const answer = answers[input.task.query];
+      return { candidates: answer.candidates.map(id => ({ id })), selectedIds: answer.selected };
+    };
+    const result = evaluateHoldout({ corpusPath, resolve });
+    assert.equal(calls.length, 3);
+    assert.ok(calls.every(call => call.selectionMode === 'auto' && call.load === false));
+    assert.deepEqual([result.prompts, result.top1, result.top3, result.admitted, result.wrongLoads], [3, 1, 2, 2, 1]);
+    assert.deepEqual(result.wrongLoadDetails.map(wrong => [wrong.set, wrong.query, wrong.selectedIds]),
+      [['holdout', 'third prompt', ['skill:x']]]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('evaluateHoldout rejects a malformed corpus', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { evaluateHoldout } = evaluator();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-holdout-'));
+  try {
+    const corpusPath = path.join(dir, 'holdout.json');
+    const resolve = () => { throw new Error('resolver must not run on a malformed corpus'); };
+    for (const corpus of [{}, { paraphrased: [] }, { paraphrased: [{ query: 'q', expected: [] }] }, { paraphrased: [{ expected: ['skill:a'] }] },
+      ...[[null], [42], [''], ['agent:a'], ['skill:bad--id']].map(expected => ({ paraphrased: [{ query: 'q', expected }] }))]) {
+      fs.writeFileSync(corpusPath, JSON.stringify(corpus));
+      assert.throws(() => evaluateHoldout({ corpusPath, resolve }), /non-empty array of \{ query, expected \}/);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -8,6 +8,8 @@ const { readInstalledPlugins } = require('../../scripts/lib/statusline-render');
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-plugin-project-'));
 const config = path.join(root, 'profile');const a = path.join(root, 'A');const b = path.join(root, 'B');
 for (const dir of [config, a, b]) fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
+// Keep these projects isolated even when TMPDIR lives under another checkout.
+for (const project of [a, b]) require('node:child_process').execFileSync('git', ['init', '-q', project]);
 fs.mkdirSync(path.join(config, 'plugins'));
 const records = { 'a-only@fixture': [{ scope: 'local', projectPath: a, version: '9.9.9' }],
   'shared@fixture': [{ scope: 'project', projectPath: a, version: '1.1.0' }, { scope: 'project', projectPath: b, version: '2.2.0' }, { scope: 'user', version: '0.0.1' }],
@@ -21,6 +23,10 @@ function cli(project) {
   });assert.equal(result.status, 0, result.stderr);return result.stdout;
 }
 const tests = [
+  ['project plugin names cannot add a line to the statusline', () => {
+    write({ 'two\nwords@fixture': [{ scope: 'project', projectPath: a, version: '2.0.0' }] });
+    assert.match(require('node:util').stripVTControlCharacters(cli(a)), /two words 2\.0\.0/);
+  }],
   ['actual B statusline excludes A-only plugins and selects B shared version independent of record order', () => {
     write(records);const first = cli(b);assert.doesNotMatch(first, /a-only|1\.1\.0/);assert.match(first, /shared.*2\.2\.0/);
     write({ ...records, 'shared@fixture': [...records['shared@fixture']].reverse() });assert.equal(cli(b), first);
@@ -38,7 +44,6 @@ const tests = [
     assert.equal(readInstalledPlugins(config, b).find(x => x.name === 'shared').version, '4.4.4');
   }],
   ['nested Git workspaces use the project inventory and local settings', () => {
-    require('node:child_process').execFileSync('git', ['init', '-q', b]);
     const nested = path.join(b, 'src');fs.mkdirSync(nested);
     write(records);settings(b, 'settings.local.json', { 'global@fixture': false });
     const output = cli(nested);assert.match(output, /shared.*2\.2\.0/);assert.doesNotMatch(output, /global|a-only/);

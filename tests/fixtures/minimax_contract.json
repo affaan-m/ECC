@@ -1,5 +1,5 @@
 {
-  "recorded_on": "2026-11-15",
+  "recorded_on": "2026-12-06",
   "sources": [
     "https://platform.minimax.io/docs/api-reference/text-chat-openai.md",
     "https://platform.minimax.io/docs/api-reference/text-chat-anthropic.md"
@@ -12,6 +12,11 @@
       "models": {
         "MiniMax-M3.1-Flash": {
           "context_window": 1000000,
+          "supports_vision": true
+        },
+        "MiniMax-M4": {
+          "context_window": 1000000,
+          "max_tokens": 262144,
           "supports_vision": true
         },
         "MiniMax-M3": {
@@ -29,6 +34,11 @@
           "context_window": 1000000,
           "supports_vision": true
         },
+        "MiniMax-M4": {
+          "context_window": 1000000,
+          "max_tokens": 262144,
+          "supports_vision": true
+        },
         "MiniMax-M3": {
           "context_window": 1000000,
           "supports_vision": true
@@ -44,6 +54,11 @@
           "context_window": 1000000,
           "supports_vision": true
         },
+        "MiniMax-M4": {
+          "context_window": 1000000,
+          "max_tokens": 262144,
+          "supports_vision": true
+        },
         "MiniMax-M3": {
           "context_window": 1000000,
           "supports_vision": true
@@ -57,6 +72,11 @@
       "models": {
         "MiniMax-M3.1-Flash": {
           "context_window": 1000000,
+          "supports_vision": true
+        },
+        "MiniMax-M4": {
+          "context_window": 1000000,
+          "max_tokens": 262144,
           "supports_vision": true
         },
         "MiniMax-M3": {

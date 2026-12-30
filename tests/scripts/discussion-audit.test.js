@@ -214,6 +214,82 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('does not count a release announcement posted by a bot as needing maintainer touch', () => {
+    const rootDir = createTempDir('discussion-audit-bot-');
+
+    try {
+      const shimPath = writeGhShim(rootDir, {
+        [discussionEnabledGhKey('affaan-m', 'ECC')]: {
+          data: { repository: { hasDiscussionsEnabled: true } }
+        },
+        [discussionGhKey('affaan-m', 'ECC')]: {
+          data: {
+            repository: {
+              hasDiscussionsEnabled: true,
+              discussions: {
+                totalCount: 3,
+                nodes: [
+                  {
+                    number: 3399,
+                    title: 'v2.2.3 release',
+                    url: 'https://github.com/example/discussions/3399',
+                    updatedAt: '2026-10-02T02:01:07Z',
+                    authorAssociation: 'NONE',
+                    author: { __typename: 'Bot' },
+                    category: { name: 'Announcements', isAnswerable: false },
+                    answer: null,
+                    comments: { nodes: [{ authorAssociation: 'NONE' }] }
+                  },
+                  {
+                    number: 3400,
+                    title: 'Hooks stopped firing after upgrading',
+                    url: 'https://github.com/example/discussions/3400',
+                    updatedAt: '2026-10-02T03:00:00Z',
+                    authorAssociation: 'NONE',
+                    author: { __typename: 'User' },
+                    category: { name: 'General', isAnswerable: false },
+                    answer: null,
+                    comments: { nodes: [] }
+                  },
+                  {
+                    number: 3401,
+                    title: 'Install script fails on Windows',
+                    url: 'https://github.com/example/discussions/3401',
+                    updatedAt: '2026-10-02T04:00:00Z',
+                    authorAssociation: 'NONE',
+                    author: null,
+                    category: { name: 'General', isAnswerable: false },
+                    answer: null,
+                    comments: { nodes: [] }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      });
+
+      const parsed = JSON.parse(run([
+        '--json',
+        '--repo',
+        'affaan-m/ECC'
+      ], {
+        cwd: rootDir,
+        env: { ECC_GH_SHIM: shimPath }
+      }));
+
+      assert.strictEqual(parsed.totals.errors, 0);
+      assert.strictEqual(parsed.totals.needingMaintainerTouch, 2);
+      assert.deepStrictEqual(
+        parsed.repos[0].discussions.needingMaintainerTouch.map(discussion => discussion.number),
+        [3400, 3401]
+      );
+      assert.match(DISCUSSION_QUERY, /\bauthor\s*\{\s*__typename\s*\}/, 'the query has to ask GitHub who posted each discussion');
+    } finally {
+      cleanup(rootDir);
+    }
+  })) passed++; else failed++;
+
   if (test('writes markdown output as a durable operator artifact', () => {
     const rootDir = createTempDir('discussion-audit-markdown-');
     const outputPath = path.join(rootDir, 'artifacts', 'discussion-audit.md');

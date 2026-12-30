@@ -64,7 +64,7 @@ function destinationSettingsPaths(paths) {
 
 function readPluginEnabledSetting(settingsPath) {
   try {
-    const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+    const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8').replace(/^\uFEFF/, ''));
     const enabled = settings?.enabledPlugins?.[CURRENT_PLUGIN_ID];
     return typeof enabled === 'boolean' ? enabled : null;
   } catch {

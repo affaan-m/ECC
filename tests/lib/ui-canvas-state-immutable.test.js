@@ -44,8 +44,10 @@ test('acknowledgment and drain replace sessions without changing prior queue sna
   assert.equal(queued.chat.length, 1); assert.equal(acknowledged.uiBatches.length, 0);
   const result = store.takeFeedback(original.key); const drained = store.get(original.key);
   assert.notEqual(drained, acknowledged); assert.equal(result.items.length, 1);
-  assert.equal(acknowledged.pendingFeedback.length, 1); assert.equal(drained.pendingFeedback.length, 0);
+  assert.equal(acknowledged.pendingFeedback.length, 1); assert.equal(drained.pendingFeedback.length, 1);
   assert.equal(drained.status, 'open'); assert.equal(store.takeFeedback(original.key).status, 'waiting');
+  assert.equal(store.confirmFeedback(original.key, result.items.map(entry => entry.id), result.claimId), 1);
+  assert.equal(store.get(original.key).pendingFeedback.length, 0);
 });
 test('failed candidate persistence never publishes queue, Finish, ack, drain or counter changes', ({ store, original, directory }) => {
   const obstacle = path.join(directory, 'sessions.json.tmp');

@@ -32,8 +32,10 @@ function runAsync(root, args) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [LEDGER, ...args, '--root', root]);
     let out = '';
+    let err = '';
     child.stdout.on('data', (d) => { out += d; });
-    child.on('close', (code) => resolve({ code, out }));
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('close', (code) => resolve({ code, out, err }));
   });
 }
 
@@ -308,7 +310,10 @@ const tests = [
     run(wt, ['init']);
     run(wt, ['apply', '--input', writeJson(wt, 'epic.json', { create: { 'epics/auth-flow.md': EPIC } })]);
     // Each worktree has its own lock, so only the shared exclusive-create markers prevent duplicates.
-    const results = await Promise.all(Array.from({ length: 32 }, (_, i) => runAsync(i % 2 ? wt : root, ['allocate', '--epic', 'auth-flow', '--count', '5'])));
+    const results = await Promise.all(Array.from({ length: 32 }, (_, i) => runAsync(i % 2 ? wt : root,
+      // 16 processes queue for each lock, so a slow CI machine can exceed the default 5 s wait.
+      ['allocate', '--epic', 'auth-flow', '--count', '5', '--wait-ms', '60000'])));
+    for (const r of results) assert.strictEqual(r.code, 0, r.err);
     const ids = results.flatMap((r) => JSON.parse(r.out).ids);
     assert.strictEqual(ids.length, 160);
     assert.strictEqual(new Set(ids).size, 160, 'duplicate story IDs allocated across worktrees');

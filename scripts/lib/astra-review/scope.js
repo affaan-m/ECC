@@ -103,8 +103,9 @@ function resolveCommit(runGit, revision) {
 
 const PARTIAL_OK = Object.freeze({ partialOk: true });
 // Machine-consumed patches must not be replaced by a configured external diff
-// tool (diff.external / GIT_EXTERNAL_DIFF) or altered by textconv filters.
-const PLAIN_PATCH = Object.freeze(['--no-ext-diff', '--no-textconv']);
+// tool (diff.external / GIT_EXTERNAL_DIFF), altered by textconv filters, or
+// colored by color.ui or color.diff set to "always", which colors pipes too.
+const PLAIN_PATCH = Object.freeze(['--no-ext-diff', '--no-textconv', '--no-color']);
 
 function unique(list) {
   return list.filter((entry, index) => list.indexOf(entry) === index);

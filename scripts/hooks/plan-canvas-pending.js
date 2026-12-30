@@ -24,6 +24,7 @@
 
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
@@ -116,52 +117,75 @@ function pendingSessions(state, cwd, env = process.env) {
     .sort((a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || '')));
 }
 
-/**
- * Ask the running server to hand over the batch. The server owns sessions.json
- * while it is up, so this is the only race-free way to drain. timeoutMs=0
- * makes /api/await return immediately instead of long polling.
- */
-function drainViaServer(port, key) {
+function requestServer(port, key, method, requestPath, body) {
   // Expected local IPC: server.json locates the bound loopback port; the only
   // file-derived query value is a non-secret 12-hex artifact identifier.
   // Validate at the HTTP boundary as well as during session selection.
   if (!validServerPort(port) || !validSessionKey(key)) return Promise.resolve(null);
   return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      req.destroy();
+      finish(null);
+    }, SERVER_TIMEOUT_MS);
+    timer.unref();
+    const finish = value => {
+      clearTimeout(timer);
+      resolve(value);
+    };
     const req = http.request(
       {
         host: LOOPBACK_HOST,
         port,
-        method: 'GET',
-        path: `/api/await?key=${key}&timeoutMs=0`,
+        method,
+        path: requestPath,
         agent: false
       },
       res => {
         if (res.statusCode !== 200) {
           res.resume();
-          resolve(null);
+          finish({ __httpError: true });
           return;
         }
+        res.on('close', () => finish(null));
         let data = '';
         res.on('data', chunk => {
           data += chunk;
         });
         res.on('end', () => {
           try {
-            const parsed = JSON.parse(data.trim() || '{}');
-            resolve(parsed.status === 'feedback' && Array.isArray(parsed.items) ? parsed : null);
+            finish(JSON.parse(data.trim() || '{}'));
           } catch {
-            resolve(null);
+            finish(null);
           }
         });
       }
     );
     req.setTimeout(SERVER_TIMEOUT_MS, () => {
       req.destroy();
-      resolve(null);
+      finish(null);
     });
-    req.on('error', () => resolve(null));
-    req.end();
+    req.on('error', () => finish(null));
+    req.end(body);
   });
+}
+
+// The running server owns sessions.json and completes each delivery atomically; timeoutMs=0 avoids long polling.
+async function readViaServer(port, key) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const claimId = crypto.randomBytes(16).toString('hex');
+    const parsed = await requestServer(port, key, 'GET', `/api/await?key=${key}&timeoutMs=0&hook=plan-canvas-pending&claimId=${claimId}`);
+    if (parsed && parsed.status === 'feedback' && Array.isArray(parsed.items)
+        && (parsed.claimId === claimId || parsed.claimId === undefined)) return parsed;
+    if (parsed !== null) return null;
+    const aborted = await requestServer(port, key, 'POST', `/api/session/${key}/aborted`, JSON.stringify({ claimId }));
+    if (!aborted || aborted.status !== 'ok' || !Number.isInteger(aborted.requeued)) return null;
+  }
+  return null;
+}
+
+function confirmViaServer(port, key, result) {
+  const ids = result.items.map(item => item && item.id).filter(id => typeof id === 'string');
+  return requestServer(port, key, 'POST', `/api/session/${key}/delivered`, JSON.stringify({ ids, claimId: result.claimId }));
 }
 
 /**
@@ -254,15 +278,21 @@ function buildReason(delivered) {
 
 async function collectDeliveries(sessions, port) {
   const delivered = [];
+  const confirmations = [];
+  const deadline = Number(process.env.ECC_HOOK_DEADLINE_MS);
   for (const session of sessions) {
-    const result = port ? await drainViaServer(port, session.key) : drainViaFile(session.key);
+    const reserve = port ? 3 * SERVER_TIMEOUT_MS : 0;
+    if (Number.isSafeInteger(deadline) && deadline > 0 && deadline - Date.now() <= reserve) break;
+    const result = port ? await readViaServer(port, session.key) : drainViaFile(session.key);
     // A failed drain is deliberately not reported: blocking on feedback that
     // is still queued would re-fire on every subsequent Stop.
     if (!result) continue;
+    if (port) confirmations.push([session.key, result]);
     const messages = result.items.map(describeItem).filter(Boolean);
     if (messages.length === 0) continue;
     delivered.push({ key: session.key, file: session.file, mode: session.mode === 'ui' ? 'ui' : 'plan', messages, sessionEnded: Boolean(result.sessionEnded) });
   }
+  await Promise.all(confirmations.map(([key, result]) => confirmViaServer(port, key, result)));
   return delivered;
 }
 
@@ -296,4 +326,4 @@ async function run(rawInput) {
   };
 }
 
-module.exports = { run, pendingSessions, describeItem, buildReason, drainViaFile, drainViaServer };
+module.exports = { run, pendingSessions, describeItem, buildReason, drainViaFile, readViaServer };

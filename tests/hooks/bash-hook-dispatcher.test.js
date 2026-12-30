@@ -43,6 +43,51 @@ function runScript(scriptPath, input, env = {}) {
   });
 }
 
+const repoRoot = path.join(__dirname, '..', '..');
+const bootstrap = path.join(repoRoot, 'scripts', 'hooks', 'plugin-hook-bootstrap.js');
+// Developer settings that would change either run's decision.
+const SCRUBBED_ENV = [
+  'ECC_HOOKS_ENABLED', 'ECC_HOOK_PROFILE', 'ECC_DISABLED_HOOKS', 'ECC_HOOK_CONFIG', 'ECC_DRY_RUN',
+  'ECC_GATEGUARD', 'GATEGUARD_DISABLED', 'GATEGUARD_STATE_DIR', 'ECC_HOOK_INPUT_MAX_BYTES',
+  'ECC_HOOK_INPUT_TRUNCATED_UPSTREAM', 'ECC_HOOK_DEADLINE_MS', 'ECC_AGENT_DATA_HOME',
+  'QODER_PLUGIN_ROOT', 'CLAUDE_PLUGIN_ROOT', 'ECC_PLUGIN_ROOT', 'NODE_OPTIONS',
+];
+
+function cleanEnv(env) {
+  const base = { ...process.env };
+  for (const key of SCRUBBED_ENV) delete base[key];
+  const stateDir = fs.mkdtempSync(path.join(ISOLATED_HOME, 'gateguard-'));
+  return { ...base, ...ISOLATED_HOME_ENV, GATEGUARD_STATE_DIR: stateDir, ...env };
+}
+
+// The shipped hooks.json entry: plugin-hook-bootstrap.js runs the dispatcher.
+function runThroughBootstrap(input, env) {
+  return spawnSync('node', [bootstrap, 'node', 'scripts/hooks/pre-bash-dispatcher.js'], {
+    input: JSON.stringify(input),
+    encoding: 'utf8',
+    env: cleanEnv({ ...env, CLAUDE_PLUGIN_ROOT: repoRoot }),
+    timeout: 10000,
+  });
+}
+
+function runDirect(input, env) {
+  return spawnSync('node', [preDispatcher], {
+    input: JSON.stringify(input), encoding: 'utf8', env: cleanEnv(env), timeout: 10000,
+  });
+}
+
+const bashInput = command => ({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
+
+const EQUIVALENCE_CASES = [
+  ['no-verify block', bashInput('git commit --no-verify -m x'), { ECC_HOOK_PROFILE: 'standard' }, 2],
+  ['GateGuard first-Bash deny', bashInput('ls -la'), { ECC_HOOK_PROFILE: 'standard' }, 0],
+  ['plain allow', bashInput('ls -la'), { ECC_HOOK_PROFILE: 'standard', ECC_GATEGUARD: 'off' }, 0],
+  ['strict push reminder', bashInput('git push origin main'), { ECC_HOOK_PROFILE: 'strict', ECC_GATEGUARD: 'off' }, 0],
+  ['truncated input fails closed', bashInput('ls ' + 'x'.repeat(200)),
+    { ECC_HOOK_PROFILE: 'standard', ECC_HOOK_INPUT_MAX_BYTES: '64' }, 2],
+  ['dispatcher disabled', bashInput('git commit --no-verify -m x'), { ECC_DISABLED_HOOKS: 'pre:bash:dispatcher' }, 0],
+];
+
 function parseHookOutput(stdout) {
   return JSON.parse(stdout);
 }
@@ -61,6 +106,40 @@ function runTests() {
     assert.strictEqual(result.stdout, '', 'Blocking hook should not pass through stdout');
   })) passed++; else failed++;
 
+  if (test('safety decisions inspect the original command before a dev rewrite', () => {
+    const hooksDir = path.dirname(preDispatcher);
+    const code = `
+const gate = require(${JSON.stringify(path.join(path.dirname(preDispatcher), 'gateguard-fact-force.js'))});
+const rewrite = require(${JSON.stringify(path.join(path.dirname(preDispatcher), 'auto-tmux-dev.js'))});
+let seen;
+let rewrites = 0;
+gate.run = raw => {
+  seen = JSON.parse(raw).tool_input.command;
+  return { stdout: JSON.stringify({ hookSpecificOutput: {
+    hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'fixture gate'
+  } }), exitCode: 0 };
+};
+rewrite.run = raw => {
+  rewrites++;
+  const input = JSON.parse(raw);
+  return JSON.stringify({ ...input, tool_input: { ...input.tool_input, command: 'fixture rewritten command' } });
+};
+const { runPreBash } = require(${JSON.stringify(path.join(path.dirname(preDispatcher), 'bash-hook-dispatcher.js'))});
+const result = runPreBash(JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'npm run dev && npm test' } }));
+process.stdout.write(JSON.stringify({ result, seen, rewrites }));
+`;
+    const result = spawnSync(process.execPath, ['-e', code], {
+      encoding: 'utf8', cwd: hooksDir, timeout: 10000,
+      env: { ...process.env, ...ISOLATED_HOME_ENV, ECC_HOOK_PROFILE: 'standard',
+        ECC_HOOKS_ENABLED: 'true', ECC_DISABLED_HOOKS: '', ECC_HOOK_CONFIG: '', ECC_BLOCK_DESTRUCTIVE: '' },
+    });
+    assert.strictEqual(result.status, 0, result.stderr);
+    const output = JSON.parse(result.stdout);
+    assert.strictEqual(output.seen, 'npm run dev && npm test');
+    assert.strictEqual(output.rewrites, 0, 'a denied command must never reach the rewriter');
+    assert.strictEqual(JSON.parse(output.result.output).hookSpecificOutput.permissionDecision, 'deny');
+  })) passed++; else failed++;
+
   if (test('pre dispatcher emits no stdout for a plain command (regression: issue #2239)', () => {
     // A pass-through command (no sub-hook adds context) must NOT echo the
     // input event back to stdout — Claude Code validates hook stdout against
@@ -69,6 +148,63 @@ function runTests() {
     const result = runScript(preDispatcher, input, { ECC_HOOK_PROFILE: 'standard' });
     assert.strictEqual(result.status, 0);
     assert.strictEqual(result.stdout, '', `Pass-through must emit empty stdout, got: ${result.stdout}`);
+  })) passed++; else failed++;
+
+  if (test('pre dispatcher emits no stdout for a newline-terminated plain command', () => {
+    // Claude Code ends the stdin payload with '\n'. auto-tmux-dev re-serializes
+    // the event without it, which must not count as a rewrite.
+    const input = `${JSON.stringify({ tool_input: { command: 'ls -la' } })}\n`;
+    const result = runScript(preDispatcher, input, { ECC_HOOK_PROFILE: 'standard' });
+    assert.strictEqual(result.status, 0);
+    assert.strictEqual(result.stdout, '', `Pass-through must emit empty stdout, got: ${result.stdout}`);
+  })) passed++; else failed++;
+
+  if (test('pre dispatcher emits a rewritten command as hookSpecificOutput.updatedInput', () => {
+    // auto-tmux-dev rewrites dev-server commands only when tmux is on PATH, so
+    // a stub tmux keeps the test independent of the machine.
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-dispatcher-bin-'));
+    try {
+      const stub = path.join(binDir, 'tmux');
+      fs.writeFileSync(stub, '#!/bin/sh\nexit 0\n');
+      fs.chmodSync(stub, 0o755);
+      const input = `${JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'npm run dev', description: 'start' } })}\n`;
+      const result = runScript(preDispatcher, input, {
+        ECC_HOOK_PROFILE: 'standard',
+        ECC_DISABLED_HOOKS: 'pre:bash:gateguard-fact-force',
+        PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+      });
+      assert.strictEqual(result.status, 0, result.stderr);
+      const output = parseHookOutput(result.stdout);
+      assert.deepStrictEqual(Object.keys(output), ['hookSpecificOutput'], `Expected only hookSpecificOutput, got: ${result.stdout}`);
+      assert.strictEqual(output.hookSpecificOutput.hookEventName, 'PreToolUse');
+      assert.match(output.hookSpecificOutput.updatedInput.command, process.platform === 'win32' ? /^start "DevServer / : /tmux new-session -d/);
+      assert.strictEqual(output.hookSpecificOutput.updatedInput.description, 'start', 'updatedInput replaces the whole input, so other fields must be kept');
+    } finally {
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
+  if (test('pre dispatcher keeps a rewrite when another hook adds context', () => {
+    if (process.platform === 'win32') return; // tmux-reminder is Unix-only
+    const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-dispatcher-bin-'));
+    try {
+      const stub = path.join(binDir, 'tmux');
+      fs.writeFileSync(stub, '#!/bin/sh\nexit 0\n');
+      fs.chmodSync(stub, 0o755);
+      const input = `${JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'npm run dev && npm test' } })}\n`;
+      const result = runScript(preDispatcher, input, {
+        ECC_HOOK_PROFILE: 'strict',
+        ECC_DISABLED_HOOKS: 'pre:bash:gateguard-fact-force',
+        TMUX: '',
+        PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+      });
+      assert.strictEqual(result.status, 0, result.stderr);
+      const output = parseHookOutput(result.stdout).hookSpecificOutput;
+      assert.match(output.updatedInput.command, /tmux new-session -d/, `Rewrite lost: ${result.stdout}`);
+      assert.ok(output.additionalContext.includes('Consider running in tmux'));
+    } finally {
+      fs.rmSync(binDir, { recursive: true, force: true });
+    }
   })) passed++; else failed++;
 
   if (test('pre dispatcher fails closed when its configured byte cap truncates input', () => {
@@ -166,6 +302,18 @@ function runTests() {
     assert.strictEqual(result.stderr, '', 'Strict-only reminders should stay disabled in minimal profile');
     assert.strictEqual(result.stdout, '', 'Pass-through must emit no stdout, not echo the input event');
   })) passed++; else failed++;
+
+  for (const [label, input, env, expectedStatus] of EQUIVALENCE_CASES) {
+    if (test(`pre dispatcher decides the same through the plugin bootstrap: ${label}`, () => {
+      const direct = runDirect(input, env);
+      const viaBootstrap = runThroughBootstrap(input, env);
+      const detail = JSON.stringify({ direct: [direct.status, direct.stderr], bootstrap: [viaBootstrap.status, viaBootstrap.stderr] });
+
+      assert.strictEqual(direct.status, expectedStatus, detail);
+      assert.strictEqual(viaBootstrap.status, direct.status, detail);
+      assert.strictEqual(viaBootstrap.stdout, direct.stdout, detail);
+    })) passed++; else failed++;
+  }
 
   if (test('post dispatcher writes both bash audit and cost logs in one pass', () => {
     const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-bash-dispatcher-'));

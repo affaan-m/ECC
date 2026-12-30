@@ -660,3 +660,81 @@ test('snapshot uses a non-creating read-only open and leaves source permissions 
     assert.equal(fs.existsSync(missing), false, 'reading cannot create a missing snapshot');
   } finally { fs.openSync = open; fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('BOM-prefixed plugin configuration and saved snapshots round trip', () => withFixture(repoRoot => {
+  const config = path.join(repoRoot, '.claude');
+  const plugin = path.join(repoRoot, 'plugin');
+  skill(plugin, 'skills/review', 'review', 'Review dependency updates.');
+  write(config, 'settings.json', '\uFEFF{"enabledPlugins":{"kit":true}}');
+  write(config, 'plugins/installed_plugins.json', '\uFEFF' + JSON.stringify({ plugins: { kit: [{ installPath: plugin }] } }));
+  const snapshot = discoverNeighborSkills({ repoRoot, target: 'claude', home: repoRoot, env: {} });
+  assert.deepEqual(snapshot.neighbors.map(item => item.name), ['review']);
+  write(repoRoot, 'neighbors.json', '\uFEFF' + JSON.stringify(snapshot));
+  assert.equal(readNeighborSnapshot(path.join(repoRoot, 'neighbors.json')).neighborsDigest, snapshot.neighborsDigest);
+}));
+
+test('invalid UTF-8 cannot silently rewrite discovery metadata', () => withFixture(repoRoot => {
+  const config = path.join(repoRoot, '.claude');
+  const plugin = path.join(repoRoot, 'plugin');
+  skill(plugin, 'skills/extra', 'extra', 'Invalid settings should disable this plugin.');
+  write(config, 'plugins/installed_plugins.json', { plugins: { kit: [{ installPath: plugin }] } });
+  write(config, 'settings.json', '{"enabledPlugins":{"kit":true},"label":"');
+  fs.appendFileSync(path.join(config, 'settings.json'), Buffer.from([0xff, 34, 125]));
+  write(config, 'skills/bad/SKILL.md', '---\nname: bad\ndescription: Invalid ');
+  const file = path.join(config, 'skills/bad/SKILL.md');
+  fs.appendFileSync(file, Buffer.from([0xff]));
+  fs.appendFileSync(file, '\n---\n');
+  skill(config, 'skills/good', 'good', 'An actual \uFFFD is valid UTF-8.');
+  const snapshot = discoverNeighborSkills({ repoRoot, target: 'claude', home: repoRoot, env: {} });
+  assert.deepEqual(snapshot.neighbors.map(item => item.name), ['good']);
+  assert.equal(snapshot.skipped, 1);
+}));
+
+test('description previews never split a supplementary character at the size boundary', () => withFixture(repoRoot => {
+  const home = path.join(repoRoot, '.codex');
+  const prefix = 'x'.repeat(1023);
+  skill(home, 'skills/boundary', 'boundary', prefix + '\u{1F680}tail');
+  skill(home, 'skills/fits', 'fits', prefix.slice(1) + '\u{1F680}tail');
+  const snapshot = discoverNeighborSkills({ repoRoot, home: repoRoot, env: {} });
+  assert.deepEqual(snapshot.neighbors.map(item => item.description), [prefix, prefix.slice(1) + '\u{1F680}']);
+  for (const { description } of snapshot.neighbors) assert.equal(Buffer.from(description).toString(), description);
+}));
+
+test('discovery validates raw fields before whitespace folding just like snapshot import', () => withFixture(repoRoot => {
+  const home = path.join(repoRoot, '.codex');
+  skill(home, 'skills/bad', 'bad', 'before\fafter');
+  skill(home, 'skills/good', 'good', 'before\t\nafter');
+  skill(home, 'skills/name', '"\\uFEFFhidden"', 'Name has an invisible prefix.');
+  const snapshot = discoverNeighborSkills({ repoRoot, home: repoRoot, env: {} });
+  assert.deepEqual(snapshot.neighbors, [{ source: 'codex:user', name: 'good', description: 'before after' }]);
+  assert.equal(snapshot.skipped, 2);
+  for (const description of ['before\fafter', 'before\uD800after']) {
+    assert.throws(() => normalizeNeighbors([{ name: 'bad', description }]), /description/);
+  }
+}));
+
+test('frontmatter accepts padded delimiter lines without consuming body text', () => withFixture(repoRoot => {
+  const home = path.join(repoRoot, '.codex');
+  write(home, 'skills/valid/SKILL.md', '--- \t\r\nname: valid\r\ndescription: Correct.\r\n---  \r\ndescription: Wrong.\r\n---\r\n');
+  write(home, 'skills/invalid/SKILL.md', '---\nname: invalid\ndescription: Invalid.\n--- body\n');
+  const snapshot = discoverNeighborSkills({ repoRoot, home: repoRoot, env: {} });
+  assert.deepEqual(snapshot.neighbors, [{ source: 'codex:user', name: 'valid', description: 'Correct.' }]);
+  assert.equal(snapshot.skipped, 1);
+}));
+
+test('a Claude project alias of the user skills directory is discovered once', t => withFixture(repoRoot => {
+  const config = path.join(repoRoot, '.claude');
+  const projectDir = path.join(repoRoot, 'project');
+  skill(config, 'skills/shared-kit', 'shared-kit', 'Team helper.');
+  fs.mkdirSync(path.join(projectDir, '.claude'), { recursive: true });
+  try {
+    fs.symlinkSync(path.join(config, 'skills'), path.join(projectDir, '.claude/skills'), 'dir');
+  } catch (error) {
+    if (['EPERM', 'EACCES', 'ENOSYS'].includes(error.code)) return t.skip('symlinks unavailable');
+    throw error;
+  }
+  const options = { repoRoot, home: repoRoot, env: {}, target: 'claude' };
+  assert.deepEqual(discoverNeighborSkills({ ...options, projectDir }), discoverNeighborSkills(options));
+  const projectOnly = discoverNeighborSkills({ ...options, projectDir, home: path.join(repoRoot, 'absent') });
+  assert.deepEqual(projectOnly.neighbors.map(item => item.source), ['claude:project']);
+}));

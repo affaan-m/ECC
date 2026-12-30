@@ -208,6 +208,132 @@ module.exports.runHook = async (hookId, relScriptPath, profilesCsv, input) => ({
     }
   })) passed++; else failed++;
 
+  const preBashRel = path.join('scripts', 'hooks', 'pre-bash-dispatcher.js');
+  const reportPid = label => `process.stdout.write(JSON.stringify({ ${label}: process.pid }));`;
+
+  if (test('node mode runs pre-bash-dispatcher.js runEntry in-process', () => {
+    const root = createTempDir();
+    try {
+      writeFile(root, preBashRel, `
+module.exports.needsSupervisedChild = () => false;
+module.exports.runEntry = (raw, options) => ({
+  stdout: JSON.stringify({ pid: process.pid, raw, options }),
+  stderr: 'entry-stderr\\n',
+  exitCode: 2,
+});
+`);
+      const result = run(['node', 'scripts/hooks/pre-bash-dispatcher.js'],
+        { root, input: 'payload', env: { ...isolatedBootstrapEnv(root), ECC_HOOK_INPUT_MAX_BYTES: '4096' } });
+      const parsed = JSON.parse(result.stdout);
+
+      assert.strictEqual(result.status, 2, spawnDiagnostic(result));
+      assert.strictEqual(parsed.pid, result.pid, 'runEntry must run in the bootstrap process');
+      assert.deepStrictEqual([parsed.raw, parsed.options], ['payload', { truncated: false, maxStdin: 4096 }]);
+      assert.ok(result.stderr.includes('entry-stderr'), spawnDiagnostic(result));
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
+  if (test('node mode still spawns an allowlisted entry that exports no runEntry', () => {
+    const root = createTempDir();
+    try {
+      writeFile(root, preBashRel, `if (require.main === module) { ${reportPid('child')} }\n`);
+      const result = run(['node', preBashRel], { root, input: 'payload', env: isolatedBootstrapEnv(root) });
+      const parsed = JSON.parse(result.stdout);
+
+      assert.strictEqual(result.status, 0, spawnDiagnostic(result));
+      assert.notStrictEqual(parsed.child, result.pid, 'expected a spawned child');
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
+  const supervisedEntry = needsChildBody => `
+module.exports.needsSupervisedChild = ${needsChildBody};
+module.exports.runEntry = () => ({ stdout: JSON.stringify({ inProcess: process.pid }), stderr: '', exitCode: 0 });
+if (require.main === module) { ${reportPid('child')} }
+`;
+
+  for (const [label, needsChildBody, diagnostic] of [
+    ['needsSupervisedChild returns true', '(raw, options) => raw === "payload" && options.truncated === false', null],
+    ['an entry exports no needsSupervisedChild', 'undefined', null],
+    ['needsSupervisedChild throws', '() => { throw new Error("cannot classify"); }',
+      'in-process routing check failed (cannot classify); spawning instead'],
+  ]) {
+    if (test(`node mode spawns an allowlisted entry when ${label}`, () => {
+      const root = createTempDir();
+      try {
+        writeFile(root, preBashRel, supervisedEntry(needsChildBody));
+        const result = run(['node', preBashRel], { root, input: 'payload', env: isolatedBootstrapEnv(root) });
+        const parsed = JSON.parse(result.stdout);
+
+        assert.strictEqual(result.status, 0, spawnDiagnostic(result));
+        assert.ok(parsed.child && parsed.child !== result.pid, `expected a spawned child: ${result.stdout}`);
+        if (diagnostic) assert.ok(result.stderr.includes(diagnostic), spawnDiagnostic(result));
+      } finally {
+        cleanup(root);
+      }
+    })) passed++; else failed++;
+  }
+
+  if (test('node mode kills a stalled supervised child at the inherited ECC_HOOK_DEADLINE_MS', () => {
+    const root = createTempDir();
+    try {
+      writeFile(root, preBashRel, `
+module.exports.needsSupervisedChild = () => true;
+module.exports.runEntry = () => ({ stdout: '', stderr: '', exitCode: 0 });
+if (require.main === module) {
+  process.stdout.write(process.env.ECC_HOOK_DEADLINE_MS);
+  const end = Date.now() + 20000;
+  while (Date.now() < end) { /* synchronous stall */ }
+}
+`);
+      const deadline = Date.now() + 1000;
+      const started = Date.now();
+      const result = run(['node', preBashRel],
+        { root, input: 'payload', env: { ...isolatedBootstrapEnv(root), ECC_HOOK_DEADLINE_MS: String(deadline) } });
+      const elapsed = Date.now() - started;
+
+      assert.ok(elapsed < 8000, `expected the deadline to end the stall, took ${elapsed} ms`);
+      assert.strictEqual(result.status, 0, spawnDiagnostic(result));
+      assert.ok(/bootstrap execution failed/.test(result.stderr), spawnDiagnostic(result));
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
+  if (test('node mode does not start a child once the inherited deadline has passed', () => {
+    const root = createTempDir();
+    try {
+      writeFile(root, preBashRel, supervisedEntry('() => true'));
+      const result = run(['node', preBashRel],
+        { root, input: 'payload', env: { ...isolatedBootstrapEnv(root), ECC_HOOK_DEADLINE_MS: String(Date.now() - 1) } });
+
+      assert.strictEqual(result.status, 0, spawnDiagnostic(result));
+      assert.strictEqual(result.stdout, '', spawnDiagnostic(result));
+      assert.ok(result.stderr.includes('time budget exhausted before'), spawnDiagnostic(result));
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
+  if (test('node mode spawns the entry when requiring it in-process throws', () => {
+    const root = createTempDir();
+    try {
+      writeFile(root, preBashRel, `if (require.main !== module) throw new Error('no in-process');\n${reportPid('child')}\n`);
+      const result = run(['node', preBashRel], { root, input: 'payload', env: isolatedBootstrapEnv(root) });
+      const parsed = JSON.parse(result.stdout);
+
+      assert.strictEqual(result.status, 0, spawnDiagnostic(result));
+      assert.notStrictEqual(parsed.child, result.pid, 'expected a spawned child');
+      assert.ok(result.stderr.includes('in-process load of scripts/hooks/pre-bash-dispatcher.js failed (no in-process)'),
+        spawnDiagnostic(result));
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
   if (test('node mode emits empty stdout when child exits cleanly without stdout', () => {
     const root = createTempDir();
     try {

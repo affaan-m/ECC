@@ -476,6 +476,48 @@ test('skills-directory ECC plugins fail closed before marketplace or plugin muta
   });
 });
 
+test('enabled account-synced ECC offers the supported disable command before any mutation', () => {
+  withFixture({ plugins: [{ id: 'ecc@synced', scope: 'synced', enabled: true }] }, fixture => {
+    assert.throws(
+      () => setupClaudePlugin(setupOptions(fixture, { scope: 'user' })),
+      error => {
+        assert.strictEqual(error.code, 'DUPLICATE_ECC_PLUGIN');
+        assert.match(error.message, /claude plugin disable ecc@synced/);
+        assert.deepStrictEqual(error.recovery, ['claude plugin disable ecc@synced']);
+        return true;
+      }
+    );
+    assert.deepStrictEqual(mutationCalls(readCalls(fixture)), []);
+  });
+});
+
+test('organization-required synced ECC directs recovery to an administrator', () => {
+  withFixture({ plugins: [{ id: 'ecc@synced', scope: 'synced', enabled: true, requiredByOrganization: true }] }, fixture => {
+    assert.throws(
+      () => setupClaudePlugin(setupOptions(fixture, { scope: 'user' })),
+      error => {
+        assert.strictEqual(error.code, 'DUPLICATE_ECC_PLUGIN');
+        assert.match(error.message, /organization administrator/i);
+        assert.doesNotMatch(error.message, /Run `claude plugin disable/);
+        assert.ok(error.recovery.every(instruction => /administrator/i.test(instruction)));
+        return true;
+      }
+    );
+    assert.deepStrictEqual(mutationCalls(readCalls(fixture)), []);
+  });
+});
+
+test('disabled account-synced ECC allows a verified local install and stays disabled', () => {
+  const synced = { id: 'ecc@synced', scope: 'synced', enabled: false };
+  withFixture({ plugins: [synced] }, fixture => {
+    const result = setupClaudePlugin(setupOptions(fixture, { scope: 'local' }));
+    assert.strictEqual(result.action, 'installed');
+    assert.strictEqual(result.scope, 'local');
+    const state = JSON.parse(fs.readFileSync(fixture.statePath, 'utf8'));
+    assert.deepStrictEqual(state.plugins.find(plugin => plugin.id === synced.id), synced);
+  });
+});
+
 test('manual plugin layouts fail closed before provider mutation', () => {
   withFixture({}, fixture => {
     const manualManifest = path.join(
@@ -508,7 +550,12 @@ test('duplicate ECC plugin scopes fail closed before mutation', () => {
 });
 
 test('malformed plugin JSON and malformed plugin entries fail closed', () => {
-  for (const pluginListResponses of [['{not-json'], [[{ id: 'ecc@ecc', enabled: true }]]]) {
+  for (const pluginListResponses of [
+    ['{not-json'],
+    [[{ id: 'ecc@ecc', enabled: true }]],
+    [[{ id: 'ecc@ecc', scope: 'synced', enabled: true }]],
+    [[{ id: 'ecc@synced', scope: 'synced', enabled: 'false' }]],
+  ]) {
     withFixture({ pluginListResponses }, fixture => {
       assertThrowsContaining(
         () => setupClaudePlugin(setupOptions(fixture, { scope: 'user' })),
@@ -601,7 +648,7 @@ test('dry-run reads inventory only and never writes settings', () => {
   });
 });
 
-test('dry-run snapshots local-scope inventory into isolated Claude and project roots', () => {
+test('dry-run snapshots BOM-prefixed local-scope inventory into isolated Claude and project roots', () => {
   withFixture({}, fixture => {
     const projectConfigDir = path.join(fixture.projectRoot, '.claude');
     const projectSettingsPath = path.join(projectConfigDir, 'settings.local.json');
@@ -613,7 +660,7 @@ test('dry-run snapshots local-scope inventory into isolated Claude and project r
     fs.mkdirSync(pluginsDir, { recursive: true });
     fs.writeFileSync(projectSettingsPath, '{"enabledPlugins":{"ecc@ecc":true}}\n');
     fs.writeFileSync(providerStatePath, '{"projects":{}}\n');
-    fs.writeFileSync(installedPluginsPath, `${JSON.stringify({
+    fs.writeFileSync(installedPluginsPath, `\uFEFF${JSON.stringify({
       version: 2,
       plugins: {
         'ecc@ecc': [{
@@ -799,6 +846,15 @@ test('marketplace verification failure prevents plugin installation', () => {
     );
     assert.ok(!readCalls(fixture).some(argv => argv[1] === 'install'));
     assert.ok(!fs.existsSync(fixture.settingsPath));
+  });
+});
+
+test('user settings saved with a UTF-8 BOM are accepted and preserved', () => {
+  withFixture({}, fixture => {
+    fs.writeFileSync(fixture.settingsPath, '\uFEFF' + JSON.stringify({ theme: 'dark' }));
+    setupClaudePlugin(setupOptions(fixture, { scope: 'user' }));
+    const saved = fs.readFileSync(fixture.settingsPath, 'utf8').replace(/^\uFEFF/, '');
+    assert.strictEqual(JSON.parse(saved).theme, 'dark');
   });
 });
 

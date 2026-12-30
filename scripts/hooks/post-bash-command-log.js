@@ -91,7 +91,19 @@ function redactJwtsInChain(chain) {
   return out.join('.');
 }
 
-const ASSIGNMENT_KEY = /(\b|_)(secret|api[_-]?key)(\s*[:=]\s*)/gi;
+// A name that carries a credential word anywhere (`AWS_SECRET_ACCESS_KEY`,
+// `NPM_TOKEN`, `ACCESS_TOKENS`, `--access-token`). `tokenizer` is not one.
+const CREDENTIAL_WORD = /secret|token(?!iz)|api[_-]?key|authorization|credentials?|auth\b|auth[_-]?config/i;
+// A plain number after a limit such as `max_tokens` or `MAX_THINKING_TOKENS`
+// is a token count, not a credential. Only names that matched CREDENTIAL_WORD
+// get here, so once secret, API key and a single token are ruled out, as in
+// `MAX_TOKENS_BOT_TOKEN`, the name has a plural `tokens`.
+function isTokenCount(name, value) {
+  return /^\d+$/.test(value) && /max/i.test(name) && !/secret|api[_-]?key|token(?!s)/i.test(name);
+}
+// A whole name and its separator. A name starts only where a run of name
+// characters starts, so each run is scanned once and long commands stay linear.
+const ASSIGNMENT_KEY = /(?<![\w.-])([\w.-]+)(?:\s*[:=]\s*|\s+)/g;
 
 function isQuoteStart(text, i) {
   return text[i] === '"' || text[i] === "'" || (text[i] === '$' && text[i + 1] === "'");
@@ -116,9 +128,14 @@ function skipQuoted(text, start) {
 // so `'prefix-'suffix`, `a"b c"` and `first\ second` are each one value.
 function wordEnd(text, start) {
   let i = start;
-  while (i < text.length && !/\s/.test(text[i])) {
+  const delimiters = [];
+  while (i < text.length) {
     if (isQuoteStart(text, i)) i = skipQuoted(text, i);
     else if (text[i] === '\\') i += 2;
+    else if (text[i] === '(') { delimiters.push(')'); i++; }
+    else if (text[i] === '{' && text[i - 1] === '$') { delimiters.push('}'); i++; }
+    else if (delimiters.length > 0 && text[i] === delimiters[delimiters.length - 1]) { delimiters.pop(); i++; }
+    else if (delimiters.length === 0 && (/\s/.test(text[i]) || /[;|&]/.test(text[i]))) break;
     else i++;
   }
   return Math.min(i, text.length);
@@ -138,10 +155,16 @@ function enclosedEnd(text, start, open) {
   }
   let i = start;
   while (i < text.length && text[i] !== close) i += escapes && text[i] === '\\' ? 2 : 1;
-  return Math.min(i, text.length);
+  if (i >= text.length) return text.length;
+  // Bash joins what follows the closing quote to the same word, as in
+  // `-H "X-Auth-Token: password="VALUE`, so the value runs on through it to
+  // the next space, like an unquoted value. An operator does not end it there:
+  // inside `${...}` or `$(...)` it is still part of the word.
+  const joined = wordEnd(text, i + 1);
+  return joined > i + 1 ? joined : i;
 }
 
-// Redact secret=/api_key= values in one pass, tracking the enclosing quote.
+// Redact credential values in one pass, tracking the enclosing quote.
 function redactAssignments(text) {
   let out = '';
   let copied = 0;
@@ -150,7 +173,13 @@ function redactAssignments(text) {
   ASSIGNMENT_KEY.lastIndex = 0;
   let match;
   while ((match = ASSIGNMENT_KEY.exec(text))) {
-    const valueStart = match.index + match[0].length;
+    if (!CREDENTIAL_WORD.test(match[1])) continue;
+    if (match[1].toLowerCase() === 'auth' && !match[0].includes('=') && !match[0].includes(':')) continue;
+    if (!match[0].includes('=') && !match[0].includes(':') && !/password|token|authorization/i.test(match[1])) continue;
+    const authScheme = match[1].toLowerCase() === 'authorization'
+      ? /^\S+\s+/.exec(text.slice(match.index + match[0].length))
+      : /^(?:bearer|basic|token|bot)(?:\s+|[-_](?=<REDACTED>))/i.exec(text.slice(match.index + match[0].length));
+    const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
     while (scan < valueStart) {
       if (open === null) {
         if (isQuoteStart(text, scan)) {
@@ -164,8 +193,15 @@ function redactAssignments(text) {
       }
     }
     const end = open === null ? wordEnd(text, valueStart) : enclosedEnd(text, valueStart, open);
-    if (end > valueStart) {
-      out += `${text.slice(copied, valueStart)}<REDACTED>`;
+    if (end > valueStart && !isTokenCount(match[1], text.slice(valueStart, end))) {
+      const prefix = match[1].toLowerCase() === 'authorization'
+        ? `${text.slice(copied, match.index)}Authorization:`
+        : match[1].toLowerCase() === '--token'
+          ? `${text.slice(copied, match.index)}--token=`
+        : /password/i.test(match[1])
+          ? `${text.slice(copied, match.index)}${match[1].replace(/password/i, 'password')}${match[0].slice(match[1].length)}`
+          : text.slice(copied, valueStart);
+      out += `${prefix}<REDACTED>`;
       copied = end;
       ASSIGNMENT_KEY.lastIndex = end;
     }
@@ -180,8 +216,6 @@ function sanitizeCommand(command) {
     .replace(/\bsk-[A-Za-z0-9_-]{20,}/g, '<REDACTED>')
     .replace(/[A-Za-z0-9_.-]+/g, redactJwtsInChain);
   return redactAssignments(masked)
-    .replace(/--token[= ][^ ]*/g, '--token=<REDACTED>')
-    .replace(/Authorization:[: ]*[^ ]*[: ]*[^ ]*/gi, 'Authorization:<REDACTED>')
     .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/password[= ][^ ]*/gi, 'password=<REDACTED>')

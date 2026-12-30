@@ -317,6 +317,16 @@ function runTests() {
       const payload = JSON.parse(result.stdout);
       assert.strictEqual(payload.schemaVersion, 'ecc.skill-evaluation.v1');
       assert.strictEqual(payload.recommendation, 'promote-amendment');
+
+      const strict = run(['--min-runs', '3', 'skills:evaluate', '--skill', 'e2e-testing'], { cwd: projectRoot });
+      assert.strictEqual(strict.code, 0, strict.stderr);
+      const gated = JSON.parse(strict.stdout);
+      assert.strictEqual(gated.gate.minimumRunsPerVariant, 3);
+      assert.strictEqual(gated.recommendation, 'insufficient-data');
+
+      const invalid = run(['skills:evaluate', '--skill', 'e2e-testing', '--min-runs', '0'], { cwd: projectRoot });
+      assert.strictEqual(invalid.code, 1);
+      assert.match(invalid.stderr, /--min-runs/);
     } finally {
       fs.rmSync(projectRoot, { recursive: true, force: true });
     }

@@ -42,6 +42,130 @@ let passed = 0;
 let failed = 0;
 
 try {
+  if (test('keeps warm cursors valid across short fingerprint reads', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'short-'));
+    const current = row('short');
+    appendSessionCostRow(dir, 'short', current);
+    const read = fs.readSync;
+    try {
+      fs.readSync = (fd, buffer, offset, length, position) =>
+        read(fd, buffer, offset, Math.min(length, 17), position);
+      const cached = readSessionCostSnapshot(dir, 'short');
+      assert.deepStrictEqual(cached.row, current);
+      assert.strictEqual(cached.scannedBytes, 0);
+    } finally {
+      fs.readSync = read;
+    }
+  })) passed++; else failed++;
+
+  if (test('recovers surviving rows when the log shrinks during cursor validation', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'shrinking-'));
+    const current = row('shrinking');
+    appendSessionCostRow(dir, 'shrinking', current);
+    const filePath = path.join(dir, 'costs.jsonl');
+    const survivingBytes = fs.statSync(filePath).size;
+    fs.appendFileSync(filePath, ' '.repeat(2048) + '\n');
+    refreshSessionCostSnapshot(dir, 'shrinking');
+    const sourceInode = fs.statSync(filePath).ino;
+    const read = fs.readSync;
+    let truncated = false;
+    try {
+      fs.readSync = (fd, buffer, offset, length, position) => {
+        if (!truncated && position !== null && length > 0 && fs.fstatSync(fd).ino === sourceInode) {
+          truncated = true;
+          fs.truncateSync(filePath, survivingBytes);
+        }
+        return read(fd, buffer, offset, length, position);
+      };
+      const recovered = refreshSessionCostSnapshot(dir, 'shrinking');
+      assert.deepStrictEqual(recovered.row, current);
+      assert.strictEqual(recovered.snapshotError, null);
+      assert.ok(truncated);
+    } finally {
+      fs.readSync = read;
+    }
+    assert.strictEqual(readSessionCostSnapshot(dir, 'shrinking').scannedBytes, 0);
+  })) passed++; else failed++;
+
+  if (test('rebuilds oversized cache files from bounded log reads', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'large-cache-'));
+    const current = row('large-cache');
+    appendSessionCostRow(dir, 'large-cache', current);
+    const cachePath = getCostSnapshotPath(dir, 'large-cache');
+    const cached = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    const bloated = { ...cached, row: row('large-cache', 99), padding: 'x'.repeat(2 ** 21) };
+    fs.writeFileSync(cachePath, JSON.stringify(bloated));
+    const rebuilt = readSessionCostSnapshot(dir, 'large-cache');
+    assert.strictEqual(rebuilt.row.estimated_cost_usd, current.estimated_cost_usd);
+    assert.ok(rebuilt.scannedBytes > 0);
+    assert.ok(fs.statSync(cachePath).size < 1024);
+  })) passed++; else failed++;
+
+  if (test('rejects rows beyond the UTF-8 byte limit before appending', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'large-row-'));
+    const current = { ...row('large-row'), note: '' };
+    const room = 1024 * 1024 - Buffer.byteLength(JSON.stringify(current));
+    const exact = { ...current, note: 'x'.repeat(room) };
+    assert.strictEqual(appendSessionCostRow(dir, 'large-row', exact), true);
+    const filePath = path.join(dir, 'costs.jsonl');
+    const before = fs.statSync(filePath).size;
+    const oversized = { ...current, note: 'é'.repeat(512 * 1024) };
+    assert.throws(() => appendSessionCostRow(dir, 'large-row', oversized), /byte limit/);
+    assert.strictEqual(fs.statSync(filePath).size, before);
+  })) passed++; else failed++;
+
+  if (test('does not report a valid JSON prefix at the scan budget as an EOF row', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'budget-'));
+    const costsPath = path.join(dir, 'costs.jsonl');
+    const serialized = JSON.stringify(row('budget'));
+    fs.writeFileSync(costsPath, Buffer.alloc(MAX_SCAN_BYTES - Buffer.byteLength(serialized) - 1, 0x78));
+    fs.appendFileSync(costsPath, '\n' + serialized + 'garbage\n');
+    const first = refreshSessionCostSnapshot(dir, 'budget');
+    assert.strictEqual(first.row, null);
+    assert.strictEqual(first.malformed, 1);
+    const second = refreshSessionCostSnapshot(dir, 'budget');
+    assert.strictEqual(second.row, null);
+    assert.strictEqual(second.malformed, 1);
+    assert.strictEqual(refreshSessionCostSnapshot(dir, 'budget').scannedBytes, 0);
+  })) passed++; else failed++;
+
+  if (test('decodes complete in-chunk cost rows without joining per-row buffers', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'in-chunk-'));
+    const current = row('in-chunk');
+    const records = (JSON.stringify(current) + '\n').repeat(200);
+    fs.writeFileSync(path.join(dir, 'costs.jsonl'), records);
+    const concat = Buffer.concat;
+    let singleCopies = 0;
+    try {
+      Buffer.concat = (chunks, ...args) => {
+        if (chunks.length === 1) singleCopies++;
+        return concat(chunks, ...args);
+      };
+      assert.deepStrictEqual(refreshSessionCostSnapshot(dir, 'in-chunk').row, current);
+    } finally {
+      Buffer.concat = concat;
+    }
+    assert.strictEqual(singleCopies, 0);
+  })) passed++; else failed++;
+
+  if (test('continues pruning if a concurrent writer removes a listed snapshot', () => {
+    const dir = fs.mkdtempSync(path.join(root, 'prune-'));
+    appendSessionCostRow(dir, 'gone', row('gone'));
+    appendSessionCostRow(dir, 'old', row('old'));
+    const gone = getCostSnapshotPath(dir, 'gone');
+    const stat = fs.statSync;
+    try {
+      fs.statSync = (filePath, ...args) => {
+        if (filePath === gone) fs.rmSync(gone, { force: true });
+        return stat(filePath, ...args);
+      };
+      assert.strictEqual(maybePruneSessionCostSnapshots(dir, { force: true, maxSnapshots: 0 }), 1);
+    } finally {
+      fs.statSync = stat;
+    }
+    assert.ok(!fs.existsSync(getCostSnapshotPath(dir, 'old')));
+  })) passed++; else failed++;
+
   if (test('appends and atomically publishes a private cumulative snapshot', () => {
     const current = row('session-1', 1.25);
     assert.strictEqual(appendSessionCostRow(root, 'session-1', current), true);

@@ -266,7 +266,8 @@ more than once in the window cannot be tied to one result, so it never counts.
 
 Searches in the pending call's own assistant message never count: their results
 were not seen when the edit was decided. The batch is located by the pending
-`tool_use_id`, or else taken to be the newest assistant message.
+`tool_use_id`. If the hook provides no ID, it uses the newest assistant
+message. An ID that has not appeared in the transcript has no known batch.
 
 ## Ambiguous shell is not evidence
 
@@ -441,6 +442,15 @@ instead of a repeat denial.
   The 120 s rule applies only when there is no transcript at all; an unusable
   transcript never collapses.
 - A gate stamped in the future, or not created by a denial, is ignored.
+- A gate does not open for the batch of the denial that created it (#4176). The
+  model has not read that denial yet, so a second new file in the directory
+  would land next to a file that was never written. The gate records the denied
+  call as `call` and `seen`, the way a [same-batch lock](#same-batch-siblings)
+  does, and a new file that the same rule places in that call's batch is denied
+  with `batch-deny` (reason `same-batch-dir`). That denial marks nothing checked
+  and does not add to `fact_force_denials`, so the resend from the next message
+  collapses as usual. A gate without a `call`, a malformed one, or a pending
+  call without a `tool_use_id` collapses as before.
 
 ## Same-batch siblings
 
@@ -450,21 +460,55 @@ file is left half-edited (#3136). Hooks see calls one at a time, but the
 transcript links each call's `tool_use_id` to its assistant message id, which
 is the batch.
 
-- When the denied call's own `tool_use_id` is in the transcript, the denial
-  records `batch_locks[<file key>] = { batch, at }` in the same state write
-  that marks the file checked.
+Claude Code runs a call's hook when the call's block arrives, and writes the
+assistant message to the transcript only after the whole message has streamed
+(#4176; `claude -p` 2.1.321 writes all of a message's `tool_use` records
+together about 0.1 s after its last block, and each result after that). While
+a batch's hooks run, the batch is usually not in the transcript yet, so the
+lock is keyed on the denied call and treats "not written" as the same batch.
+
+- When the host names the pending call (`tool_use_id`) and either its turn or
+  exact message can be read, the denial records `batch_locks[<file key>] =
+  { call, turn, seen, batch?, at }`
+  in the same state write that marks the file checked: the denied call's id,
+  the turn id, and the newest assistant message id in the transcript at that
+  moment (`null` at the start of a turn), and the exact message id (`batch`)
+  when known. A missing turn is accepted only with a known exact batch.
 - A later Edit, Write, MultiEdit entry or NotebookEdit of that file is denied
-  when its own `tool_use_id` is in the same batch. The denial is recorded as
-  `batch-deny`. It does not add to `fact_force_denials`, so the denial cap and
-  the condensed ordinals are unchanged.
-- A call from any other message passes, including the retry in the next turn.
+  whenever both calls are written under one message id, even if the current
+  turn id has left the tail. The exact message is saved once located, so
+  clipping the denied call itself cannot remove that evidence. This exact
+  match has no age limit.
+- Otherwise membership is inferred only within the recorded turn, for an age
+  from zero through ten minutes, with no visible denial result and no saved
+  settlement flag. Either the denied call is not located and the newest
+  assistant message is still `seen`, or the denied call is located, the pending
+  call is not, and the denied message is still newest. The denial is recorded
+  as `batch-deny`. It does not add to `fact_force_denials`, so the denial cap and
+  condensed ordinals are unchanged.
+- A call passes once it is located in another message or the denial result,
+  a positively newer message, or the time bound ends inferred membership.
+  A denied call without a message id can still settle through its result or
+  the inference time bound.
+- Once the matching denial result or a positively newer assistant message is
+  observed, its file lock and directory gate remember that inferred membership
+  ended. Evicting that evidence from the bounded transcript tail cannot restart
+  inference. Exact message-id matches still deny late siblings. Settlement
+  persistence is retried once; if both writes fail the hook emits the existing
+  state warning, while retaining any exact same-message denial.
 - Earlier permitted siblings, such as comment-only edits, are never rolled back.
   Every batch denial keeps a re-read warning; a lock cannot prove the file is unchanged.
-- There is no fallback to the newest assistant message: a guessed batch could
-  match the retry and deny it forever. With no `tool_use_id`, no transcript, or
-  the pending call missing from the transcript, nothing is locked. The denial
-  then keeps the #3136 warning that siblings may already have been applied, and
-  that warning is the ceiling.
+- The newest assistant message is never taken to be the pending call's batch:
+  that guess could match the retry and deny it forever. An unwritten batch
+  stops locking when the transcript shows a newer assistant message without
+  the denied call (a host that does not record it), when the turn ends, and
+  `UNWRITTEN_BATCH_MAX_MS` (10 minutes) after the denial.
+- With no `tool_use_id`, no transcript, or neither a readable turn nor an
+  exact message, no new lock is recorded.
+  The same holds for an id the state file would not read back (longer than 128
+  characters): it is not recorded, so no denial promises a lock it cannot keep.
+  The denial then keeps the #3136 warning that siblings may already have been
+  applied, and that warning is the ceiling.
 - The transcript is read for a checked file only when a lock exists for its
   key.
 
@@ -484,11 +528,14 @@ The session state file can be edited or corrupted, so every field is validated
 on read: counters clamp to non-negative integers, maps are null-prototype and
 reject `__proto__`, `constructor` and `prototype` keys, and malformed or
 old-shape entries are dropped. `dir_gates` maps `<class>\u0000<canonicalDir>` to
-`{ turn, at, first, ordinal }` and keeps the 50 newest entries. `batch_locks`
-maps a file key to `{ batch, at }` and keeps the 50 newest entries. Concurrent
+`{ turn, at, first, ordinal }`, with `call` and `seen` when the denied call was
+recorded, and keeps the 50 newest entries. `batch_locks`
+maps a file key to `{ call, turn, seen, batch?, at }` and keeps the 50 newest entries. Concurrent
 writers are merged on save (checked keys by union, counts by maximum, gates by
 newest `at`, batch locks by newest `at`). Marking a target checked and recording its event happen in one
-state write, so an event is never half-recorded.
+state write, so an event is never half-recorded. A failed replacement leaves
+the previous live snapshot intact; the hook never unlinks it as a rename
+fallback.
 
 ## MultiEdit paths
 

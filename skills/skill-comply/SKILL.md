@@ -50,9 +50,12 @@ uv run python -m scripts.run --fixtures ./fixtures <path>
 
 | Flag | Default | Meaning |
 |---|---|---|
+| `--spec FILE` | none | Reuse a saved compliance spec instead of generating one. Generated specs are saved beside the report as `<report>.spec.yaml`, then numbered if that name exists; the report names its spec. Reuse keeps the measured steps fixed, while scenarios are still regenerated |
 | `--max-turns N` | 30 | Turn cap per scenario |
 | `--timeout S` | 900 | Seconds per scenario; on timeout the partial trace is still graded and a warning is logged |
+| `--gen-timeout S` | 600 | Seconds per `claude -p` call that generates the spec, generates scenarios or classifies a trace; on timeout the run exits 1 without a new report; raise this value and rerun |
 | `--fixtures DIR` | none | Copied into each sandbox (links/reparse points rejected, `.git` skipped case-insensitively at any depth) |
+| `--allowed-tools LIST` | `Read,Write,Edit,Bash,Glob,Grep` | Replaces the comma-separated tool pre-approval list; other tools are not blocked. Add `Skill` to the full default list to pre-approve skill calls. This does not install skills: provide discoverable targets, for example `.claude/skills/<name>/SKILL.md` through `--fixtures` |
 
 ### Sandbox
 

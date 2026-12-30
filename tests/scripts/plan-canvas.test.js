@@ -1227,6 +1227,102 @@ async function main(suite = createTestRunner()) {
       await sse.close();
     });
 
+    await integrationTest('peek leaves feedback queued until its ids are confirmed', async ({ request }) => {
+      const peekArtifact = path.join(tmp, 'peek.plan.md');
+      fs.writeFileSync(peekArtifact, '# Plan: Peek\n');
+      const { key } = jsonBody(await request(port, 'POST', '/api/sessions', { body: { file: peekArtifact } }));
+      const peek = async () => jsonBody(await request(port, 'GET', `/api/await?key=${key}&timeoutMs=0&peek=1`));
+      const confirm = ids => request(port, 'POST', `/api/session/${key}/delivered`, { body: { ids } });
+      assert.deepStrictEqual(await peek(), { status: 'waiting' });
+
+      await request(port, 'POST', `/api/session/${key}/feedback`, { body: { items: [{ kind: 'chat', text: 'read me twice' }] } });
+      const first = await peek();
+      assert.deepStrictEqual(await peek(), first);
+      assert.strictEqual(canvas.presenceFor(key), 'queued');
+
+      for (const ids of [undefined, [], 'fb-1', [1], ['nope']]) {
+        assert.strictEqual((await confirm(ids)).statusCode, 400);
+      }
+      const done = await confirm(first.items.map(item => item.id));
+      assert.deepStrictEqual(jsonBody(done), { status: 'ok', delivered: 1, pending: 0 });
+      assert.strictEqual(canvas.presenceFor(key), 'thinking');
+      assert.deepStrictEqual(await peek(), { status: 'waiting' });
+    });
+
+    await integrationTest('concurrent await calls deliver one batch only once', async ({ request }) => {
+      const artifact = path.join(tmp, 'concurrent.plan.md');
+      fs.writeFileSync(artifact, '# Plan: Concurrent\n');
+      const { key } = jsonBody(await request(port, 'POST', '/api/sessions', { body: { file: artifact } }));
+      await request(port, 'POST', `/api/session/${key}/feedback`, { body: { items: [{ kind: 'chat', text: 'only once' }] } });
+      const [first, second] = await Promise.all([
+        request(port, 'GET', `/api/await?key=${key}&timeoutMs=0`).then(jsonBody),
+        request(port, 'GET', `/api/await?key=${key}&timeoutMs=0`).then(jsonBody),
+      ]);
+      assert.deepStrictEqual([first.status, second.status].sort(), ['feedback', 'waiting']);
+      const delivered = first.status === 'feedback' ? first : second;
+      assert.strictEqual(delivered.items[0].text, 'only once');
+      await request(port, 'POST', `/api/session/${key}/delivered`, { body: { ids: delivered.items.map(item => item.id) } });
+      assert.deepStrictEqual(jsonBody(await request(port, 'GET', `/api/await?key=${key}&timeoutMs=0&peek=1`)), { status: 'waiting' });
+    });
+
+    await integrationTest('parked readers recover feedback when another claim expires', async ({ request, ownServer }) => {
+      const artifact = path.join(tmp, 'expiry-sweep.plan.md');
+      fs.writeFileSync(artifact, '# Plan: Expiry sweep\n');
+      const store = createSessionStore({ stateDir: path.join(tmp, 'expiry-sweep-state') });
+      const { key } = store.open(artifact).session;
+      store.queueFeedback(key, [{ kind: 'chat', text: 'recover expired claim' }]);
+      store.takeFeedback(key, 'a'.repeat(32));
+      const expiryCanvas = createPlanCanvasServer({ store, idleTimeoutMs: 0, feedbackSweepMs: 25 });
+      const closeExpiryCanvas = ownServer(expiryCanvas);
+      const bound = await expiryCanvas.listen(0);
+      try {
+        const waiting = request(bound.port, 'GET', `/api/await?key=${key}`);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        store.get(key).deliveryClaims[0].createdAt = '2000-01-01T00:00:00.000Z';
+        const delivered = jsonBody(await waiting);
+        assert.strictEqual(delivered.status, 'feedback');
+        assert.deepStrictEqual(delivered.items.map(item => item.text), ['recover expired claim']);
+      } finally {
+        await closeExpiryCanvas();
+      }
+    });
+
+    await integrationTest('aborting a failed read wakes a parked consumer to retry delivery', async ({ request }) => {
+      const artifact = path.join(tmp, 'abort-wake.plan.md');
+      fs.writeFileSync(artifact, '# Plan: Abort wake\n');
+      const { key } = jsonBody(await request(port, 'POST', '/api/sessions', { body: { file: artifact } }));
+      await request(port, 'POST', `/api/session/${key}/feedback`, { body: { items: [{ kind: 'chat', text: 'retry me' }] } });
+      const claimId = 'a'.repeat(32);
+      const claimed = jsonBody(await request(port, 'GET', `/api/await?key=${key}&timeoutMs=0&hook=plan-canvas-pending&claimId=${claimId}`));
+      assert.strictEqual(claimed.status, 'feedback');
+      const waiting = request(port, 'GET', `/api/await?key=${key}`);
+      await waitFor(() => canvas.presenceFor(key) === 'listening');
+      const aborted = await request(port, 'POST', `/api/session/${key}/aborted`, { body: { claimId } });
+      assert.strictEqual(jsonBody(aborted).requeued, 1);
+      const delivered = jsonBody(await waiting);
+      assert.strictEqual(delivered.status, 'feedback');
+      assert.deepStrictEqual(delivered.items.map(item => item.text), ['retry me']);
+    });
+
+    await integrationTest('a delivery that cannot be saved is logged and answered without details', async ({ request, ownServer }) => {
+      const artifact = path.join(tmp, 'unsaved.plan.md');
+      fs.writeFileSync(artifact, '# Plan: Unsaved\n');
+      const lines = [];
+      const store = {
+        ...createSessionStore({ stateDir: path.join(tmp, 'unsaved-state') }),
+        confirmFeedback() { throw new Error('disk is full'); }
+      };
+      const unsavedCanvas = createPlanCanvasServer({ store, idleTimeoutMs: 0, log: line => lines.push(line) });
+      const closeUnsavedCanvas = ownServer(unsavedCanvas);
+      const bound = await unsavedCanvas.listen(0);
+      const { key } = jsonBody(await request(bound.port, 'POST', '/api/sessions', { body: { file: artifact } }));
+      const answer = await request(bound.port, 'POST', `/api/session/${key}/delivered`, { body: { ids: ['fb-1'] } });
+      assert.strictEqual(answer.statusCode, 500);
+      assert.deepStrictEqual(jsonBody(answer), { error: 'could not persist feedback delivery' });
+      assert.deepStrictEqual(lines, [`[plan-canvas] could not persist feedback delivery for ${key}: disk is full`]);
+      await closeUnsavedCanvas();
+    });
+
     await integrationTest('typing endpoint drives the indicator and reply clears it', async ({ request, openSse }) => {
       const typingArtifact = path.join(tmp, 'typing.plan.md');
       fs.writeFileSync(typingArtifact, '# Plan: Typing\n');

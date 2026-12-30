@@ -174,6 +174,184 @@ function runTests() {
     passed++;
   else failed++;
 
+  if (
+    test('summary keeps dotted identifiers and query strings intact', () => {
+      const intro = 'Review .NET 8.0, Vue.js and https://example.org/path?q=1.';
+      assert.strictEqual(extractSummary(intro + ' Continue.'), intro);
+      assert.strictEqual(extractSummary('Check "done!" Then stop.'), 'Check "done!"');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('summary bounds translated prose and preserves unfinished final sentences', () => {
+      assert.strictEqual(extractSummary('检查代码。返回报告！'), '检查代码。');
+      assert.strictEqual(extractSummary('Review. Report findings', 2), 'Review. Report findings');
+      assert.strictEqual(extractSummary('Review. Report findings'), 'Review.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('summary skips Markdown dividers and alternate list markers in guardrails', () => {
+      const intro = '## Guardrails\n+ Follow policy.\n1) Stop.\n\n---\n\n* * *\n___\n# Role\n';
+      assert.strictEqual(extractSummary(intro + 'Extract specifications.'), 'Extract specifications.');
+      assert.strictEqual(extractSummary('**Review** code.'), '**Review** code.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('summary respects fence kind and length and breaks prose at code blocks', () => {
+      assert.strictEqual(extractSummary('~~~~md\n~~~\nSample.\n~~~~\nRole.'), 'Role.');
+      assert.strictEqual(extractSummary('````md\n```\nSample.\n````\nRole.'), 'Role.');
+      assert.strictEqual(extractSummary('First\n~~~js\ncode\n~~~\nAfter.'), 'First');
+      assert.strictEqual(extractSummary('~~~sh\nUnclosed.'), '');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('summary omits hidden HTML comments and respects visible text around them', () => {
+      assert.strictEqual(extractSummary('Review without punctuation\n<!-- hidden -->\nDetails.'), 'Review without punctuation');
+      const intro = '<!-- Hidden.\nDo not display. --> Review <!-- marker -->code.';
+      assert.strictEqual(extractSummary(intro), 'Review code.');
+      assert.strictEqual(extractSummary('<!-- No closing marker.\nHidden.'), '');
+      assert.strictEqual(extractSummary('~~~\n<!-- sample\n~~~\nRole.'), 'Role.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('summary stops reading lines after the first paragraph', () => {
+      const body = {
+        *matchAll() {
+          yield ['First line\n'];
+          yield ['second line.\n'];
+          yield ['\n'];
+          throw new Error('Unexpected read after first paragraph');
+        },
+      };
+      assert.strictEqual(extractSummary(body), 'First line second line.');
+      assert.strictEqual(extractSummary('First line\r\nsecond line.\r\n\r\nIgnored.'), 'First line second line.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('summary distinguishes escaped markers, code spans, comments and fences', () => {
+      for (const role of ['Use `<!--` here.', 'Use ``a ` <!--`` here.', 'Use \\<!-- here.']) {
+        assert.strictEqual(extractSummary(role + ' Next.'), role);
+      }
+      assert.strictEqual(extractSummary('Use ``a\n<!-- ` b`` <!-- hidden -->here.'), 'Use ``a <!-- ` b`` here.');
+      assert.strictEqual(extractSummary('```js <!--\nSample.\n```\nRole.'), 'Role.');
+      assert.strictEqual(extractSummary('<!-- `\n~~~ --> `<!--` Role.'), '`<!--` Role.');
+      assert.strictEqual(extractSummary('\\` <!-- hidden -->Role.'), '\\` Role.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('unmatched backticks do not hide comment delimiters or emphasis', () => {
+      assert.strictEqual(extractSummary('Review the ` character <!-- internal note -->carefully.'), 'Review the ` character carefully.');
+      assert.strictEqual(extractSummary('Use `` or ` <!-- note -->here.\n\nLater `` and `.'), 'Use `` or ` here.');
+      assert.strictEqual(extractSummary('Use ` then **continue.** Next.'), 'Use ` then **continue.**');
+      assert.strictEqual(extractSummary('Use ` <!-- note -->here.\n```\n`\n```'), 'Use ` here.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('only matched emphasis can close a sentence', () => {
+      for (const role of ['*Review code.*', '**Review code.**', '_Review code._']) {
+        assert.strictEqual(extractSummary(role + ' More.'), role);
+      }
+      for (const literal of ['README.* files.', 'Review.** More.', '*Review.** More.', '\\*Review.* More.']) {
+        assert.strictEqual(extractSummary(literal), literal);
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('summary ends code lookahead at block boundaries and consumes intraword closers', () => {
+      for (const block of ['# Heading', '- List', '| Cell', '1. Item', '- - -\nNext']) {
+        assert.strictEqual(extractSummary('Use ` here<!-- hidden -->.\n' + block + ' `'), 'Use ` here.');
+      }
+      assert.strictEqual(extractSummary('Use `a\\` *Review code.* More.'), 'Use `a\\` *Review code.*');
+      const literal = 'Use *bold*text with README.* files.';
+      assert.strictEqual(extractSummary(literal), literal);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('summary respects inline triple runs, mixed markers and punctuation flanking', () => {
+      assert.strictEqual(extractSummary('Use `<!--\n_*_\nend` safely.'), 'Use `<!-- _*_ end` safely.');
+      assert.strictEqual(extractSummary('```code``` explains X.\n\nNext.'), '```code``` explains X.');
+      const first = '*Review README.*files carefully.*';
+      assert.strictEqual(extractSummary(first + ' More.'), first);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('summary skips quoted examples and setext headings', () => {
+      for (const intro of ['> quote\n\n', 'Title\n---\n', 'Title\n===\n']) {
+        assert.strictEqual(extractSummary(intro + 'Role.'), 'Role.');
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('summary respects inline code and CJK emphasis boundaries', () => {
+      assert.strictEqual(extractSummary('**完成。** Next.'), '**完成。**');
+      assert.strictEqual(extractSummary('完成。**下一句**'), '完成。');
+      assert.strictEqual(extractSummary('Use `。` as punctuation. More.'), 'Use `。` as punctuation.');
+      assert.strictEqual(extractSummary('Use `a. b` here. More.'), 'Use `a. b` here.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('raw setext boundaries end code lookahead even after punctuation', () => {
+      for (const rule of ['===', '---', '=', '--']) {
+        assert.strictEqual(extractSummary('Title!\n' + rule + '\nRole.'), 'Role.');
+        assert.strictEqual(extractSummary('Title `a\n' + rule + '\nRole <!-- hidden -->`b`.'), 'Role `b`.');
+      }
+      assert.strictEqual(extractSummary('Review code\n=<!-- note -->==\nDetails.'), 'Review code === Details.');
+      assert.strictEqual(extractSummary('Use `a\nb` here.'), 'Use `a b` here.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('lazy quote continuations end at blanks and interrupting blocks', () => {
+      for (const end of ['\n', '# Heading\n', '---\n', '~~~\nexample\n~~~\n']) {
+        assert.strictEqual(extractSummary('> quoted\nlazy continuation\n' + end + 'Role.'), 'Role.');
+      }
+      assert.strictEqual(extractSummary('> quoted\nlazy\n> quoted again\nlazy again'), '');
+      assert.strictEqual(extractSummary('First\n> quote\nlazy\n\nRole.'), 'First');
+    })
+  )
+    passed++;
+  else failed++;
+
   // --- loadAgent / loadAgents ---
 
   // Create a temp directory with test agent files

@@ -9,6 +9,8 @@
  * decision without retaining raw command text.
  */
 
+const { createHash } = require('crypto');
+
 const RULE_IDS = Object.freeze({
   REMOVE_RECURSE: 'powershell.remove-item.recurse',
   REMOVE_FORCE: 'powershell.remove-item.force',
@@ -74,11 +76,20 @@ const ALIAS_PARAMETER_ABBREVIATIONS = Object.freeze({
   wi: 'whatif', cf: 'confirm', vb: 'verbose', db: 'debug',
 });
 const MAX_SCAN_DEPTH = 4;
+// Script blocks ({...}) are substrings of source that is already being scanned, so
+// they do not spend the budget above. Parenthesized values still do, because they
+// can produce the text of a command that the scan has to recover.
+const MAX_BLOCK_DEPTH = 32;
 const MAX_CONTEXT_LENGTH = 4096;
 const DYNAMIC_EXECUTION_MARKER = '__ecc_dynamic_execution__';
+const STOP_PARSING_OPERATOR = '--%__ecc_operator__';
+// Stands for a `#` or `<#` that is text. It is no longer, so the command never grows.
+const COMMENT_OPENER_IN_WORD = '_';
 
 function normalizeSmartQuotes(value) {
   return String(value || '')
+    // PowerShell takes only ASCII dashes for its stop-parsing token.
+    .replace(/[-\u2013\u2014\u2015]{2}%/g, token => (token === '--%' ? token : STOP_PARSING_OPERATOR))
     .replace(/[\u2018\u2019\u201a\u201b]/g, "'")
     .replace(/[\u201c\u201d\u201e]/g, '"')
     .replace(/[\u2013\u2014\u2015]/g, '-');
@@ -225,14 +236,14 @@ function hereStringClosingEnd(input, openerLineEnd, quote) {
 
 // Expandable here-strings execute their unescaped subexpressions while the
 // string value is being formed, independently of any later consumer.
-function collectHereStringSubexpressions(input, start, end, executablePayloads) {
+function collectHereStringSubexpressions(input, start, end, executablePayloads, stopParsing) {
   for (let offset = start; offset < end; offset += 1) {
     if (input[offset] === '`') {
       offset += 1;
       continue;
     }
     if (input[offset] !== '$' || input[offset + 1] !== '(') continue;
-    const group = readBalancedGroup(input, offset + 1, '(', ')');
+    const group = readBalancedGroup(input, offset + 1, '(', ')', stopParsing);
     if (!group || group.end > end) break;
     executablePayloads.push(group.body);
     offset = group.end - 1;
@@ -250,24 +261,463 @@ function applyReplacements(output, replacements) {
   return normalized + output.slice(cursor).join('');
 }
 
-function normalizeHereStrings(input, executablePayloads = []) {
-  const output = [...input];
+function isStopParsingToken(input, index) {
+  if (!input.startsWith('--%', index)) return false;
+  const after = input[index + 3];
+  return after === undefined || (/[\s\u0085;,(){}|&]/.test(after) && after !== '\uFEFF');
+}
+
+// What an expression statement starts with. Other text is a command name, such as
+// `7z`, `-a` and `1.a`.
+const NUMBER = new RegExp(
+  String.raw`[+-]?(?:0x[\da-f]+|0b[01]+|(?:\d+\.(?!\.)\d*|\d+(?!\.[^.])|\.\d+)(?:e[+-]?\d+)?)` +
+  String.raw`(?:u?[lsyn]|u|d)?(?:[kmgtp]b)?(?=[\s{}();,|&!%*+\-/<=>#\].]|$)`,
+  'iy'
+);
+const EXPRESSION_START = /[$[({@"',]|!(?![\p{L}\p{Nd}_.\\/])|-(?:[ic]?split|join|b?not)\b|[+-](?![\p{L}\p{Nd}_.])/iuy;
+const BREAK_LABEL = /[ \t]*[\p{L}_][\p{L}\p{Nd}_]*(?=[\s#;|&)}]|<#|$)/uy;
+// Keywords whose statement ends with its block or parentheses: 1 opens a list of
+// names, 2 may end at `)`. After a pipe `foreach` is a command.
+const BLOCK_KEYWORD = new RegExp(
+  String.raw`(?::\w+[ \t]+)?(?:(class|enum)|(param|until|while)|begin|catch|clean|data|do|dynamicparam|else|elseif|` +
+  String.raw`end|filter|finally|for|foreach|function|if|process|switch|trap|try|workflow)(?=[\s{}();,|&]|$)`,
+  'iy'
+);
+
+// The tokens of a command that end before a blank or delimiter does. What follows
+// them starts a new argument, unless it is a member of a value.
+const MEMBER_NAME = /(?:\.|::)(?:`\r?\n)*[\p{L}_][\p{L}\p{Nd}_]*/uy;
+// The `.` or `::` of a value before a member name that is quoted or a variable,
+// or before a block comment. After the comment the member name may follow past
+// blanks, line breaks and more comments.
+const MEMBER_ACCESS_BEFORE_NAME = /(?:\.|::)(?:`\r?\n)*(?=<#|["'$])/y;
+const DUE_MEMBER_NAME = /[\p{L}_][\p{L}\p{Nd}_]*/uy;
+const REDIRECTION = /[1-6*]>&[12]|([1-6*]?>>?|<)/y;
+const VALUE_BEFORE_MEMBER = /(?:\$\{(?:`[^]|[^`}])*\}(?=\.|\[)|[$@][\p{L}\p{Nd}_][\p{L}\p{Nd}_?]*(?::(?!:)[\p{L}\p{Nd}_?]*)*(?=\.|\[|::))/uy;
+const LONE_CHARACTER = /\$(?=\()|\.(?=["'$(])|@(?![\p{L}\p{Nd}_?$^:])|\]/uy;
+// A parameter (`-a`) or a label (`:a`). A backtick at the end of the line is part
+// of it, so the line break after that ends the statement.
+const PARAMETER_NAME = /(?:-[\p{L}_?]|:[\p{L}_])[^\s{}();,|&.[:'"`]*/uy;
+
+function matchAt(pattern, input, index) {
+  pattern.lastIndex = index;
+  return pattern.exec(input);
+}
+
+// Follows what PowerShell reads, per open group. `mode` says whether the
+// statement is a command or an expression (`value`), and `word` what the next
+// character continues: the `text` of an argument, a `value` that a member may
+// follow, the `member` name that is due, the `last` word of a statement, or nothing. Up to `next` it is in a
+// token, and `after` that is the word. `open` is what has to follow: the `name` of
+// a command after `&`, or a `value`, as after a comma.
+function createWordLevel(close, isNames = false) {
+  return {
+    close, isNames, mode: '', start: -1, ends: '', holdsNames: false, isPipelined: false, hasLabel: false,
+    word: '', next: -1, after: '', open: '',
+  };
+}
+
+function createWordTracker() {
+  return { levels: [createWordLevel('')], last: -1 };
+}
+
+function currentWordLevel(tracker, index) {
+  const level = tracker.levels[tracker.levels.length - 1];
+  if (level.next !== -1 && index >= level.next) {
+    level.word = level.after;
+    level.next = -1;
+  }
+  return level;
+}
+
+function endStatement(level) {
+  level.mode = '';
+  level.word = '';
+  level.open = '';
+  level.hasLabel = false;
+}
+
+// A comma goes on with its list on the next line, and `$x.` with a member name.
+function continuesOnNextLine(tracker, level, input) {
+  const { last } = tracker;
+  return input[last] === ',' ||
+    (level.mode === 'value' && (input[last] === '.' || input.slice(last - 1, last + 1) === '::'));
+}
+
+// Whether a statement starts after the blank at `index`: past `return`, a label
+// or `foreach ($x in`.
+function startsStatementAfter(level, input, index) {
+  if (level.hasLabel) return true;
+  if (level.mode === 'value') return level.close === ')' && /^\sin$/i.test(input.slice(index - 3, index));
+  if (level.isPipelined || index - level.start > 8) return false;
+  const word = input.slice(level.start, index);
+  level.hasLabel = /^(?:break|continue)$/i.test(word) && matchAt(BREAK_LABEL, input, index) !== null;
+  if (level.hasLabel) level.mode = 'value';
+  return !level.hasLabel && /^(?:break|continue|exit|return|throw)$/i.test(word);
+}
+
+// A blank ends a word, and a line break also a statement. Neither ends the wait
+// for a member name.
+function trackBlank(tracker, level, input, index) {
+  if (level.word === 'member') return;
+  level.word = '';
+  const isLineBreak = /[\r\n]/.test(input[index]);
+  if (isLineBreak && continuesOnNextLine(tracker, level, input)) return;
+  if (isLineBreak) level.assigned = false;
+  if (isLineBreak || (tracker.last === index - 1 && startsStatementAfter(level, input, index))) endStatement(level);
+}
+
+function closeWordLevel(tracker, index, char) {
+  if (tracker.levels.length > 1) {
+    const { inText } = tracker.levels.pop();
+    const level = currentWordLevel(tracker, index);
+    level.word = inText ? 'text' : 'value';
+    if (level.ends.includes(char)) endStatement(level);
+  }
+}
+
+// Notes a character that ends a group, a statement or a word, if it is one.
+function trackDelimiter(tracker, level, input, index) {
+  const char = input[index];
+  if (char === ')' || char === '}') {
+    if (level.close === ']') tracker.levels.pop();
+    closeWordLevel(tracker, index, char);
+    return true;
+  }
+  if (char === ']' && level.close === ']') {
+    closeWordLevel(tracker, index, char);
+    return true;
+  }
+  if (char === ',') {
+    level.word = '';
+    level.open = 'value';
+    return true;
+  }
+  const isAssignment = char === '=' && level.mode === 'value';
+  if (!isAssignment && !/[;|&]/.test(char)) return false;
+  const isCall = char === '&' && !(tracker.last === index - 1 && input[index - 1] === '&') && !level.mode;
+  endStatement(level);
+  level.assigned = isAssignment || (level.assigned && char !== ';');
+  if (isCall) {
+    level.mode = 'command';
+    level.start = index;
+    level.open = 'name';
+  }
+  return true;
+}
+
+function startStatement(tracker, level, input, index) {
+  const { last } = tracker;
+  level.start = index;
+  // Past a pipe or `(` a keyword is a command name.
+  level.isPipelined = (input[last] === '|' && input[last - 1] !== '|') ||
+    (input[last] === '(' && !/[$@]/.test(input[last - 1] || ''));
+  const keyword = level.isPipelined ? null : matchAt(BLOCK_KEYWORD, input, index);
+  if (keyword) level.ends = keyword[2] ? ')}' : '}';
+  else if (input[index] !== '{') level.ends = '';
+  level.holdsNames = Boolean(keyword && keyword[1]);
+  const isValue = level.holdsNames || (level.isNames && !level.assigned) ||
+    (!/^[1-6]>&[12]/.test(input.slice(index, index + 4)) && matchAt(NUMBER, input, index)) ||
+    matchAt(EXPRESSION_START, input, index);
+  level.mode = isValue ? 'value' : 'command';
+}
+
+function trackExpression(level, input, index) {
+  if (input[index] === '>') {
+    if (/^>&[12]/.test(input.slice(index, index + 3))) {
+      level.next = index + 3;
+      level.after = '';
+    } else {
+      // What follows a redirection is read as an argument.
+      level.mode = 'command';
+      level.word = '';
+      level.open = 'value';
+    }
+    return;
+  }
+  const number = /[\w$.:)\]]/.test(input[index - 1] || '') ? null : matchAt(NUMBER, input, index);
+  if (!number) return;
+  level.next = index + number[0].length;
+  level.after = '';
+}
+
+// The token that starts an argument at `index`: its length, and the word it leaves.
+function readArgumentStart(input, index) {
+  if (/["']/.test(input[index])) return { length: 1, after: 'value' };
+  if (input[index] === '@' && /["']/.test(input[index + 1] || '')) return { length: 1, after: 'value' };
+  const redirection = matchAt(REDIRECTION, input, index);
+  if (redirection) return { length: redirection[0].length, after: '', open: redirection[1] && 'value' };
+  const value = matchAt(VALUE_BEFORE_MEMBER, input, index);
+  if (value) return { length: value[0].length, after: 'value' };
+  if (matchAt(LONE_CHARACTER, input, index)) return { length: 1, after: '' };
+  const parameter = matchAt(PARAMETER_NAME, input, index);
+  if (!parameter) return { length: 1, after: 'text' };
+  const { length } = parameter[0];
+  const next = input[index + length] || '';
+  const isLabel = parameter[0].startsWith(':');
+  if (next === ':' && !isLabel) return { length: length + 1, after: '', open: 'value' };
+  const ends = (/[.[]/.test(next) && !isLabel) || (/[({]/.test(next) && parameter[0].endsWith('$'));
+  if (/^`[\r\n]/.test(input.slice(index + length, index + length + 2))) return { length, after: 'last' };
+  return { length, after: ends ? '' : 'text' };
+}
+
+// The token that goes on with a value, or the member name that is due: its
+// length, and the word it leaves. Null when the argument starts another token.
+function readMemberToken(level, input, index) {
+  const name = (level.word === 'value' && matchAt(MEMBER_NAME, input, index)) ||
+    (level.word === 'member' && matchAt(DUE_MEMBER_NAME, input, index));
+  if (name) return { length: name[0].length, after: 'value' };
+  const access = level.word === 'value' && matchAt(MEMBER_ACCESS_BEFORE_NAME, input, index);
+  return access ? { length: access[0].length, after: 'member' } : null;
+}
+
+function trackArgument(level, input, index) {
+  if (level.word === 'text') return;
+  const token = readMemberToken(level, input, index) || readArgumentStart(input, index);
+  level.word = 'text';
+  level.next = index + token.length;
+  level.after = token.after;
+  // A name or value that is due takes what stands there, also `>` or `-a:`.
+  const isDue = level.open !== '' || index === level.start;
+  level.open = (!isDue && token.open) || '';
+  if (index === level.start && /^\.[\s"'$({]/.test(input.slice(index, index + 2))) level.open = 'name';
+}
+
+// `[` opens an index after a value. Attribute arguments (`[Alias(`) and `@{` hold
+// names.
+function openWordLevel(tracker, level, input, index) {
+  const char = input[index];
+  const before = input[index - 1] || '';
+  const isAttribute = char === '(' && level.mode === 'value' &&
+    /\[[\w.]+$/.test(input.slice(Math.max(0, index - 128), index));
+  const isNames = isAttribute || (char === '{' && (before === '@' || level.holdsNames));
+  const opened = createWordLevel({ '(': ')', '{': '}', '[': ']' }[char], isNames);
+  opened.inText = char === '(' && before === '$' && level.mode === 'command' && level.word === 'text';
+  level.word = '';
+  level.open = '';
+  tracker.levels.push(opened);
+}
+
+// Notes a live character, or the one that opens quoted or escaped text.
+function trackWord(tracker, state, input, index) {
+  if (state.comment) return;
+  const char = input[index];
+  const level = currentWordLevel(tracker, index);
+  if (index < level.next) return;
+  if (/[\s\u0085]/.test(char) && char !== '\uFEFF') {
+    trackBlank(tracker, level, input, index);
+    return;
+  }
+  if (!trackDelimiter(tracker, level, input, index)) {
+    if (!level.mode) startStatement(tracker, level, input, index);
+    const opensIndex = char === '[' && level.mode === 'command' && level.word === 'value';
+    if (char === '(' || char === '{' || opensIndex) openWordLevel(tracker, level, input, index);
+    else if (level.mode === 'command') trackArgument(level, input, index);
+    else trackExpression(level, input, index);
+  }
+  tracker.last = index;
+}
+
+// Escaped text is part of a word, and an escaped line break only of one that is
+// open. Quoted text was noted where it opened.
+function trackInertCharacter(tracker, state, input, index) {
+  if (input[index] !== '`' || state.quote || state.blockComment || state.bracedVariable || state.comment) return;
+  const isLineBreak = /[\r\n]/.test(input[index + 1] || '\n');
+  const level = currentWordLevel(tracker, index);
+  if (!isLineBreak) trackWord(tracker, state, input, index);
+  else if (level.word === 'last') endStatement(level);
+  else if (level.word === 'value') level.word = '';
+}
+
+// Opens an inert region like `openInertRegion`, but reads `# comment` at once, so
+// that the line break after it is live.
+function openTrackedRegion(tracker, state, input, index) {
+  const end = openInertRegion(state, input, index);
+  trackWord(tracker, state, input, index);
+  if (!state.lineComment) return end;
+  state.lineComment = false;
+  let lineEnd = index;
+  while (lineEnd < input.length && !/[\r\n]/.test(input[lineEnd])) lineEnd += 1;
+  return lineEnd - 1;
+}
+
+// In a command `#` and `<#` go on with the word before them (`C#`, `$x<#`).
+// Elsewhere they start a comment, and this is null.
+function readCommentOpenerInWord(tracker, input, index, stopParsing) {
+  if (!stopParsing || (input[index] !== '#' && !input.startsWith('<#', index))) return null;
+  const level = currentWordLevel(tracker, index);
+  if (level.mode !== 'command' || level.word !== 'text') return null;
+  stopParsing.found = true;
+  return { start: index, end: index + (input[index] === '#' ? 1 : 2), value: COMMENT_OPENER_IN_WORD };
+}
+
+// The tail ends at a line break, or outside double quotes at a pipe or `&&`.
+function stopParsingTailEnd(input, start) {
+  let end = start;
+  for (let quoted = false; end < input.length; end += 1) {
+    const char = input[end];
+    if (char === '\r' || char === '\n') break;
+    if (!quoted && (char === '|' || input.startsWith('&&', end))) break;
+    if (char === '"') quoted = !quoted;
+  }
+  return end;
+}
+
+// What one scan knows about stop-parsing tokens and comment openers: whether it
+// read anything `main` does not, the tails it took out of the text, how a child
+// PowerShell is handed one (`split`), whether one was (`childTail`), and how many
+// of those around the text being scanned read differently by it (`splitTails`). The words
+// that stand for the tails carry a digest of the command, so nothing the command
+// spells, plainly or encoded, can be taken for one of them.
+function createStopParsing(command, split = 0) {
+  const digest = createHash('sha256').update(command).digest('hex').slice(0, 16);
+  return {
+    tailName: `__ecc_stop_parsing_tail_${digest}_`, split, found: false, tails: [], childTail: false, splitTails: 0,
+  };
+}
+
+/**
+ * The stop-parsing token `--%` passes the rest of its line to a native command
+ * as written. Take that text out and leave a word naming it, so no scanner
+ * reads it as PowerShell and a nested scan cannot normalize it again. The
+ * commands that run it look it up with `withStopParsingTail`. In an expression
+ * `--%` is the operators `--` and `%`, and after a comma or `-Name:` an argument.
+ */
+function readStopParsingToken(tracker, input, index, stopParsing) {
+  if (!stopParsing || !isStopParsingToken(input, index)) return null;
+  const level = currentWordLevel(tracker, index);
+  if (level.mode === 'command' && level.word === 'text') return null;
+  stopParsing.found = true;
+  if (level.mode !== 'command' || level.open === 'value') {
+    return { start: index, end: index + 3, value: STOP_PARSING_OPERATOR };
+  }
+  const end = stopParsingTailEnd(input, index + 3);
+  stopParsing.tails.push(input.slice(index + 3, end));
+  return { start: index, end, value: ` ${stopParsing.tailName}${stopParsing.tails.length - 1}__ ` };
+}
+
+// The scanners end a statement at every line break. Where one of these words made
+// the text differ from what `main` reads, a list goes on after its comma.
+function readListLineBreak(tracker, input, index, stopParsing) {
+  if (!stopParsing?.found || !/[\r\n]/.test(input[index]) || input[tracker.last] !== ',') return null;
+  return { start: index, end: index + 1, value: ' ' };
+}
+
+function readReplacedWord(tracker, input, index, stopParsing) {
+  return readCommentOpenerInWord(tracker, input, index, stopParsing) ||
+    readStopParsingToken(tracker, input, index, stopParsing) ||
+    readListLineBreak(tracker, input, index, stopParsing);
+}
+
+// Words of a native command line: double quotes group. Backslashes before a
+// quote count in pairs, each pair one backslash, and an odd one left over makes
+// the quote a character of the word; anywhere else a backslash is itself. `""`
+// inside quotes is one quote character. After it pwsh is still inside the
+// quotes and Windows PowerShell is outside them (`doubledQuoteCloses`).
+function splitNativeArguments(text, doubledQuoteCloses = false) {
+  const words = [];
+  let word = null;
+  let quoted = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === '\\') {
+      let run = 1;
+      while (text[index + run] === '\\') run += 1;
+      const beforeQuote = text[index + run] === '"';
+      const escapesQuote = beforeQuote && run % 2 === 1;
+      word = `${word ?? ''}${'\\'.repeat(beforeQuote ? Math.floor(run / 2) : run)}${escapesQuote ? '"' : ''}`;
+      index += escapesQuote ? run : run - 1;
+    } else if (char === '"' && quoted && text[index + 1] === '"') {
+      word += '"';
+      index += 1;
+      quoted = !doubledQuoteCloses;
+    } else if (char === '"') {
+      word = word ?? '';
+      quoted = !quoted;
+    } else if (!quoted && /\s/.test(char)) {
+      if (word !== null) words.push(word);
+      word = null;
+    } else {
+      word = `${word ?? ''}${char}`;
+    }
+  }
+  return word === null ? words : [...words, word];
+}
+
+// The ways a tail reaches a child PowerShell. Windows PowerShell, and a later
+// one in its Legacy mode, pass it as written and the child splits it: pwsh, then
+// Windows PowerShell. Otherwise PowerShell 7.3 and later split it at spaces and
+// pass each word as it is written, quotes included.
+const STOP_PARSING_TAIL_SPLITS = [
+  tail => splitNativeArguments(tail),
+  tail => splitNativeArguments(tail, true),
+  tail => tail.split(' ').filter(Boolean),
+];
+
+// Without a quote, or a blank other than a space, they all give the same words.
+const STOP_PARSING_SPLITS_DIFFER = /"|[^\S ]/;
+
+// Whether a child PowerShell took a tail that these ways do not all read alike.
+function hasOtherTailSplits(stopParsing) {
+  return stopParsing.childTail && stopParsing.tails.some(tail => STOP_PARSING_SPLITS_DIFFER.test(tail));
+}
+
+// The tail that each token names, or null.
+function stopParsingTailsOf(tokens, state) {
+  const { tails = [], tailName } = state?.stopParsing || {};
+  return tokens.map(token => {
+    const word = String(token);
+    if (!tailName || !word.startsWith(tailName)) return null;
+    const number = word.slice(tailName.length).match(/^(\d+)__$/);
+    return (number && tails[Number(number[1])]) ?? null;
+  });
+}
+
+// Replaces each word that names a stop-parsing tail with the words of the tail,
+// marked as single-quoted: this PowerShell expands nothing in them.
+function withStopParsingTail(tokens, state, split) {
+  const words = stopParsingTailsOf(tokens, state).map(tail => (tail === null ? null : split(tail)));
+  if (words.every(entry => entry === null)) return tokens;
+  const expand = (values, replace) => tokens.flatMap((_, index) => (
+    words[index] === null ? [values?.[index]] : words[index].map(replace)
+  ));
+  return Object.defineProperties(expand(tokens, word => word), {
+    quoteKinds: { value: expand(tokens.quoteKinds, () => "'") },
+    tokenSources: { value: expand(tokens.tokenSources, word => word) },
+    inlineValueQuoteKinds: { value: expand(tokens.inlineValueQuoteKinds, () => "'") },
+  });
+}
+
+function normalizeHereStrings(input, executablePayloads = [], stopParsing = null) {
+  // One entry per UTF-16 code unit, so lexer offsets index it directly.
+  const output = input.split('');
   const replacements = [];
   const state = createLexState();
+  const tracker = createWordTracker();
 
   for (let index = 0; index < input.length - 1; index += 1) {
     const inertEnd = consumeInertChar(state, input, index);
     if (inertEnd !== -1) {
+      trackInertCharacter(tracker, state, input, index);
       index = inertEnd;
+      continue;
+    }
+
+    const replacedWord = readReplacedWord(tracker, input, index, stopParsing);
+    if (replacedWord) {
+      trackWord(tracker, state, input, index);
+      replacements.push(replacedWord);
+      index = replacedWord.end - 1;
       continue;
     }
 
     const quote = input[index + 1];
     if (input[index] !== '@' || (quote !== "'" && quote !== '"')) {
-      const regionEnd = openInertRegion(state, input, index);
+      const regionEnd = openTrackedRegion(tracker, state, input, index);
       if (regionEnd !== -1) index = regionEnd;
       continue;
     }
+    trackWord(tracker, state, input, index);
 
     const openerLineEnd = hereStringOpenerLineEnd(input, index);
     if (input[openerLineEnd] !== '\n') {
@@ -288,7 +738,7 @@ function normalizeHereStrings(input, executablePayloads = []) {
       value: `'${content.replace(/'/g, "''")}'`,
     });
     if (quote === '"') {
-      collectHereStringSubexpressions(input, openerLineEnd + 1, contentEnd, executablePayloads);
+      collectHereStringSubexpressions(input, openerLineEnd + 1, contentEnd, executablePayloads, stopParsing);
     }
 
     if (closingEnd === -1) break;
@@ -306,7 +756,7 @@ function blankRange(output, start, end) {
 }
 
 function stripPowerShellComments(input) {
-  const output = [...input];
+  const output = input.split('');
   const state = createLexState();
 
   for (let index = 0; index < input.length; index += 1) {
@@ -324,14 +774,33 @@ function stripPowerShellComments(input) {
  * Read one balanced PowerShell container. Quotes do not affect delimiter
  * balance, and a backtick protects exactly the following character. Callers
  * stop after the first unmatched opener, which keeps malformed input linear.
+ * With `stopParsing`, a `#` or `<#` inside a word is text. The scan without it reads
+ * the comment.
  */
-function readBalancedGroup(input, openingIndex, open, close) {
+function readBalancedGroup(input, openingIndex, open, close, stopParsing = null) {
   let depth = 1;
   const state = createLexState();
+  const tracker = stopParsing && createWordTracker();
+  // The tails stay in the body, which is scanned on its own.
+  const reading = stopParsing && { ...stopParsing, tails: [] };
 
   for (let index = openingIndex + 1; index < input.length; index += 1) {
     let end = consumeInertChar(state, input, index);
-    if (end === -1) end = openInertRegion(state, input, index);
+    if (end !== -1) {
+      if (tracker) trackInertCharacter(tracker, state, input, index);
+      index = end;
+      continue;
+    }
+
+    const word = readReplacedWord(tracker, input, index, reading);
+    if (word) {
+      stopParsing.found = true;
+      trackWord(tracker, state, input, index);
+      index = word.end - 1;
+      continue;
+    }
+
+    end = tracker ? openTrackedRegion(tracker, state, input, index) : openInertRegion(state, input, index);
     if (end !== -1) {
       index = end;
       continue;
@@ -699,7 +1168,7 @@ function createContainerScan(input, options) {
     options,
     bodies: [],
     deferredFunctions: [],
-    masked: [...input],
+    masked: input.split(''),
     quote: null,
     bracedVariable: false,
     context: '',
@@ -868,6 +1337,7 @@ function queueContainerBody(scan, container, group, info) {
     const executesNestedScriptBlocks = isScriptBlock && /^switch\b/i.test(clause);
     scan.bodies.push({
       body: group.body,
+      isScriptBlock,
       options: {
         executeBareScriptBlocks: Boolean(options.executeBareScriptBlocks) ||
           invokedAfter || executesNestedScriptBlocks ||
@@ -876,7 +1346,7 @@ function queueContainerBody(scan, container, group, info) {
     });
   } else {
     const functionName = deferredScriptBlockName(prefix);
-    if (functionName) scan.deferredFunctions.push({ body: group.body, functionName });
+    if (functionName) scan.deferredFunctions.push({ body: group.body, functionName, index: container.openingIndex });
   }
   queueCreatedScriptBlock(scan, group, clause, invokedAfter);
 }
@@ -947,7 +1417,7 @@ function extractExecutableContainers(input, options = {}) {
     const container = readContainerOpener(scan, index);
     if (!container) continue;
 
-    const group = readBalancedGroup(input, container.openingIndex, container.open, container.close);
+    const group = readBalancedGroup(input, container.openingIndex, container.open, container.close, options.stopParsing);
     if (!group) {
       maskRange(scan.masked, index, input.length);
       break;
@@ -1242,15 +1712,20 @@ function decodeUtf16LeBase64(value) {
   return decoded;
 }
 
-function createScanState() {
+function createScanState(stopParsing = null) {
   return {
+    stopParsing,
     deferredFunctions: new Map(),
+    definitionHistory: new Map(),
+    invocationSites: new Map(),
     invokedCommands: new Set(),
+    invokedVariables: new Set(),
     pendingInvocations: [],
     resolvingFunctions: false,
     scannedFunctions: new Set(),
     staticScalars: new Map(),
     aliases: new Map(),
+    blockDepth: 0,
   };
 }
 
@@ -1274,6 +1749,7 @@ function collectStaticScalarAssignments(input, state) {
     String.raw`(?:^|[;\r\n])\s*${variable}\s*=\s*(?:'((?:''|[^'])*)'|"((?:\x60[\s\S]|[^\x60"])*)")\s*(?=;|\r?\n|$)`,
     'g'
   );
+  let recorded = false;
   let match;
   while ((match = pattern.exec(input)) !== null) {
     const name = match[1].toLowerCase();
@@ -1288,24 +1764,61 @@ function collectStaticScalarAssignments(input, state) {
       ? match[2].replace(/''/g, "'")
       : decodeDoubleQuotedString(match[3]);
     state.staticScalars.set(name, value);
+    recorded = true;
   }
   for (const [name, count] of assignmentCounts) {
     if (count !== 1) state.staticScalars.delete(name);
   }
+  return recorded;
 }
 
-function recordInvocation(state, commandName) {
-  if (!commandName || state.invokedCommands.has(commandName)) return;
+function recordInvocation(state, commandName, index) {
+  if (!commandName) return;
   state.invokedCommands.add(commandName);
-  if (state.resolvingFunctions) state.pendingInvocations.push(commandName);
+  const sites = state.invocationSites.get(commandName) || [];
+  if (index === undefined) {
+    if (sites.length === 0) sites.push(null);
+  } else if (!sites.includes(index)) {
+    sites.push(index);
+  }
+  state.invocationSites.set(commandName, sites);
+  if (state.resolvingFunctions) state.pendingInvocations.push({ commandName, index });
 }
 
 function registerDeferredFunction(state, definition) {
-  const definitions = state.deferredFunctions.get(definition.functionName) || [];
-  definitions.push(definition);
-  state.deferredFunctions.set(definition.functionName, definitions);
+  const history = state.definitionHistory.get(definition.functionName) || [];
+  for (const previous of history) {
+    if (previous.index <= definition.index && previous.supersededAt === undefined) previous.supersededAt = definition.index;
+  }
+  history.push(definition);
+  state.definitionHistory.set(definition.functionName, history);
+  state.deferredFunctions.set(definition.functionName, [definition]);
   if (state.resolvingFunctions && state.invokedCommands.has(definition.functionName)) {
-    state.pendingInvocations.push(definition.functionName);
+    state.pendingInvocations.push({ commandName: definition.functionName, index: definition.index });
+  }
+}
+
+function registerDeferredBindings(state, definitions, outer) {
+  const events = definitions.map(definition => ({ type: 'definition', index: definition.index, definition }));
+  const rootAssignment = /(?:^|[;\r\n])\s*(\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*)\s*=/g;
+  let match;
+  while ((match = rootAssignment.exec(outer)) !== null) {
+    events.push({ type: 'assignment', index: match.index, name: match[1].toLowerCase() });
+  }
+  events.sort((left, right) => left.index - right.index);
+  for (const event of events) {
+    if (event.type === 'definition') {
+      registerDeferredFunction(state, event.definition);
+      continue;
+    }
+    for (const binding of state.deferredFunctions.keys()) {
+      if (binding === event.name || binding.startsWith(`${event.name}.`) || binding.startsWith(`${event.name}[`)) {
+        for (const definition of state.definitionHistory.get(binding) || []) {
+          if (definition.index <= event.index && definition.supersededAt === undefined) definition.supersededAt = event.index;
+        }
+        state.deferredFunctions.delete(binding);
+      }
+    }
   }
 }
 
@@ -1315,6 +1828,14 @@ function addNestedScan(payload, depth, findings, analysis, options = {}, scanSta
     return;
   }
   scanPowerShell(payload, depth + 1, findings, analysis, options, scanState);
+}
+
+function addBlockScan(payload, depth, findings, analysis, options, state) {
+  if (options.blockDepth > MAX_BLOCK_DEPTH) {
+    findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+    return;
+  }
+  scanPowerShell(payload, depth, findings, analysis, options, state);
 }
 
 function staticTokenValue(tokens, index, state, findings, inline = false) {
@@ -1422,8 +1943,27 @@ function scanCommandFlag(tokens, index, scan, upstreamTokens) {
   }
 }
 
-function scanNestedPowerShell(tokens, depth, findings, analysis, scanState, upstreamTokens = null) {
+function scanNestedPowerShell(commandTokens, depth, findings, analysis, scanState, upstreamTokens = null) {
   const scan = { depth, findings, analysis, scanState };
+  const stopParsing = scanState?.stopParsing;
+  const tokens = withStopParsingTail(commandTokens, scanState, STOP_PARSING_TAIL_SPLITS[stopParsing?.split ?? 0]);
+  if (tokens === commandTokens) {
+    scanPowerShellFlags(tokens, scan, upstreamTokens);
+    return;
+  }
+  stopParsing.childTail = true;
+  const tails = stopParsingTailsOf(commandTokens, scanState);
+  const splits = tails.some(tail => tail !== null && STOP_PARSING_SPLITS_DIFFER.test(tail)) ? 1 : 0;
+  // Each scan hands every tail on in one way. A child may hand its own on in
+  // another, as after it sets $PSNativeCommandArgumentPassing. Where that makes
+  // a difference for a tail and for one inside it, it is reported, not followed.
+  if (splits && stopParsing.splitTails > 0) findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+  stopParsing.splitTails += splits;
+  scanPowerShellFlags(tokens, scan, upstreamTokens);
+  stopParsing.splitTails -= splits;
+}
+
+function scanPowerShellFlags(tokens, scan, upstreamTokens) {
   for (let index = 1; index < tokens.length; index += 1) {
     const token = tokens[index];
     if (isEncodedCommandFlag(token)) {
@@ -1566,13 +2106,15 @@ function scanCmdWords(inputWords, scan, wrapperDepth = 0) {
   }
 }
 
-function scanCmd(tokens, depth, findings, analysis, scanState) {
+function scanCmd(commandTokens, depth, findings, analysis, scanState) {
+  // cmd parses the quotes in its command line itself, so they stay in the words.
+  const tokens = withStopParsingTail(commandTokens, scanState, tail => tail.split(/\s+/).filter(Boolean));
   const flagIndex = tokens.findIndex((token, index) => index > 0 && /^\/[ck]$/i.test(token));
   if (flagIndex === -1) return;
 
   const payload = tokens
     .slice(flagIndex + 1)
-    .filter(token => token !== '--%')
+    .filter(token => token !== '--%' && token !== STOP_PARSING_OPERATOR)
     .join(' ');
   const scan = { depth, findings, analysis, scanState };
   for (const segment of splitCmdSegments(payload)) {
@@ -1988,7 +2530,11 @@ function recordInvokedBlockVariables(unquoted, state) {
   const invokedBlockVariable = /(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.(?!getnewclosure\b)[A-Za-z_][\w-]*)*)(?:\.getnewclosure\s*\(\s*\))+\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/gi;
   let invokedBlockMatch;
   while ((invokedBlockMatch = invokedBlockVariable.exec(unquoted)) !== null) {
-    recordInvocation(state, invokedBlockMatch[1].toLowerCase());
+    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), invokedBlockMatch.index);
+  }
+  const invokedMember = /(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.[A-Za-z_][\w-]*)+)\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/gi;
+  while ((invokedBlockMatch = invokedMember.exec(unquoted)) !== null) {
+    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), invokedBlockMatch.index);
   }
 }
 
@@ -2008,6 +2554,7 @@ function scanAliasInvocation(commandName, tokens, executable, scan) {
   if (['set-alias', 'new-alias', 'sal', 'nal'].includes(commandName)) {
     for (const definition of staticAliasDefinitions(tokens, executable.quotedTokens, state)) {
       state.aliases.set(definition.name, definition.value);
+      if (scan.pastSharedBudget) scan.findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
     }
   }
 }
@@ -2038,7 +2585,10 @@ function recordClassInvocations(commandName, tokens, executable, scan) {
   const invokedVariable = commandName.match(
     /^((?:\$\{[^}]+\}|\$(?:[a-z_][\w-]*:)?[a-z_][\w-]*(?:\[[^\]]+\]|\.[a-z_][\w-]*)*))(?:\.getnewclosure\(\))*\.(?:invoke|invokereturnasis|invokewithcontext)(?:\(|$)/i
   );
-  if (invokedVariable) recordInvocation(state, invokedVariable[1].toLowerCase());
+  if (invokedVariable) {
+    state.invokedVariables.add(invokedVariable[1].toLowerCase());
+    recordInvocation(state, invokedVariable[1].toLowerCase());
+  }
   if (commandName === '.' && tokens[1]) {
     recordInvocation(state, commandBasename(tokens[1]));
   }
@@ -2168,12 +2718,21 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   if (!raw.trim()) return;
 
   const state = scanState || createScanState();
-  const scan = { depth, findings, analysis, state };
+  // Blocks are scanned before the statements around them, so past the original
+  // budget a recorded scalar or alias is reported: its order is not known.
+  // Re-parsed text (iex, aliases) shares this state and stays inside its blocks.
+  const enclosingBlockDepth = state.blockDepth;
+  const blockDepth = options.blockDepth ?? enclosingBlockDepth;
+  state.blockDepth = blockDepth;
+  const pastSharedBudget = depth + blockDepth > MAX_SCAN_DEPTH;
+  const scan = { depth, findings, analysis, state, pastSharedBudget };
 
   const hereStringExpressions = [];
-  const normalizedHereStrings = normalizeHereStrings(raw, hereStringExpressions);
+  const normalizedHereStrings = normalizeHereStrings(raw, hereStringExpressions, state.stopParsing);
   const withoutComments = stripPowerShellComments(normalizedHereStrings);
-  collectStaticScalarAssignments(withoutComments, state);
+  if (collectStaticScalarAssignments(withoutComments, state) && pastSharedBudget) {
+    findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+  }
   const unquoted = maskQuotedStrings(withoutComments);
   scanInvokeScriptCalls(withoutComments, unquoted, depth, findings, analysis, state);
   scanStaticDotNetCalls(unquoted, findings, state);
@@ -2184,45 +2743,98 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   const { bodies, deferredFunctions, outer } = extractExecutableContainers(withoutComments, {
     ...options,
     staticScalars: state.staticScalars,
+    stopParsing: state.stopParsing,
   });
-  for (const definition of deferredFunctions) {
-    registerDeferredFunction(state, { ...definition, depth });
-  }
+  registerDeferredBindings(state, deferredFunctions.map(definition => ({
+    ...definition, depth, blockDepth: blockDepth + 1
+  })), unquoted);
   recordInvokedBlockVariables(unquoted, state);
   for (const entry of bodies) {
-    addNestedScan(entry.body, depth, findings, analysis, entry.options, state);
+    if (entry.isScriptBlock) {
+      const blockOptions = { ...entry.options, blockDepth: blockDepth + 1 };
+      addBlockScan(entry.body, depth, findings, analysis, blockOptions, state);
+    } else {
+      addNestedScan(entry.body, depth, findings, analysis, { ...entry.options, blockDepth }, state);
+    }
   }
 
   for (const statement of parseStatements(outer)) {
     scanStatement(statement, scan);
   }
+  state.blockDepth = enclosingBlockDepth;
+}
+
+function invocationIndexes(state, commandName) {
+  const explicit = (state.invocationSites.get(commandName) || []).filter(index => Number.isInteger(index));
+  return explicit.length > 0 ? explicit : [Number.POSITIVE_INFINITY];
+}
+
+function activeDefinitions(state, commandName, index) {
+  const active = (state.definitionHistory.get(commandName) || []).filter(definition => (
+    definition.index <= index && (definition.supersededAt === undefined || index < definition.supersededAt)
+  ));
+  return active.length > 0 ? [active[active.length - 1]] : [];
 }
 
 function resolveDeferredFunctions(findings, analysis, state) {
-  state.pendingInvocations.push(...state.invokedCommands);
+  state.pendingInvocations.push(...[...state.invokedCommands].map(commandName => ({ commandName })));
   state.resolvingFunctions = true;
   for (let cursor = 0; cursor < state.pendingInvocations.length; cursor += 1) {
-    const commandName = state.pendingInvocations[cursor];
-    const definitions = state.deferredFunctions.get(commandName) || [];
-    for (const definition of definitions) {
-      if (state.scannedFunctions.has(definition)) continue;
-      state.scannedFunctions.add(definition);
-      const options = definition.functionName.startsWith('__class__:')
-        ? { executeBareScriptBlocks: true }
-        : {};
-      addNestedScan(definition.body, definition.depth, findings, analysis, options, state);
+    const { commandName, index } = state.pendingInvocations[cursor];
+    for (const invocationIndex of index === undefined ? invocationIndexes(state, commandName) : [index]) {
+      for (const definition of activeDefinitions(state, commandName, invocationIndex)) {
+        if (state.scannedFunctions.has(definition)) continue;
+        state.scannedFunctions.add(definition);
+        const options = definition.functionName.startsWith('__class__:')
+          ? { executeBareScriptBlocks: true }
+          : {};
+        if (definition.blockDepth > MAX_BLOCK_DEPTH) {
+          findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
+          continue;
+        }
+        options.blockDepth = definition.blockDepth;
+        addNestedScan(definition.body, definition.depth, findings, analysis, options, state);
+      }
     }
   }
   state.resolvingFunctions = false;
+}
+
+function flagUnresolvedVariableInvocations(findings, state) {
+  for (const commandName of state.invokedVariables) {
+    if (invocationIndexes(state, commandName).some(index => activeDefinitions(state, commandName, index).length === 0)) {
+      findings.add(RULE_IDS.DYNAMIC_EXECUTION);
+    }
+  }
+}
+
+function scanCommand(command, findings, analysis, stopParsing = null) {
+  const state = createScanState(stopParsing);
+  scanPowerShell(command, 0, findings, analysis, {}, state);
+  resolveDeferredFunctions(findings, analysis, state);
+  flagUnresolvedVariableInvocations(findings, state);
+}
+
+/**
+ * Scan the command as PowerShell reads its stop-parsing tokens and the comment
+ * openers inside its words. A command with any of these is also scanned without
+ * this handling, so it never reports less for having one.
+ */
+function scanCommandReadings(command, findings, analysis) {
+  const stopParsing = createStopParsing(command);
+  scanCommand(command, findings, analysis, stopParsing);
+  if (stopParsing.found) scanCommand(command, findings, analysis);
+  if (!hasOtherTailSplits(stopParsing)) return;
+  for (let split = 1; split < STOP_PARSING_TAIL_SPLITS.length; split += 1) {
+    scanCommand(command, findings, analysis, createStopParsing(command, split));
+  }
 }
 
 function classifyPowerShellDestructiveCommand(command) {
   if (typeof command !== 'string' || !command.trim()) return [];
 
   const findings = new Set();
-  const state = createScanState();
-  scanPowerShell(command, 0, findings, null, {}, state);
-  resolveDeferredFunctions(findings, null, state);
+  scanCommandReadings(command, findings, null);
   return [...findings];
 }
 
@@ -2230,10 +2842,7 @@ function isElevatedPowerShellCommand(command) {
   if (typeof command !== 'string' || !command.trim()) return false;
 
   const analysis = { elevated: false };
-  const state = createScanState();
-  const findings = new Set();
-  scanPowerShell(command, 0, findings, analysis, {}, state);
-  resolveDeferredFunctions(findings, analysis, state);
+  scanCommandReadings(command, new Set(), analysis);
   return analysis.elevated;
 }
 

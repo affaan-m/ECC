@@ -410,7 +410,7 @@ write_extension_prompt "ecc-tool-run-tests.md" <<EOF
 Run the repository test suite with package-manager autodetection and concise reporting.
 
 ## Instructions
-1. Detect package manager from lock files in this order: \`pnpm-lock.yaml\`, \`bun.lockb\`, \`yarn.lock\`, \`package-lock.json\`.
+1. Detect package manager from lock files in this order: \`pnpm-lock.yaml\`, \`bun.lock\` or \`bun.lockb\`, \`yarn.lock\`, \`package-lock.json\`.
 2. Detect available scripts or test commands for this repo.
 3. Execute tests with the best project-native command.
 4. If tests fail, report failing files/tests first, then the smallest likely fix list.

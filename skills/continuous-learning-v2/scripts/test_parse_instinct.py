@@ -409,6 +409,18 @@ def test_validate_import_url_rejects_private_hosts(monkeypatch):
         _validate_import_url("https://example.com/instincts.yaml")
 
 
+@pytest.mark.parametrize("host", ["100.64.0.1", "::ffff:100.64.0.1"])
+def test_validate_import_url_rejects_non_global_hosts(monkeypatch, host):
+    """Shared address space (RFC 6598, CGNAT) is neither private nor globally routable."""
+    monkeypatch.setattr(
+        _mod.socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(None, None, None, None, (host, 443))],
+    )
+    with pytest.raises(ValueError, match="non-public address"):
+        _validate_import_url("https://example.com/instincts.yaml")
+
+
 def test_validate_import_url_allows_public_https(monkeypatch):
     monkeypatch.setattr(
         _mod.socket,

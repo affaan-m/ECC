@@ -71,6 +71,13 @@ function runTests() {
     assert.strictEqual(glyphSet({ LANG: 'en_US.UTF-8' }), UNICODE_GLYPHS);
     assert.strictEqual(glyphSet({ LC_ALL: 'C.utf8' }), UNICODE_GLYPHS);
   });
+  t('uses the effective character locale instead of a lower-priority UTF-8 setting', () => {
+    const { glyphSet, ASCII_GLYPHS, UNICODE_GLYPHS } = require('../../scripts/lib/statusline-render');
+    assert.strictEqual(glyphSet({ LC_ALL: 'C', LC_CTYPE: 'en_US.UTF-8', LANG: 'en_US.UTF-8' }), ASCII_GLYPHS);
+    assert.strictEqual(glyphSet({ LC_ALL: '', LC_CTYPE: 'C', LANG: 'en_US.UTF-8' }), ASCII_GLYPHS);
+    assert.strictEqual(glyphSet({ LC_ALL: 'C.UTF-8', LC_CTYPE: 'C', LANG: 'C' }), UNICODE_GLYPHS);
+    assert.strictEqual(glyphSet({ LC_ALL: '', LC_CTYPE: '', LANG: 'C.UTF-8' }), UNICODE_GLYPHS);
+  });
   t('ECC_BAR_GLYPHS forces either set', () => {
     const { glyphSet, ASCII_GLYPHS, UNICODE_GLYPHS } = require('../../scripts/lib/statusline-render');
     assert.strictEqual(glyphSet({ LANG: 'en_US.UTF-8', ECC_BAR_GLYPHS: 'ascii' }), ASCII_GLYPHS);

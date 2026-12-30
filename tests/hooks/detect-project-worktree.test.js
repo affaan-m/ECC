@@ -58,7 +58,7 @@ function toBashPath(filePath) {
 }
 
 function runBash(command, options = {}) {
-  return execFileSync('bash', ['-lc', command], options).toString().trim();
+  return execFileSync('bash', ['-c', command], options).toString().trim();
 }
 
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -200,7 +200,7 @@ test('detect-project.sh sets PROJECT_NAME and non-global PROJECT_ID for worktree
       echo "PROJECT_ID=\${PROJECT_ID}"
     `;
 
-    const result = execFileSync('bash', ['-lc', script], {
+    const result = execFileSync('bash', ['-c', script], {
       cwd: worktreeDir,
       timeout: 10000,
       env: {
@@ -267,7 +267,7 @@ test('detect-project.sh uses the main worktree hash when no remote exists', () =
         source "${toBashPath(detectProjectPath)}" >/dev/null
         printf "%s" "$PROJECT_ID"
       `;
-      return execFileSync('bash', ['-lc', script], {
+      return execFileSync('bash', ['-c', script], {
         cwd: targetDir,
         timeout: 10000,
         env: {

@@ -37,9 +37,12 @@ REPEAT   -> Next behavior
 ## Runner Detection
 
 ```bash
-test -f vitest.config.ts -o -f vitest.config.js -o -f vite.config.ts   # Vitest
-grep -l '"jest"' package.json                                          # Jest
+node -e 'console.log(JSON.stringify(require("./package.json").scripts || {}, null, 2))'
+# Inspect runner configuration in this package and its workspace root:
+find . -maxdepth 1 -type f \( -name 'vitest.config.*' -o -name 'jest.config.*' \) -print
 ```
+
+Follow the test script into referenced workspace packages and configuration files to identify Vitest or Jest. A Vite config or dependency name alone does not identify the runner. If both runners are configured, select the script that executes the target tests.
 
 Prefer Vitest for new Vite-based projects; respect Jest for existing setups.
 

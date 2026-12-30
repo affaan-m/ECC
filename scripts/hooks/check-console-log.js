@@ -22,7 +22,7 @@ const EXCLUDED_PATTERNS = [
   /\.test\.[jt]sx?$/,
   /\.spec\.[jt]sx?$/,
   /\.config\.[jt]s$/,
-  /scripts\//,
+  /(^|\/)scripts\//,
   /__tests__\//,
   /__mocks__\//,
 ];

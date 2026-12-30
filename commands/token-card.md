@@ -1,5 +1,5 @@
 ---
-description: Render a token-usage stat card from local agent session logs and commit it to the repo. Invokes the token-card skill.
+description: Render a token-usage stat card from local agent session logs and write the SVG file, reporting its path. Invokes the token-card skill.
 argument-hint: "[--out PATH] [--theme auto|light|dark] [--dry-run]"
 ---
 

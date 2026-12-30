@@ -397,6 +397,32 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('installs Cursor rule activation metadata while preserving native templates', () => {
+    const homeDir = createTempDir('install-apply-home-');
+    const projectDir = createTempDir('install-apply-project-');
+    try {
+      const result = run(['--target', 'cursor', '--profile', 'core', '--no-hooks'], { cwd: projectDir, homeDir });
+      assert.strictEqual(result.code, 0, result.stderr);
+      const rulesDir = path.join(projectDir, '.cursor', 'rules');
+      const canonicalReact = readMarkdownFrontmatter(path.join(__dirname, '..', '..', 'rules', 'react', 'patterns.md'));
+      const installedReact = readMarkdownFrontmatter(path.join(rulesDir, 'react-patterns.mdc'));
+      assert.deepStrictEqual(installedReact.globs, canonicalReact.paths);
+      assert.strictEqual(installedReact.alwaysApply, false);
+      assert.ok(!Object.hasOwn(installedReact, 'paths'), 'Cursor rules should use globs for file matching');
+      assert.strictEqual(readMarkdownFrontmatter(path.join(rulesDir, 'common-code-review.mdc')).alwaysApply, true);
+      for (const name of ['common-coding-style', 'typescript-testing']) {
+        assert.strictEqual(
+          fs.readFileSync(path.join(rulesDir, `${name}.mdc`), 'utf8'),
+          fs.readFileSync(path.join(__dirname, '..', '..', '.cursor', 'rules', `${name}.md`), 'utf8'),
+          'Native Cursor templates should take precedence over converted canonical rules'
+        );
+      }
+    } finally {
+      cleanup(homeDir);
+      cleanup(projectDir);
+    }
+  })) passed++; else failed++;
+
   if (test('installs Cursor MCP config by merging bundled servers into an existing mcp.json', () => {
     const homeDir = createTempDir('install-apply-home-');
     const projectDir = createTempDir('install-apply-project-');

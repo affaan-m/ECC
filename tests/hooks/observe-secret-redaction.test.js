@@ -221,6 +221,82 @@ if (process.platform === 'win32') {
       });
     }
   }
+  // A labeled value runs to the end of its token even when it holds symbols. A
+  // password with @, # or $ in its first eight characters was kept whole, and
+  // one with ! after them kept its tail.
+  for (const password of [['P', 'CANARYhead'].join('@'), ['CANARYbody', 'CANARYtail'].join('!'),
+    ['C', 'CANARYhash'].join('#'), ['C', 'CANARYdollar'].join('$'), 'Ab12))Cd34Ef56']) {
+    const quoted = `PASSWORD='${password}' ./migrate.sh`;
+    // A value that runs into the next assignment leaves its label alone.
+    const joined = `TOKEN=CANARYpasswordless;${quoted}`;
+    const query = `curl "https://x.test/?token=CANARYfirst&client_secret_key=${password}"`;
+    const spaced = `TOKEN=CANARYfirst,PASSWORD = '${password}'`;
+    const whitespaceSeparated = `TOKEN=CANARYfirst;PASSWORD ${password}`;
+    test('redacts a labeled value with shell symbols whole', () => {
+      for (const [command, expected] of [[quoted, "PASSWORD='[REDACTED]' ./migrate.sh"],
+        [`export PASSWORD=${password}`, 'export PASSWORD=[REDACTED]'],
+        [joined, "TOKEN=[REDACTED];PASSWORD='[REDACTED]' ./migrate.sh"],
+        [query, 'curl "https://x.test/?token=[REDACTED]&client_secret_key=[REDACTED]"'],
+        [spaced, "TOKEN=[REDACTED],PASSWORD = '[REDACTED]'"],
+        [whitespaceSeparated, 'TOKEN=[REDACTED];PASSWORD [REDACTED]']]) {
+        const records = capture('pre', { tool_name: 'Bash', tool_input: { command } });
+        assert.equal(capturedField(records, 'command'), expected);
+      }
+      const fallback = capture('post', JSON.stringify([quoted, joined, query, spaced, whitespaceSeparated]), 'parse_error');
+      assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
+    });
+  }
+  // A label word inside a value ends it only where a new assignment starts.
+  test('keeps a value whole when it holds or ends with a label word', () => {
+    const quoted = `PASSWORD='${['CANARY', 'token'].join('')}' ./migrate.sh`;
+    const bare = `export PASSWORD=${['CANARY', 'secret:tail'].join('')}`;
+    for (const [command, expected] of [[quoted, "PASSWORD='[REDACTED]' ./migrate.sh"],
+      [bare, 'export PASSWORD=[REDACTED]']]) {
+      const records = capture('pre', { tool_name: 'Bash', tool_input: { command } });
+      assert.equal(capturedField(records, 'command'), expected);
+    }
+    const fallback = capture('post', JSON.stringify([quoted, bare]), 'parse_error');
+    assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
+  });
+  // A label after ;, &, comma or | starts a new value with any separator the
+  // matcher takes, not only = or :. A space or quote there used to end the
+  // first value right after it had taken the label, leaving the second exposed.
+  test('redacts a second labeled value after ;, &, comma or | with any separator', () => {
+    const commands = [';', '&', ',', '|'].map(stop => `TOKEN=CANARYfirst${stop}PASSWORD CANARYsecond`)
+      .concat(['TOKEN=CANARYfirst;PASSWORD"CANARYdouble"', "TOKEN=CANARYfirst;PASSWORD'CANARYsingle'",
+        'TOKEN=CANARYfirst;PASSWORD:CANARYcolon']);
+    for (const command of commands) {
+      const expected = command.replace(/CANARY\w+/g, '[REDACTED]');
+      const input = capture('pre', { tool_name: 'Bash', tool_input: { command } });
+      assert.equal(capturedField(input, 'command'), expected);
+      const output = capture('post', { tool_name: 'Bash', tool_input: { command: 'env' }, tool_response: command });
+      assert.equal(JSON.parse(output).output, expected);
+    }
+    const fallback = capture('post', JSON.stringify(commands), 'parse_error');
+    assert.ok(!fallback.includes('CANARY'), 'value persisted in the parse-error fallback');
+    const parenthesized = '(token=CANARYfirst)(password: CANARYsecond)';
+    const input = capture('pre', { tool_name: 'Bash', tool_input: { command: parenthesized } });
+    assert.equal(capturedField(input, 'command'), '(token=[REDACTED])(password: [REDACTED])');
+    const fallbackParenthesized = capture('post', JSON.stringify([parenthesized]), 'parse_error');
+    assert.ok(!fallbackParenthesized.includes('CANARY'), 'parenthesized label value persisted in the parse-error fallback');
+    for (const [command, expected] of [
+      ['curl "https://x.test/?token=CANARYfirst&region=eu"', 'curl "https://x.test/?token=[REDACTED]&region=eu"'],
+      ['TOKEN=CANARYfirst; echo harmless', 'TOKEN=[REDACTED]; echo harmless'],
+    ]) {
+      const records = capture('pre', { tool_name: 'Bash', tool_input: { command } });
+      assert.equal(capturedField(records, 'command'), expected);
+    }
+  });
+  test('redacts later credentials after a short quoted value and literal password punctuation', () => {
+    const short = capture('post', { tool_name: 'Read', tool_input: { file_path: '/tmp/x' },
+      tool_response: '{"token":"short","password":"CANARYsecondsecret"}' });
+    assert.equal(JSON.parse(short).output, '{"token":"short","password":"[REDACTED]"}');
+    for (const content of ['PASSWORD=abc;defghijklmnop', 'PASSWORD=abc|defghijklmnop']) {
+      const records = capture('post', { tool_name: 'Read', tool_input: { file_path: '/tmp/x' },
+        tool_response: { content } });
+      assert.equal(capturedField(records, 'content'), 'PASSWORD=[REDACTED]');
+    }
+  });
   // A labeled JWT cut inside a payload longer than 256 chars at the capture limit.
   test('redacts a keyword-labeled JWT cut inside a long payload', () => {
     const labeled = `Authorization: Bearer ${'eyJ'}hbGciOiJIUzI1NiJ9.eyJ${'p'.repeat(600)}${longTail}`;
@@ -329,6 +405,7 @@ cases = {
     "repeated eyJ dots": "eyJ." * (n // 4),
     "label then hyphens": "token=" + "-" * n,
     "repeated labels": "token:" * (n // 6),
+    "semicolon run": ";" * n,
     "escaped newline before sk-": "\\nsk-" * (n // 5),
     "unfinished DSNs": "a://b:" * (n // 6),
     "unterminated PEM": "-----BEGIN RSA PRIV" + "ATE KEY-----" + "A" * n,
@@ -343,7 +420,7 @@ for name, text in cases.items():
       { input: copies[0], encoding: 'utf8', timeout: 60000 });
     assert.equal(result.status, 0, result.stderr || 'timed out');
     const timings = result.stdout.trim().split('\n');
-    assert.equal(timings.length, 11);
+    assert.equal(timings.length, 12);
     for (const line of timings) {
       const [name, seconds] = line.split('\t');
       assert.ok(Number(seconds) < 2, `${name} took ${seconds}s`);

@@ -7,6 +7,9 @@
 'use strict';
 
 const assert = require('assert');
+const { execFileSync, spawnSync } = require('child_process');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const scope = require('../../scripts/lib/astra-review/scope');
 
@@ -75,7 +78,7 @@ test('parseScope accepts revision expressions such as HEAD~1 and main^', () => {
 test('collectChanges keeps file names with spaces and non-ASCII characters intact', () => {
   const git = fakeGit([
     [/^diff --cached --name-only -z HEAD --$/, ' lead.js\0日本語 ファイル.js\0'],
-    [/^diff --no-ext-diff --no-textconv --cached HEAD --$/, '+d\n'],
+    [/^diff --no-ext-diff --no-textconv --no-color --cached HEAD --$/, '+d\n'],
   ]);
 
   const result = scope.collectChanges({ kind: 'uncommitted', value: null }, { runGit: git.runGit });
@@ -89,9 +92,9 @@ test('collectChanges (uncommitted) merges staged, unstaged, and untracked change
     [/^diff --cached --name-only -z HEAD --$/, 'src/staged.js\0src/both.js\0'],
     [/^diff --name-only -z --$/, 'src/both.js\0src/unstaged.js\0'],
     [/^ls-files --others --exclude-standard -z$/, 'src/new.js\0'],
-    [/^diff --no-ext-diff --no-textconv --cached HEAD --$/, '+staged change\n'],
-    [/^diff --no-ext-diff --no-textconv --$/, '+unstaged change\n'],
-    [/^diff --no-ext-diff --no-textconv --no-index -- \/dev\/null src\/new\.js$/, '+brand new\n'],
+    [/^diff --no-ext-diff --no-textconv --no-color --cached HEAD --$/, '+staged change\n'],
+    [/^diff --no-ext-diff --no-textconv --no-color --$/, '+unstaged change\n'],
+    [/^diff --no-ext-diff --no-textconv --no-color --no-index -- \/dev\/null src\/new\.js$/, '+brand new\n'],
   ]);
 
   const result = scope.collectChanges({ kind: 'uncommitted', value: null }, { runGit: git.runGit });
@@ -108,9 +111,9 @@ test('collectChanges still reports a staged change that was reverted only in the
   const git = fakeGit([
     [/^rev-parse --show-toplevel$/, '/repo\n'],
     [/^diff --cached --name-only -z HEAD --$/, 'src/a.js\0'],
-    [/^diff --no-ext-diff --no-textconv --cached HEAD --$/, '+staged only\n'],
+    [/^diff --no-ext-diff --no-textconv --no-color --cached HEAD --$/, '+staged only\n'],
     [/^diff --name-only -z --$/, 'src/a.js\0'],
-    [/^diff --no-ext-diff --no-textconv --$/, '-staged only\n'],
+    [/^diff --no-ext-diff --no-textconv --no-color --$/, '-staged only\n'],
   ]);
 
   const result = scope.collectChanges({ kind: 'uncommitted', value: null }, { runGit: git.runGit });
@@ -138,8 +141,8 @@ test('collectChanges against a base branch diffs merge-base to the working tree,
     [/^merge-base main HEAD$/, 'mb123\n'],
     [/^diff --cached --name-only -z mb123 --$/, 'lib/x.js\0'],
     [/^ls-files --others --exclude-standard -z$/, 'lib/new.js\0'],
-    [/^diff --no-ext-diff --no-textconv --cached mb123 --$/, '+x\n'],
-    [/^diff --no-ext-diff --no-textconv --no-index -- \/dev\/null lib\/new\.js$/, '+new\n'],
+    [/^diff --no-ext-diff --no-textconv --no-color --cached mb123 --$/, '+x\n'],
+    [/^diff --no-ext-diff --no-textconv --no-color --no-index -- \/dev\/null lib\/new\.js$/, '+new\n'],
   ]);
 
   const result = scope.collectChanges({ kind: 'base', value: 'main' }, { runGit: git.runGit });
@@ -154,7 +157,7 @@ test('collectChanges for a commit resolves the revision, then diffs against its 
     [/^rev-parse --verify --end-of-options HEAD~1\^\{commit\}$/, 'abc1234\n'],
     [/^rev-list --parents -n 1 abc1234$/, 'abc1234 parent1 parent2\n'],
     [/^diff --no-renames --name-only -z parent1 abc1234 --$/, 'a.js\0b.js\0'],
-    [/^diff --no-ext-diff --no-textconv parent1 abc1234 --$/, '+commit diff\n'],
+    [/^diff --no-ext-diff --no-textconv --no-color parent1 abc1234 --$/, '+commit diff\n'],
   ]);
 
   const result = scope.collectChanges({ kind: 'commit', value: 'HEAD~1' }, { runGit: git.runGit });
@@ -168,7 +171,7 @@ test('collectChanges for a root commit falls back to diff-tree --root and git sh
     [/^rev-parse --verify --end-of-options root0\^\{commit\}$/, 'a00b000\n'],
     [/^rev-list --parents -n 1 a00b000$/, 'a00b000\n'],
     [/^diff-tree --no-renames --no-commit-id --root --name-only -r -z a00b000$/, 'init.js\0'],
-    [/^show --no-ext-diff --no-textconv --format= a00b000 --$/, '+init\n'],
+    [/^show --no-ext-diff --no-textconv --no-color --format= a00b000 --$/, '+init\n'],
   ]);
 
   const result = scope.collectChanges({ kind: 'commit', value: 'root0' }, { runGit: git.runGit });
@@ -208,9 +211,9 @@ test('collectChanges resolves explicit relative paths against the invocation dir
 test('collectChanges compares the index against the empty tree when HEAD is unborn', () => {
   const git = fakeGit([
     [/^diff --cached --name-only -z 4b825dc642cb6eb9a060e54bf8d69288fbee4904 --$/, 'first.js\0'],
-    [/^diff --no-ext-diff --no-textconv --cached 4b825dc642cb6eb9a060e54bf8d69288fbee4904 --$/, '+first\n'],
+    [/^diff --no-ext-diff --no-textconv --no-color --cached 4b825dc642cb6eb9a060e54bf8d69288fbee4904 --$/, '+first\n'],
     [/^ls-files --others --exclude-standard -z$/, 'draft.js\0'],
-    [/^diff --no-ext-diff --no-textconv --no-index -- \/dev\/null draft\.js$/, '+draft\n'],
+    [/^diff --no-ext-diff --no-textconv --no-color --no-index -- \/dev\/null draft\.js$/, '+draft\n'],
   ], { unbornHead: true });
 
   const result = scope.collectChanges({ kind: 'uncommitted', value: null }, { runGit: git.runGit });
@@ -224,7 +227,7 @@ test('collectChanges truncates oversized diffs and flags it', () => {
   const big = 'x'.repeat(scope.MAX_DIFF_BYTES + 100);
   const git = fakeGit([
     [/^diff --cached --name-only -z HEAD --$/, 'big.js\0'],
-    [/^diff --no-ext-diff --no-textconv --cached HEAD --$/, big],
+    [/^diff --no-ext-diff --no-textconv --no-color --cached HEAD --$/, big],
   ]);
 
   const result = scope.collectChanges({ kind: 'uncommitted', value: null }, { runGit: git.runGit });
@@ -284,7 +287,7 @@ test('files-from-commit reviews current contents of touched files and keeps stil
     [/^rev-parse --verify --end-of-options HEAD\^\{commit\}$/, 'abc1234\n'],
     [/^rev-list --parents -n 1 abc1234$/, 'abc1234 parent1\n'],
     [/^diff --no-renames --name-only -z parent1 abc1234 --$/, 'kept.js\0gone-later.js\0'],
-    [/^diff --no-ext-diff --no-textconv parent1 -- gone-later\.js$/, '-was here\n'],
+    [/^diff --no-ext-diff --no-textconv --no-color parent1 -- gone-later\.js$/, '-was here\n'],
   ]);
   const readFile = (file) => `now: ${path.basename(file)}`;
 
@@ -395,7 +398,7 @@ test('files-from-commit keeps unresolved deletions in scope with their deletion 
     [/^rev-parse --verify --end-of-options HEAD\^\{commit\}$/, 'abc1234\n'],
     [/^rev-list --parents -n 1 abc1234$/, 'abc1234 parent1\n'],
     [/^diff --no-renames --name-only -z parent1 abc1234 --$/, 'removed.js\0'],
-    [/^diff --no-ext-diff --no-textconv parent1 -- removed\.js$/, 'deleted file mode 100644\n-old code\n'],
+    [/^diff --no-ext-diff --no-textconv --no-color parent1 -- removed\.js$/, 'deleted file mode 100644\n-old code\n'],
   ]);
 
   const result = scope.collectChanges(
@@ -432,7 +435,7 @@ test('files-from-commit treats ENOTDIR (parent directory replaced by a file) as 
     [/^rev-parse --verify --end-of-options HEAD\^\{commit\}$/, 'abc1234\n'],
     [/^rev-list --parents -n 1 abc1234$/, 'abc1234 parent1\n'],
     [/^diff --no-renames --name-only -z parent1 abc1234 --$/, 'config\0config/settings.js\0'],
-    [/^diff --no-ext-diff --no-textconv parent1 -- config\/settings\.js$/, '-old setting\n'],
+    [/^diff --no-ext-diff --no-textconv --no-color parent1 -- config\/settings\.js$/, '-old setting\n'],
   ]);
   const lstatSync = (file) => {
     if (file === R('config')) return REGULAR_FILE();
@@ -481,7 +484,7 @@ test('files-from-commit describes a submodule (gitlink) directory instead of fai
     [/^rev-parse --verify --end-of-options HEAD\^\{commit\}$/, 'abc1234\n'],
     [/^rev-list --parents -n 1 abc1234$/, 'abc1234 parent1\n'],
     [/^diff --no-renames --name-only -z parent1 abc1234 --$/, 'vendor/lib\0'],
-    [/^diff --no-ext-diff --no-textconv --submodule=short parent1 -- vendor\/lib$/, '-Subproject commit aaa\n+Subproject commit bbb\n'],
+    [/^diff --no-ext-diff --no-textconv --no-color --submodule=short parent1 -- vendor\/lib$/, '-Subproject commit aaa\n+Subproject commit bbb\n'],
   ]);
   const lstatSync = () => ({ isSymbolicLink: () => false, isFile: () => false, isDirectory: () => true });
 
@@ -500,7 +503,7 @@ test('collectChanges reports an untracked nested repository instead of diffing i
   const git = fakeGit([
     [/^rev-parse --show-toplevel$/, '/repo\n'],
     [/^ls-files --others --exclude-standard -z$/, 'nested-repo/\0plain.js\0'],
-    [/^diff --no-ext-diff --no-textconv --no-index -- \/dev\/null plain\.js$/, '+plain\n'],
+    [/^diff --no-ext-diff --no-textconv --no-color --no-index -- \/dev\/null plain\.js$/, '+plain\n'],
   ]);
 
   const result = scope.collectChanges({ kind: 'uncommitted', value: null }, { runGit: git.runGit });
@@ -544,6 +547,60 @@ test('defaultRunGit returns empty output for a failed probe when allowFailure is
 
   assert.strictEqual(scope.defaultRunGit(['rev-parse', '-q', '--verify', 'HEAD'], ROOT, { allowFailure: true }, failed), '');
   assert.throws(() => scope.defaultRunGit(['rev-parse', '-q', '--verify', 'HEAD'], ROOT, {}, failed), /bad revision/);
+});
+
+test('collectChanges keeps color codes out of the diffs when Git is set to always color', () => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'astra-review-color-'));
+  const repo = path.join(scratch, 'repo');
+  const hooks = path.join(scratch, 'hooks');
+  fs.mkdirSync(repo);
+  fs.mkdirSync(hooks);
+  // Without GIT_* variables, so a run from inside a Git hook stays in the fixture,
+  // and without the developer's global and system config, whose hooks or
+  // signing settings would otherwise apply to the fixture's commits.
+  const gitconfig = path.join(scratch, 'empty-gitconfig');
+  fs.writeFileSync(gitconfig, '');
+  const env = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_'))),
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: gitconfig,
+  };
+  const git = (args) => execFileSync('git', args, { cwd: repo, env, stdio: 'pipe' });
+  // The review's own Git calls, through the real defaultRunGit, with the same environment.
+  const runGit = (args, cwd, options) => scope.defaultRunGit(args, cwd, options,
+    (command, argv, spawnOptions) => spawnSync(command, argv, { ...spawnOptions, env }));
+  const commit = (message) => git(['-c', 'user.email=t@t.local', '-c', 'user.name=t', 'commit', '-q', '-m', message]);
+  const write = (file, text) => fs.writeFileSync(path.join(repo, file), text);
+  const assertPlain = (diff, line) => {
+    assert.ok(!diff.includes('\x1b['), `expected no color codes, got: ${JSON.stringify(diff.slice(0, 160))}`);
+    assert.ok(diff.includes(line), `expected ${line} in the diff, got: ${JSON.stringify(diff.slice(0, 160))}`);
+  };
+  try {
+    git(['init', '-q']);
+    git(['config', 'core.hooksPath', hooks]);
+    // "always" colors output that goes to a pipe, not only to a terminal.
+    git(['config', 'color.ui', 'always']);
+    write('a.js', 'const a = 1;\n');
+    git(['add', 'a.js']);
+    commit('root');
+    write('a.js', 'const a = 2;\n');
+    git(['add', 'a.js']);
+    commit('second');
+    write('a.js', 'const a = 3;\n');
+    git(['add', 'a.js']);
+    write('a.js', 'const a = 4;\n');
+    write('b.js', 'const b = 1;\n');
+
+    const review = (kind, value) => scope.collectChanges({ kind, value }, { cwd: repo, runGit }).diff;
+    const uncommitted = review('uncommitted', null);
+    assertPlain(uncommitted, '+const a = 3;');
+    assertPlain(uncommitted, '+const a = 4;');
+    assertPlain(uncommitted, '+const b = 1;');
+    assertPlain(review('commit', 'HEAD'), '+const a = 2;');
+    assertPlain(review('commit', 'HEAD~1'), '+const a = 1;');
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

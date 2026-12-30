@@ -131,10 +131,11 @@ function runTests() {
 
   if (test('every localized README with a release heading is bumped by release.sh', () => {
     // docs/zh-CN/README.md regressed once because it got a version-row bump
-    // without a heading bump. Pin all five call sites so a dropped one fails
-    // here instead of during a release.
+    // without a heading bump. Pin all four call sites so a dropped one fails
+    // here instead of during a release. The root README.md no longer carries a
+    // latest-release heading, so it has no call site; release-bump.test.js runs
+    // these calls against the real files.
     const requiredFileVariables = [
-      'README_FILE',
       'ROOT_ZH_CN_README_FILE',
       'TR_README_FILE',
       'PT_BR_README_FILE',

@@ -1,8 +1,9 @@
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
+import anthropic
 import httpx
 import httpx2
 import pytest
@@ -129,6 +130,7 @@ def test_minimax_provider_lists_custom_default_model() -> None:
     assert {model.name for model in provider.list_models()} == {
         MINIMAX_M3_1_FLASH_MODEL,
         MINIMAX_M3_MODEL,
+        "MiniMax-M4",
     }
     assert provider.supports_vision() is False
 
@@ -144,6 +146,7 @@ def test_minimax_provider_matches_recorded_official_contract() -> None:
         for model_name, expected in endpoint["models"].items():
             assert models[model_name].context_window == expected["context_window"]
             assert models[model_name].supports_vision is expected["supports_vision"]
+            assert models[model_name].max_tokens == expected.get("max_tokens")
 
 
 def test_minimax_provider_uses_openai_chat_completions() -> None:
@@ -173,6 +176,56 @@ def test_minimax_provider_uses_openai_chat_completions() -> None:
     }
     assert client.completions.params["extra_body"] == {"thinking": {"type": "disabled"}}
     assert client.completions.params["tools"][0]["type"] == "function"
+
+
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
+@pytest.mark.parametrize("model", ["MiniMax-M4", MINIMAX_M3_1_FLASH_MODEL])
+def test_minimax_adaptive_effort_on_both_protocols(model: str, effort: str) -> None:
+    request = LLMInput(
+        model=model,
+        messages=[Message(role=Role.USER, content="hi")],
+        metadata={"reasoning_effort": effort},
+    )
+    chat = MiniMaxProvider(api_key="test", base_url=MINIMAX_BASE_URL)
+    chat.client = _OpenAIClient()
+    chat.generate(request)
+    assert chat.client.completions.params["reasoning_effort"] == effort
+
+    messages = MiniMaxProvider(api_key="test", base_url=MINIMAX_ANTHROPIC_BASE_URL)
+    messages.client = _AnthropicClient()
+    messages.generate(request)
+    assert messages.client.messages.params["output_config"] == {"effort": effort}
+
+
+def test_minimax_messages_preserves_native_output_config() -> None:
+    provider = MiniMaxProvider(
+        api_key="test", base_url=MINIMAX_ANTHROPIC_BASE_URL, default_model="MiniMax-M4"
+    )
+    provider.client = _AnthropicClient()
+    native = {"format": {"type": "text"}}
+    messages = [Message(role=Role.USER, content="hi")]
+    for config, want in [(native, "low"), ({**native, "effort": "max"}, "max")]:
+        provider.generate(
+            LLMInput(
+                messages=messages,
+                metadata={"reasoning_effort": "low", "output_config": config},
+            )
+        )
+        assert provider.client.messages.params["output_config"] == {
+            **native,
+            "effort": want,
+        }
+    assert "effort" not in native
+    provider.generate(LLMInput(messages=messages))
+    assert "output_config" not in provider.client.messages.params
+    provider.generate(
+        LLMInput(
+            model=MINIMAX_M3_MODEL,
+            messages=messages,
+            metadata={"reasoning_effort": "low"},
+        )
+    )
+    assert "output_config" not in provider.client.messages.params
 
 
 def test_minimax_provider_uses_anthropic_messages() -> None:
@@ -482,11 +535,12 @@ def test_anthropic_base_url_yields_one_v1_messages_path(
     configured_base_url: str,
     expected_host: str,
 ) -> None:
-    requests: list[httpx2.Request] = []
+    http = httpx2 if int(anthropic.__version__.split(".")[0]) >= 1 else httpx
+    requests: list[Any] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: Any) -> Any:
         requests.append(request)
-        return httpx2.Response(
+        return http.Response(
             200,
             json={
                 "id": "msg_test",
@@ -500,7 +554,7 @@ def test_anthropic_base_url_yields_one_v1_messages_path(
             },
         )
 
-    http_client = httpx2.Client(transport=httpx2.MockTransport(handler))
+    http_client = http.Client(transport=http.MockTransport(handler))
 
     def anthropic_client(**kwargs: object) -> AnthropicSDK:
         return AnthropicSDK(
@@ -521,3 +575,206 @@ def test_anthropic_base_url_yields_one_v1_messages_path(
     assert requests[0].url.host == expected_host
     assert requests[0].url.path == "/anthropic/v1/messages"
     assert requests[0].url.path.count("/v1/messages") == 1
+
+
+@pytest.mark.parametrize("protocol", ["openai", "anthropic"])
+@pytest.mark.parametrize("model", ["MiniMax-M4", MINIMAX_M3_1_FLASH_MODEL])
+@pytest.mark.parametrize("effort", [None, "low", "medium", "high", "xhigh", "max"])
+def test_minimax_adaptive_effort_reaches_the_real_sdk_request(
+    monkeypatch: pytest.MonkeyPatch, protocol: str, model: str, effort: str | None
+) -> None:
+    http = (
+        httpx
+        if protocol == "openai" or int(anthropic.__version__.split(".")[0]) == 0
+        else httpx2
+    )
+    bodies: list[Any] = []
+
+    def handler(request: Any) -> Any:
+        bodies.append(json.loads(request.content))
+        if protocol == "anthropic":
+            response = {
+                "id": "msg_test",
+                "type": "message",
+                "role": "assistant",
+                "model": model,
+                "content": [{"type": "text", "text": "ok"}],
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            }
+        else:
+            response = {
+                "id": "chat_test",
+                "object": "chat.completion",
+                "created": 0,
+                "model": model,
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": "ok"},
+                        "finish_reason": "stop",
+                    }
+                ],
+                "usage": {
+                    "prompt_tokens": 1,
+                    "completion_tokens": 1,
+                    "total_tokens": 2,
+                },
+            }
+        return http.Response(200, json=response)
+
+    http_client = http.Client(transport=http.MockTransport(handler))
+    base_url = (
+        MINIMAX_ANTHROPIC_BASE_URL if protocol == "anthropic" else MINIMAX_BASE_URL
+    )
+    sdk = AnthropicSDK if protocol == "anthropic" else OpenAISDK
+    client = sdk(api_key="test", base_url=base_url, http_client=http_client)
+    monkeypatch.setattr(
+        minimax_module,
+        "Anthropic" if protocol == "anthropic" else "OpenAI",
+        lambda **kwargs: client,
+    )
+    provider = MiniMaxProvider(api_key="test", base_url=base_url)
+    metadata = {} if effort is None else {"reasoning_effort": effort}
+    try:
+        output = provider.generate(
+            LLMInput(
+                model=model,
+                messages=[Message(role=Role.USER, content="hi")],
+                metadata=metadata,
+            )
+        )
+    finally:
+        http_client.close()
+    assert output.content == "ok"
+    assert len(bodies) == 1
+    assert bodies[0]["model"] == model
+    assert "temperature" not in bodies[0]
+    if protocol == "anthropic":
+        assert bodies[0].get("output_config") == (
+            None if effort is None else {"effort": effort}
+        )
+    else:
+        assert bodies[0].get("reasoning_effort") == effort
+
+
+def _sdk_http(protocol: str) -> Any:
+    """The HTTP library the installed SDK builds on (anthropic 1.0+: httpx2)."""
+    if protocol == "anthropic" and int(anthropic.__version__.split(".")[0]) >= 1:
+        return httpx2
+    return httpx
+
+
+def _sdk_response(protocol: str, model: str) -> dict[str, Any]:
+    if protocol == "anthropic":
+        return {
+            "id": "msg_test",
+            "type": "message",
+            "role": "assistant",
+            "model": model,
+            "content": [{"type": "text", "text": "ok"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+    return {
+        "id": "chat_test",
+        "object": "chat.completion",
+        "created": 0,
+        "model": model,
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "ok"},
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+    }
+
+
+def _generate_through_sdk(
+    monkeypatch: pytest.MonkeyPatch, protocol: str, llm_input: LLMInput
+) -> tuple[Any, list[dict[str, Any]]]:
+    """Run generate() through the real SDK; return (output or error, bodies)."""
+    http = _sdk_http(protocol)
+    bodies: list[dict[str, Any]] = []
+
+    def handler(request: Any) -> Any:
+        bodies.append(json.loads(request.content))
+        return http.Response(200, json=_sdk_response(protocol, bodies[-1]["model"]))
+
+    base_url = (
+        MINIMAX_ANTHROPIC_BASE_URL if protocol == "anthropic" else MINIMAX_BASE_URL
+    )
+    sdk_name = "Anthropic" if protocol == "anthropic" else "OpenAI"
+    sdk = AnthropicSDK if protocol == "anthropic" else OpenAISDK
+    with http.Client(transport=http.MockTransport(handler)) as http_client:
+        client = sdk(api_key="test", base_url=base_url, http_client=http_client)
+        monkeypatch.setattr(minimax_module, sdk_name, lambda **kwargs: client)
+        provider = MiniMaxProvider(api_key="test", base_url=base_url)
+        try:
+            return provider.generate(llm_input), bodies
+        except ValueError as error:
+            return error, bodies
+
+
+@pytest.mark.parametrize("protocol", ["openai", "anthropic"])
+@pytest.mark.parametrize(
+    "model",
+    [
+        MINIMAX_M3_MODEL,
+        MINIMAX_M3_1_FLASH_MODEL,
+        "MiniMax-M4",
+        "MiniMax-M4-Highspeed",
+        "minimax-m4",
+    ],
+)
+def test_minimax_fixed_temperature_models_reject_other_values(
+    monkeypatch: pytest.MonkeyPatch, protocol: str, model: str
+) -> None:
+    llm_input = LLMInput(
+        model=model,
+        messages=[Message(role=Role.USER, content="hi")],
+        temperature=0.2,
+    )
+
+    result, bodies = _generate_through_sdk(monkeypatch, protocol, llm_input)
+
+    assert isinstance(result, ValueError)
+    assert "fixes temperature at 1" in str(result)
+    assert bodies == []
+
+
+@pytest.mark.parametrize("protocol", ["openai", "anthropic"])
+def test_minimax_fixed_temperature_models_accept_the_default(
+    monkeypatch: pytest.MonkeyPatch, protocol: str
+) -> None:
+    llm_input = LLMInput(
+        model="MiniMax-M4", messages=[Message(role=Role.USER, content="hi")]
+    )
+
+    result, bodies = _generate_through_sdk(monkeypatch, protocol, llm_input)
+
+    assert result.content == "ok"
+    assert len(bodies) == 1
+    assert "temperature" not in bodies[0]
+
+
+@pytest.mark.parametrize("protocol", ["openai", "anthropic"])
+@pytest.mark.parametrize("temperature", [0.0, 0.2, 1.7])
+def test_minimax_configurable_models_send_temperature_in_the_body(
+    monkeypatch: pytest.MonkeyPatch, protocol: str, temperature: float
+) -> None:
+    # DeepSeek-Flash accepts [0, 2] with thinking off, per the model matrix.
+    llm_input = LLMInput(
+        model="DeepSeek-Flash",
+        messages=[Message(role=Role.USER, content="hi")],
+        temperature=temperature,
+        metadata={"thinking": {"type": "disabled"}},
+    )
+
+    result, bodies = _generate_through_sdk(monkeypatch, protocol, llm_input)
+
+    assert result.content == "ok"
+    assert len(bodies) == 1
+    assert bodies[0]["temperature"] == temperature

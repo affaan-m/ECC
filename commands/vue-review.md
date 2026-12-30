@@ -10,7 +10,7 @@ This command invokes the **vue-reviewer** agent for Vue-specific code review. Fo
 
 1. **Identify Vue Changes**: Find modified `.vue` files and Vue-related `.ts`/`.js` files via `git diff`
 2. **Run Lint**: Execute `eslint` with `eslint-plugin-vue`
-3. **Typecheck**: Run `vue-tsc --noEmit` or the project's canonical typecheck command
+3. **Typecheck**: Run `npx --no-install vue-tsc --noEmit` or the project's canonical typecheck command
 4. **Review Vue Lanes Only**: Reactivity, composables, template security, accessibility, Vue-specific performance
 5. **Generate Report**: Categorize issues by severity (CRITICAL / HIGH / MEDIUM)
 
@@ -84,7 +84,18 @@ On a `.vue` / Vue-related PR, invoke both `vue-reviewer` and `typescript-reviewe
 npx eslint . --ext .vue,.ts,.js
 
 # Vue-specific typecheck
-vue-tsc --noEmit
+if node -e "const p=JSON.parse(require('fs').readFileSync('package.json','utf8'));process.exit(typeof p.scripts?.typecheck === 'string' ? 0 : 1)" >/dev/null 2>&1; then
+  npm run typecheck || exit $?
+elif [ -f tsconfig.json ]; then
+  if [ -x node_modules/.bin/vue-tsc ] || node -e "require.resolve('vue-tsc/package.json')" >/dev/null 2>&1; then
+    npx --no-install vue-tsc --noEmit || exit $?
+  elif command -v vue-tsc >/dev/null 2>&1; then
+    vue-tsc --noEmit || exit $?
+  else
+    echo 'Vue typechecker unavailable for this TypeScript project.' >&2
+    exit 1
+  fi
+fi
 
 # Targeted security rules
 npx eslint . --rule 'vue/no-v-html: warn' \
@@ -94,7 +105,7 @@ npx eslint . --rule 'vue/no-v-html: warn' \
 npm audit
 ```
 
-If `eslint-plugin-vue` or `vue-tsc` is not configured, the review will flag the gap as a HIGH config issue and continue.
+Missing `eslint-plugin-vue` remains a HIGH configuration finding. A missing Vue typechecker is HIGH when TypeScript checking is configured. JS-only projects without TypeScript checking may skip it without that finding. Prefer the project typecheck script and local compiler; use an available PATH compiler only when no local compiler is installed, and never replace a failed local check with a fallback.
 
 ## Example Usage
 
@@ -123,6 +134,7 @@ Fix: Sanitize with DOMPurify or render as text:
 ```vue
 <script setup>
 import DOMPurify from "dompurify";
+import { computed } from "vue";
 const safeBio = computed(() => DOMPurify.sanitize(user.bio));
 </script>
 <template>
@@ -138,8 +150,14 @@ Fix: Use onCleanup to abort:
 watch(userId, async (newId, _old, onCleanup) => {
   const controller = new AbortController();
   onCleanup(() => controller.abort());
-  const data = await fetch(`/api/users/${newId}`, { signal: controller.signal });
-  user.value = await data.json();
+  try {
+    const data = await fetch(`/api/users/${newId}`, { signal: controller.signal });
+    if (!data.ok) throw new Error(`Request failed: ${data.status}`);
+    user.value = await data.json();
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") return;
+    throw error;
+  }
 });
 ```
 

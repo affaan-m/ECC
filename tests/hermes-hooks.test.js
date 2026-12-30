@@ -40,11 +40,12 @@ function test(name, fn) {
 }
 
 /** Run a hook with a payload; return {rc, stdout, stderr} and assert clean spawn. */
-function runHook(script, payload) {
+function runHook(script, payload, options = {}) {
   const res = runPython(script, {
     input: JSON.stringify(payload),
     encoding: 'utf8',
     timeout: 15000,
+    ...options,
   });
   assert.strictEqual(res.error, undefined, `spawn failed: ${res.error}`);
   assert.strictEqual(res.status, 0, `hook must always exit 0 (got ${res.status})`);
@@ -231,6 +232,101 @@ run('stays silent for clean files, tests, and non-edit tools', () => {
     assert.strictEqual(stdout.trim(), '', 'no stdout');
     assert.ok(!stderr.includes('console.log() present'), `${p} must not warn`);
   }
+});
+
+run('stays silent for excluded directories when the path uses native separators', () => {
+  // path.join yields backslashes on Windows, where the hook receives them as-is.
+  for (const dir of ['scripts', path.join('src', '__tests__')]) {
+    const folder = path.join(tmp, dir);
+    fs.mkdirSync(folder, { recursive: true });
+    const target = path.join(folder, 'tool.js');
+    fs.writeFileSync(target, 'console.log("allowed here");\n');
+    const { stdout, stderr } = runHook(LOGGER, {
+      hook_event_name: 'post_tool_call',
+      tool_name: 'write_file',
+      tool_input: { path: target },
+    });
+    assert.strictEqual(stdout.trim(), '', 'no stdout');
+    assert.strictEqual(stderr, '', 'no skip or read diagnostics');
+  }
+});
+
+run('keeps relative excluded paths silent after normalization', () => {
+  for (const relative of ['./scripts/relative.js', './__tests__/relative.js']) {
+    const target = path.join(tmp, relative);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, 'console.log("allowed here");\n');
+    const { stdout, stderr } = runHook(LOGGER, {
+      hook_event_name: 'post_tool_call',
+      tool_name: 'write_file',
+      tool_input: { path: relative },
+    }, { cwd: tmp });
+    assert.strictEqual(stdout.trim(), '');
+    assert.strictEqual(stderr, '');
+  }
+});
+
+run('matches exclusions through a direct cross-platform directory alias', () => {
+  const root = path.join(tmp, 'direct-alias-exclusions');
+  const project = path.join(root, 'project');
+  const linked = path.join(root, 'shared', 'scripts', 'subdir');
+  const target = path.join(linked, 'app.js');
+  fs.mkdirSync(project, { recursive: true });
+  fs.mkdirSync(linked, { recursive: true });
+  fs.writeFileSync(target, 'console.log("allowed here");\n');
+  if (!trySymlink(linked, path.join(project, 'alias'), process.platform === 'win32' ? 'junction' : 'dir')) return;
+  const { stderr } = runHook(LOGGER, {
+    hook_event_name: 'post_tool_call',
+    tool_name: 'write_file',
+    tool_input: { path: path.join(project, 'alias', 'app.js') },
+  });
+  assert.strictEqual(stderr, '');
+});
+
+run('matches exclusions against the resolved symlink location', () => {
+  if (process.platform === 'win32') {
+    console.log('    (POSIX symlink-plus-parent resolution case)');
+    return;
+  }
+  const root = path.join(tmp, 'symlink-exclusions');
+  const project = path.join(root, 'project');
+  const linked = path.join(root, 'shared', 'scripts', 'subdir');
+  const target = path.join(root, 'shared', 'scripts', 'src', 'app.js');
+  fs.mkdirSync(project, { recursive: true });
+  fs.mkdirSync(linked, { recursive: true });
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, 'console.log("allowed here");\n');
+  if (!trySymlink(linked, path.join(project, 'scripts'), process.platform === 'win32' ? 'junction' : 'dir')) return;
+  const aliased = `${project}${path.sep}scripts${path.sep}..${path.sep}src${path.sep}app.js`;
+  const { stderr } = runHook(LOGGER, {
+    hook_event_name: 'post_tool_call',
+    tool_name: 'write_file',
+    tool_input: { path: aliased },
+  });
+  assert.strictEqual(stderr, '');
+});
+
+run('normalizes parent components before matching excluded directories', () => {
+  const target = path.join(tmp, 'src', 'app.js');
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, 'console.log("must warn");\n');
+  const aliased = `${tmp}${path.sep}scripts${path.sep}..${path.sep}src${path.sep}app.js`;
+  const { stderr } = runHook(LOGGER, {
+    hook_event_name: 'post_tool_call',
+    tool_name: 'write_file',
+    tool_input: { path: aliased },
+  });
+  assert.ok(stderr.includes('console.log() present'), stderr);
+});
+
+run('invalid path strings skip with a diagnostic and exit zero', () => {
+  const { stdout, stderr } = runHook(LOGGER, {
+    hook_event_name: 'post_tool_call',
+    tool_name: 'write_file',
+    tool_input: { path: 'bad\0.ts' },
+  });
+  assert.strictEqual(stdout.trim(), '');
+  assert.match(stderr, /cannot be resolved|skipping/);
 });
 
 run('unreadable file: skips AND reports on stderr', () => {

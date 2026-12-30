@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const { sameFileIdentity } = require('./path-safety');
 
 const SCHEMA = 'ecc.codex-legacy-sync.v1';
 const BEGIN_MARKER = '<!-- BEGIN ECC -->';
@@ -53,8 +54,7 @@ function openRegularFileNoFollow(filePath, writable = false) {
     !descriptorStat.isFile()
     || !finalPathStat.isFile()
     || finalPathStat.isSymbolicLink()
-    || descriptorStat.dev !== finalPathStat.dev
-    || descriptorStat.ino !== finalPathStat.ino
+    || !sameFileIdentity(descriptorStat, finalPathStat)
     || descriptorStat.nlink !== 1n
     || finalPathStat.nlink !== 1n
   ) {
@@ -405,7 +405,10 @@ function stripMarkerBlock(content) {
   const markers = [];
   let fence = null;
   let offset = 0;
-  for (const lineWithEnding of content.match(/.*(?:\r?\n|$)/g) || []) {
+  // Split on \n alone, as the awk in sync-ecc-to-codex.sh does. `.` does not
+  // match \r, U+2028 or U+2029, so /.*(?:\r?\n|$)/ dropped the text up to
+  // one of those and left `offset` short.
+  for (const lineWithEnding of content.match(/[^\n]*(?:\n|$)/g) || []) {
     if (lineWithEnding === '') continue;
     const line = lineWithEnding.replace(/\r?\n$/, '');
     const fenceMatch = line.match(/^\s*(`{3,}|~{3,})(.*)$/);

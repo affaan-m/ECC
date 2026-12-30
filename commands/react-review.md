@@ -10,7 +10,7 @@ This command invokes the **react-reviewer** agent for React-specific code review
 
 1. **Identify React Changes**: Find modified `.tsx`/`.jsx` files (and React-containing `.ts`/`.js` files) via `git diff`
 2. **Run Lint**: Execute `eslint` with `eslint-plugin-react-hooks` and `eslint-plugin-jsx-a11y`
-3. **Typecheck**: Run `tsc --noEmit` or the project's canonical typecheck command
+3. **Typecheck**: Run `npx --no-install tsc --noEmit` or the project's canonical typecheck command
 4. **Review React Lanes Only**: Hook rules, RSC boundaries, accessibility, render performance, React-specific security
 5. **Generate Report**: Categorize issues by severity (CRITICAL / HIGH / MEDIUM)
 
@@ -59,7 +59,7 @@ On a TSX/JSX PR, invoke both `react-reviewer` and `typescript-reviewer`. Finding
 - Stale closures in handlers/intervals
 - Server-only imports in Client Components
 - Sensitive data leaked via props to Client Components
-- Server Actions without auth checks
+- Server Actions without authentication and authorization checks
 - Accessibility violations (missing labels, non-semantic interactive elements, ARIA misuse)
 - `key={index}` in dynamic lists
 - Duplicated state, useEffect chains
@@ -84,7 +84,7 @@ npx eslint . --ext .tsx,.jsx,.ts,.js
 
 # Typecheck (skip cleanly for JS-only projects)
 npm run typecheck --if-present
-[ -f tsconfig.json ] && tsc --noEmit -p tsconfig.json
+[ -f tsconfig.json ] && npx --no-install tsc --noEmit -p tsconfig.json
 
 # Targeted a11y rules
 npx eslint . --rule 'jsx-a11y/alt-text: error' \
@@ -133,8 +133,14 @@ Fix: Add AbortController and cleanup:
 useEffect(() => {
   const ac = new AbortController();
   fetch(`/api/users/${id}`, { signal: ac.signal })
-    .then(r => r.json())
-    .then(setUser);
+    .then(r => {
+      if (!r.ok) throw new Error(`Request failed: ${r.status}`);
+      return r.json();
+    })
+    .then(setUser)
+    .catch(error => {
+      if (error.name !== "AbortError") console.error("Failed to load user", error);
+    });
   return () => ac.abort();
 }, [id]);
 ```
