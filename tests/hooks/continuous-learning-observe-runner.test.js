@@ -230,6 +230,10 @@ function runTests() {
         elapsed >= observeRunner.SHELL_PROBE_TIMEOUT_MS - 500,
         `findShellBinary returned after only ${elapsed}ms; the hung candidate must be waited out (~${observeRunner.SHELL_PROBE_TIMEOUT_MS}ms)`
       );
+      assert.ok(
+        elapsed < 10000,
+        `findShellBinary took ${elapsed}ms; the hung candidate must time out promptly`
+      );
       const working = spawnSync(shell, ['-c', ':'], { stdio: 'ignore', timeout: 5000 });
       assert.strictEqual(working.status, 0, `findShellBinary must only return a working shell, got ${shell}`);
     } finally {
