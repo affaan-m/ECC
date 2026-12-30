@@ -313,8 +313,9 @@ function endsParagraph(line, nextLine) {
 function readListItems(lines, start) {
   const isItem = (line) => LIST_ITEM_RE.test(line);
   const isWrapped = (line, next) => line.trim() !== '' && !startsBlock(line, next);
+  const continues = (line, next) => !startsTable(line, next) && (isItem(line) || isWrapped(line, next));
   let end = start + 1;
-  while (end < lines.length && (isItem(lines[end]) || isWrapped(lines[end], lines[end + 1]))) end += 1;
+  while (end < lines.length && continues(lines[end], lines[end + 1])) end += 1;
 
   const run = lines.slice(start, end);
   const markers = run.flatMap((line, index) => (isItem(line) ? [index] : []));
