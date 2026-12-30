@@ -343,7 +343,8 @@ diagnostic identifies the edited file's full path, so matching filenames in
 different projects stay distinguishable. A successful compiler run, a timeout,
 a launch failure, or a result without a matching TypeScript error allows Stop
 to finish. An interrupted check or launch failure logs its project and failure
-detail to stderr.
+detail to stderr, and so does a check that fails without printing any TypeScript
+error, for example because TypeScript is not installed.
 
 Regression tests exercise the Stop response, compiler result handling, output
 limits, and follow-up guard. They use simulated compiler output. A live Claude

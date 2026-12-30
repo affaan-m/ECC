@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const { assertWithinTrustedRoot } = require('../path-safety');
+const { assertWithinTrustedRoot, sameFileIdentity } = require('../path-safety');
 const { isHookRuntimeOperation } = require('./hook-consent');
 
 /**
@@ -206,9 +206,7 @@ function hashFileNoFollow(filePath) {
 }
 
 function sameFile(left, right) {
-  return Boolean(left && right)
-    && left.ino === right.ino
-    && left.dev === right.dev
+  return sameFileIdentity(left, right)
     && left.size === right.size
     && left.mtimeNs === right.mtimeNs
     && left.ctimeNs === right.ctimeNs;
