@@ -50,7 +50,11 @@ function findClosingQuote(value, openIndex, { keepApostrophes, crossTools }) {
     } else if (value[index] === value[openIndex] && !(keepApostrophes && isMidWordApostrophe(value, index))) {
       const mayBeApostrophe = value[openIndex] === "'" && !crossTools;
       const startsAnotherTool = /\)\s*,\s*[A-Za-z_].*\(/s.test(value.slice(openIndex, index));
-      return mayBeApostrophe && startsAnotherTool ? -1 : index;
+      // A quote followed by the end of an argument is a plausible closing
+      // quote even when its content resembles a separate tool call. A quote
+      // opening a word in a subsequent tool is still treated as an apostrophe.
+      const endsQuotedArgument = /^\s*[)\]}]+\s*(?:,|$)/.test(value.slice(index + 1));
+      return mayBeApostrophe && startsAnotherTool && !endsQuotedArgument ? -1 : index;
     }
   }
   return -1;
