@@ -187,6 +187,14 @@ function runTests() {
         extractSummary('Recognize each marker e.g. TODO and FIXME. Then report.'),
         'Recognize each marker e.g. TODO and FIXME.'
       );
+      assert.strictEqual(
+        extractSummary('Recognize transition words, e.g. Next and Finally. Then report.'),
+        'Recognize transition words, e.g. Next and Finally.'
+      );
+      assert.strictEqual(
+        extractSummary('Explain the abbreviation e.g. Return findings.'),
+        'Explain the abbreviation e.g.'
+      );
     })
   )
     passed++;

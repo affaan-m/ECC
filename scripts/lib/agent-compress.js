@@ -249,9 +249,12 @@ function extractSummary(body, maxSentences = 1) {
     if (match[0][0] === '.' && end < firstParagraph.length) {
       const prefix = firstParagraph.slice(Math.max(0, match.index - 4), match.index);
       const hasClosingMark = /["'’”)\]]/.test(match[0]);
+      const beforeMarker = firstParagraph.slice(Math.max(0, match.index - 40), match.index);
+      const namesLiteral = /\bthe\s+(?:abbreviation|acronym|initialism)\s+(?:e\.g|i\.e)$/i.test(beforeMarker);
       const following = firstParagraph.slice(end);
-      const startsNextSentence = /^\s*(?:After|Afterward|Afterwards|Finally|However|Instead|Next|Now|Otherwise|So|Still|Subsequently|Then|Therefore|Thus|Yet)(?:\s|$)/.test(following);
-      if (!hasClosingMark && !startsNextSentence && /(?:^|[^a-z0-9])(?:e\.g|i\.e)$/i.test(prefix)) continue;
+      const startsCapitalizedSentence = /^\s*[A-Z][a-z]+(?:\s|$)/.test(following);
+      const endsLiteralSentence = namesLiteral && startsCapitalizedSentence;
+      if (!hasClosingMark && !endsLiteralSentence && /(?:^|[^a-z0-9])(?:e\.g|i\.e)$/i.test(prefix)) continue;
     }
     sentences.push(firstParagraph.slice(start, end).trim());
     if (sentences.length === maxSentences) return sentences.join(' ');
