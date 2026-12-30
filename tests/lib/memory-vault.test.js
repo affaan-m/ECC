@@ -536,6 +536,7 @@ test('rejects JWTs and credentials embedded in URLs as suspected secrets', () =>
       'https://deploy:fixture-pass@example.invalid/repo.git',
       'postgresql://fixture-token@db.example.invalid/app',
       `${'a'.repeat(33)}://u:fixture-pass@example.invalid/x`,
+      `https://u:${'p'.repeat(2049)}@example.invalid/x`,
     ]) {
       assert.ok(findPotentialSecrets(`remote ${url}`).includes('URL embedded credentials'), url);
       assert.throws(
@@ -548,6 +549,8 @@ test('rejects JWTs and credentials embedded in URLs as suspected secrets', () =>
       'https://example.invalid/docs',
       'https://example.invalid?email=dev@example.invalid',
       'https://example.invalid#@anchor',
+      'https://ewe.example.containers/docs',
+      'https://sub.ewe.example.containers/docs',
     ]) {
       assert.deepStrictEqual(findPotentialSecrets(url), [], url);
     }

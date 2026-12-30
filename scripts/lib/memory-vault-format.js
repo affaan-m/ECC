@@ -46,12 +46,26 @@ const FRONTMATTER_FIELDS = Object.freeze([
 const FRONTMATTER_KEYS = new Map(FRONTMATTER_FIELDS);
 const FATAL_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
+function isWithinUrlAuthority(text, position) {
+  const schemeEnd = text.lastIndexOf('://', position);
+  if (schemeEnd === -1) return false;
+  const authorityStart = schemeEnd + 3;
+  const boundary = text.slice(authorityStart).search(/[/\s?#]/);
+  return boundary === -1 || position < authorityStart + boundary;
+}
+
 function hasJsonWebToken(text) {
   const segments = text.split('.');
+  let segmentStart = 0;
   for (let index = 0; index <= segments.length - 3; index += 1) {
-    if (!/(?:^|[^A-Za-z0-9_])(?:eyJ|eyA|ew)[A-Za-z0-9_-]+$/.test(segments[index])) continue;
-    if (!/^[A-Za-z0-9_-]+$/.test(segments[index + 1])) continue;
-    if (/^[A-Za-z0-9_-]{10,}/.test(segments[index + 2])) return true;
+    const header = /(?:^|[^A-Za-z0-9_])((?:eyJ|eyA|ew)[A-Za-z0-9_-]+)$/.exec(segments[index]);
+    if (header) {
+      const candidateStart = segmentStart + header.index + header[0].length - header[1].length;
+      if (!isWithinUrlAuthority(text, candidateStart)
+        && /^[A-Za-z0-9_-]+$/.test(segments[index + 1])
+        && /^[A-Za-z0-9_-]{10,}/.test(segments[index + 2])) return true;
+    }
+    segmentStart += segments[index].length + 1;
   }
   return false;
 }
@@ -66,7 +80,7 @@ function hasUrlEmbeddedCredentials(text) {
     const startsAtBoundary = /^[a-z]/i.test(scheme)
       && (schemeStart === 0 || !/[a-z0-9_]/i.test(prefix[schemeStart - 1]));
     if (!startsAtBoundary && !/[+.-][a-z]/i.test(scheme)) continue;
-    if (/^[^/\s@?#]{1,2048}@/.test(segments[index + 1])) return true;
+    if (/^[^/\s@?#]+@/.test(segments[index + 1])) return true;
   }
   return false;
 }
