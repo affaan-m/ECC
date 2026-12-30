@@ -77,6 +77,13 @@ function withTranscript(uuid, lines, fn) {
   }
 }
 
+function testStoresTranscriptIdentity() {
+  const uuid = '12345678-1234-4abc-8def-abcdef123456';
+  withTranscript(uuid, [JSON.stringify({ type: 'user', content: 'Keep this session identity' })], out => {
+    assert.ok(out.includes(`**Transcript ID:** ${uuid}`), `expected full transcript identity in:\n${out}`);
+  });
+}
+
 function testDropsClassifierNotice() {
   withTranscript('3867aaaa-bbbb-4ccc-8ddd-eeeeeeee3867', [
     JSON.stringify({ type: 'user', message: { role: 'user', content: 'Refactor the config loader' } }),
@@ -267,6 +274,7 @@ function testFirstSummaryPreservesEdits() {
 
 function runTranscriptTests() {
   const results = [
+    test('stores the full transcript identity in the session header', testStoresTranscriptIdentity),
     test('drops safety-classifier notices from summary tasks', testDropsClassifierNotice),
     test('drops the longer classifier notice from summary tasks', testDropsLongClassifierNotice),
     test('drops a classifier notice wrapped across lines', testDropsMultilineClassifierNotice),
