@@ -323,20 +323,31 @@ async function runHook(hookId, relScriptPath, profilesCsv, { raw, truncated, hoo
     writeStderr(`[Hook] lifecycle time budget exhausted for ${hookId}; skipping legacy hook`);
     return { stdout: '', exitCode: 0 };
   }
-  const result = spawnSync(process.execPath, [scriptPath], {
+  const watchdogPreload = path.join(__dirname, 'hook-watchdog.js');
+  const useWatchdogPreload = fs.existsSync(watchdogPreload);
+  const childArgs = useWatchdogPreload
+    ? ['-r', watchdogPreload, scriptPath]
+    : [scriptPath];
+  const childEnv = {
+    ...process.env,
+    CLAUDE_PLUGIN_ROOT: pluginRoot,
+    ECC_PLUGIN_ROOT: pluginRoot,
+    ECC_HOOK_ID: hookId,
+    ECC_HOOK_INPUT_TRUNCATED: truncated ? '1' : '0',
+    ECC_HOOK_INPUT_MAX_BYTES: String(MAX_STDIN),
+    ECC_HOOK_DEADLINE_MS: String(deadline)
+  };
+  if (useWatchdogPreload) {
+    childEnv.ECC_HOOK_WATCHDOG_PRELOAD = '1';
+  }
+  const result = spawnSync(process.execPath, childArgs, {
     input: raw,
     encoding: 'utf8',
-    env: {
-      ...process.env,
-      CLAUDE_PLUGIN_ROOT: pluginRoot,
-      ECC_PLUGIN_ROOT: pluginRoot,
-      ECC_HOOK_ID: hookId,
-      ECC_HOOK_INPUT_TRUNCATED: truncated ? '1' : '0',
-      ECC_HOOK_INPUT_MAX_BYTES: String(MAX_STDIN),
-      ECC_HOOK_DEADLINE_MS: String(deadline)
-    },
+    env: childEnv,
     cwd: process.cwd(),
-    timeout: remaining
+    timeout: remaining,
+    killSignal: 'SIGKILL',
+    windowsHide: true
   });
 
   const legacyStdout = sanitizeEcho(resolveLegacySpawnStdout(result));

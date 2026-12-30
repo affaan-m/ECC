@@ -208,6 +208,121 @@ async function runTests() {
     }
   }));
 
+  record(await test('regression: legacy hook spawned by run-with-flags exits when run-with-flags is killed', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-legacy-orphan-'));
+    const pidFile = path.join(tmpRoot, 'legacy.pid');
+    const relHook = path.join('scripts', 'hooks', 'stalled-legacy.js');
+    const hookFile = path.join(tmpRoot, relHook);
+    fs.mkdirSync(path.dirname(hookFile), { recursive: true });
+    fs.writeFileSync(hookFile, [
+      "const fs = require('fs');",
+      `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+      `setInterval(() => {}, ${ORPHAN_EXIT_BUDGET_MS * 2});`,
+    ].join('\n'));
+
+    const runner = spawn(
+      process.execPath,
+      [RUNNER, 'stop:test-legacy-orphan', relHook, 'minimal,standard,strict'],
+      {
+        stdio: ['pipe', 'ignore', 'ignore'],
+        env: {
+          ...process.env,
+          CLAUDE_PLUGIN_ROOT: tmpRoot,
+          ECC_PLUGIN_ROOT: tmpRoot,
+          ECC_HOOK_PROFILE: 'standard',
+          ECC_DISABLED_HOOKS: '',
+          ECC_DRY_RUN: '0',
+          ECC_HOOKS_ENABLED: 'true',
+          ECC_HOOK_DEADLINE_MS: '',
+        },
+      }
+    );
+    runner.stdin.end('{}');
+
+    let legacyPid = null;
+    try {
+      const start = Date.now();
+      while (Date.now() - start < 4000) {
+        if (fs.existsSync(pidFile)) {
+          const parsed = Number(fs.readFileSync(pidFile, 'utf8').trim());
+          if (Number.isInteger(parsed) && parsed > 0) {
+            legacyPid = parsed;
+            break;
+          }
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      assert.ok(legacyPid && isProcessAlive(legacyPid), 'legacy child hook should be running before runner is killed');
+
+      // Simulate an outer timeout or Windows TerminateProcess killing run-with-flags.js.
+      runner.kill('SIGKILL');
+      await new Promise(resolve => runner.once('exit', resolve));
+
+      const exitedAfter = await waitForExit(legacyPid, ORPHAN_EXIT_BUDGET_MS);
+      assert.notStrictEqual(
+        exitedAfter,
+        null,
+        `orphaned legacy child ${legacyPid} still alive after ${ORPHAN_EXIT_BUDGET_MS}ms`
+      );
+    } finally {
+      try { runner.kill('SIGKILL'); } catch { /* already gone */ }
+      if (legacyPid) {
+        try { process.kill(legacyPid, 'SIGKILL'); } catch { /* already gone */ }
+      }
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  }));
+
+  record(await test('regression: run-with-flags kills a SIGTERM-ignoring legacy hook on deadline', async () => {
+    const { spawnSync } = require('child_process');
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-legacy-sigkill-'));
+    const pidFile = path.join(tmpRoot, 'legacy.pid');
+    const relHook = path.join('scripts', 'hooks', 'ignore-sigterm.js');
+    const hookFile = path.join(tmpRoot, relHook);
+    fs.mkdirSync(path.dirname(hookFile), { recursive: true });
+    fs.writeFileSync(hookFile, [
+      "const fs = require('fs');",
+      "process.on('SIGTERM', () => {});",
+      `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+      "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15000);",
+    ].join('\n'));
+
+    try {
+      const started = Date.now();
+      const result = spawnSync(
+        process.execPath,
+        [RUNNER, 'stop:test-sigkill', relHook, 'minimal,standard,strict'],
+        {
+          input: '{}',
+          encoding: 'utf8',
+          timeout: 10000,
+          env: {
+            ...process.env,
+            CLAUDE_PLUGIN_ROOT: tmpRoot,
+            ECC_PLUGIN_ROOT: tmpRoot,
+            ECC_HOOK_PROFILE: 'standard',
+            ECC_DISABLED_HOOKS: '',
+            ECC_DRY_RUN: '0',
+            ECC_HOOKS_ENABLED: 'true',
+            ECC_HOOK_DEADLINE_MS: String(Date.now() + 800),
+          },
+        }
+      );
+      const elapsed = Date.now() - started;
+      assert.strictEqual(result.status, 1, `expected timeout exit 1, got ${result.status}: ${result.stderr}`);
+      assert.ok(elapsed < 5000, `expected SIGKILL within deadline, took ${elapsed}ms`);
+      assert.ok(fs.existsSync(pidFile), 'legacy child did not start');
+      const legacyPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      assert.strictEqual(isProcessAlive(legacyPid), false, `legacy child ${legacyPid} survived timeout`);
+    } finally {
+      if (fs.existsSync(pidFile)) {
+        const legacyPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+        try { process.kill(legacyPid, 'SIGKILL'); } catch { /* already gone */ }
+      }
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  }));
+
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);
 }

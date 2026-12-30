@@ -101,3 +101,8 @@ module.exports = {
   isProcessAlive,
   resolveDeadline,
 };
+
+if (process.env.ECC_HOOK_WATCHDOG_PRELOAD === '1' && require.main !== module) {
+  delete process.env.ECC_HOOK_WATCHDOG_PRELOAD;
+  installHookWatchdog({ label: process.env.ECC_HOOK_ID || 'legacy hook' });
+}

@@ -318,6 +318,27 @@ if (require.main === module) {
     }
   })) passed++; else failed++;
 
+  if (test('node mode reserves margin on ECC_HOOK_DEADLINE_MS before its outer timeout', () => {
+    const root = createTempDir();
+    try {
+      writeFile(root, preBashRel, `
+module.exports.needsSupervisedChild = () => true;
+module.exports.runEntry = () => ({ stdout: '', stderr: '', exitCode: 0 });
+if (require.main === module) {
+  process.stdout.write(process.env.ECC_HOOK_DEADLINE_MS || '');
+}
+`);
+      const live = Date.now() + 10000;
+      const result = run(['node', preBashRel],
+        { root, input: 'payload', env: { ...isolatedBootstrapEnv(root), ECC_HOOK_DEADLINE_MS: String(live) } });
+
+      assert.strictEqual(result.status, 0, spawnDiagnostic(result));
+      assert.strictEqual(Number(result.stdout), live - 500, `expected 500ms reserve below ${live}, got ${result.stdout}`);
+    } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
   if (test('node mode spawns the entry when requiring it in-process throws', () => {
     const root = createTempDir();
     try {
