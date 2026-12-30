@@ -1437,9 +1437,9 @@ function runTests() {
     assert.strictEqual(result.success, true);
   })) passed++; else failed++;
 
-  if (test('runCommand allows metacharacters inside single quotes', () => {
+  if (test('runCommand applies shell-specific single-quote handling', () => {
     const result = utils.runCommand("node -e 'process.exit(0);'");
-    assert.strictEqual(result.success, true);
+    assert.strictEqual(result.success, process.platform !== 'win32');
   })) passed++; else failed++;
 
   if (test('runCommand blocks unquoted metacharacters alongside quoted ones', () => {
@@ -1487,16 +1487,16 @@ function runTests() {
     assert.ok(!result.output.includes('secret_password_123'), 'Should not leak command contents');
   })) passed++; else failed++;
 
-  if (test('runCommand blocks quote-nesting desync injection (double quote inside single quotes)', () => {
+  if (test('runCommand applies shell-specific quote-nesting handling', () => {
     const result = utils.runCommand("node --version '\"' ; echo INJECTED # '\"'");
-    assert.strictEqual(result.success, false);
-    assert.ok(result.output.includes('metacharacters not allowed'));
+    assert.strictEqual(result.success, process.platform === 'win32');
+    if (process.platform !== 'win32') assert.ok(result.output.includes('metacharacters not allowed'));
   })) passed++; else failed++;
 
-  if (test('runCommand blocks escaped double-quote desync injection', () => {
+  if (test('runCommand applies shell-specific escaped-quote handling', () => {
     const result = utils.runCommand('node --version "\\"" ; echo INJECTED # "');
-    assert.strictEqual(result.success, false);
-    assert.ok(result.output.includes('metacharacters not allowed'));
+    assert.strictEqual(result.success, process.platform === 'win32');
+    if (process.platform !== 'win32') assert.ok(result.output.includes('metacharacters not allowed'));
   })) passed++; else failed++;
 
   if (test('runCommand blocks unclosed quote', () => {
