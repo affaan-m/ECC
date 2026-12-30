@@ -20,106 +20,169 @@ discipline that prevents all three.
 ## When NOT to use
 
 - Schema changes and online DDL — [`database-migrations`](../database-migrations).
-- Application performance work outside the database — [`postgres-patterns`](../postgres-patterns).
+- General application performance work (profiling, caching, hot paths in app code) — use the relevant application/performance skill for that stack. [`postgres-patterns`](../postgres-patterns) is for Postgres-specific query and schema patterns, not a general performance route.
+- Designing tables from scratch — [`database-migrations`](../database-migrations) and the relevant stack skill.
 
-## Rule 0: Ambiguous scope stops the write — ask first
+## The write safety gate
 
-Execution checklist does not fix ambiguous scope. In our own benchmark v4,
-the skill counted 5 "inactive" customers, showed the sample, ran in a
-transaction — and still deleted 3 customers who had order history, because
-nobody had defined whether "inactive with history" should be deleted.
+Never emit or run a data-changing statement without all four:
 
-Before counting anything, if the request has an ambiguous word ("inactive",
-"old", "unused", "clean up"), stop and ask the scope question, even under
-time pressure: who exactly is in, who is out, what happens to related rows?
-Only write after the scope is closed in words. This is the grill-me step of
-the pipeline; the database skill never replaces it.
-
-## Rule 1: No write without a proven row count
-
-Before any `UPDATE`/`DELETE`/`MERGE` runs, prove how many rows it touches:
+1. **A `WHERE` clause** — or an explicit, stated reason the whole table is
+   intended. An `UPDATE`/`DELETE` with no `WHERE` is almost always a bug; stop
+   and ask. (`TRUNCATE` and `DROP TABLE` take no predicate at all — treat them
+   as whole-table operations and apply the same gate.)
+2. **Preview first, and never write unpreviewed.** Run the same predicate as
+   `SELECT COUNT(*)` and sample a few rows; state how many rows will change
+   before writing. If the count surprises, stop. If you cannot obtain the
+   preview — no read access, unresolved dynamic SQL, unknown predicate inputs,
+   or a `MERGE` branch you cannot count separately — stop and escalate instead
+   of writing blind.
+3. **A transaction with a way back.** Capture the expected count *inside* the
+   transaction, under locks that hold the previewed set (see the race note
+   below); a count taken before the transaction starts can already be stale.
+   If a stored procedure runs inside a caller-owned transaction, it must not
+   `COMMIT` or `ROLLBACK` that transaction; use a savepoint for its own work,
+   signal errors to the caller, and document the transaction contract. In
+   T-SQL scripts, prefer `SET XACT_ABORT ON`.
+4. **Rowcount assertion, captured immediately** (`@@ROWCOUNT` is reset by the
+   next statement, so save it into a variable at once, or use `OUTPUT` /
+   `RETURNING`): expected vs actual, roll back on mismatch.
 
 ```sql
--- 1. Count first, with the exact same predicate.
-SELECT COUNT(*) FROM orders
- WHERE status = 'pending' AND created_at < DATE '2026-01-01';
-
--- 2. Eyeball a sample of the actual rows.
-SELECT id, status, created_at FROM orders
- WHERE status = 'pending' AND created_at < DATE '2026-01-01'
- LIMIT 20;
+SET XACT_ABORT ON;
+BEGIN TRAN;
+-- Capture expected count inside the transaction, locking the previewed rows.
+DECLARE @Expected int = (
+  SELECT COUNT(*) FROM dbo.Orders WITH (UPDLOCK, HOLDLOCK)
+  WHERE Status = 'pending' AND CreatedAt < '2026-01-01');
+UPDATE dbo.Orders SET Status = 'archived'
+WHERE Status = 'pending' AND CreatedAt < '2026-01-01';
+DECLARE @Actual int = @@ROWCOUNT;
+IF @Actual <> @Expected
+BEGIN
+  ROLLBACK TRAN;
+  THROW 50001, 'Rowcount mismatch — rolled back', 1;
+END;
+COMMIT TRAN;
 ```
 
-For a `MERGE`, the predicate to preview is not a single `WHERE`: preview each branch with its exact predicate — the `ON` join condition, every `WHEN MATCHED` / `WHEN NOT MATCHED` condition, and any additional `AND` filters — and count how many rows each branch will update, delete, or insert. A preview that only checks the `ON` clause can miss rows a branch condition adds or excludes.
+**The preview/write race.** A preview and a later write are two moments: rows
+can be inserted, deleted, or updated in between, so the write can hit a
+different set than the one previewed. Row locks on the previewed rows do not
+fix this — they don't stop newly inserted rows from matching the predicate,
+don't freeze columns the predicate reads in joined tables, and don't stop
+predicate inputs (statuses, thresholds, lookup rows) from changing. When the
+exact set matters, freeze it: capture the target keys (and the predicate
+inputs they were chosen with) into a temp/staging table inside the
+transaction, lock those keys in a consistent order, re-check that the
+predicate and its inputs still hold for the captured keys, abort if they
+changed, and write only the captured keys. Don't rely on SQL Server
+`REPEATABLE READ` for range protection either: it takes key-range locks only
+with a suitable index, and they can escalate into deadlocks — prefer the
+frozen key set, or `SERIALIZABLE` / `UPDLOCK, HOLDLOCK` with the index to
+support it.
 
-A plain preview `SELECT` takes no row locks and, under `READ COMMITTED` or snapshot isolation, does not reserve the rows it shows: concurrent transactions can change matching rows between preview and write. To make the previewed set the written set, run preview and write in one short transaction at an isolation level that prevents the relevant changes (for example `REPEATABLE READ` or `SERIALIZABLE`) or lock the target rows explicitly (for example `SELECT ... FOR UPDATE` or `WITH (UPDLOCK, HOLDLOCK)`), locking in a consistent order.
+### More write rules
 
-- **No `WHERE`, no run.** A write with no predicate is a full-table change; it
-  needs explicit confirmation that the whole table is intended, in writing.
-- **Predicate must be selective and literal.** `WHERE 1=1`, `WHERE id > 0`, or a
-  variable that can be NULL are not predicates — they are accidents waiting for
-  a parameter.
-- **Expected vs. actual.** State the expected row count before running. If the
-  statement reports a different number, stop before committing and roll back and investigate — do not
-  commit and hope.
-- **Wrap in a transaction** when the engine allows it, verify, then commit.
-  Autocommit is how a typo becomes permanent.
-- **Batch large writes.** 1k–10k rows per batch with a throttle; one giant
-  statement holds locks, bloats undo/WAL, and cannot be stopped halfway.
-- **Idempotent or resumable.** Running the script twice must not double-apply
-  the change. Guard with the state you are changing (`AND status = 'pending'`).
+- **Soft delete for business data**: prefer `IsDeleted`/`DeletedAt` over physical
+  `DELETE` — but a flag alone is not a design. Plan filtered unique indexes
+  (`WHERE IsDeleted = 0`) so deleted rows don't block re-creation, decide what
+  foreign keys and cascades mean for soft-deleted parents, make every query
+  filter deleted rows (or a view/global query filter does), and define
+  retention and eventual physical purge.
+- **Idempotent, resumable backfills**: guard with the old value
+  (`WHERE NewCol IS NULL`) so a re-run doesn't double-apply. Batch large
+  writes (`TOP (5000)` / `LIMIT 5000`) with a deterministic order —
+  `ORDER BY Id` — and checkpoint the last processed key; `TOP` without
+  `ORDER BY` picks an arbitrary subset each run, so progress and restart
+  points are meaningless. Committing between batches means committed batches
+  can no longer be rolled back and a single expected-vs-actual total no
+  longer protects the run: keep a durable progress table keyed by run ID
+  recording each committed batch (key range / last key) in the same
+  transaction as the batch, assert expected-vs-actual **per batch**, skip
+  already-committed batches on restart, reconcile the final total against the
+  preview, and have a compensation/undo plan for committed batches. If the
+  whole script must roll back as one, keep one transaction instead of
+  batching commits.
+- **`MERGE`**: preview each branch (`WHEN MATCHED` / `NOT MATCHED BY TARGET` /
+  `NOT MATCHED BY SOURCE`) with its own count and sample before running it,
+  and lock the target appropriately — one total rowcount hides which branch
+  inserted, updated, or deleted what.
 
-## Rule 2: Tuning must not change the result
+## Tuning: measure, change one thing, prove equivalence
 
-A faster query that returns different rows is not tuned — it is wrong.
+- **Plan first, without executing anything dangerous.** Start from the
+  estimated plan (`SET SHOWPLAN_XML ON`, `EXPLAIN` without `ANALYZE`).
+  Actual-plan tools execute the statement: Postgres `EXPLAIN ANALYZE` and SQL
+  Server actual plans run the query, so never point them at an
+  `UPDATE`/`DELETE`/DDL or a side-effecting function in production unless it
+  runs inside a transaction you roll back and side effects (sequences,
+  triggers, external calls) are understood. Look for scans on big tables, key
+  lookups in a loop, sort/hash spills, and estimated-vs-actual row mismatches
+  (stale statistics).
+- **Index the predicate, not the table**: composite indexes in
+  equality-then-range column order; `INCLUDE` the selected columns to kill
+  lookups. A missing-index hint is a suggestion, not a prescription: check for
+  an existing index that already covers the predicate (possibly with `INCLUDE`
+  added) before creating a near-duplicate, and weigh write overhead. Don't
+  rebuild indexes on a schedule by default: check statistics freshness first,
+  and treat fragmentation as one signal among several — rebuild only when
+  evidence (fragmentation plus page density plus measured reads) says it will
+  help, preferably online where the edition allows.
+- **Sargable predicates**: no functions on columns in `WHERE`
+  (`WHERE YEAR(CreatedAt) = 2026` → a range on `CreatedAt`); match data types
+  (implicit conversions kill index use); beware leading-wildcard `LIKE '%x%'`.
+- **Join/CTE hygiene**: join on indexed keys; filter early. A CTE referenced
+  more than once *may* be evaluated multiple times or spooled — it depends on
+  the engine and plan, so check the actual plan instead of assuming;
+  materialize into a temp table when the plan shows repeated expensive work.
+  Prefer `EXISTS` over `IN` for existence checks, and mind `NULL` semantics:
+  `NOT IN` with a `NULL` in the subquery returns no rows at all, while
+  `NOT EXISTS` behaves as expected. Don't strip `DISTINCT`/`GROUP BY` to "fix"
+  duplicates until you have proven the duplicates are unintended and the
+  distinct/grouped semantics are not part of the required result.
+- **Prove the result is identical**: before/after row counts plus a
+  checksum/hash over the result. The hash must be order-insensitive **and
+  multiplicity-aware**: combine per-row hashes with the row count and a sum
+  (or compare sorted per-row hash lists), and verify that adding a duplicate
+  row changes the result — a plain XOR or set-style hash cancels duplicates
+  and can call different results equal. `EXCEPT` in both directions is not a
+  substitute on its own: it de-duplicates, so it misses duplicate-count
+  differences; pair it with counts per group if you use it.
 
-- **Capture the baseline first:** row count, a checksum or aggregate of key
-  columns, and the execution plan, before changing anything.
-- **Compare after:** same row count, complete results (every projected column, duplicates and multiplicity preserved; compare as multisets in both directions with a duplicate-aware count check, since EXCEPT/MINUS de-duplicates, or an order-insensitive hash over all columns), not merely the same aggregates, no duplicates introduced
-  or removed. Joins are the usual suspect: a new join path can fan out rows
-  (duplicates) or silently drop them (inner vs. outer join, NULL handling).
-- **Watch NULL semantics.** `NOT IN` with a NULL in the subquery returns no
-  rows; rewriting it as `NOT EXISTS` changes the result. `<>` excludes NULLs.
-  These are correctness changes disguised as tuning.
-- **Statistics before indexes.** Stale statistics cause bad plans; refresh them
-  before adding an index to fix a plan the optimizer chose blind.
-- **One change at a time.** Index + rewrite + hint together means you cannot
-  tell which one helped — or which one broke the result.
-- **Measure on production-like data.** A plan that is fast on 10k dev rows can
-  be catastrophic on 50M production rows, and vice versa.
+## EF Core / LINQ specifics
 
-## Rule 3: Respect locks and the people behind them
+- **N+1**: eager-load with `Include`, or project with `Select` into a DTO
+  (usually better — only the columns you need). `AsSplitQuery` for multiple
+  collection includes, but note it runs several SQL statements, so results can
+  be inconsistent across them under concurrent writes; and always apply a
+  deterministic `OrderBy` (with a unique tiebreaker) before `Skip`/`Take` —
+  pagination without it can repeat or skip rows between pages.
+- **Tracking**: `AsNoTracking()` for read-only queries; don't materialize whole
+  tables to filter in memory (`ToList()` before `Where` is a red flag).
+- **`ExecuteUpdate`/`ExecuteDelete`** bypass the change tracker: no
+  concurrency-token checks unless you add the token to the predicate yourself,
+  and interceptors/audit/soft-delete conventions that run in `SaveChanges` do
+  not fire. Preview the count with the same predicate first, keep the
+  preview/write race in mind (freeze keys or assert the affected count and
+  roll back on mismatch), and include soft-delete/concurrency predicates
+  explicitly.
+- Inspect the generated SQL (`ToQueryString()`, logging) before claiming a
+  query is fine.
 
-- Set a lock timeout on maintenance statements; fail fast instead of queueing
-  behind — and blocking — application traffic.
-- Long transactions hold row locks and block writers. Keep them short; never
-  hold one open across a human decision.
-- Check for blocking sessions before and after a big write. If your script is
-  the blocker, that is an incident, not a batch job.
+## Red flags — stop and ask
 
-## Anti-patterns
-
-| Anti-pattern | Why it hurts |
-|--------------|--------------|
-| `UPDATE`/`DELETE` with no `WHERE` | Full-table change from one missing line |
-| Running the fix before the `SELECT COUNT(*)` | No expected number means no way to notice a mistake |
-| Tuning by rewriting joins without comparing row counts | Duplicated or dropped rows ship silently |
-| Adding an index to fix a plan built on stale statistics | Treats the symptom, adds write overhead forever |
-| One 10M-row statement in autocommit | Locks, undo/WAL bloat, no rollback point |
-| `NOT IN` over a nullable column | Returns zero rows the day a NULL appears |
+- `UPDATE`/`DELETE` without `WHERE`, or `TRUNCATE`/`DROP` in a routine script.
+- A preview count nobody can explain, or no way to preview at all.
+- "Just run it in prod, it's small" with no transaction and no rowcount check.
+- A tuning change with no before/after measurement, or a different result set
+  after "optimization".
 
 ## Interaction with other skills
 
-- [`database-migrations`](../database-migrations) — schema change safety; this skill covers data writes and query tuning.
-- [`postgres-patterns`](../postgres-patterns) — measuring before tuning, beyond the database layer.
-- [`deployment-patterns`](../deployment-patterns) — shipping the code change that carries the SQL.
-
-## Verification checklist
-
-- [ ] Row count proven with the exact predicate before the write
-- [ ] Sample rows eyeballed; expected count stated before running
-- [ ] Transaction or batching in place; rollback path known
-- [ ] Script is idempotent or resumable
-- [ ] Tuning change compared: same rows, complete results (every projected column, duplicates and multiplicity preserved; compare as multisets in both directions with a duplicate-aware count check, since EXCEPT/MINUS de-duplicates, or an order-insensitive hash over all columns), not merely the same aggregates, plan captured before/after
-- [ ] Statistics checked before adding any index
-- [ ] Lock timeout set; blocking sessions checked after
+- [`database-migrations`](../database-migrations) — schema changes, online DDL,
+  backfill-as-migration patterns. This skill covers the data statements inside
+  them.
+- [`postgres-patterns`](../postgres-patterns) — Postgres-specific query and
+  schema patterns. General application performance work belongs to the
+  relevant application/performance skill, not here.
