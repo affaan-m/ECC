@@ -601,6 +601,7 @@ function mayRunChildProcess(command) {
 }
 
 function evaluate(rawInput) {
+  let errorCount = 0;
   try {
     const input = JSON.parse(rawInput);
     const command = input.tool_input?.command || '';
@@ -628,7 +629,6 @@ function evaluate(rawInput) {
     // Check each staged file
     const filesToCheck = stagedFiles.filter(shouldCheckFile);
     let totalIssues = 0;
-    let errorCount = 0;
     let warningCount = 0;
     let infoCount = 0;
     
@@ -702,6 +702,7 @@ function evaluate(rawInput) {
     
   } catch (error) {
     console.error(`[Hook] Error: ${error.message}`);
+    if (errorCount > 0) return { output: rawInput, exitCode: 2 };
     // Non-blocking on error
   }
   

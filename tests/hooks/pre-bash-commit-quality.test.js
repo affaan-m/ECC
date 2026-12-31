@@ -811,5 +811,38 @@ if (test('deadline failures report incomplete checks instead of success', () => 
   });
 })) passed++; else failed++;
 
+if (test('a later timeout preserves earlier commit-blocking errors', () => {
+  if (process.platform === 'win32') {
+    skipped++;
+    return;
+  }
+  const binDir = fs.mkdtempSync(path.join(os.tmpdir(), 'commit-quality-timeout-'));
+  const fakeGit = path.join(binDir, 'git');
+  fs.writeFileSync(fakeGit, [
+    '#!/bin/sh',
+    'case "$1" in',
+    '  -c) printf "first.js\\0second.js\\0"; exit 0 ;;',
+    '  show) if [ "$2" = ":first.js" ]; then printf "debugger;\\n"; exit 0; fi ;;',
+    'esac',
+    'sleep 5',
+    '',
+  ].join('\n'));
+  fs.chmodSync(fakeGit, 0o755);
+  try {
+    withEnv({
+      [pathEnvKey()]: `${binDir}${path.delimiter}${process.env[pathEnvKey()]}`,
+      ECC_HOOK_DEADLINE_MS: String(Date.now() + 300),
+    }, () => {
+      const input = JSON.stringify({ tool_input: { command: 'git commit -m "fix: preserve known errors"' } });
+      const { result, stderr } = captureConsoleError(() => hook.evaluate(input));
+      assert.strictEqual(result.exitCode, 2, stderr);
+      assert.ok(stderr.includes('debugger statement'), stderr);
+      assert.ok(stderr.includes('Hook child deadline expired'), stderr);
+    });
+  } finally {
+    fs.rmSync(binDir, { recursive: true, force: true });
+  }
+})) passed++; else failed++;
+
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}, Skipped: ${skipped}`);
 process.exit(failed > 0 ? 1 : 0);
