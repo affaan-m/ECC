@@ -64,8 +64,14 @@ cp docs/es/examples/user-CLAUDE.md ~/.claude/CLAUDE.md
 
 ### Configuración de Status Line
 ```bash
-# Agregar a tu archivo settings.json
-cat docs/es/examples/statusline.json >> ~/.claude/settings.json
+# Combina el objeto statusLine con tu settings.json (requiere jq).
+# Los demás ajustes se conservan; un statusLine existente se reemplaza.
+mkdir -p ~/.claude
+[ -s ~/.claude/settings.json ] || echo '{}' > ~/.claude/settings.json
+jq --slurpfile example docs/es/examples/statusline.json '.statusLine = $example[0].statusLine' \
+  ~/.claude/settings.json > ~/.claude/settings.json.tmp &&
+  cp ~/.claude/settings.json.tmp ~/.claude/settings.json &&
+  rm ~/.claude/settings.json.tmp
 ```
 
 ## Notas
