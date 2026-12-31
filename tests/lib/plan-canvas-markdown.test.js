@@ -103,9 +103,14 @@ function runTests() {
   })) passed++; else failed++;
 
   if (test('an indented heading with a long space run stays linear', () => {
-    const started = Date.now();
-    renderMarkdown('Intro\n  # x' + ' '.repeat(64000) + '\u2028x');
-    assert.ok(Date.now() - started < 1000, `Took ${Date.now() - started} ms`);
+    for (const input of [
+      'Intro\n  # x' + ' '.repeat(64000) + '\u2028x',
+      'Intro\n  # ' + ' '.repeat(64000) + 'x\u2028x'
+    ]) {
+      const started = Date.now();
+      renderMarkdown(input);
+      assert.ok(Date.now() - started < 1000, `Took ${Date.now() - started} ms`);
+    }
   })) passed++; else failed++;
 
   if (test('heading supports inline formatting, slug ignores markers', () => {
