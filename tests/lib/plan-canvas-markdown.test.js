@@ -80,6 +80,17 @@ function runTests() {
     })) passed++; else failed++;
   }
 
+  if (test('headings with up to three leading spaces start a new block', () => {
+    for (const indent of [' ', '  ', '   ']) {
+      assert.strictEqual(
+        renderMarkdown('Intro\n' + indent + '## Next'),
+        '<p>Intro</p>\n<h2 id="next">Next</h2>'
+      );
+    }
+    assert.ok(renderMarkdown('- Task\n # Done').endsWith('</ul>\n<h1 id="done">Done</h1>'));
+    assert.ok(!renderMarkdown('    ## Example').includes('<h2'));
+  })) passed++; else failed++;
+
   if (test('heading supports inline formatting, slug ignores markers', () => {
     assert.strictEqual(
       renderMarkdown('## Rollout **Plan**'),

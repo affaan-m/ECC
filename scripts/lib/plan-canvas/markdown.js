@@ -16,6 +16,7 @@ const TOKEN_CLOSE = '\uE001';
 const TOKEN_RE = new RegExp(TOKEN_OPEN + '(\\d+)' + TOKEN_CLOSE, 'g');
 const STRIP_RE = new RegExp('[' + TOKEN_OPEN + TOKEN_CLOSE + ']', 'g');
 
+const HEADING_RE = /^ {0,3}(#{1,6})\s+(.+?)\s*$/;
 const LIST_ITEM_RE = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const FENCE_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
 // Use markdown-it's per-table limit on the number of empty cells we add.
@@ -292,7 +293,7 @@ function buildListBlock(items) {
 
 function startsBlock(line, nextLine) {
   return fenceOpening(line) !== null ||
-    /^#{1,6}\s/.test(line) ||
+    HEADING_RE.test(line) ||
     HR_RE.test(line) ||
     /^ {0,3}>/.test(line) ||
     LIST_ITEM_RE.test(line) ||
@@ -385,7 +386,7 @@ function renderBlocks(text, ids) {
       continue;
     }
 
-    const heading = line.match(/^(#{1,6})\s+(.+?)\s*$/);
+    const heading = line.match(HEADING_RE);
     if (heading) {
       const level = heading[1].length;
       out.push('<h' + level + ' id="' + headingId(heading[2], ids) + '">' +
