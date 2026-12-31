@@ -16,6 +16,7 @@ const {
 } = require('../../scripts/lib/session-adapters/canonical-session');
 const { createClaudeHistoryAdapter } = require('../../scripts/lib/session-adapters/claude-history');
 const { createDmuxTmuxAdapter } = require('../../scripts/lib/session-adapters/dmux-tmux');
+const { setAlias } = require('../../scripts/lib/session-aliases');
 const {
   createAdapterRegistry,
   inspectSessionTarget
@@ -421,6 +422,48 @@ test('claude-history adapter loads the latest recorded session', () => {
   } finally {
     fs.rmSync(homeDir, { recursive: true, force: true });
     fs.rmSync(recordingDir, { recursive: true, force: true });
+  }
+});
+
+test('claude-history resolves filename aliases in current and legacy history only', () => {
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-session-alias-'));
+  const previousCwd = process.cwd();
+  const previousDataHome = process.env.ECC_AGENT_DATA_HOME;
+  const dataHome = path.join(project, '.claude');
+  const filename = '2026-03-13-a1b2c3d4-session.tmp';
+  const current = path.join(dataHome, 'session-data', filename);
+  const legacy = path.join(dataHome, 'sessions', filename);
+  const inspect = alias => inspectSessionTarget(`claude:${alias}`, { persistSnapshots: false });
+
+  try {
+    process.chdir(project);
+    process.env.ECC_AGENT_DATA_HOME = dataHome;
+    fs.mkdirSync(path.dirname(current), { recursive: true });
+    fs.mkdirSync(path.dirname(legacy), { recursive: true });
+    fs.writeFileSync(current, '# Current notes\n');
+    fs.writeFileSync(legacy, '# Legacy notes\n');
+    assert.ok(setAlias('release-notes', filename).success);
+
+    const snapshot = inspect('release-notes');
+    assert.deepStrictEqual(snapshot.session.sourceTarget, { type: 'claude-alias', value: 'release-notes' });
+    assert.strictEqual(snapshot.workers[0].artifacts.sessionFile, current);
+    assert.strictEqual(snapshot.workers[0].label, 'Current notes');
+
+    fs.writeFileSync(filename, '# Project notes\n');
+    fs.unlinkSync(current);
+    assert.strictEqual(inspect('release-notes').workers[0].label, 'Legacy notes');
+    fs.unlinkSync(legacy);
+    assert.throws(() => inspect('release-notes'), /Claude session not found: release-notes/);
+
+    assert.ok(setAlias('absolute', path.join(project, filename)).success);
+    assert.ok(setAlias('relative', `./${filename}`).success);
+    assert.strictEqual(inspect('absolute').workers[0].label, 'Project notes');
+    assert.strictEqual(inspect('relative').workers[0].label, 'Project notes');
+  } finally {
+    process.chdir(previousCwd);
+    if (previousDataHome === undefined) delete process.env.ECC_AGENT_DATA_HOME;
+    else process.env.ECC_AGENT_DATA_HOME = previousDataHome;
+    fs.rmSync(project, { recursive: true, force: true });
   }
 });
 
