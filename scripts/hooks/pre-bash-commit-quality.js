@@ -561,7 +561,8 @@ function runLinter(files) {
           output: commandOutput(result)
         };
       }
-    } catch {
+    } catch (error) {
+      if (error.code === 'ETIMEDOUT') throw error;
       // Pylint not available
     }
   }
@@ -580,7 +581,8 @@ function runLinter(files) {
           output: commandOutput(result)
         };
       }
-    } catch {
+    } catch (error) {
+      if (error.code === 'ETIMEDOUT') throw error;
       // golint not available
     }
   }

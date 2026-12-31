@@ -6,7 +6,9 @@ const { spawnSync } = require('child_process');
 
 const hook = require('../../scripts/hooks/pre-bash-commit-quality');
 
-for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX']) delete process.env[key];
+process.env = Object.fromEntries(
+  Object.entries(process.env).filter(([key]) => !['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX'].includes(key))
+);
 
 function test(name, fn) {
   try {
@@ -149,6 +151,36 @@ if (test('a linter timeout reports incomplete checking instead of a quality fail
       assert.ok(!stderr.includes('PASS: All checks passed'), stderr);
     });
   });
+})) passed++; else failed++;
+
+if (test('pylint and golint timeouts report incomplete checking', () => {
+  if (process.platform === 'win32') {
+    skipped++;
+    return;
+  }
+  for (const [linter, fileName] of [['pylint', 'script.py'], ['golint', 'main.go']]) {
+    inTempRepo(repoDir => {
+      writeAndStage(repoDir, fileName, '# clean\n');
+      const binDir = fs.mkdtempSync(path.join(os.tmpdir(), `commit-quality-${linter}-`));
+      const fakeLint = path.join(binDir, linter);
+      fs.writeFileSync(fakeLint, '#!/bin/sh\nsleep 5\n');
+      fs.chmodSync(fakeLint, 0o755);
+      try {
+        withEnv({
+          [pathEnvKey()]: `${binDir}${path.delimiter}${process.env[pathEnvKey()]}`,
+          ECC_HOOK_DEADLINE_MS: String(Date.now() + 300),
+        }, () => {
+          const input = JSON.stringify({ tool_input: { command: 'git commit -m "fix: bound linter"' } });
+          const { result, stderr } = captureConsoleError(() => hook.evaluate(input));
+          assert.strictEqual(result.exitCode, 0, stderr);
+          assert.ok(stderr.includes('Hook child deadline expired'), stderr);
+          assert.ok(!stderr.includes('PASS: All checks passed'), stderr);
+        });
+      } finally {
+        fs.rmSync(binDir, { recursive: true, force: true });
+      }
+    });
+  }
 })) passed++; else failed++;
 
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}, Skipped: ${skipped}`);
