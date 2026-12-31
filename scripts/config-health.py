@@ -173,7 +173,7 @@ def _audit_hook_tokens(event, tokens, context, seen, stats):
             context['roots'], single_quoted,
         )
         # Identity uses the judged path, rather than its placeholder spelling.
-        key = (event, _dedupe_key(status, paths, token))
+        key = (event, _dedupe_key(status, paths, token), matched_root)
         if key in seen:
             continue
         seen = seen | {key}
