@@ -150,6 +150,7 @@ function jestPatternOption(cwd: string): string {
     const { version } = JSON.parse(fs.readFileSync(packageJsonPath, "utf-8"))
     return Number.parseInt(version, 10) >= 30 ? "--testPathPatterns" : "--testPathPattern"
   } catch {
+    // No installed Jest, or its package.json cannot be read: keep the older option
     return "--testPathPattern"
   }
 }
