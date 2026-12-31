@@ -5,6 +5,7 @@ const path = require('path');
 
 const { readInstallState } = require('../install-state');
 const { hasEditedCodexUserConfig } = require('./codex-user-config');
+const { isPlainObject, jsonContainsSubset } = require('./json-ops');
 
 function pathExists(filePath) {
   try {
@@ -168,8 +169,38 @@ function preserveUnwrittenFiles(state, migration, writtenDestinations) {
   };
 }
 
+/**
+ * Split an MCP merge payload by who owns each server in the current config.
+ * ECC owns an existing server only while it still contains everything ECC
+ * recorded for it, so keys the user added (env, disabled) do not end ownership.
+ * Any other existing server belongs to the user and must leave the payload:
+ * merging it would replace their command, and recording it would make a later
+ * uninstall delete it.
+ */
+function omitUserMcpServers(payload, currentConfig, recordedPayloads) {
+  if (!isPlainObject(payload?.mcpServers) || !isPlainObject(currentConfig?.mcpServers)) {
+    return { payload, preserved: [] };
+  }
+  const isUserServer = name => Object.hasOwn(currentConfig.mcpServers, name)
+    && !recordedPayloads.some(recorded => (
+      isPlainObject(recorded?.mcpServers)
+      && Object.hasOwn(recorded.mcpServers, name)
+      && jsonContainsSubset(currentConfig.mcpServers[name], recorded.mcpServers[name])
+    ));
+  const entries = Object.entries(payload.mcpServers);
+  const preserved = entries.map(([name]) => name).filter(isUserServer);
+  return {
+    payload: preserved.length === 0 ? payload : {
+      ...payload,
+      mcpServers: Object.fromEntries(entries.filter(([name]) => !preserved.includes(name))),
+    },
+    preserved,
+  };
+}
+
 module.exports = {
   assertNoNewUserOwnedFile,
+  omitUserMcpServers,
   prepareUserOwnedFileGuard,
   preserveUnwrittenFiles,
 };
