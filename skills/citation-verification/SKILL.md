@@ -31,11 +31,13 @@ Classify every extracted citation into one deterministic verdict:
 
 | Verdict | Meaning | Required Action |
 | --- | --- | --- |
-| `VERIFIED` | DOI resolves cleanly, not retracted, author and year match registry metadata | Keep citation |
-| `METADATA_MISMATCH` | DOI resolves, but claimed year or first-author surname disagrees with registry | Inspect and correct BibTeX/prose fields |
+| `VERIFIED` | DOI resolves and neither registry reports a retraction | Keep citation |
+| `METADATA_MISMATCH` | Separate BibTeX drift check finds that claimed year or first-author surname disagrees with registry | Inspect and correct BibTeX/prose fields |
 | `RETRACTED` | Crossref retraction relation or OpenAlex `is_retracted: true` detected | Flag immediately; replace or explicitly note retraction |
 | `NOT_FOUND` | Both Crossref and OpenAlex return HTTP 404 | Treat as broken or fabricated; locate real DOI or remove |
 | `NETWORK_ERROR` | Transient timeout or HTTP 429/5xx | Retry with exponential backoff; never treat as verified |
+
+The CLI below performs DOI resolution and retraction checks. It does not parse claimed BibTeX authors or years, so it never assigns `METADATA_MISMATCH`. Apply the separate drift helper to parsed BibTeX metadata before using that verdict.
 
 ### 3. Normalization Before Lookup
 
@@ -60,41 +62,51 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-DOI_RE = re.compile(r"\b(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)\b")
+DOI_RE = re.compile(r"\b(10\.\d{4,9}/[-._;()/:<>:A-Za-z0-9]+)\b")
 TRAILING_PUNCT = ".,;:)]}>\"'"
 
 
-def _strip_container_prefix(line: str) -> str:
-    """Strip leading Markdown blockquote markers and indentation before fence detection."""
-    s = re.sub(r"^(?:[ \t]*>[ \t]?)+", "", line)
-    return s.lstrip(" \t")
+def _container_details(line: str) -> tuple[str, int, int]:
+    """Return fence candidate text, indentation, and blockquote depth."""
+    match = re.match(r"^(?:[ \t]*>[ \t]?)+", line)
+    prefix = match.group(0) if match else ""
+    rest = line[len(prefix):]
+    indent = len(rest) - len(rest.lstrip(" "))
+    return rest[indent:], indent, prefix.count(">")
 
 
 def strip_fenced_blocks(text: str) -> str:
-    """Remove Markdown fenced code blocks (including inside blockquotes/lists), matching char and length."""
+    """Remove Markdown fenced code blocks, respecting fence and container boundaries."""
     kept: list[str] = []
     fence_char = ""
     fence_len = 0
+    fence_quote_depth = 0
     tick_fence = chr(96) * 3
     tilde_fence = "~" * 3
     for line in text.splitlines():
-        stripped = _strip_container_prefix(line)
+        stripped, indent, quote_depth = _container_details(line)
+        if fence_char and quote_depth < fence_quote_depth:
+            fence_char = ""
+            fence_len = 0
+            fence_quote_depth = 0
         if not fence_char:
-            if stripped.startswith(tick_fence) or stripped.startswith(tilde_fence):
+            if indent <= 3 and (stripped.startswith(tick_fence) or stripped.startswith(tilde_fence)):
                 ch = stripped[0]
                 run = len(stripped) - len(stripped.lstrip(ch))
                 rest = stripped[run:]
                 if ch == "~" or chr(96) not in rest:
                     fence_char = ch
                     fence_len = run
+                    fence_quote_depth = quote_depth
                     continue
             kept.append(line)
-        else:
+        elif quote_depth == fence_quote_depth and indent <= 3:
             if stripped.startswith(fence_char * fence_len):
                 run = len(stripped) - len(stripped.lstrip(fence_char))
                 if run >= fence_len and stripped[run:].strip() == "":
                     fence_char = ""
                     fence_len = 0
+                    fence_quote_depth = 0
     return "\n".join(kept)
 
 
@@ -130,10 +142,9 @@ def fetch_json(url: str, timeout: int = 12) -> tuple[int, dict | None]:
 
 
 def is_crossref_retracted(msg: dict) -> bool:
-    for rel_key in ("update-to", "updated-by"):
-        for item in msg.get(rel_key, []) or []:
-            if "retract" in str(item.get("type", "")).lower():
-                return True
+    for item in msg.get("updated-by", []) or []:
+        if "retract" in str(item.get("type", "")).lower():
+            return True
     rel = msg.get("relation") or {}
     if rel.get("is-retracted-by"):
         return True
