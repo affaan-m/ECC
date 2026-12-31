@@ -146,17 +146,19 @@ function evaluatorCalls(calls) {
 // Claude Code declares both tool options as lists (`--allowedTools <tools...>`):
 // they take every argument up to the next option, or up to a bare `--`.
 function parseClaudeArgs(args) {
-  const lists = { '--allowedTools': [], '--disallowedTools': [] };
-  const positionals = [];
+  let lists = { '--allowedTools': [], '--disallowedTools': [] };
+  let positionals = [];
   let list = null;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     if (arg === '--') return { lists, positionals: [...positionals, ...args.slice(index + 1)] };
     if (arg.startsWith('-')) {
-      list = lists[arg] || null;
+      list = arg in lists ? arg : null;
       if (arg === '--model') index += 1;
+    } else if (list) {
+      lists = { ...lists, [list]: [...lists[list], arg] };
     } else {
-      (list || positionals).push(arg);
+      positionals = [...positionals, arg];
     }
   }
   return { lists, positionals };
