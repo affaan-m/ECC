@@ -273,6 +273,46 @@ async function runTests() {
     }
   }));
 
+  record(await test('regression: legacy watchdog deadline reserves runner timeout margin', async () => {
+    const { spawnSync } = require('child_process');
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-legacy-deadline-'));
+    const deadlineFile = path.join(tmpRoot, 'legacy-deadline.txt');
+    const relHook = path.join('scripts', 'hooks', 'report-deadline.js');
+    const hookFile = path.join(tmpRoot, relHook);
+    fs.mkdirSync(path.dirname(hookFile), { recursive: true });
+    fs.writeFileSync(hookFile, [
+      "const fs = require('fs');",
+      `fs.writeFileSync(${JSON.stringify(deadlineFile)}, process.env.ECC_HOOK_DEADLINE_MS || '');`,
+    ].join('\n'));
+
+    try {
+      const live = Date.now() + 10000;
+      const result = spawnSync(
+        process.execPath,
+        [RUNNER, 'stop:test-deadline-margin', relHook, 'minimal,standard,strict'],
+        {
+          input: '{}',
+          encoding: 'utf8',
+          timeout: 5000,
+          env: {
+            ...process.env,
+            CLAUDE_PLUGIN_ROOT: tmpRoot,
+            ECC_PLUGIN_ROOT: tmpRoot,
+            ECC_HOOK_PROFILE: 'standard',
+            ECC_DISABLED_HOOKS: '',
+            ECC_DRY_RUN: '0',
+            ECC_HOOKS_ENABLED: 'true',
+            ECC_HOOK_DEADLINE_MS: String(live),
+          },
+        }
+      );
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.strictEqual(Number(fs.readFileSync(deadlineFile, 'utf8')), live - 500);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  }));
+
   record(await test('regression: run-with-flags kills a SIGTERM-ignoring legacy hook on deadline', async () => {
     const { spawnSync } = require('child_process');
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-legacy-sigkill-'));
