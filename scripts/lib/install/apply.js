@@ -308,15 +308,23 @@ function withUserMcpServersPreserved(plan) {
   }
   const previousOperations = readPreviousInstallState(plan)?.operations || [];
   const warnings = new Set();
+  // Both lists must see the same config, even if it changes in between.
+  const configs = new Map();
+  const readConfig = operation => {
+    const key = comparablePath(operation.destinationPath);
+    if (!configs.has(key)) {
+      let config = null;
+      try {
+        config = JSON.parse(readInstalledFileNoFollow(plan, operation));
+      } catch {
+        // The write path reports an unsafe, unreadable or malformed config.
+      }
+      configs.set(key, config);
+    }
+    return configs.get(key);
+  };
   const preserveServers = operation => {
     if (!mergesMcpServers(operation)) {
-      return operation;
-    }
-    let currentConfig;
-    try {
-      currentConfig = JSON.parse(readInstalledFileNoFollow(plan, operation));
-    } catch {
-      // The write path reports an unsafe, unreadable or malformed config.
       return operation;
     }
     const recordedPayloads = previousOperations
@@ -324,7 +332,7 @@ function withUserMcpServersPreserved(plan) {
         && comparablePath(previous.destinationPath) === comparablePath(operation.destinationPath))
       .map(previous => previous.mergePayload);
     const { payload, preserved } = omitUserMcpServers(
-      operation.mergePayload, currentConfig, recordedPayloads
+      operation.mergePayload, readConfig(operation), recordedPayloads
     );
     for (const name of preserved) {
       warnings.add(`Kept your existing MCP server "${name}" in ${operation.destinationPath}; ECC does not manage it.`);

@@ -158,6 +158,22 @@ test('ECC still updates its own server, including one with extra user keys', t =
   assert.ok(!result.warnings.some(warning => warning.includes('existing MCP server')));
 });
 
+test('a retry after a failed update still updates the servers of the previous install', t => {
+  const fixture = createFixture(t);
+  fixture.install();
+  const next = { browser: { command: 'npx', args: ['-y', 'browser-mcp@2.0.0'] }, docs: ECC_DOCS };
+  fixture.shipServers(next);
+  const beforeOperationWrite = () => { throw new Error('disk full'); };
+  assert.throws(() => applyInstallPlan(fixture.plan(), { beforeOperationWrite }), /disk full/);
+  assert.deepEqual(fixture.servers(), { browser: ECC_BROWSER, docs: ECC_DOCS });
+  assert.deepEqual(fixture.recordedServers(), { browser: ECC_BROWSER, docs: ECC_DOCS });
+
+  const result = fixture.install();
+  assert.deepEqual(fixture.servers(), next);
+  assert.deepEqual(fixture.recordedServers(), next);
+  assert.ok(!result.warnings.some(warning => warning.includes('existing MCP server')));
+});
+
 test('install restores an ECC server the user removed and uninstall deletes the file it created', t => {
   const fixture = createFixture(t);
   fixture.install();
