@@ -91,6 +91,21 @@ function runTests() {
     assert.ok(!renderMarkdown('    ## Example').includes('<h2'));
   })) passed++; else failed++;
 
+  if (test('heading text trims long padding and preserves internal spaces', () => {
+    const spaces = ' '.repeat(32000);
+    assert.strictEqual(renderMarkdown('  ## ' + spaces + 'A  B' + spaces),
+      '<h2 id="a-b">A  B</h2>');
+  })) passed++; else failed++;
+
+  if (test('heading markers at the list content column stay in wrapped text', () => {
+    assert.strictEqual(renderMarkdown('- Task\n  ## Details\n  Continue\n- Next'),
+      '<ul>\n<li>Task\n## Details\nContinue</li>\n<li>Next</li>\n</ul>');
+    assert.ok(renderMarkdown('1. Task\n   ## Details').includes('<li>Task\n## Details</li>'));
+    for (const marker of ['1. ', '-  ', ' - ']) {
+      assert.ok(renderMarkdown(marker + 'Task\n  ## Details').endsWith('<h2 id="details">Details</h2>'));
+    }
+  })) passed++; else failed++;
+
   if (test('heading supports inline formatting, slug ignores markers', () => {
     assert.strictEqual(
       renderMarkdown('## Rollout **Plan**'),

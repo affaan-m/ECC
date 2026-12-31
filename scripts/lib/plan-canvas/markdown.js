@@ -16,7 +16,7 @@ const TOKEN_CLOSE = '\uE001';
 const TOKEN_RE = new RegExp(TOKEN_OPEN + '(\\d+)' + TOKEN_CLOSE, 'g');
 const STRIP_RE = new RegExp('[' + TOKEN_OPEN + TOKEN_CLOSE + ']', 'g');
 
-const HEADING_RE = /^ {0,3}(#{1,6})\s+(.+?)\s*$/;
+const HEADING_RE = /^ {0,3}(#{1,6})\s+(\S.*)$/;
 const LIST_ITEM_RE = /^(\s*)([-*]|\d{1,9}\.)\s+(.*)$/;
 const FENCE_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
 
@@ -300,17 +300,25 @@ function startsBlock(line, nextLine) {
 // Read the run of list items that begins at `start`. A wrapped line has no
 // marker of its own and goes on with the item above it.
 function readListItems(lines, start) {
-  const isItem = (line) => LIST_ITEM_RE.test(line);
-  const isWrapped = (line, next) => line.trim() !== '' && !startsBlock(line, next);
-  let end = start + 1;
-  while (end < lines.length && (isItem(lines[end]) || isWrapped(lines[end], lines[end + 1]))) end += 1;
-
-  const run = lines.slice(start, end);
-  const markers = run.flatMap((line, index) => (isItem(line) ? [index] : []));
-  const items = markers.map((at, n) => {
-    const [, space, marker, text] = run[at].match(LIST_ITEM_RE);
-    return { indent: space.length, marker, content: [text, ...run.slice(at + 1, markers[n + 1])] };
-  });
+  const items = [];
+  let end = start;
+  let contentColumn = 0;
+  while (end < lines.length) {
+    const line = lines[end];
+    const item = line.match(LIST_ITEM_RE);
+    if (item) {
+      const [, space, marker, text] = item;
+      contentColumn = line.length - text.length;
+      items.push({ indent: space.length, marker, content: [text] });
+    } else {
+      if (!line.trim()) break;
+      // This renderer keeps nested heading markers as wrapped list text.
+      const nestedHeading = HEADING_RE.test(line) && line.indexOf('#') >= contentColumn;
+      if (!nestedHeading && startsBlock(line, lines[end + 1])) break;
+      items.at(-1).content.push(line);
+    }
+    end += 1;
+  }
   return { items, end };
 }
 
@@ -375,8 +383,9 @@ function renderBlocks(text, ids) {
     const heading = line.match(HEADING_RE);
     if (heading) {
       const level = heading[1].length;
-      out.push('<h' + level + ' id="' + headingId(heading[2], ids) + '">' +
-        renderInline(heading[2]) + '</h' + level + '>');
+      const title = heading[2].trimEnd();
+      out.push('<h' + level + ' id="' + headingId(title, ids) + '">' +
+        renderInline(title) + '</h' + level + '>');
       i += 1;
       continue;
     }
