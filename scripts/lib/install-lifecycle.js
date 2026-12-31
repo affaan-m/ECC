@@ -961,6 +961,28 @@ function buildDiscoveryRecord(adapter, context, location = null, knownState = nu
   }
 }
 
+function belongsToOtherScope(adapter, record, context) {
+  if (!record.state || record.state.target.id === adapter.id) {
+    return false;
+  }
+
+  const owner = listInstallTargetAdapters().find(candidate => candidate.id === record.state.target.id);
+  if (!owner || owner.kind === adapter.kind || !compareStringArrays(owner.rootSegments, adapter.rootSegments)) {
+    return false;
+  }
+
+  const ownerPath = owner.getInstallStatePath(context);
+  if (path.resolve(ownerPath) === path.resolve(record.installStatePath)) {
+    return true;
+  }
+  try {
+    return fs.realpathSync(ownerPath) === fs.realpathSync(record.installStatePath);
+  } catch {
+    // Keep the normal mismatch diagnostics if the other path cannot be resolved.
+    return false;
+  }
+}
+
 function discoverInstalledStates(options = {}) {
   const context = {
     homeDir: options.homeDir || process.env.HOME || os.homedir(),
@@ -972,6 +994,10 @@ function discoverInstalledStates(options = {}) {
   return targets.flatMap(target => {
     const adapter = getInstallTargetAdapter(target);
     const canonicalRecord = buildDiscoveryRecord(adapter, context);
+    if (belongsToOtherScope(adapter, canonicalRecord, context)) {
+      // Status reconciliation needs an absent record to clear a stale entry for this scope.
+      return [{ ...canonicalRecord, exists: false, state: null }];
+    }
     if (adapter.target === 'opencode') {
       const legacyLocation = getLegacyOpencodeLocation(context.homeDir);
       const legacyInspection = inspectLegacyOpencodeState(legacyLocation);
