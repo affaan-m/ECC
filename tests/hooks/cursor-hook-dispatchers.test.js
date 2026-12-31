@@ -440,6 +440,12 @@ if (test('afterShellExecution ignores text that only mentions a build', () => {
   assert.doesNotMatch(result.stderr, /Build completed/);
 })) passed++; else failed++;
 
+if (test('afterShellExecution ignores build text inside a quoted heredoc', () => {
+  const result = runHook(AFTER_SHELL, { command: "cat <<'EOF'\nnpm run build\nEOF", output: '' });
+  assert.strictEqual(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /Build completed/);
+})) passed++; else failed++;
+
 if (test('afterShellExecution recognizes build commands across shell boundaries', () => {
   for (const command of ['cd app && npm run build', 'CI=1 npm run build', ' npm run build', 'cd app\nnpm run build', 'npm run build; echo done']) {
     const result = runHook(AFTER_SHELL, { command, output: '' });

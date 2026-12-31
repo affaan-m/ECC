@@ -2,6 +2,7 @@
 'use strict';
 
 const { buildPostToolUseAdditionalContext } = require('./pretooluse-visible-output');
+const { isBuildCommand } = require('./build-command');
 
 const MAX_STDIN = 1024 * 1024;
 let raw = '';
@@ -10,7 +11,7 @@ function run(rawInput) {
   try {
     const input = typeof rawInput === 'string' ? JSON.parse(rawInput) : rawInput;
     const cmd = String(input.tool_input?.command || '');
-    if (/(?:^|(?:&&|\|\||[;&|\r\n]))\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:npm run build|pnpm build|yarn build)(?=\s|$|[;&|])/.test(cmd)) {
+    if (isBuildCommand(cmd)) {
       return {
         additionalContext: '[Hook] Build completed',
         exitCode: 0,

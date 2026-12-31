@@ -102,6 +102,23 @@ if (test('no build notice when a command only mentions a build', () => {
   assert.strictEqual(result.stdout, input, 'Should pass through without a build notice');
 })) passed++; else failed++;
 
+if (test('no build notice inside a quoted heredoc', () => {
+  const input = JSON.stringify({ tool_input: { command: "cat <<'EOF'\nnpm run build\nEOF" } });
+  const result = runScript(buildCompleteScript, input);
+  assert.strictEqual(result.status, 0, 'Should exit with code 0');
+  assert.strictEqual(result.stdout, input, 'Heredoc text must remain data');
+})) passed++; else failed++;
+
+if (test('build detection stays bounded across blank lines', () => {
+  const input = JSON.stringify({ tool_input: { command: `cat <<'EOF'\n${'\n'.repeat(32000)}npm run build\nEOF` } });
+  const started = Date.now();
+  const result = runScript(buildCompleteScript, input);
+  const elapsed = Date.now() - started;
+  assert.strictEqual(result.status, 0, 'Should exit with code 0');
+  assert.strictEqual(result.stdout, input, 'Heredoc text must remain data');
+  assert.ok(elapsed < 1000, `expected bounded detection, took ${elapsed}ms`);
+})) passed++; else failed++;
+
 if (test('accepts compound and environment-prefixed build commands', () => {
   for (const command of ['cd app && npm run build', 'CI=1 npm run build', ' npm run build', 'cd app\nnpm run build', 'npm run build; echo done']) {
     const input = JSON.stringify({ tool_input: { command } });
