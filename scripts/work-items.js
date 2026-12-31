@@ -7,6 +7,9 @@ const { createStateStore } = require('./lib/state-store');
 const { claimWorkItem } = require('./lib/control-pane/work-item-mutations');
 const { verificationLabel } = require('./lib/work-item-verification');
 
+// How many open numbers to read when a sync page is full and may be cut off.
+const OPEN_NUMBER_LIMIT = 1000;
+
 const VALUE_FLAGS = new Set([
   '--as',
   '--artifact',
@@ -308,6 +311,21 @@ function refreshGithubWorkItem(store, payload, syncedAt) {
   });
 }
 
+// A full page may leave out older items that are still open on GitHub, so absence
+// from it proves nothing. Returns a check for numbers that are open or unknown.
+function readOpenGithubNumbers(type, repo, page, limit) {
+  let open = page;
+  let openLimit = limit;
+  if (page.length >= limit && limit < OPEN_NUMBER_LIMIT) {
+    openLimit = OPEN_NUMBER_LIMIT;
+    open = runGhJson([type, 'list', '--repo', repo, '--state', 'open', '--limit', String(openLimit), '--json', 'number']);
+  }
+  const numbers = new Set(open.map(item => Number(item.number)));
+  // gh lists newest first: if this list is full too, numbers below the lowest one read stay unknown.
+  const oldestKnown = open.length < openLimit ? 0 : Math.min(...numbers);
+  return number => numbers.has(number) || number < oldestKnown;
+}
+
 function closeStaleGithubItems(store, repo, activeIds, options = {}) {
   const payload = store.listWorkItems({ limit: options.limit || 10000 });
   const closed = [];
@@ -328,6 +346,9 @@ function closeStaleGithubItems(store, repo, activeIds, options = {}) {
           metadata: { ...item.metadata, githubSync: { state: githubWorkflowState(item), managedLocally: true } }
         });
       }
+      continue;
+    }
+    if (options.mayBeOpen[item.source]?.(Number(item.sourceId)) ?? true) {
       continue;
     }
     closed.push(
@@ -355,6 +376,10 @@ function syncGithubWorkItems(store, options) {
   const limit = normalizeLimit(options.limit);
   const prs = runGhJson(['pr', 'list', '--repo', repo, '--state', 'open', '--limit', String(limit), '--json', 'number,title,author,url,updatedAt,mergeStateStatus,isDraft,headRefName']);
   const issues = runGhJson(['issue', 'list', '--repo', repo, '--state', 'open', '--limit', String(limit), '--json', 'number,title,author,url,updatedAt,labels']);
+  const mayBeOpen = {
+    'github-pr': readOpenGithubNumbers('pr', repo, prs, limit),
+    'github-issue': readOpenGithubNumbers('issue', repo, issues, limit)
+  };
 
   // Fetch before taking the store lock, then reconcile against one current snapshot.
   return store._database.transaction(() => {
@@ -374,7 +399,7 @@ function syncGithubWorkItems(store, options) {
       items.push(refreshGithubWorkItem(store, payload, syncedAt));
     }
 
-    const closedItems = closeStaleGithubItems(store, repo, activeIds, { limit: Math.max(limit * 4, 1000) });
+    const closedItems = closeStaleGithubItems(store, repo, activeIds, { limit: Math.max(limit * 4, 10000), mayBeOpen });
     return {
       repo,
       syncedAt,
