@@ -61,6 +61,45 @@ def _to_message_param(message: Message) -> dict[str, Any]:
     return param
 
 
+def _to_output(response: Any) -> LLMOutput:
+    if not response.choices or response.choices[0].message is None:
+        raise ValueError(EMPTY_FILTERED_RESPONSE_ERROR)
+    choice = response.choices[0]
+
+    tool_calls = None
+    if choice.message.tool_calls:
+        tool_calls = [
+            ToolCall(
+                id=tc.id or "",
+                name=tc.function.name,
+                arguments=_parse_tool_arguments(tc.function.arguments),
+            )
+            for tc in choice.message.tool_calls
+        ]
+
+    usage = None
+    if response.usage:
+        usage = {
+            "prompt_tokens": response.usage.prompt_tokens,
+            "completion_tokens": response.usage.completion_tokens,
+            "total_tokens": response.usage.total_tokens,
+        }
+
+    metadata: dict[str, Any] = {}
+    reasoning = getattr(choice.message, "reasoning_content", None)
+    if isinstance(reasoning, str):
+        metadata[REASONING_KEY] = reasoning
+
+    return LLMOutput(
+        content=choice.message.content or "",
+        tool_calls=tool_calls,
+        model=response.model,
+        usage=usage,
+        stop_reason=choice.finish_reason,
+        metadata=metadata,
+    )
+
+
 class AIAPINetworkProvider(LLMProvider):
     """AI API endpoint using OpenAI-compatible chat completions."""
 
@@ -81,6 +120,9 @@ class AIAPINetworkProvider(LLMProvider):
             default_model or read_model_env(self.model_env) or DEFAULT_AIAPI_NETWORK_MODEL
         )
         self.client = OpenAI(api_key=self.api_key, base_url=self.base_url, _enforce_credentials=False)
+        # The SDK adds OPENAI_CUSTOM_HEADERS to every client. They can hold another service's
+        # credentials, which must not reach AI API or replace its key.
+        self.client._custom_headers = {}
         self._models = [
             ModelInfo(
                 name=self.default_model,
@@ -105,43 +147,7 @@ class AIAPINetworkProvider(LLMProvider):
             if "reasoning_effort" in llm_input.metadata:
                 params["reasoning_effort"] = llm_input.metadata["reasoning_effort"]
 
-            response = self.client.chat.completions.create(**params)
-            if not response.choices or response.choices[0].message is None:
-                raise ValueError(EMPTY_FILTERED_RESPONSE_ERROR)
-            choice = response.choices[0]
-
-            tool_calls = None
-            if choice.message.tool_calls:
-                tool_calls = [
-                    ToolCall(
-                        id=tc.id or "",
-                        name=tc.function.name,
-                        arguments=_parse_tool_arguments(tc.function.arguments),
-                    )
-                    for tc in choice.message.tool_calls
-                ]
-
-            usage = None
-            if response.usage:
-                usage = {
-                    "prompt_tokens": response.usage.prompt_tokens,
-                    "completion_tokens": response.usage.completion_tokens,
-                    "total_tokens": response.usage.total_tokens,
-                }
-
-            metadata: dict[str, Any] = {}
-            reasoning = getattr(choice.message, "reasoning_content", None)
-            if isinstance(reasoning, str):
-                metadata[REASONING_KEY] = reasoning
-
-            return LLMOutput(
-                content=choice.message.content or "",
-                tool_calls=tool_calls,
-                model=response.model,
-                usage=usage,
-                stop_reason=choice.finish_reason,
-                metadata=metadata,
-            )
+            return _to_output(self.client.chat.completions.create(**params))
         except Exception as e:
             msg = str(e)
             status_code = getattr(e, "status_code", None)
