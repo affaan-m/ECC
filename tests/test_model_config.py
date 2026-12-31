@@ -11,6 +11,7 @@ import pytest
 from llm.cli.selector import save_config
 from llm.core.interface import LLMProvider
 from llm.core.types import LLMInput, Message, ProviderType, Role
+from llm.providers.aiapi_network import AIAPINetworkProvider
 from llm.providers.astraflow import AstraflowCNProvider, AstraflowProvider
 from llm.providers.atlas import AtlasProvider
 from llm.providers.ollama import OllamaProvider
@@ -32,6 +33,7 @@ PROVIDERS = (
     ProviderCase(ProviderType.ATLAS, AtlasProvider, "ATLAS_MODEL", "deepseek-ai/deepseek-v4-pro"),
     ProviderCase(ProviderType.ASTRAFLOW, AstraflowProvider, "ASTRAFLOW_MODEL", "gpt-4o-mini"),
     ProviderCase(ProviderType.ASTRAFLOW_CN, AstraflowCNProvider, "ASTRAFLOW_CN_MODEL", "gpt-4o-mini"),
+    ProviderCase(ProviderType.AIAPI_NETWORK, AIAPINetworkProvider, "AIAPI_NETWORK_MODEL", "deepseek-v4.1-flash"),
 )
 PROVIDER_IDS = tuple(case.provider_type.value for case in PROVIDERS)
 BLANK_MODELS = (" \t ", ' " \t " ')
@@ -44,11 +46,12 @@ def isolated_model_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> No
         "LLM_PROVIDER", "LLM_MODEL", "OLLAMA_MODEL", "ATLAS_MODEL",
         "ASTRAFLOW_MODEL", "ASTRAFLOW_CN_MODEL", "OLLAMA_BASE_URL",
         "ATLAS_BASE_URL", "ASTRAFLOW_BASE_URL", "ASTRAFLOW_CN_BASE_URL",
+        "AIAPI_NETWORK_MODEL", "AIAPI_NETWORK_BASE_URL",
     ):
         # Record even absent variables: save_config(persist=True) writes them directly.
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
-    for name in ("ATLAS_API_KEY", "ASTRAFLOW_API_KEY", "ASTRAFLOW_CN_API_KEY"):
+    for name in ("ATLAS_API_KEY", "ASTRAFLOW_API_KEY", "ASTRAFLOW_CN_API_KEY", "AIAPI_NETWORK_API_KEY"):
         monkeypatch.setenv(name, "test-key")
 
 

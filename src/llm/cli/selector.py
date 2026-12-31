@@ -119,6 +119,7 @@ def interactive_select(
             ("minimax", "MiniMax (M3.1 Flash, M3, M4)"),
             ("openai", "OpenAI GPT (4o, 4o-mini, 3.5-turbo)"),
             ("ollama", "Local Ollama models"),
+            ("aiapi_network", "AI API (aiapi.network), hosted third-party gateway"),
         ]
 
     if models_per_provider is None:
@@ -143,6 +144,11 @@ def interactive_select(
                 ("llama3.2", "Llama 3.2 - General purpose"),
                 ("mistral", "Mistral - Fast & efficient"),
                 ("codellama", "CodeLlama - Code specialized"),
+            ],
+            "aiapi_network": [
+                ("deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
+                ("glm-5.3-flash", "GLM 5.3 Flash"),
+                ("gpt-6.1-terra", "GPT-6.1 Terra"),
             ],
         }
 
