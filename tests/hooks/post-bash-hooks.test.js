@@ -103,7 +103,7 @@ if (test('no build notice when a command only mentions a build', () => {
 })) passed++; else failed++;
 
 if (test('accepts compound and environment-prefixed build commands', () => {
-  for (const command of ['cd app && npm run build', 'CI=1 npm run build']) {
+  for (const command of ['cd app && npm run build', 'CI=1 npm run build', ' npm run build', 'cd app\nnpm run build', 'npm run build; echo done']) {
     const input = JSON.stringify({ tool_input: { command } });
     const result = runScript(buildCompleteScript, input);
     assert.strictEqual(result.status, 0, 'Should exit with code 0');

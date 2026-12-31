@@ -17,7 +17,7 @@ readStdin().then(raw => {
       }
     }
 
-    if (hookEnabled('post:bash:build-complete', ['standard', 'strict']) && /(?:^|(?:&&|\|\||[;&|])\s*)(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:npm run build|pnpm build|yarn build)(?=\s|$)/.test(cmd)) {
+    if (hookEnabled('post:bash:build-complete', ['standard', 'strict']) && /(?:^|(?:&&|\|\||[;&|\r\n]))\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:npm run build|pnpm build|yarn build)(?=\s|$|[;&|])/.test(cmd)) {
       console.error('[ECC] Build completed');
     }
   } catch {
