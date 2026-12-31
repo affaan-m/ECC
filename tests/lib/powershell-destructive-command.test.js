@@ -832,8 +832,12 @@ test('a caller replacement discards the value it supersedes', () => {
     `${callee}function f { $b = $env:P; $b = { Remove-Item -Force C:/tmp/demo }; g }\nf`,
     [RULES.REMOVE_FORCE]
   );
+  for (const caller of [
+    'function f { $b = $env:P; if ($x) { $b = { Get-Date } }; g }\nf',
+    'function f { if ($x) { $b = { Get-Date } }; g }\nf',
+  ]) expectRules(`${callee}${caller}`, [RULES.DYNAMIC_EXECUTION]);
   expectRules(
-    `${callee}function f { $b = $env:P; if ($x) { $b = { Get-Date } }; g }\nf`,
+    `${callee}function f { g }\nfunction h { $b = { Get-Date }; g }\nf; h`,
     [RULES.DYNAMIC_EXECUTION]
   );
 });

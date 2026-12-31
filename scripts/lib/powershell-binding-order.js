@@ -247,33 +247,33 @@ function groupInvocations(invocations) {
 // A body also reads the scopes it is invoked from, through any number of
 // callers. Those around its definition are left to `valueWhileInvoked`. This
 // collects the blocks bound there before each invocation, and says whether a
-// value was assigned.
+// value was assigned or any caller may leave the variable unbound.
 function callersAssignValue(work, call, events) {
   const candidates = events.filter(event => !call.site.scope.startsWith(event.scope));
   work.steps += events.length + 1;
-  if (candidates.length === 0) return { hasValue: false, hasBinding: false };
+  if (candidates.length === 0) return { hasValue: false, isUnbound: true };
 
   let hasValue = false;
-  let hasBinding = false;
+  const visit = ({ site, position, owner: caller }, seen) => {
+    work.steps += candidates.length;
+    if (work.steps > MAX_ORDER_STEPS) return true;
+    const invocationCall = { ...call, site };
+    const view = viewFor(work, candidates, invocationCall, `caller:${position.join('.')}`,
+      event => site.scope.startsWith(event.scope));
+    const value = valueBefore(work, view, position);
+    if (value.hasValue) hasValue = true;
+    if (value.isCertain) return false;
+    if (caller === null || seen.has(caller)) return true;
+    const parents = work.invocations.get(caller) || [];
+    if (parents.length === 0) return true;
+    const nextSeen = new Set(seen).add(caller);
+    return parents.some(parent => visit(parent, nextSeen));
+  };
+
   const { name: owner } = call.site.owner;
-  const seen = new Set([owner]);
-  const pending = [owner];
-  while (pending.length > 0) {
-    for (const { site, position, owner: caller } of work.invocations.get(pending.pop()) || []) {
-      work.steps += candidates.length;
-      if (work.steps > MAX_ORDER_STEPS) return { hasValue: true, hasBinding: true };
-      const invocationCall = { ...call, site };
-      const view = viewFor(work, candidates, invocationCall, `caller:${position.join('.')}`,
-        event => site.scope.startsWith(event.scope));
-      const value = valueBefore(work, view, position);
-      if (value.hasValue) hasValue = true;
-      if (!value.isUnbound) hasBinding = true;
-      if (caller === null || seen.has(caller)) continue;
-      seen.add(caller);
-      pending.push(caller);
-    }
-  }
-  return { hasValue, hasBinding };
+  const isUnbound = (work.invocations.get(owner) || [])
+    .some(invocation => visit(invocation, new Set([owner])));
+  return { hasValue, isUnbound };
 }
 
 // The same answer for every call to a variable at one place in a body.
@@ -300,7 +300,7 @@ function valueAt(work, call, events, ranges) {
   const caller = callerValue(work, call, events);
   return {
     hasValue: outer.hasValue || own.hasValue || caller.hasValue,
-    isUnbound: own.isUnbound && outer.isUnbound && !caller.hasBinding,
+    isUnbound: own.isUnbound && outer.isUnbound && caller.isUnbound,
   };
 }
 
