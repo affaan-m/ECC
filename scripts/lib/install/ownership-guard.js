@@ -151,6 +151,9 @@ function assertNoNewUserOwnedFile(migration, operation, plan) {
   throw new Error(`Refusing install: a user-owned file appeared at ${operation.destinationPath} after planning. Rerun the installer to preserve it.`);
 }
 
+const mergesMcpServers = operation => operation.kind === 'merge-json'
+  && isPlainObject(operation.mergePayload?.mcpServers);
+
 function preserveUnwrittenFiles(state, migration, writtenDestinations) {
   const writtenPaths = new Set([...writtenDestinations].map(comparablePath));
   return {
@@ -162,8 +165,13 @@ function preserveUnwrittenFiles(state, migration, writtenDestinations) {
       || !pathExists(operation.destinationPath)
     )).map(operation => {
       const destination = comparablePath(operation.destinationPath);
-      return operation.kind === 'copy-file' && !writtenPaths.has(destination)
-        ? migration.previousManagedOperations.get(destination) || operation
+      const previous = migration.previousManagedOperations.get(destination);
+      if (!previous || writtenPaths.has(destination)) return operation;
+      // An MCP config that was not written still holds the servers of the
+      // previous install. With the new ones on record, a retry would take the
+      // old ones for the user's.
+      return operation.kind === 'copy-file' || (mergesMcpServers(operation) && mergesMcpServers(previous))
+        ? previous
         : operation;
     }),
   };
