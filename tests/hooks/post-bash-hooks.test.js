@@ -102,6 +102,13 @@ if (test('no build notice when a command only mentions a build', () => {
   assert.strictEqual(result.stdout, input, 'Should pass through without a build notice');
 })) passed++; else failed++;
 
+if (test('no build notice inside a quoted pipe', () => {
+  const input = JSON.stringify({ tool_input: { command: "printf 'foo|npm run build'" } });
+  const result = runScript(buildCompleteScript, input);
+  assert.strictEqual(result.status, 0, 'Should exit with code 0');
+  assert.strictEqual(result.stdout, input, 'Quoted pipes must remain data');
+})) passed++; else failed++;
+
 if (test('no build notice inside a quoted heredoc', () => {
   const input = JSON.stringify({ tool_input: { command: "cat <<'EOF'\nnpm run build\nEOF" } });
   const result = runScript(buildCompleteScript, input);
@@ -120,7 +127,7 @@ if (test('build detection stays bounded across blank lines', () => {
 })) passed++; else failed++;
 
 if (test('accepts compound and environment-prefixed build commands', () => {
-  for (const command of ['cd app && npm run build', 'CI=1 npm run build', ' npm run build', 'cd app\nnpm run build', 'npm run build; echo done']) {
+  for (const command of ['cd app && npm run build', 'CI=1 npm run build', ' npm run build', 'cd app\nnpm run build', 'npm run build; echo done', 'npm run build|tee build.log']) {
     const input = JSON.stringify({ tool_input: { command } });
     const result = runScript(buildCompleteScript, input);
     assert.strictEqual(result.status, 0, 'Should exit with code 0');
