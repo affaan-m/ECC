@@ -15,6 +15,7 @@ const LIFECYCLE_SCRIPT = path.join(__dirname, '..', '..', 'scripts', 'hooks', 'l
 const { normalizePluginRootForPlatform, withComparisonInput } = require(SCRIPT);
 const { resolveTimeout } = require(LIFECYCLE_SCRIPT);
 const { resolveWindowsBashCandidates } = require('../../scripts/lib/windows-bash');
+const { isProcessAlive } = require('../../scripts/hooks/hook-watchdog');
 
 function createTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'plugin-hook-bootstrap-'));
@@ -335,6 +336,54 @@ if (require.main === module) {
       assert.strictEqual(result.status, 0, spawnDiagnostic(result));
       assert.strictEqual(Number(result.stdout), live - 500, `expected 500ms reserve below ${live}, got ${result.stdout}`);
     } finally {
+      cleanup(root);
+    }
+  })) passed++; else failed++;
+
+  if (test('node mode kills a stalled commit-quality Git child before the outer timeout', () => {
+    if (process.platform === 'win32') {
+      skipped++;
+      console.log('  SKIP POSIX fake-Git process fixture');
+      return;
+    }
+    const root = createTempDir();
+    const pidFile = path.join(root, 'git.pid');
+    let gitPid = null;
+    try {
+      const fakeGit = writeFile(root, 'bin/git', [
+        '#!/bin/sh',
+        `exec "${process.execPath}" -e "require('fs').writeFileSync(process.argv[1], String(process.pid)); setInterval(() => {}, 1000)" "${pidFile}"`,
+        '',
+      ].join('\n'));
+      fs.chmodSync(fakeGit, 0o755);
+      const deadline = Date.now() + 1500;
+      const result = run(['node', 'scripts/hooks/pre-bash-dispatcher.js'], {
+        root: path.join(__dirname, '..', '..'),
+        cwd: root,
+        input: JSON.stringify({
+          hook_event_name: 'PreToolUse',
+          tool_name: 'Bash',
+          tool_input: { command: 'git commit -m "fix: test timeout"' },
+        }),
+        env: {
+          ...isolatedBootstrapEnv(root),
+          ECC_HOOK_PROFILE: 'strict',
+          ECC_HOOKS_ENABLED: 'true',
+          ECC_DISABLED_HOOKS: '',
+          ECC_DRY_RUN: '0',
+          ECC_HOOK_DEADLINE_MS: String(deadline),
+          PATH: `${path.join(root, 'bin')}${path.delimiter}${process.env.PATH}`,
+        },
+      });
+
+      assert.strictEqual(result.status, 0, spawnDiagnostic(result));
+      assert.ok(fs.existsSync(pidFile), 'fake Git did not start');
+      gitPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
+      assert.strictEqual(isProcessAlive(gitPid), false, `fake Git ${gitPid} survived the supervised deadline`);
+    } finally {
+      if (gitPid) {
+        try { process.kill(gitPid, 'SIGKILL'); } catch { /* already gone */ }
+      }
       cleanup(root);
     }
   })) passed++; else failed++;

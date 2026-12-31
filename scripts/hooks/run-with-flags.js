@@ -337,17 +337,15 @@ async function runHook(hookId, relScriptPath, profilesCsv, { raw, truncated, hoo
     ECC_HOOK_ID: hookId,
     ECC_HOOK_INPUT_TRUNCATED: truncated ? '1' : '0',
     ECC_HOOK_INPUT_MAX_BYTES: String(MAX_STDIN),
-    ECC_HOOK_DEADLINE_MS: String(childDeadline)
+    ECC_HOOK_DEADLINE_MS: String(childDeadline),
+    ...(useWatchdogPreload ? { ECC_HOOK_WATCHDOG_PRELOAD: '1' } : {})
   };
-  if (useWatchdogPreload) {
-    childEnv.ECC_HOOK_WATCHDOG_PRELOAD = '1';
-  }
   const result = spawnSync(process.execPath, childArgs, {
     input: raw,
     encoding: 'utf8',
     env: childEnv,
     cwd: process.cwd(),
-    timeout: remaining,
+    timeout: Math.max(1, childDeadline - Date.now()),
     killSignal: 'SIGKILL',
     windowsHide: true
   });

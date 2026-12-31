@@ -21,6 +21,27 @@ const fs = require('fs');
 
 const MAX_STDIN = 1024 * 1024; // 1MB limit
 
+function spawnWithHookDeadline(command, args, options = {}) {
+  const deadline = Number(process.env.ECC_HOOK_DEADLINE_MS);
+  const bounded = Number.isSafeInteger(deadline) && deadline > 0;
+  const remaining = deadline - Date.now();
+  if (bounded && remaining <= 0) {
+    return {
+      status: null,
+      stdout: '',
+      stderr: '',
+      error: Object.assign(new Error('Hook child deadline expired'), { code: 'ETIMEDOUT' })
+    };
+  }
+  return spawnSync(command, args, {
+    ...options,
+    ...(bounded ? {
+      timeout: Math.max(1, Math.min(options.timeout ?? Infinity, remaining)),
+      killSignal: 'SIGKILL'
+    } : {})
+  });
+}
+
 /**
  * Detect staged files for commit
  * @returns {string[]} Array of staged file paths
@@ -29,7 +50,7 @@ function getStagedFiles() {
   // -z: without it Git quotes non-ASCII and special names, and the quoted
   // name matches no extension below. diff.relative=false keeps every name
   // relative to the repository root, whatever the session's directory.
-  const result = spawnSync('git', ['-c', 'diff.relative=false', 'diff', '--cached', '--name-only', '-z', '--diff-filter=ACMR'], {
+  const result = spawnWithHookDeadline('git', ['-c', 'diff.relative=false', 'diff', '--cached', '--name-only', '-z', '--diff-filter=ACMR'], {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe']
   });
@@ -40,7 +61,7 @@ function getStagedFiles() {
 }
 
 function getStagedFileContent(filePath) {
-  const result = spawnSync('git', ['show', `:${filePath}`], {
+  const result = spawnWithHookDeadline('git', ['show', `:${filePath}`], {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe']
   });
@@ -57,7 +78,7 @@ function getStagedFileContent(filePath) {
  * @returns {string[]} Absolute paths, or the input when the root is unknown
  */
 function toLintPaths(files) {
-  const result = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+  const result = spawnWithHookDeadline('git', ['rev-parse', '--show-toplevel'], {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe']
   });
@@ -472,7 +493,7 @@ function getLinterInvocation(command, args, platform = process.platform) {
 function runLinterCommand(command, args) {
   try {
     const invocation = getLinterInvocation(command, args);
-    return spawnSync(invocation.command, invocation.args, { ...invocation.options, shell: false });
+    return spawnWithHookDeadline(invocation.command, invocation.args, { ...invocation.options, shell: false });
   } catch (error) {
     return { status: null, stdout: '', stderr: '', error };
   }

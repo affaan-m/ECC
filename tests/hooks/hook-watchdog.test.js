@@ -350,7 +350,7 @@ async function runTests() {
       );
       const elapsed = Date.now() - started;
       assert.strictEqual(result.status, 1, `expected timeout exit 1, got ${result.status}: ${result.stderr}`);
-      assert.ok(elapsed < 5000, `expected SIGKILL within deadline, took ${elapsed}ms`);
+      assert.ok(elapsed < 700, `expected SIGKILL before the runner deadline, took ${elapsed}ms`);
       assert.ok(fs.existsSync(pidFile), 'legacy child did not start');
       const legacyPid = Number(fs.readFileSync(pidFile, 'utf8').trim());
       assert.strictEqual(isProcessAlive(legacyPid), false, `legacy child ${legacyPid} survived timeout`);
