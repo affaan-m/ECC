@@ -24,7 +24,6 @@ const { run: runGateGuard } = require('./gateguard-fact-force');
 const { run: runBlockDestructiveOps } = require('./block-destructive-ops');
 const { run: runCommandLog } = require('./post-bash-command-log');
 const { run: runPrCreated } = require('./post-bash-pr-created');
-const { run: runBuildComplete } = require('./post-bash-build-complete');
 
 const MAX_STDIN = 1024 * 1024;
 
@@ -94,11 +93,6 @@ const POST_BASH_HOOKS = [
     id: 'post:bash:pr-created',
     profiles: 'standard,strict',
     run: rawInput => runPrCreated(rawInput),
-  },
-  {
-    id: 'post:bash:build-complete',
-    profiles: 'standard,strict',
-    run: rawInput => runBuildComplete(rawInput),
   },
 ];
 

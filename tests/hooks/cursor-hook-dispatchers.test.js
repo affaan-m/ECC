@@ -434,30 +434,17 @@ if (test('afterFileEdit forwards user-visible console warnings', () => {
   }
 })) passed++; else failed++;
 
-if (test('afterShellExecution ignores text that only mentions a build', () => {
-  const result = runHook(AFTER_SHELL, { command: 'echo npm run build', output: '' });
-  assert.strictEqual(result.status, 0, result.stderr);
-  assert.doesNotMatch(result.stderr, /Build completed/);
-})) passed++; else failed++;
+if (test('afterShellExecution reports a created PR and no build notice', () => {
+  const pr = runHook(AFTER_SHELL, {
+    command: 'gh pr create --title "Test"',
+    output: 'https://github.com/owner/repo/pull/123',
+  });
+  assert.strictEqual(pr.status, 0, pr.stderr);
+  assert.match(pr.stderr, /PR created: https:\/\/github\.com\/owner\/repo\/pull\/123/);
 
-if (test('afterShellExecution ignores build text inside a quoted pipe', () => {
-  const result = runHook(AFTER_SHELL, { command: "printf 'foo|npm run build'", output: '' });
-  assert.strictEqual(result.status, 0, result.stderr);
-  assert.doesNotMatch(result.stderr, /Build completed/);
-})) passed++; else failed++;
-
-if (test('afterShellExecution ignores build text inside a quoted heredoc', () => {
-  const result = runHook(AFTER_SHELL, { command: "cat <<'EOF'\nnpm run build\nEOF", output: '' });
-  assert.strictEqual(result.status, 0, result.stderr);
-  assert.doesNotMatch(result.stderr, /Build completed/);
-})) passed++; else failed++;
-
-if (test('afterShellExecution recognizes build commands across shell boundaries', () => {
-  for (const command of ['cd app && npm run build', 'CI=1 npm run build', ' npm run build', 'cd app\nnpm run build', 'npm run build; echo done', 'npm run build|tee build.log']) {
-    const result = runHook(AFTER_SHELL, { command, output: '' });
-    assert.strictEqual(result.status, 0, result.stderr);
-    assert.match(result.stderr, /Build completed/, command);
-  }
+  const build = runHook(AFTER_SHELL, { command: 'npm run build', output: '' });
+  assert.strictEqual(build.status, 0, build.stderr);
+  assert.strictEqual(build.stderr, '');
 })) passed++; else failed++;
 
 if (test('afterFileEdit forwards user-visible design warnings', () => {

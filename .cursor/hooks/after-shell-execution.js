@@ -1,12 +1,11 @@
 #!/usr/bin/env node
-const { readStdin, hookEnabled, loadRuntimeModule } = require('./adapter');
+const { readStdin, hookEnabled } = require('./adapter');
 
 readStdin().then(raw => {
   try {
     const input = JSON.parse(raw || '{}');
     const cmd = String(input.command || input.args?.command || '');
     const output = String(input.output || input.result || '');
-    const { isBuildCommand } = loadRuntimeModule('scripts', 'hooks', 'build-command.js');
 
     if (hookEnabled('post:bash:pr-created', ['standard', 'strict']) && /\bgh\s+pr\s+create\b/.test(cmd)) {
       const m = output.match(/https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/\d+/);
@@ -16,10 +15,6 @@ readStdin().then(raw => {
         const pr = m[0].replace(/.+\/pull\/(\d+)/, '$1');
         console.error('[ECC] To review: gh pr review ' + pr + ' --repo ' + repo);
       }
-    }
-
-    if (hookEnabled('post:bash:build-complete', ['standard', 'strict']) && isBuildCommand(cmd)) {
-      console.error('[ECC] Build completed');
     }
   } catch {
     // noop

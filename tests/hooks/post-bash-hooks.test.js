@@ -1,5 +1,5 @@
 /**
- * Tests for post-bash-build-complete.js and post-bash-pr-created.js
+ * Tests for post-bash-pr-created.js
  *
  * Run with: node tests/hooks/post-bash-hooks.test.js
  */
@@ -8,7 +8,6 @@ const assert = require('assert');
 const path = require('path');
 const { spawnSync } = require('child_process');
 
-const buildCompleteScript = path.join(__dirname, '..', '..', 'scripts', 'hooks', 'post-bash-build-complete.js');
 const prCreatedScript = path.join(__dirname, '..', '..', 'scripts', 'hooks', 'post-bash-pr-created.js');
 
 function test(name, fn) {
@@ -40,126 +39,6 @@ function contextOf(stdout) {
 
 let passed = 0;
 let failed = 0;
-
-// ── post-bash-build-complete.js ──────────────────────────────────
-
-console.log('\nPost-Bash Build Complete Hook Tests');
-console.log('====================================\n');
-
-console.log('Build command detection:');
-
-if (test('additionalContext contains "Build completed" for npm run build command', () => {
-  const input = JSON.stringify({ tool_input: { command: 'npm run build' } });
-  const result = runScript(buildCompleteScript, input);
-  assert.strictEqual(result.status, 0, 'Should exit with code 0');
-  assert.ok(contextOf(result.stdout).includes('Build completed'), `additionalContext should contain "Build completed", got: ${result.stdout}`);
-  assert.strictEqual(result.stderr, '', 'stderr should be empty');
-})) passed++; else failed++;
-
-if (test('additionalContext contains "Build completed" for pnpm build command', () => {
-  const input = JSON.stringify({ tool_input: { command: 'pnpm build' } });
-  const result = runScript(buildCompleteScript, input);
-  assert.strictEqual(result.status, 0, 'Should exit with code 0');
-  assert.ok(contextOf(result.stdout).includes('Build completed'), `additionalContext should contain "Build completed", got: ${result.stdout}`);
-  assert.strictEqual(result.stderr, '', 'stderr should be empty');
-})) passed++; else failed++;
-
-if (test('additionalContext contains "Build completed" for yarn build command', () => {
-  const input = JSON.stringify({ tool_input: { command: 'yarn build' } });
-  const result = runScript(buildCompleteScript, input);
-  assert.strictEqual(result.status, 0, 'Should exit with code 0');
-  assert.ok(contextOf(result.stdout).includes('Build completed'), `additionalContext should contain "Build completed", got: ${result.stdout}`);
-  assert.strictEqual(result.stderr, '', 'stderr should be empty');
-})) passed++; else failed++;
-
-console.log('\nNon-build command detection:');
-
-if (test('no stderr message for npm test command', () => {
-  const input = JSON.stringify({ tool_input: { command: 'npm test' } });
-  const result = runScript(buildCompleteScript, input);
-  assert.strictEqual(result.status, 0, 'Should exit with code 0');
-  assert.strictEqual(result.stderr, '', 'stderr should be empty for non-build command');
-})) passed++; else failed++;
-
-if (test('no stderr message for ls command', () => {
-  const input = JSON.stringify({ tool_input: { command: 'ls -la' } });
-  const result = runScript(buildCompleteScript, input);
-  assert.strictEqual(result.status, 0, 'Should exit with code 0');
-  assert.strictEqual(result.stderr, '', 'stderr should be empty for non-build command');
-})) passed++; else failed++;
-
-if (test('no stderr message for git status command', () => {
-  const input = JSON.stringify({ tool_input: { command: 'git status' } });
-  const result = runScript(buildCompleteScript, input);
-  assert.strictEqual(result.status, 0, 'Should exit with code 0');
-  assert.strictEqual(result.stderr, '', 'stderr should be empty for non-build command');
-})) passed++; else failed++;
-
-if (test('no build notice when a command only mentions a build', () => {
-  const input = JSON.stringify({ tool_input: { command: 'echo npm run build' } });
-  const result = runScript(buildCompleteScript, input);
-  assert.strictEqual(result.status, 0, 'Should exit with code 0');
-  assert.strictEqual(result.stdout, input, 'Should pass through without a build notice');
-})) passed++; else failed++;
-
-if (test('no build notice inside a quoted pipe', () => {
-  const input = JSON.stringify({ tool_input: { command: "printf 'foo|npm run build'" } });
-  const result = runScript(buildCompleteScript, input);
-  assert.strictEqual(result.status, 0, 'Should exit with code 0');
-  assert.strictEqual(result.stdout, input, 'Quoted pipes must remain data');
-})) passed++; else failed++;
-
-if (test('no build notice inside a quoted heredoc', () => {
-  const input = JSON.stringify({ tool_input: { command: "cat <<'EOF'\nnpm run build\nEOF" } });
-  const result = runScript(buildCompleteScript, input);
-  assert.strictEqual(result.status, 0, 'Should exit with code 0');
-  assert.strictEqual(result.stdout, input, 'Heredoc text must remain data');
-})) passed++; else failed++;
-
-if (test('build detection stays bounded across blank lines', () => {
-  const input = JSON.stringify({ tool_input: { command: `cat <<'EOF'\n${'\n'.repeat(32000)}npm run build\nEOF` } });
-  const started = Date.now();
-  const result = runScript(buildCompleteScript, input);
-  const elapsed = Date.now() - started;
-  assert.strictEqual(result.status, 0, 'Should exit with code 0');
-  assert.strictEqual(result.stdout, input, 'Heredoc text must remain data');
-  assert.ok(elapsed < 1000, `expected bounded detection, took ${elapsed}ms`);
-})) passed++; else failed++;
-
-if (test('accepts compound and environment-prefixed build commands', () => {
-  for (const command of ['cd app && npm run build', 'CI=1 npm run build', ' npm run build', 'cd app\nnpm run build', 'npm run build; echo done', 'npm run build|tee build.log']) {
-    const input = JSON.stringify({ tool_input: { command } });
-    const result = runScript(buildCompleteScript, input);
-    assert.strictEqual(result.status, 0, 'Should exit with code 0');
-    assert.ok(contextOf(result.stdout).includes('Build completed'), command);
-  }
-})) passed++; else failed++;
-
-console.log('\nStdout pass-through:');
-
-if (test('stdout carries the notice instead of the input for build command', () => {
-  const input = JSON.stringify({ tool_input: { command: 'npm run build' } });
-  const result = runScript(buildCompleteScript, input);
-  assert.ok(contextOf(result.stdout).includes('Build completed'));
-})) passed++; else failed++;
-
-if (test('stdout passes through input for non-build command', () => {
-  const input = JSON.stringify({ tool_input: { command: 'npm test' } });
-  const result = runScript(buildCompleteScript, input);
-  assert.strictEqual(result.stdout, input, 'stdout should be the original input');
-})) passed++; else failed++;
-
-if (test('stdout passes through input for invalid JSON', () => {
-  const input = 'not valid json';
-  const result = runScript(buildCompleteScript, input);
-  assert.strictEqual(result.stdout, input, 'stdout should be the original input');
-})) passed++; else failed++;
-
-if (test('stdout passes through empty input', () => {
-  const input = '';
-  const result = runScript(buildCompleteScript, input);
-  assert.strictEqual(result.stdout, input, 'stdout should be the original input');
-})) passed++; else failed++;
 
 // ── post-bash-pr-created.js ──────────────────────────────────────
 
