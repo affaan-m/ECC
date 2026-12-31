@@ -189,7 +189,11 @@ const EXT_TO_LANG = {
 
 const matchedLangs = new Map();
 if (input.language) {
-  const rawLang = String(input.language).toLowerCase();
+  // Normalize names ending in punctuation (including versions like C++17)
+  // before matching reviewer keys at word boundaries.
+  const rawLang = String(input.language).toLowerCase()
+    .replace(/\bc\+\+\d*(?!\w)/g, 'cpp')
+    .replace(/\b([cf])#\d*(?!\w)/g, '$1sharp');
   if (LANGUAGE_REVIEWER[rawLang]) {
     matchedLangs.set(LANGUAGE_REVIEWER[rawLang], rawLang);
   } else {

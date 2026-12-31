@@ -55,3 +55,25 @@ test('orch-review keeps the first report on a severity tie', async () => {
   assert.equal(result.blocking[0].proof, blocker.proof);
   assert.deepEqual(result.blocking[0].dimensions, ['quality', 'lang:javascript']);
 });
+
+for (const [language, changedFiles, expected] of [
+  ['C++', undefined, ['cpp']],
+  ['C#', undefined, ['csharp']],
+  ['F#', undefined, ['fsharp']],
+  ['C++17 (Qt) and Python', undefined, ['cpp', 'python']],
+  ['C#12 / F#8', undefined, ['csharp', 'fsharp']],
+  ['C# / f#', ['Program.cs'], ['csharp', 'fsharp']],
+  ['C, F, abc++, C++foo and C#tag', undefined, []]
+]) {
+  test(`orch-review selects each language reviewer once for ${language}`, async () => {
+    const reviewers = [];
+    async function agent(prompt, { agentType }) {
+      reviewers.push(agentType);
+      return { verdict: 'APPROVE', findings: [] };
+    }
+    const args = { diff: '+return total;', language, changedFiles };
+    await review(args, agent, tasks => Promise.all(tasks.map(run => run())), () => {});
+    const wanted = ['ecc:code-reviewer', ...expected.map(key => `ecc:${key}-reviewer`)];
+    assert.deepEqual(reviewers.sort(), wanted.sort());
+  });
+}
