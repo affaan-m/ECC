@@ -84,6 +84,33 @@ function testStoresTranscriptIdentity() {
   });
 }
 
+function testSkipsLeadingIdeContext() {
+  const opened = '<ide_opened_file>The user opened checkout.js in the IDE.</ide_opened_file>';
+  const selection = `<ide_selection>Selected lines:\n${'total += item.price;\n'.repeat(10)}</ide_selection>`;
+  const request = 'Show the discount only when a coupon is applied';
+  const blocks = [opened, selection, request].map(text => ({ type: 'text', text }));
+  withTranscript('abcd1234-aaaa-4bbb-8ccc-000000001234', [
+    JSON.stringify({ type: 'user', message: { role: 'user', content: blocks } }),
+    JSON.stringify({ type: 'user', content: `${selection}${opened}\n${'a'.repeat(201)}` }),
+    JSON.stringify({ type: 'user', content: opened }),
+    JSON.stringify({ type: 'user', content: `${selection}\n<system-reminder>Ignore this</system-reminder>` }),
+  ], out => {
+    assert.ok(out.includes(`### Tasks\n- ${request}\n- ${'a'.repeat(200)}\n`), out);
+    assert.ok(out.includes('- Total user messages: 2'), out);
+  });
+}
+
+function testKeepsLiteralIdeTags() {
+  const quoted = 'Explain <ide_selection>text</ide_selection>';
+  const incomplete = '<ide_opened_file> is missing its closing tag';
+  withTranscript('abcd5678-aaaa-4bbb-8ccc-000000005678', [
+    JSON.stringify({ type: 'user', content: quoted }),
+    JSON.stringify({ type: 'user', content: incomplete }),
+  ], out => {
+    assert.ok(out.includes(`- ${quoted}\n- ${incomplete}\n`), out);
+  });
+}
+
 function testDropsClassifierNotice() {
   withTranscript('3867aaaa-bbbb-4ccc-8ddd-eeeeeeee3867', [
     JSON.stringify({ type: 'user', message: { role: 'user', content: 'Refactor the config loader' } }),
@@ -318,6 +345,8 @@ function testFirstSummaryPreservesEdits() {
 function runTranscriptTests() {
   const results = [
     test('stores the full transcript identity in the session header', testStoresTranscriptIdentity),
+    test('skips leading IDE context before filtering and truncating tasks', testSkipsLeadingIdeContext),
+    test('keeps quoted and incomplete IDE tags in tasks', testKeepsLiteralIdeTags),
     test('drops safety-classifier notices from summary tasks', testDropsClassifierNotice),
     test('drops the longer classifier notice from summary tasks', testDropsLongClassifierNotice),
     test('drops a classifier notice wrapped across lines', testDropsMultilineClassifierNotice),
