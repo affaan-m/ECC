@@ -113,7 +113,7 @@ function addCall(timeline, name, site, position, trusted) {
 }
 
 function addInvocation(timeline, name, site, position) {
-  timeline.invocations.push(Object.freeze({ name, owner: site.owner?.name ?? null, position }));
+  timeline.invocations.push(Object.freeze({ name, site, owner: site.owner?.name ?? null, position }));
 }
 
 // Give each name the position of the first seed that reaches it.
@@ -235,6 +235,52 @@ function valueWhileInvoked(work, view, range) {
   return { hasValue: atFirst.hasValue || meanwhile, isUnbound: atFirst.isUnbound };
 }
 
+function groupInvocations(invocations) {
+  const byName = new Map();
+  for (const invocation of invocations) {
+    if (byName.has(invocation.name)) byName.get(invocation.name).push(invocation);
+    else byName.set(invocation.name, [invocation]);
+  }
+  return byName;
+}
+
+// A body also reads the scopes it is invoked from, through any number of
+// callers. Those around its definition are left to `valueWhileInvoked`. This
+// collects the blocks bound there before each invocation, and says whether a
+// value was assigned.
+function callersAssignValue(work, call, events) {
+  const candidates = events.filter(event => !call.site.scope.startsWith(event.scope));
+  work.steps += events.length + 1;
+  if (candidates.length === 0) return false;
+
+  let hasValue = false;
+  const { name: owner } = call.site.owner;
+  const seen = new Set([owner]);
+  const pending = [owner];
+  while (pending.length > 0) {
+    for (const { site, position, owner: caller } of work.invocations.get(pending.pop()) || []) {
+      work.steps += candidates.length;
+      if (work.steps > MAX_ORDER_STEPS) return true;
+      for (const event of candidates) {
+        if (!site.scope.startsWith(event.scope) || comparePositions(event.position, position) >= 0) continue;
+        if (event.definition) work.definitions.add(event.definition);
+        else hasValue = true;
+      }
+      if (caller === null || seen.has(caller)) continue;
+      seen.add(caller);
+      pending.push(caller);
+    }
+  }
+  return hasValue;
+}
+
+// The same answer for every call to a variable at one place in a body.
+function callerValue(work, call, events) {
+  const key = JSON.stringify([call.name, call.site.scope, call.site.owner.name]);
+  if (!work.callers.has(key)) work.callers.set(key, callersAssignValue(work, call, events));
+  return work.callers.get(key);
+}
+
 // Every value the call can find. The body's own bindings come before those of
 // the scopes around it.
 function valueAt(work, call, events, ranges) {
@@ -249,8 +295,11 @@ function valueAt(work, call, events, ranges) {
   const range = ranges.get(owner.name) ?? { min: END_POSITION, max: END_POSITION };
   const outer = valueWhileInvoked(work, viewFor(work, events, call, 'outer',
     event => !inBody(event) && isVisible(event)), range);
-  if (own.isUnbound) return outer;
-  return { hasValue: outer.hasValue || own.hasValue, isUnbound: false };
+  const hasCallerValue = callerValue(work, call, events);
+  return {
+    hasValue: outer.hasValue || own.hasValue || hasCallerValue,
+    isUnbound: own.isUnbound && outer.isUnbound,
+  };
 }
 
 /**
@@ -258,7 +307,13 @@ function valueAt(work, call, events, ranges) {
  * known block may run something else, and whether the work ran out.
  */
 function evaluateCalls(timeline) {
-  const work = { steps: 0, views: new Map(), definitions: new Set() };
+  const work = {
+    steps: 0,
+    views: new Map(),
+    callers: new Map(),
+    invocations: groupInvocations(timeline.invocations),
+    definitions: new Set(),
+  };
   const { definitions } = work;
   let unbound = false;
   if (timeline.calls.length === 0) return { definitions, unbound, exceeded: false };

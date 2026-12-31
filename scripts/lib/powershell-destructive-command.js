@@ -3046,65 +3046,44 @@ function bindBlockDefinitions(state, deferredFunctions, depth, blockDepth) {
   return definitions;
 }
 
-function scanPowerShell(command, depth, findings, analysis = null, options = {}, scanState = null) {
-  const raw = normalizeSmartQuotes(command);
-  if (!raw.trim()) return;
-
-  const state = scanState || createScanState();
-  // Blocks are scanned before the statements around them, so past the original
-  // budget a recorded scalar or alias is reported: its order is not known.
-  // Re-parsed text (iex, aliases) shares this state and stays inside its blocks.
-  const enclosingBlockDepth = state.blockDepth;
+// Points the shared state at one level of text. Text that is not cut from the
+// level around it runs where that level is. `leave` restores that level.
+function enterScanLevel(state, options) {
+  const { blockDepth: enclosingBlockDepth, site: enclosingSite, position: enclosingPosition } = state;
   const blockDepth = options.blockDepth ?? enclosingBlockDepth;
-  state.blockDepth = blockDepth;
-  const pastSharedBudget = depth + blockDepth > MAX_SCAN_DEPTH;
-  // Text that is not cut from the level around it runs where that level is.
-  const enclosingSite = state.site;
-  const enclosingPosition = state.position;
   const site = options.site ?? payloadSite(enclosingSite, enclosingPosition ?? positionAt(enclosingSite, 0));
+  state.blockDepth = blockDepth;
   state.site = site;
   state.position = null;
+  const leave = () => {
+    state.blockDepth = enclosingBlockDepth;
+    state.site = enclosingSite;
+    state.position = enclosingPosition;
+  };
+  return { blockDepth, site, leave };
+}
 
-  const hereStringExpressions = [];
-  const hereStringOffsets = [];
-  const normalizedHereStrings = normalizeHereStrings(raw, hereStringExpressions, state.stopParsing, hereStringOffsets);
-  const withoutComments = stripPowerShellComments(normalizedHereStrings);
-  if (collectStaticScalarAssignments(withoutComments, state) && pastSharedBudget) {
-    findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
-  }
-  // Where each dropped backtick was, so that bindings and calls are both
-  // counted in the text before backticks were dropped.
-  const dropped = [];
-  const unquoted = maskQuotedStrings(withoutComments, dropped);
-  scanInvokeScriptCalls(withoutComments, unquoted, depth, findings, analysis, state);
-  scanStaticDotNetCalls(unquoted, findings, state);
-  hereStringExpressions.forEach((payload, index) => {
-    const literal = payloadSite(site, positionAt(site, hereStringOffsets[index]));
-    const payloadOptions = { executeBareScriptBlocks: true, site: nestedSite(literal, 0, 'branch') };
-    addNestedScan(payload, depth, findings, analysis, payloadOptions, state);
+function scanHereStringExpressions(expressions, offsets, level) {
+  const { depth, findings, analysis, state, site } = level;
+  expressions.forEach((payload, index) => {
+    const literal = payloadSite(site, positionAt(site, offsets[index]));
+    const options = { executeBareScriptBlocks: true, site: nestedSite(literal, 0, 'branch') };
+    addNestedScan(payload, depth, findings, analysis, options, state);
   });
+}
 
-  const {
-    bodies, deferredFunctions, outer, loopBodyEnds, rescannedRanges, childRanges, grown,
-  } = extractExecutableContainers(withoutComments, {
-    ...options,
-    staticScalars: state.staticScalars,
-    loops: state.loops,
-    stopParsing: state.stopParsing,
-  });
-  // An assignment on the line of a loop body is a statement too.
-  if (loopBodyEnds.length > 0 &&
-    collectStaticScalarAssignments(endLoopBodies(withoutComments, loopBodyEnds), state) && pastSharedBudget) {
-    findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
-  }
-  const assignments = loopBodyEnds.length > 0
-    ? maskQuotedStrings(endLoopBodies(withoutComments, loopBodyEnds))
-    : unquoted;
+// Records what this level's text binds and calls.
+function recordLevelBindings(containers, text, toSource, level) {
+  const { depth, state, blockDepth } = level;
+  const { deferredFunctions, outer, rescannedRanges, childRanges } = containers;
   const definitions = bindBlockDefinitions(state, deferredFunctions, depth, blockDepth + 1);
-  const toSource = containerSourceOffsets(grown);
   recordValueBindings(state, outer, toSource, deferredFunctions);
-  registerDeferredBindings(state, definitions, assignments, dropped, childRanges);
-  recordInvokedBlockVariables(unquoted, state, dropped, rescannedRanges);
+  registerDeferredBindings(state, definitions, text.assignments, text.dropped, childRanges);
+  recordInvokedBlockVariables(text.unquoted, state, text.dropped, rescannedRanges);
+}
+
+function scanContainerBodies(bodies, level) {
+  const { depth, findings, analysis, state, blockDepth, site } = level;
   for (const entry of bodies) {
     const entrySite = entry.pinned
       ? nestedSite(payloadSite(site, positionAt(site, entry.offset)), 0, 'branch')
@@ -3116,21 +3095,53 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
       addNestedScan(entry.body, depth, findings, analysis, { ...entry.options, blockDepth, site: entrySite }, state);
     }
   }
+}
 
-  const scan = {
-    depth,
-    findings,
-    analysis,
-    state,
-    pastSharedBudget,
-    positionOf: tokens => positionAt(site, toSource(tokens.start)),
+function scanPowerShell(command, depth, findings, analysis = null, options = {}, scanState = null) {
+  const raw = normalizeSmartQuotes(command);
+  if (!raw.trim()) return;
+
+  const state = scanState || createScanState();
+  const { blockDepth, site, leave } = enterScanLevel(state, options);
+  const level = { depth, findings, analysis, state, blockDepth, site };
+  // Blocks are scanned before the statements around them, so past the original
+  // budget a recorded scalar or alias is reported: its order is not known.
+  // Re-parsed text (iex, aliases) shares this state and stays inside its blocks.
+  const pastSharedBudget = depth + blockDepth > MAX_SCAN_DEPTH;
+  const collectScalars = text => {
+    if (collectStaticScalarAssignments(text, state) && pastSharedBudget) findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
   };
-  for (const statement of parseStatements(outer)) {
-    scanStatement(statement, scan);
+
+  const hereStringExpressions = [];
+  const hereStringOffsets = [];
+  const normalizedHereStrings = normalizeHereStrings(raw, hereStringExpressions, state.stopParsing, hereStringOffsets);
+  const withoutComments = stripPowerShellComments(normalizedHereStrings);
+  collectScalars(withoutComments);
+  // Where each dropped backtick was, so that bindings and calls are both
+  // counted in the text before backticks were dropped.
+  const dropped = [];
+  const unquoted = maskQuotedStrings(withoutComments, dropped);
+  scanInvokeScriptCalls(withoutComments, unquoted, depth, findings, analysis, state);
+  scanStaticDotNetCalls(unquoted, findings, state);
+  scanHereStringExpressions(hereStringExpressions, hereStringOffsets, level);
+
+  const { staticScalars, loops, stopParsing } = state;
+  const containers = extractExecutableContainers(withoutComments, { ...options, staticScalars, loops, stopParsing });
+  // An assignment on the line of a loop body is a statement too.
+  let assignments = unquoted;
+  if (containers.loopBodyEnds.length > 0) {
+    const ended = endLoopBodies(withoutComments, containers.loopBodyEnds);
+    collectScalars(ended);
+    assignments = maskQuotedStrings(ended);
   }
-  state.blockDepth = enclosingBlockDepth;
-  state.site = enclosingSite;
-  state.position = enclosingPosition;
+  const toSource = containerSourceOffsets(containers.grown);
+  recordLevelBindings(containers, { assignments, unquoted, dropped }, toSource, level);
+  scanContainerBodies(containers.bodies, level);
+
+  const positionOf = tokens => positionAt(site, toSource(tokens.start));
+  const scan = { depth, findings, analysis, state, pastSharedBudget, positionOf };
+  for (const statement of parseStatements(containers.outer)) scanStatement(statement, scan);
+  leave();
 }
 
 function invocationIndexes(state, commandName) {

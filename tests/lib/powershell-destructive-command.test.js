@@ -797,6 +797,34 @@ test('a block handed to Sort-Object or Select-Object does not hide a stored dele
   }
 });
 
+test('a call in a body finds the values of the scopes that invoke the body', () => {
+  const outer = '$b = { Get-Date }\n';
+  const callee = 'function g { & $b }\n';
+  for (const rest of [
+    'function f { $b = $env:P; g }\nfunction g { & $b }\nf',
+    `${callee}function f { $b = $env:P; g }\nf`,
+    `${callee}function f { $b = $env:P; h }\nfunction h { g }\nf`,
+    `${callee}& { $b = $env:P; g }`,
+    `${callee}& { $b = $env:P; & { g } }`,
+    '$g = { & $b }\n& { $b = $env:P; & $g }',
+  ]) {
+    for (const loop of ['', 'foreach ($x in 1) { $x }\n']) {
+      expectRules(`${loop}${outer}${rest}`, [RULES.DYNAMIC_EXECUTION]);
+    }
+  }
+  for (const caller of ['function f { $b = { Remove-Item -Force C:/tmp/demo }; g }\nf', '& { $b = { Remove-Item -Force C:/tmp/demo }; g }']) {
+    expectRules(`${outer}${callee}${caller}`, [RULES.REMOVE_FORCE]);
+  }
+  for (const rest of [
+    `${callee}g`,
+    `${callee}function f { $b = { Get-Item x }; g }\nf`,
+    `${callee}function f { $c = $env:P; g }\nf`,
+    `${callee}& { g; $b = $env:P }`,
+    `${callee}function f { $b = $env:P }\nf; g`,
+    'function g { $b = { Get-Date }; & $b }\nfunction f { $b = $env:P; g }\nf',
+  ]) expectSafe(`${outer}${rest}`);
+});
+
 test('leaves the blocks that commands take as data inert', () => {
   const block = '{ Remove-Item -Force C:/tmp/demo }';
   for (const statement of [

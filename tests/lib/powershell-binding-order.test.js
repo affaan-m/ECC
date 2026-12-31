@@ -144,6 +144,23 @@ test('a body invoked by a body is read where the outer one is invoked', () => {
   assertResult(timeline, [later], true);
 });
 
+test('a body reads the scopes it is invoked from', () => {
+  const run = (valueOffset, invokeOffset) => {
+    const timeline = createBindingTimeline();
+    const known = block(timeline, '$b', 0);
+    const body = bodySite(ROOT_SITE, 20, 'g');
+    const caller = nestedSite(ROOT_SITE, 60, 'child');
+    call(timeline, '$b', 5, body);
+    value(timeline, '$b', valueOffset, caller);
+    addInvocation(timeline, 'g', caller, positionAt(caller, invokeOffset));
+    return { timeline, known };
+  };
+  const before = run(1, 9);
+  assertResult(before.timeline, [before.known], true);
+  const after = run(9, 1);
+  assertResult(after.timeline, [after.known], false);
+});
+
 test('a command handed to another process keeps its bindings', () => {
   const timeline = createBindingTimeline();
   const other = processSite(payloadSite(ROOT_SITE, [10]), [10]);

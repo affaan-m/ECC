@@ -325,7 +325,8 @@ if (test('configured PowerShell hooks deny an early or replaced script block cal
     const unsafe = [
       '$b = $env:P\n& $b -Force C:/tmp/demo\nforeach ($x in 1) { $x }\n$b = { Get-Date }',
       '`a`a`a`a;$b={1};$b=$env:P;& $b',
-      '$b = { Remove-Item -Force C:/tmp/demo }\n& { $b = { Get-Date } }\n& $b'
+      '$b = { Remove-Item -Force C:/tmp/demo }\n& { $b = { Get-Date } }\n& $b',
+      '$b = { Get-Date }\nfunction f { $b = $env:P; g }\nfunction g { & $b }\nf'
     ];
     const benign = '$b = { Get-Date }\nforeach ($x in 1) { $x }\n& $b';
 
