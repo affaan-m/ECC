@@ -8,6 +8,7 @@ import pytest
 from llm.cli.selector import interactive_select, save_config
 from llm.core.types import LLMInput, Message, ProviderType, Role
 from llm.providers import (
+    AIAPINetworkProvider,
     AnubisRouterProvider,
     AstraflowCNProvider,
     AstraflowProvider,
@@ -62,6 +63,11 @@ class TestGetProvider:
         provider = get_provider("minimax")
         assert isinstance(provider, MiniMaxProvider)
         assert provider.provider_type == ProviderType.MINIMAX
+
+    def test_get_aiapi_network_provider(self):
+        provider = get_provider("aiapi_network")
+        assert isinstance(provider, AIAPINetworkProvider)
+        assert provider.provider_type == ProviderType.AIAPI_NETWORK
 
     def test_get_provider_by_enum(self):
         provider = get_provider(ProviderType.CLAUDE)
@@ -138,7 +144,7 @@ class TestSelectedModel:
         monkeypatch.chdir(tmp_path)
         for name in (
             "LLM_PROVIDER", "LLM_MODEL", "OLLAMA_MODEL", "ATLAS_MODEL",
-            "ANUBIS_ROUTER_MODEL", "ASTRAFLOW_MODEL", "ASTRAFLOW_CN_MODEL",
+            "ANUBIS_ROUTER_MODEL", "ASTRAFLOW_MODEL", "ASTRAFLOW_CN_MODEL", "AIAPI_NETWORK_MODEL",
         ):
             # save_config(persist=True) writes os.environ directly; restore it after each test.
             monkeypatch.setenv(name, "")
@@ -185,6 +191,7 @@ class TestSelectedModel:
         ("ollama", "OLLAMA_MODEL"),
         ("anubis_router", "ANUBIS_ROUTER_MODEL"),
         ("atlas", "ATLAS_MODEL"),
+        ("aiapi_network", "AIAPI_NETWORK_MODEL"),
         ("astraflow", "ASTRAFLOW_MODEL"),
         ("astraflow_cn", "ASTRAFLOW_CN_MODEL"),
         ("astraflow_cn", "ASTRAFLOW_MODEL"),

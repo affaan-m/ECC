@@ -23,6 +23,7 @@ class ProviderType(str, Enum):
     ASTRAFLOW_CN = "astraflow_cn"
     ATLAS = "atlas"
     MINIMAX = "minimax"
+    AIAPI_NETWORK = "aiapi_network"
 
 
 @dataclass(frozen=True)

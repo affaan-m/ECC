@@ -120,6 +120,7 @@ def interactive_select(
             ("openai", "OpenAI GPT (4o, 4o-mini, 3.5-turbo)"),
             ("ollama", "Local Ollama models"),
             ("anubis_router", "Anubis Router (Claude, GPT, Gemini and DeepSeek with one key)"),
+            ("aiapi_network", "AI API (aiapi.network), hosted third-party gateway"),
         ]
 
     if models_per_provider is None:
@@ -150,6 +151,11 @@ def interactive_select(
                 ("openai/gpt-6.1-sol", "GPT-6.1 Sol - OpenAI"),
                 ("google/gemini-4-hydrogen", "Gemini 4 Hydrogen - Google"),
                 ("deepseek/deepseek-v4.1-flash", "DeepSeek V4.1 Flash - DeepSeek"),
+            ],
+            "aiapi_network": [
+                ("deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
+                ("glm-5.3-flash", "GLM 5.3 Flash"),
+                ("gpt-6.1-terra", "GPT-6.1 Terra"),
             ],
         }
 

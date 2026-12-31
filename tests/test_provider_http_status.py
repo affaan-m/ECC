@@ -14,6 +14,7 @@ from llm.core.interface import (
     RateLimitError,
 )
 from llm.core.types import LLMInput
+from llm.providers.aiapi_network import AIAPINetworkProvider
 from llm.providers.anubis_router import AnubisRouterProvider
 from llm.providers.astraflow import AstraflowCNProvider, AstraflowProvider
 from llm.providers.atlas import AtlasProvider
@@ -29,6 +30,7 @@ PROVIDERS = [
     AstraflowProvider,
     AstraflowCNProvider,
     AtlasProvider,
+    AIAPINetworkProvider,
 ]
 ProviderT = TypeVar("ProviderT", bound=LLMProvider)
 
