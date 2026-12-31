@@ -91,6 +91,23 @@ function runTests() {
     assert.ok(!renderMarkdown('    ## Example').includes('<h2'));
   })) passed++; else failed++;
 
+  if (test('an indented heading at the content column stays inside its list item', () => {
+    assert.strictEqual(
+      renderMarkdown('- Task\n  ## Details\n  Continue\n- Next'),
+      '<ul>\n<li>Task\n## Details\nContinue</li>\n<li>Next</li>\n</ul>'
+    );
+    assert.strictEqual(
+      renderMarkdown('- Parent\n  - Child\n ## Top\n- Next'),
+      '<ul>\n<li>Parent\n<ul>\n<li>Child</li>\n</ul>\n</li>\n</ul>\n<h2 id="top">Top</h2>\n<ul>\n<li>Next</li>\n</ul>'
+    );
+  })) passed++; else failed++;
+
+  if (test('an indented heading with a long space run stays linear', () => {
+    const started = Date.now();
+    renderMarkdown('Intro\n  # x' + ' '.repeat(64000) + '\u2028x');
+    assert.ok(Date.now() - started < 1000, `Took ${Date.now() - started} ms`);
+  })) passed++; else failed++;
+
   if (test('heading supports inline formatting, slug ignores markers', () => {
     assert.strictEqual(
       renderMarkdown('## Rollout **Plan**'),

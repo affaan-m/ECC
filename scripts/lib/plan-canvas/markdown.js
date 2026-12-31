@@ -16,7 +16,7 @@ const TOKEN_CLOSE = '\uE001';
 const TOKEN_RE = new RegExp(TOKEN_OPEN + '(\\d+)' + TOKEN_CLOSE, 'g');
 const STRIP_RE = new RegExp('[' + TOKEN_OPEN + TOKEN_CLOSE + ']', 'g');
 
-const HEADING_RE = /^ {0,3}(#{1,6})\s+(.+?)\s*$/;
+const HEADING_RE = /^ {0,3}(#{1,6})\s+(.+)$/;
 const LIST_ITEM_RE = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const FENCE_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
 // Use markdown-it's per-table limit on the number of empty cells we add.
@@ -315,9 +315,26 @@ function endsParagraph(line, nextLine) {
 // marker of its own and goes on with the item above it.
 function readListItems(lines, start) {
   const isItem = (line) => LIST_ITEM_RE.test(line);
-  const isWrapped = (line, next) => line.trim() !== '' && !startsBlock(line, next);
-  let end = start + 1;
-  while (end < lines.length && (isItem(lines[end]) || isWrapped(lines[end], lines[end + 1]))) end += 1;
+  const openItems = [];
+  const noteItem = (line) => {
+    const match = line.match(LIST_ITEM_RE);
+    const indent = match[1].length;
+    while (openItems.length && openItems.at(-1).indent >= indent) openItems.pop();
+    openItems.push({ indent, contentColumn: match[0].length - match[3].length });
+  };
+  const isWrapped = (line, next) => {
+    if (!line.trim()) return false;
+    if (!startsBlock(line, next)) return true;
+    if (!HEADING_RE.test(line)) return false;
+    const indent = line.match(/^ */)[0].length;
+    return openItems.some(item => item.contentColumn <= indent);
+  };
+  let end = start;
+  while (end < lines.length) {
+    if (isItem(lines[end])) noteItem(lines[end]);
+    else if (end === start || !isWrapped(lines[end], lines[end + 1])) break;
+    end += 1;
+  }
 
   const run = lines.slice(start, end);
   const markers = run.flatMap((line, index) => (isItem(line) ? [index] : []));
@@ -389,8 +406,9 @@ function renderBlocks(text, ids) {
     const heading = line.match(HEADING_RE);
     if (heading) {
       const level = heading[1].length;
-      out.push('<h' + level + ' id="' + headingId(heading[2], ids) + '">' +
-        renderInline(heading[2]) + '</h' + level + '>');
+      const headingText = heading[2].trimEnd();
+      out.push('<h' + level + ' id="' + headingId(headingText, ids) + '">' +
+        renderInline(headingText) + '</h' + level + '>');
       i += 1;
       continue;
     }
