@@ -262,8 +262,38 @@ function maybeGenerateLlmSummary(transcriptPath, summary) {
   return llmSummary;
 }
 
-function summaryBlockFor(summary, llmSummary) {
-  return llmSummary ? `${SUMMARY_START_MARKER}\n${llmSummary}\n${SUMMARY_END_MARKER}` : buildSummaryBlock(summary);
+/**
+ * The LLM summary already stored in the session file, if any. Pre-compact
+ * tags its summary `<!-- LLM_SUMMARY:pre-compact:HH:MM -->` and the periodic
+ * summary below is tagged the same way, so a later Stop that produces no new
+ * LLM summary can keep the stored text instead of replacing the whole block
+ * with the mechanical task list. Only the text above the tag is kept; the
+ * mechanical part below it is rebuilt on every Stop.
+ */
+function extractPreservedLlmSummary(content) {
+  const blockPattern = new RegExp(
+    `${escapeRegExp(SUMMARY_START_MARKER)}\\r?\\n([\\s\\S]*?)\\r?\\n(<!-- LLM_SUMMARY:[^>]*-->)\\r?\\n[\\s\\S]*?${escapeRegExp(SUMMARY_END_MARKER)}`
+  );
+  const match = content.match(blockPattern);
+  if (!match) return null;
+  const text = match[1].trim();
+  return text ? { text, tag: match[2] } : null;
+}
+
+function summaryBlockFor(summary, llmSummary, preserved = null) {
+  const mechanical = summary ? buildSummarySection(summary).trim() : '';
+  if (llmSummary && llmSummary.trim()) {
+    const block = `${llmSummary.trim()}\n<!-- LLM_SUMMARY:session-end -->`;
+    const body = mechanical ? `${block}\n\n${mechanical}` : block;
+    return `${SUMMARY_START_MARKER}\n${body}\n${SUMMARY_END_MARKER}`;
+  }
+  if (preserved) {
+    const body = mechanical
+      ? `${preserved.text}\n${preserved.tag}\n\n${mechanical}`
+      : `${preserved.text}\n${preserved.tag}`;
+    return `${SUMMARY_START_MARKER}\n${body}\n${SUMMARY_END_MARKER}`;
+  }
+  return buildSummaryBlock(summary);
 }
 
 /**
@@ -317,7 +347,10 @@ function updateSessionFile(sessionFile, { today, currentTime, metadata, summary,
   }
 
   if (summary && updatedContent) {
-    updatedContent = replaceSummaryBlock(updatedContent, summaryBlockFor(summary, llmSummary));
+    // No new LLM summary this Stop: keep the stored one (pre-compact or
+    // periodic) and only refresh the mechanical part below its tag.
+    const preserved = llmSummary ? null : extractPreservedLlmSummary(updatedContent);
+    updatedContent = replaceSummaryBlock(updatedContent, summaryBlockFor(summary, llmSummary, preserved));
   }
 
   if (updatedContent) {
