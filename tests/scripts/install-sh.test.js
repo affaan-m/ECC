@@ -12,7 +12,11 @@ const { spawn } = require('child_process');
 const SCRIPT = path.join(__dirname, '..', '..', 'install.sh');
 const CHILD_LIMITS = Object.freeze({ timeout: 10000, termGrace: 100, closeGrace: 500, maxBytes: 1024 * 1024 });
 const FIXTURE_LIMITS = Object.freeze({ ...CHILD_LIMITS, maxBytes: 65536 });
-const STALL_LIMITS = Object.freeze({ ...FIXTURE_LIMITS, timeout: 500 });
+const STALL_MS = 500;
+// A stall fixture writes once it is ready and is timed from that first output,
+// so startup on a loaded runner cannot use up the deadline. `timeout` still
+// bounds every child from spawn.
+const STALL_LIMITS = Object.freeze({ ...FIXTURE_LIMITS, timeoutAfterOutput: STALL_MS });
 const CHILD_PATH = [path.dirname(process.execPath), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(path.delimiter);
 
 function createTempDir(prefix) {
@@ -80,6 +84,9 @@ function runChild(binary, args, options, limits = CHILD_LIMITS) {
     let timedOut = false;
     let outputLimit = false;
     let forcedPipeClose = false;
+    let outputSeen = false;
+    let expiredBy = null;
+    let terminatedAt = null;
     let bytes = 0;
     const stdout = [];
     const stderr = [];
@@ -96,12 +103,13 @@ function runChild(binary, args, options, limits = CHILD_LIMITS) {
       const result = {
         code, status, signal, errorCode: spawnError && spawnError.code,
         errorMessage: spawnError && spawnError.message,
-        timedOut, outputLimit, forcedPipeClose, closed, reaped: exited,
+        timedOut, expiredBy, outputLimit, forcedPipeClose, closed, reaped: exited,
         pid: child && child.pid, signalErrors, elapsedMs: Date.now() - started,
+        shutdownMs: terminatedAt === null ? null : Date.now() - terminatedAt,
         stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8'),
       };
       result.diagnostic = JSON.stringify({
-        status, signal, errorCode: result.errorCode, timedOut, outputLimit,
+        status, signal, errorCode: result.errorCode, timedOut, expiredBy, outputLimit,
         forcedPipeClose, closed, reaped: exited, signalErrors,
       });
       resolve(result);
@@ -118,6 +126,7 @@ function runChild(binary, args, options, limits = CHILD_LIMITS) {
     const terminate = () => {
       if (terminating || settled) return;
       terminating = true;
+      terminatedAt = Date.now();
       sendSignal('SIGTERM');
       later(() => {
         // Do not cancel escalation on leader exit or early pipe closure.
@@ -134,7 +143,10 @@ function runChild(binary, args, options, limits = CHILD_LIMITS) {
         }, limits.closeGrace);
       }, limits.termGrace);
     };
+    const expire = by => () => { timedOut = true; expiredBy = expiredBy || by; terminate(); };
     const capture = target => data => {
+      if (!outputSeen && !terminating && limits.timeoutAfterOutput) later(expire('output'), limits.timeoutAfterOutput);
+      outputSeen = true;
       const remaining = limits.maxBytes - bytes;
       const part = data.subarray(0, Math.max(0, remaining));
       if (part.length) target.push(part);
@@ -168,7 +180,7 @@ function runChild(binary, args, options, limits = CHILD_LIMITS) {
       closed = true;
       if (!terminating || hardKillSent) finish();
     });
-    later(() => { timedOut = true; terminate(); }, limits.timeout);
+    later(expire('spawn'), limits.timeout);
     child.stdin.end();
   });
 }
@@ -285,24 +297,54 @@ function lifecycleCases(runner = runChild, probe = classifyProbe, finish = finis
       const result = await inertChild(runner,
         "process.on('SIGTERM', () => {}); console.log(process.pid); setInterval(() => {}, 1000);", [], STALL_LIMITS);
       assert.strictEqual(result.timedOut, true);
+      assert.strictEqual(result.expiredBy, 'output', result.diagnostic);
       assert.strictEqual(result.signal, 'SIGKILL');
       assert.strictEqual(result.reaped, true);
       assert.strictEqual(result.forcedPipeClose, false);
       assert.notStrictEqual(result.code, 0);
-      assert.ok(result.elapsedMs < 2000, result.diagnostic);
+      assert.ok(result.shutdownMs < 1500, result.diagnostic);
+      await assertGone(Number(result.stdout.trim()));
+    }],
+    ['a stall deadline starts at the first output, so slow startup cannot use it up', async () => {
+      const startup = STALL_MS + 300;
+      const result = await inertChild(runner,
+        `setTimeout(() => { process.on('SIGTERM', () => {}); console.log(process.pid); }, ${startup}); setInterval(() => {}, 1000);`,
+        [], STALL_LIMITS);
+      assert.strictEqual(result.expiredBy, 'output', result.diagnostic);
+      assert.strictEqual(result.signal, 'SIGKILL', 'the fixture was ready before the deadline ended it');
+      assert.ok(result.elapsedMs >= startup + STALL_MS, result.diagnostic);
       await assertGone(Number(result.stdout.trim()));
     }],
     ['leader exit cannot hide an owned descendant retaining captured pipes', async () => {
-      const descendant = "process.on('SIGTERM', () => {}); process.send('ready'); process.disconnect(); setInterval(() => {}, 1000);";
-      const source = "const { spawn } = require('child_process'); const child = spawn(process.execPath, ['-e', " + JSON.stringify(descendant) + "], { stdio: ['ignore', 1, 2, 'ipc'] }); child.once('message', () => { console.log(child.pid); process.exit(0); });";
+      // The descendant writes its pid when the leader's exit closes their
+      // channel, so the deadline cannot start while the leader is alive.
+      const descendant = "process.on('SIGTERM', () => {}); process.on('disconnect', () => console.log(process.pid)); process.send('ready'); setInterval(() => {}, 1000);";
+      const source = "const { spawn } = require('child_process'); const child = spawn(process.execPath, ['-e', " + JSON.stringify(descendant) + "], { stdio: ['ignore', 1, 2, 'ipc'] }); child.once('message', () => process.exit(0));";
       const result = await inertChild(runner, source, [], STALL_LIMITS);
       assert.strictEqual(result.status, 0, 'the leader exits successfully before the deadline');
       assert.strictEqual(result.timedOut, true);
+      assert.strictEqual(result.expiredBy, 'output', result.diagnostic);
       assert.notStrictEqual(result.code, 0);
       assert.strictEqual(result.closed, true);
       assert.strictEqual(result.forcedPipeClose, false);
-      assert.ok(result.elapsedMs < 2000, result.diagnostic);
+      assert.ok(result.shutdownMs < 1500, result.diagnostic);
       await assertGone(Number(result.stdout.trim()));
+    }],
+    ['a child that never writes is stopped by the deadline that starts at spawn', async () => {
+      const result = await inertChild(runner, 'setInterval(() => {}, 1000);', [], { ...STALL_LIMITS, timeout: STALL_MS });
+      assert.strictEqual(result.expiredBy, 'spawn', result.diagnostic);
+      assert.strictEqual(result.stdout, '');
+      assert.notStrictEqual(result.code, 0);
+      // Nothing here waits for the fixture, so this bound does not include its startup.
+      assert.ok(result.elapsedMs < 2000, result.diagnostic);
+      assert.throws(() => probe(result), /infrastructure failure/);
+    }],
+    ['output does not cancel the deadline that starts at spawn', async () => {
+      // The fixture ends by itself, so a runner that lost this deadline fails here instead of hanging.
+      const result = await inertChild(runner, "console.log('started'); setTimeout(() => {}, 10000);", [], { ...FIXTURE_LIMITS, timeout: 4 * STALL_MS });
+      assert.strictEqual(result.expiredBy, 'spawn', result.diagnostic);
+      assert.notStrictEqual(result.code, 0);
+      assert.throws(() => probe(result), /infrastructure failure/);
     }],
     ['captured output is capped and overflow fails', async () => {
       const result = await inertChild(runner, "process.stdout.write('x'.repeat(131072));");
@@ -313,6 +355,7 @@ function lifecycleCases(runner = runChild, probe = classifyProbe, finish = finis
     ['a stalled capability probe fails instead of selecting or skipping a shell', async () => {
       const result = await inertChild(runner, "console.log('probe started'); setInterval(() => {}, 1000);", [], STALL_LIMITS);
       assert.strictEqual(result.timedOut, true);
+      assert.strictEqual(result.expiredBy, 'output', result.diagnostic);
       assert.ok(result.stdout.includes('probe started'));
       assert.throws(() => probe(result), /infrastructure failure/);
     }],
