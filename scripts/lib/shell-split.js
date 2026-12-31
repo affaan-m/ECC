@@ -189,7 +189,7 @@ function endsInEscape(text) {
 
 // The here-document bodies that start at `start`, one after the other: the index after them,
 // and the commands that the expanded ones run through command substitution.
-function readHeredocBodies(command, start, heredocs) {
+function readHeredocBodies(command, start, heredocs, ranges = null) {
   let end = start;
   const substitutions = [];
   for (const { delimiter, stripTabs, expands } of heredocs) {
@@ -216,6 +216,7 @@ function readHeredocBodies(command, start, heredocs) {
         break;
       }
     }
+    if (ranges) ranges.push({ start: bodyStart, end: bodyEnd, expands });
     if (expands) substitutions.push(...commandSubstitutions(command.slice(bodyStart, bodyEnd)));
   }
   return { end: Math.min(end, command.length), substitutions };
@@ -224,9 +225,9 @@ function readHeredocBodies(command, start, heredocs) {
 // At the newline at `index` the command ends. The bodies of the here-documents opened on its
 // line follow it. They are data, not commands, so they are left out of the segments, except for
 // the commands that an expanded body runs. Returns the index after the bodies.
-function endLine(command, index, current, heredocs, segments) {
+function endLine(command, index, current, heredocs, segments, ranges = null) {
   if (current.trim()) segments.push(current.trim());
-  const { end, substitutions } = readHeredocBodies(command, index + 1, heredocs);
+  const { end, substitutions } = readHeredocBodies(command, index + 1, heredocs, ranges);
   for (const substitution of substitutions) segments.push(...splitShellSegments(substitution));
   return end;
 }
@@ -237,7 +238,7 @@ function endLine(command, index, current, heredocs, segments) {
  * Redirection operators (&>, >&, 2>&1) are NOT treated as separators, and the
  * body of a here-document, which is data, is left out of the segments.
  */
-function splitShellSegments(command) {
+function splitShellSegments(command, ranges = null) {
   const segments = [];
   let current = '';
   let quote = null;
@@ -251,6 +252,25 @@ function splitShellSegments(command) {
     // backslash escapes, including an apostrophe that must not close them.
     // Inside double quotes, a backslash escapes only $, `, ", \\ and newline.
     if (quote) {
+      if (quote === '"' && ch === '$' && command[i + 1] === '(') {
+        const end = endOfParens(command, i + 1);
+        if (end !== -1) {
+          current += command.slice(i, end);
+          i = end - 1;
+          continue;
+        }
+      }
+      if (quote === '"' && ch === '`') {
+        let closing = i + 1;
+        while (closing < command.length && command[closing] !== '`') {
+          closing += command[closing] === '\\' ? 2 : 1;
+        }
+        if (closing < command.length) {
+          current += command.slice(i, closing + 1);
+          i = closing;
+          continue;
+        }
+      }
       if (ch === '\\' && i + 1 < command.length &&
           (quote === "$'" || (quote === '"' && '$`"\\\n'.includes(command[i + 1])))) {
         current += ch + command[i + 1];
@@ -309,7 +329,7 @@ function splitShellSegments(command) {
 
     // A newline ends a command, after the bodies of the here-documents opened on its line
     if (ch === '\n') {
-      i = endLine(command, i, current, heredocs, segments) - 1;
+      i = endLine(command, i, current, heredocs, segments, ranges) - 1;
       heredocs = [];
       current = '';
       continue;
@@ -356,4 +376,10 @@ function splitShellSegments(command) {
   return segments;
 }
 
-module.exports = { splitShellSegments };
+function heredocBodyRanges(command) {
+  const ranges = [];
+  splitShellSegments(command, ranges);
+  return ranges;
+}
+
+module.exports = { splitShellSegments, heredocBodyRanges };

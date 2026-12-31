@@ -516,6 +516,122 @@ function runTests() {
   );
 
   results.push(
+    test('blocks edits to existing oxlint and commitlint rc config files', () => {
+      return withOwnedDirectory(fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-config-protect-rc-')), tmpDir => {
+        for (const relPath of [
+          '.oxlintrc.json',
+          '.oxlintrc.jsonc',
+          '.commitlintrc',
+          '.commitlintrc.json',
+          '.commitlintrc.yaml',
+          '.commitlintrc.yml',
+          '.commitlintrc.js',
+          '.commitlintrc.cjs',
+          '.commitlintrc.mjs',
+          '.commitlintrc.ts',
+          '.commitlintrc.cts',
+          '.commitlintrc.mts',
+          path.join('packages', 'app', '.oxlintrc.json'),
+          path.join('packages', 'app', '.commitlintrc.json')
+        ]) {
+          const absPath = path.join(tmpDir, relPath);
+          const basename = path.basename(absPath);
+          fs.mkdirSync(path.dirname(absPath), { recursive: true });
+          fs.writeFileSync(absPath, '{}\n');
+
+          const result = runHook({
+            tool_name: 'Edit',
+            tool_input: { file_path: absPath, content: '{"rules": {}}' }
+          });
+
+          assert.strictEqual(result.code, 2, `Expected exit 2 for ${relPath}, got ${result.code}`);
+          assert.strictEqual(result.stdout, '', `Blocked hook should not echo raw input for ${relPath}`);
+          assert.ok(
+            result.stderr.includes(`BLOCKED: Modifying ${basename} is not allowed.`),
+            `Expected block message for ${relPath}, got: ${result.stderr}`
+          );
+        }
+      });
+    })
+  );
+
+  results.push(
+    test('blocks case-variant writes that resolve to existing oxlint and commitlint rc configs', () => {
+      return withOwnedDirectory(fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-config-protect-rc-case-')), tmpDir => {
+        const pairs = [
+          ['.oxlintrc.json', '.OXLINTRC.JSON'],
+          ['.commitlintrc', '.COMMITLINTRC'],
+          ['.commitlintrc.json', '.COMMITLINTRC.JSON']
+        ];
+
+        for (const [realName, variantName] of pairs) {
+          const realPath = path.join(tmpDir, realName);
+          const variantPath = path.join(tmpDir, variantName);
+          fs.writeFileSync(realPath, '{}\n');
+
+          let sameFile = false;
+          try {
+            sameFile = fs.lstatSync(variantPath).ino === fs.lstatSync(realPath).ino;
+          } catch {
+            sameFile = false;
+          }
+          if (!sameFile) {
+            console.log('    (skipped: case-sensitive filesystem)');
+            return SKIPPED;
+          }
+
+          const result = runHook({
+            tool_name: 'Write',
+            tool_input: {
+              file_path: variantPath,
+              content: '{"rules": {}}'
+            }
+          });
+
+          assert.strictEqual(
+            result.code,
+            2,
+            `Case-variant write must be blocked: it overwrites ${realName} on this filesystem. Got ${result.code}; stderr: ${result.stderr}`
+          );
+          assert.strictEqual(result.stdout, '', `Blocked hook should not echo raw input for ${variantName}`);
+          assert.ok(
+            result.stderr.includes(`BLOCKED: Modifying ${variantName} is not allowed.`),
+            `Expected block message for ${variantName}, got: ${result.stderr}`
+          );
+        }
+      });
+    })
+  );
+
+  results.push(
+    test('allows first-time creation and backup lookalikes for oxlint and commitlint rc configs', () => {
+      return withOwnedDirectory(fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-config-protect-rc-allow-')), tmpDir => {
+        for (const name of ['.oxlintrc.json', '.commitlintrc.json']) {
+          const fresh = runHook({
+            tool_name: 'Write',
+            tool_input: { file_path: path.join(tmpDir, name), content: '{}\n' }
+          });
+          assert.strictEqual(fresh.code, 0, `Expected exit 0 for first-time creation of ${name}, got ${fresh.code}; stderr: ${fresh.stderr}`);
+          assert.strictEqual(fresh.stdout, '', `Allowed creation should not echo raw hook input for ${name}`);
+          assert.strictEqual(fresh.stderr, '', `Expected no stderr for first-time creation of ${name}, got: ${fresh.stderr}`);
+        }
+
+        for (const name of ['.oxlintrc.json.bak', '.commitlintrc.json.bak']) {
+          const lookalike = path.join(tmpDir, name);
+          fs.writeFileSync(lookalike, '{}\n');
+          const result = runHook({
+            tool_name: 'Edit',
+            tool_input: { file_path: lookalike, content: '{"backup": true}\n' }
+          });
+          assert.strictEqual(result.code, 0, `Expected exit 0 for ${name}, got ${result.code}; stderr: ${result.stderr}`);
+          assert.strictEqual(result.stdout, '', `Allowed edit should not echo raw hook input for ${name}`);
+          assert.strictEqual(result.stderr, '', `Expected no stderr for ${name}, got: ${result.stderr}`);
+        }
+      });
+    })
+  );
+
+  results.push(
     test('blocks a MultiEdit whose existing config target is only in edits[].file_path (#3761)', () => {
       return withOwnedDirectory(fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-config-protect-multi-')), tmpDir => {
         const ruff = path.join(tmpDir, 'ruff.toml');
