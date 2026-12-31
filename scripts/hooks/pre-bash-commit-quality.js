@@ -539,6 +539,7 @@ function runLinter(files) {
     const eslintPath = path.join(process.cwd(), 'node_modules', '.bin', eslintBin);
     if (fs.existsSync(eslintPath)) {
       const result = runLinterCommand(eslintPath, jsFiles);
+      throwIfDeadlineExceeded(result);
       results.eslint = {
         success: result.status === 0,
         output: commandOutput(result)
@@ -554,6 +555,7 @@ function runLinter(files) {
         results.pylint = null;
       } else {
         const result = runLinterCommand(pylintPath, ['--output-format=text', ...pyFiles]);
+        throwIfDeadlineExceeded(result);
         results.pylint = {
           success: result.status === 0,
           output: commandOutput(result)
@@ -572,6 +574,7 @@ function runLinter(files) {
         results.golint = null;
       } else {
         const result = runLinterCommand(golintPath, goFiles);
+        throwIfDeadlineExceeded(result);
         results.golint = {
           success: golintSucceeded(result),
           output: commandOutput(result)

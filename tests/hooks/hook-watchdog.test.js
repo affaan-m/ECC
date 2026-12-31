@@ -410,6 +410,22 @@ async function runTests() {
     }
   }));
 
+  record(await test('preload consumes the watchdog flag for descendants', async () => {
+    const { spawnSync } = require('child_process');
+    const watchdog = path.join(__dirname, '..', '..', 'scripts', 'hooks', 'hook-watchdog.js');
+    const result = spawnSync(process.execPath, ['-r', watchdog, '-e', "process.stdout.write(process.env.ECC_HOOK_WATCHDOG_PRELOAD || '')"], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        ECC_HOOK_WATCHDOG_PRELOAD: '1',
+        ECC_HOOK_DEADLINE_MS: String(Date.now() + 10000),
+      },
+      timeout: 5000,
+    });
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.strictEqual(result.stdout, '');
+  }));
+
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);
 }

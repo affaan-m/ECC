@@ -128,5 +128,28 @@ if (test('a later timeout preserves earlier commit-blocking errors', () => {
   }
 })) passed++; else failed++;
 
+if (test('a linter timeout reports incomplete checking instead of a quality failure', () => {
+  if (process.platform === 'win32') {
+    skipped++;
+    return;
+  }
+  inTempRepo(repoDir => {
+    writeAndStage(repoDir, 'index.js', 'const clean = true;\n');
+    const binDir = path.join(repoDir, 'node_modules', '.bin');
+    fs.mkdirSync(binDir, { recursive: true });
+    const fakeLint = path.join(binDir, 'eslint');
+    fs.writeFileSync(fakeLint, '#!/bin/sh\nsleep 5\n');
+    fs.chmodSync(fakeLint, 0o755);
+    withEnv({ ECC_HOOK_DEADLINE_MS: String(Date.now() + 300) }, () => {
+      const input = JSON.stringify({ tool_input: { command: 'git commit -m "fix: bound linter"' } });
+      const { result, stderr } = captureConsoleError(() => hook.evaluate(input));
+      assert.strictEqual(result.exitCode, 0, stderr);
+      assert.ok(stderr.includes('Hook child deadline expired'), stderr);
+      assert.ok(!stderr.includes('ESLint Issues'), stderr);
+      assert.ok(!stderr.includes('PASS: All checks passed'), stderr);
+    });
+  });
+})) passed++; else failed++;
+
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}, Skipped: ${skipped}`);
 process.exit(failed > 0 ? 1 : 0);
