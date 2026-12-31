@@ -418,8 +418,17 @@ function getPythonDeps(projectDir) {
           inPackages = content[tomlKeyEnd(content, index + 1, 'packages')] === ']';
         } else if (inPackages) {
           const key = /^([\w-]+)|^"([\w.-]+)"|^'([\w.-]+)'/.exec(content.slice(index));
-          if (key && content[skipTomlSpaces(content, index + key[0].length)] === '=') {
-            deps.push((key[1] || key[2] || key[3]).toLowerCase());
+          if (key) {
+            let cursor = index + key[0].length;
+            while (content[skipTomlSpaces(content, cursor)] === '.') {
+              cursor = skipTomlSpaces(content, cursor) + 1;
+              const segment = /^([\w-]+)|^"([\w.-]+)"|^'([\w.-]+)'/.exec(content.slice(cursor));
+              if (!segment) break;
+              cursor += segment[0].length;
+            }
+            if (content[skipTomlSpaces(content, cursor)] === '=') {
+              deps.push((key[1] || key[2] || key[3]).toLowerCase());
+            }
           }
         }
       }

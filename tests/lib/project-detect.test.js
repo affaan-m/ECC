@@ -165,14 +165,15 @@ function runTests() {
         'name = "flask"',
         '[packages] # runtime',
         'FastAPI = {version = "*", extras = ["standard"]}',
+        'Flask.version = "*"',
         '"zope.interface" = "*"',
         "'requests' = '*'",
         '# django = "*"',
         '[dev-packages]',
         'flask = "*"'
       ].join('\n'));
-      assert.deepStrictEqual(getPythonDeps(dir), ['fastapi', 'zope.interface', 'requests']);
-      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['fastapi']);
+      assert.deepStrictEqual(getPythonDeps(dir), ['fastapi', 'flask', 'zope.interface', 'requests']);
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['fastapi', 'flask']);
     } finally {
       cleanupDir(dir);
     }
