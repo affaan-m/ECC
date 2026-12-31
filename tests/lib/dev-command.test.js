@@ -83,6 +83,14 @@ test('quoted documentation of a dev command is not a dev server', () => {
 test('substitutions and subshells are scanned', () => {
   assert.strictEqual(isDevServerCommand('echo $(npm run dev)'), true);
   assert.strictEqual(isDevServerCommand('(pnpm dev)'), true);
+  assert.strictEqual(isDevServerCommand('echo ${ECC_UNSET:- # $(npm run dev)}'), true);
+  assert.strictEqual(isDevServerCommand('echo ${ECC_UNSET:-$(printf }) # $(npm run dev)}'), true);
+  assert.strictEqual(isDevServerCommand('echo ${ECC_UNSET:-$(echo hi # )\nnpm run dev)}'), true);
+  assert.strictEqual(isDevServerCommand('echo ${ECC_UNSET:-{}; # $(npm run dev)'), false);
+  assert.strictEqual(isDevServerCommand('echo "$(printf \'%s\' \'${X\')"; # $(npm run dev)'), false);
+  assert.strictEqual(isDevServerCommand("cat <<'EOF' > notes.md\n# $(npm run dev)\nEOF\n"), false);
+  assert.strictEqual(isDevServerCommand('printf "%s\\n" "\n<<\'EOF\'\n$(npm run dev)\n"'), true);
+  assert.strictEqual(isDevServerCommand('echo "$(printf \'%s\' \'"\')"\ncat <<\'EOF\'\n$(npm run dev)\nEOF\n'), false);
 });
 
 test('isDevServerSegment reads one segment', () => {
