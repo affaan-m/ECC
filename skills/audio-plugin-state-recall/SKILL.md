@@ -94,9 +94,9 @@ def turn(knob, start, index):
 
 
 def held(start, now, kept, after):
-    """True if a knob left its start and stayed away, and the saving did not move it. NaN is never held."""
+    """True if a knob left its start and stayed put through the saving and the sound after it. NaN is never held."""
     readings = (now, kept, after)
-    return all(map(math.isfinite, (start, *readings))) and all(abs(v - start) >= 1e-4 for v in readings) and abs(kept - now) < 1e-4
+    return all(map(math.isfinite, (start, *readings))) and all(abs(v - start) >= 1e-4 for v in readings) and max(readings) - min(readings) < 1e-4
 
 
 def worker(phase, path, folder, *meters):
@@ -119,8 +119,10 @@ def worker(phase, path, folder, *meters):
     after = knobs(plugin, meters)
     (folder / f"{phase}.json").write_text(json.dumps(after))
     if phase == "save":
-        still = [k for k, start in first.items() if k not in took or not held(start, *(seen.get(k, start) for seen in (now, kept, after)))]
+        names = {**first, **now, **kept, **after}  # a knob that shows up later was never turned
+        still = [k for k in names if k not in took or not held(first[k], *(seen.get(k, first[k]) for seen in (now, kept, after)))]
         (folder / "still.json").write_text(json.dumps(still))
+        (folder / "now.json").write_text(json.dumps(now))
 
 
 def main(path, meters):
@@ -139,12 +141,13 @@ def main(path, meters):
             if done.returncode:
                 print(f"NOT RUN  {phase} stopped with {done.returncode}\n{done.stderr[-800:]}")
                 return 2
-        still, saved, opened = (json.loads(pathlib.Path(folder, f"{p}.json").read_text()) for p in ("still", "save", "open"))
+        still, now, saved, opened = (json.loads(pathlib.Path(folder, f"{p}.json").read_text()) for p in ("still", "now", "save", "open"))
         before, after = (np.load(pathlib.Path(folder, f"{p}.npy")) for p in ("save", "open"))
     if not saved:
         print("NOT RUN  the plug-in shows no knobs")
         return 2
-    lost = [f"{k}: saved {v:.4f}, came back as {opened.get(k, float('nan')):.4f}" for k, v in saved.items() if not abs(opened.get(k, 9) - v) < 1e-4]
+    lost = [f"{k}: saved {v:.4f}, came back as {opened.get(k, float('nan')):.4f}" for k, v in saved.items()
+            if any(math.isfinite(x) and not abs(opened.get(k, 9) - x) < 1e-4 for x in (v, v if k in still else now[k]))]
     heard = np.isfinite(before).all() and np.abs(before).max() > 1e-6
     if before.shape != after.shape:
         lost.append(f"the sound has another shape: {before.shape}, then {after.shape}")
@@ -153,6 +156,7 @@ def main(path, meters):
     if lost:
         print("\n".join(["LOST"] + lost))
         return 1
+    still += [k for k in opened if k not in saved and k not in still]
     if still:
         print("NOT COVERED  did not take or keep a new value: " + ", ".join(still))
     if not heard:
@@ -181,7 +185,7 @@ python reopen_check.py "build/My Effect.vst3"
 
 `CAME BACK` with exit 0 is the pass. `LOST` names the knob, or says how far the sound moved. Exit 2 is not a pass:
 
-- `NOT COVERED` names knobs that did not take a new value, went back to their start, disappeared, or moved while the plug-in saved. Find out why. A plug-in that only rounds the shown value while saving loses nothing, but this check cannot tell: compare that knob by hand. Only if it is a meter or another read-only value, name it after the path to leave it out: `python reopen_check.py "build/My Effect.vst3" output_level`
+- `NOT COVERED` names knobs that did not take a new value, went back to their start, appeared or disappeared on the way, or moved during the saving or the sound after it. Find out why. A plug-in that only rounds the shown value while saving loses nothing, but this check cannot tell: compare that knob by hand. Only if it is a meter or another read-only value, name it after the path to leave it out: `python reopen_check.py "build/My Effect.vst3" output_level`
 - `NOT RUN` with a silent plug-in does not mean that settings were lost. A gate or a mute may be right to be silent here. Change the test signal or that knob's test value until you hear something.
 
 Each smooth knob gets its own test value, so that a mix-up between two of them shows. Any two controls that end on the same value, often switches and stepped knobs, can still be mixed up without a word from this check.
