@@ -208,7 +208,7 @@
     "startupperks": {
       "type": "http",
       "url": "https://startupperks.co/mcp",
-      "description": "Startup credits, discounts and free plans for the services a project uses (cloud, AI APIs, databases, email, payments): who qualifies, how to apply and the source page of each offer. Read-only, no account or key."
+      "description": "Optional. Free, with no account or key. Fourteen read-only tools cover offer search and details, eligibility matching, credit expiry, existing software spend, burn and runway estimates, banking comparison, credit stacks, document workflows, investor data rooms, post-credit cloud savings, hiring packets, and customer agreements. Sends queries and any supplied company profile, funding and location, team size, software and cloud spend, credit balances, and workflow or transaction details to StartupPerks. Results link to provider terms and may include partner links; verify eligibility and costs before applying."
     },
     "laraplugins": {
       "type": "http",
