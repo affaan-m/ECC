@@ -425,6 +425,40 @@ function runTests() {
     }
   }) ? passed++ : failed++);
 
+  // Regression (#4498): a Stop with no new LLM summary used to replace the
+  // whole summary block, erasing the pre-compact LLM summary after one
+  // response. The stored text and its tag must survive repeated Stops while
+  // the mechanical task list below the tag keeps refreshing.
+  (test('keeps the stored LLM summary across Stops with no new summary', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-session-end-'));
+    try {
+      const uuid = '4498aaaa-bbbb-4ccc-8ddd-eeeeeeee4498';
+      const transcript = path.join(home, `${uuid}.jsonl`);
+      fs.writeFileSync(transcript, JSON.stringify({ type: 'user', content: 'Fix the login bug' }) + '\n');
+
+      const sessionFile = sessionFileFor(home, uuid);
+      fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+      const today = getDateString();
+      fs.writeFileSync(
+        sessionFile,
+        `# Session: ${today}\n**Date:** ${today}\n---\n${START}\n- LLM-WRITTEN decision\n<!-- LLM_SUMMARY:pre-compact:10:30 -->\n${END}\n`
+      );
+
+      for (let stop = 0; stop < 2; stop++) {
+        const res = runHook(home, transcript, { ECC_SKIP_LLM_SUMMARY: '1' });
+        assert.strictEqual(res.status || 0, 0, `hook exited ${res.status}: ${res.stderr}`);
+        const out = fs.readFileSync(sessionFile, 'utf8');
+        assert.strictEqual(countOccurrences(out, 'LLM-WRITTEN decision'), 1, `LLM summary should survive Stop ${stop + 1}:\n${out}`);
+        assert.ok(out.includes('<!-- LLM_SUMMARY:pre-compact:10:30 -->'), `tag should be kept:\n${out}`);
+        assert.ok(out.includes('- Fix the login bug'), `mechanical tasks should refresh:\n${out}`);
+        assert.strictEqual(countOccurrences(out, START), 1, `START marker should appear once:\n${out}`);
+        assert.strictEqual(countOccurrences(out, END), 1, `END marker should appear once:\n${out}`);
+      }
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }) ? passed++ : failed++);
+
   (test('writes a session for a multi-message transcript', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-session-end-'));
     try {
