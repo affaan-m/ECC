@@ -121,8 +121,11 @@ class AIAPINetworkProvider(LLMProvider):
         )
         self.client = OpenAI(api_key=self.api_key, base_url=self.base_url, _enforce_credentials=False)
         # The SDK adds OPENAI_CUSTOM_HEADERS to every client. They can hold another service's
-        # credentials, which must not reach AI API or replace its key.
+        # credentials, which must not reach AI API or replace its key. OPENAI_ORG_ID and
+        # OPENAI_PROJECT_ID are read even when None is passed, so clear them here too.
         self.client._custom_headers = {}
+        self.client.organization = None
+        self.client.project = None
         self._models = [
             ModelInfo(
                 name=self.default_model,
