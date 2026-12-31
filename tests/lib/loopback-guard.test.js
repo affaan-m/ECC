@@ -51,6 +51,11 @@ function runTests() {
     assert.strictEqual(parseHostHeader('[::1]:4517'), '[::1]');
   })) passed++; else failed++;
 
+  if (test('normalizes expanded IPv6 loopback hosts', () => {
+    assert.strictEqual(parseHostHeader('[0:0:0:0:0:0:0:1]:4517'), '[::1]');
+    assert.strictEqual(parseHostHeader('[0:0:0:0:0:0:0:1]'), '[::1]');
+  })) passed++; else failed++;
+
   if (test('returns null for missing or malformed values', () => {
     assert.strictEqual(parseHostHeader(null), null);
     assert.strictEqual(parseHostHeader(undefined), null);
@@ -79,6 +84,19 @@ function runTests() {
     assert.ok(set.has('mybox.local'));
   })) passed++; else failed++;
 
+  if (test('normalizes a configured expanded IPv6 host', () => {
+    const set = buildAllowedHostnames('[2001:0db8:0:0:0:0:0:1]');
+    assert.ok(set.has('[2001:db8::1]'));
+  })) passed++; else failed++;
+
+  if (test('does not normalize malformed bracketed hosts', () => {
+    const fake = buildAllowedHostnames('[evil]@localhost');
+    assert.ok(fake.has('[evil]@localhost'));
+    const tabbed = buildAllowedHostnames('[2001:db8::1\t]');
+    assert.ok(tabbed.has('[2001:db8::1\t]'));
+    assert.strictEqual(tabbed.has('[2001:db8::1]'), false);
+  })) passed++; else failed++;
+
   console.log('\nisAllowedHostHeader:');
 
   const allowed = buildAllowedHostnames('127.0.0.1');
@@ -87,6 +105,10 @@ function runTests() {
     assert.strictEqual(isAllowedHostHeader('127.0.0.1:4517', allowed), true);
     assert.strictEqual(isAllowedHostHeader('localhost:4517', allowed), true);
     assert.strictEqual(isAllowedHostHeader('[::1]:4517', allowed), true);
+  })) passed++; else failed++;
+
+  if (test('accepts expanded IPv6 loopback host headers', () => {
+    assert.strictEqual(isAllowedHostHeader('[0:0:0:0:0:0:0:1]:4517', allowed), true);
   })) passed++; else failed++;
 
   if (test('rejects DNS-rebinding style hostnames', () => {
@@ -108,6 +130,10 @@ function runTests() {
   if (test('loopback origins are allowed', () => {
     assert.strictEqual(isAllowedOrigin('http://127.0.0.1:4517', allowed), true);
     assert.strictEqual(isAllowedOrigin('http://localhost:4517', allowed), true);
+  })) passed++; else failed++;
+
+  if (test('expanded IPv6 loopback origins are allowed', () => {
+    assert.strictEqual(isAllowedOrigin('http://[0:0:0:0:0:0:0:1]:4517', allowed), true);
   })) passed++; else failed++;
 
   if (test('cross-site origins are rejected', () => {
