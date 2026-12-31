@@ -66,6 +66,7 @@ cp docs/es/examples/user-CLAUDE.md ~/.claude/CLAUDE.md
 ```bash
 # Combina el objeto statusLine con tu settings.json (requiere jq).
 # Los demás ajustes se conservan; un statusLine existente se reemplaza.
+# Antes, sustituye <plugin-root> en statusline.json por la ruta de instalación de ECC.
 mkdir -p ~/.claude
 [ -s ~/.claude/settings.json ] || echo '{}' > ~/.claude/settings.json
 (
