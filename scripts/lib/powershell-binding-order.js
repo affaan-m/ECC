@@ -113,38 +113,7 @@ function addCall(timeline, name, site, position, trusted) {
 }
 
 function addInvocation(timeline, name, site, position) {
-  timeline.invocations.push(Object.freeze({ name, site, owner: site.owner?.name ?? null, position }));
-}
-
-// Give each name the position of the first seed that reaches it.
-function spreadPositions(seeds, callees) {
-  const reached = new Map();
-  for (const { name, position } of seeds) {
-    const pending = [name];
-    while (pending.length > 0) {
-      const current = pending.pop();
-      if (reached.has(current)) continue;
-      reached.set(current, position);
-      for (const callee of callees.get(current) || []) pending.push(callee);
-    }
-  }
-  return reached;
-}
-
-// The first and last position each name can be invoked at. A call inside a
-// body happens when that body is invoked.
-function invocationRanges(invocations) {
-  const callees = new Map();
-  for (const { name, owner } of invocations) {
-    if (owner === null) continue;
-    if (callees.has(owner)) callees.get(owner).add(name);
-    else callees.set(owner, new Set([name]));
-  }
-  const seeds = invocations.filter(invocation => invocation.owner === null)
-    .sort((left, right) => comparePositions(left.position, right.position));
-  const first = spreadPositions(seeds, callees);
-  const last = spreadPositions([...seeds].reverse(), callees);
-  return new Map([...first].map(([name, min]) => [name, { min, max: last.get(name) }]));
+  timeline.invocations.push(Object.freeze({ name, site, position }));
 }
 
 // The variable a member or index reference belongs to.
@@ -155,41 +124,43 @@ function baseVariable(name) {
 
 // Its own events in source order, with the assignments to the variable that a
 // member belongs to.
-function eventsFor(timeline, name, cache) {
-  const cached = cache.get(name);
+function eventsFor(work, name) {
+  const cached = work.events.get(name);
   if (cached) return cached;
   const base = baseVariable(name);
+  const { events: all } = work.timeline;
   const events = [
-    ...(timeline.events.get(name) || []),
-    ...(base === name ? [] : (timeline.events.get(base) || []).filter(event => !event.definition)),
+    ...(all.get(name) || []),
+    ...(base === name ? [] : (all.get(base) || []).filter(event => !event.definition)),
   ].sort((left, right) => comparePositions(left.position, right.position));
-  cache.set(name, events);
+  work.events.set(name, events);
   return events;
 }
 
-// The bindings one kind of call can see, built once for all calls of that kind:
-// the last certain one up to each entry, the number of assigned values before
-// each entry, and the next entry whose block is still to be collected.
-function createView(events, call, isVisible) {
+// The bindings visible from one place, built once for every call and invocation
+// there: the last certain one up to each entry, the number of assigned values
+// before each entry, and the next entry whose block is still to be collected.
+function createView(events, site, isVisible) {
   const list = events.filter(isVisible);
   const certain = [];
   const values = [0];
   let last = -1;
   list.forEach((event, index) => {
-    if (call.site.branch.startsWith(event.branch)) last = index;
+    if (site.branch.startsWith(event.branch)) last = index;
     certain.push(last);
     values.push(values[index] + (event.definition ? 0 : 1));
   });
   return { list, certain, values, next: list.map((_, index) => index) };
 }
 
-function viewFor(work, events, call, part, isVisible) {
-  const key = JSON.stringify([call.name, call.site.scope, call.site.branch, call.site.owner?.scope ?? null, part]);
+function viewFor(work, name, site, part, isVisible) {
+  const key = [name, site.scope, site.branch, site.owner?.scope ?? '', part].join('\n');
   let view = work.views.get(key);
   if (!view) {
+    const events = eventsFor(work, name);
     work.steps += events.length + 1;
-    if (work.steps > MAX_ORDER_STEPS) return createView([], call, isVisible);
-    view = createView(events, call, isVisible);
+    if (work.steps > MAX_ORDER_STEPS) return createView([], site, isVisible);
+    view = createView(events, site, isVisible);
     work.views.set(key, view);
   }
   return view;
@@ -227,14 +198,6 @@ function valueBefore(work, view, position) {
   return { hasValue, isUnbound: count === 0, isCertain: last !== -1 };
 }
 
-// A call in a body finds what the variable holds at any time from the first to
-// the last invocation of that body.
-function valueWhileInvoked(work, view, range) {
-  const atFirst = valueBefore(work, view, range.min);
-  const meanwhile = collect(work, view, countEarlier(view, range.min), countEarlier(view, range.max));
-  return { hasValue: atFirst.hasValue || meanwhile, isUnbound: atFirst.isUnbound };
-}
-
 function groupInvocations(invocations) {
   const byName = new Map();
   for (const invocation of invocations) {
@@ -244,61 +207,194 @@ function groupInvocations(invocations) {
   return byName;
 }
 
-// A body also reads the scopes it is invoked from, through any number of
-// callers. Those around its definition are left to `valueWhileInvoked`. This
-// collects the blocks bound there before each invocation, and says whether a
-// value was assigned.
-function callersAssignValue(work, call, events) {
-  const candidates = events.filter(event => !call.site.scope.startsWith(event.scope));
-  work.steps += events.length + 1;
-  if (candidates.length === 0) return false;
+// The bodies that invoke something, each of them once.
+function callingBodies(invocations) {
+  const byScope = new Map();
+  for (const { site: { owner } } of invocations) if (owner) byScope.set(owner.scope, owner);
+  return [...byScope.values()];
+}
 
-  let hasValue = false;
-  const { name: owner } = call.site.owner;
-  const seen = new Set([owner]);
-  const pending = [owner];
-  while (pending.length > 0) {
-    for (const { site, position, owner: caller } of work.invocations.get(pending.pop()) || []) {
-      work.steps += candidates.length;
-      if (work.steps > MAX_ORDER_STEPS) return true;
-      for (const event of candidates) {
-        if (!site.scope.startsWith(event.scope) || comparePositions(event.position, position) >= 0) continue;
-        if (event.definition) work.definitions.add(event.definition);
-        else hasValue = true;
-      }
-      if (caller === null || seen.has(caller)) continue;
-      seen.add(caller);
-      pending.push(caller);
+// What a place outside every body finds just before `position`.
+function valueInScope(work, name, site, position) {
+  const view = viewFor(work, name, site, 'all', event => site.scope.startsWith(event.scope));
+  return valueBefore(work, view, position);
+}
+
+// What a place in a body finds among the bindings of that body.
+function valueInBody(work, name, site, position) {
+  const { owner, scope } = site;
+  const view = viewFor(work, name, site, 'own',
+    event => event.scope.startsWith(owner.scope) && scope.startsWith(event.scope));
+  return valueBefore(work, view, position);
+}
+
+// A body that nothing invokes is read as if it ran after everything around it.
+function valueAround(work, name, site) {
+  const { owner, scope } = site;
+  const view = viewFor(work, name, site, 'outer',
+    event => !event.scope.startsWith(owner.scope) && scope.startsWith(event.scope));
+  return valueBefore(work, view, END_POSITION);
+}
+
+// The scopes the variable is bound in.
+function bindingScopes(work, name) {
+  if (!work.scopes.has(name)) {
+    work.scopes.set(name, [...new Set(eventsFor(work, name).map(event => event.scope))]);
+  }
+  return work.scopes.get(name);
+}
+
+// Whether a body or a scope inside it binds the variable at all. Most bodies on
+// the way to a call do not, and need no view to say so.
+const bindsIn = (work, name, owner) =>
+  bindingScopes(work, name).some(scope => scope.startsWith(owner.scope));
+
+const PASSED_ON = Object.freeze({ hasValue: false, isUnbound: false, isCertain: false });
+
+// What one invocation of a body holds where it is made. Outside every body
+// that settles it. In a body it does only if the body is certain to bind the
+// variable; otherwise the question is passed on to the scopes that invoke it.
+function valueAtInvocation(work, name, { site, position }) {
+  if (!site.owner) return { ...valueInScope(work, name, site, position), isCertain: true };
+  if (!bindsIn(work, name, site.owner)) return PASSED_ON;
+  return { ...valueInBody(work, name, site, position), isUnbound: false };
+}
+
+// What is known of the scopes that invoke each body, for one variable. A body
+// is keyed by its scope. The flags say that a scope holds a value, that one may
+// hold nothing, and that the question was settled somewhere.
+function invokersOf(work, name) {
+  if (!work.invokers.has(name)) {
+    work.invokers.set(name, { read: new Set(), askers: new Map(), flags: [new Set(), new Set(), new Set()] });
+  }
+  return work.invokers.get(name);
+}
+
+// Read the invocations of a body and of every body the question is passed on
+// to, each of them once, and return the bodies it reached.
+function readInvokers(work, name, site) {
+  const { read, askers, flags: [holdsValue, mayBeUnbound, isSettled] } = invokersOf(work, name);
+  const reached = [];
+  const pending = [site];
+  while (pending.length > 0 && work.steps <= MAX_ORDER_STEPS) {
+    const { owner } = pending.pop();
+    reached.push(owner.scope);
+    if (read.has(owner.scope)) continue;
+    read.add(owner.scope);
+    const invocations = work.invocations.get(owner.name) || [];
+    work.steps += invocations.length + 1;
+    for (const invocation of invocations) {
+      const value = valueAtInvocation(work, name, invocation);
+      if (value.hasValue) holdsValue.add(owner.scope);
+      if (value.isUnbound) mayBeUnbound.add(owner.scope);
+      if (value.isCertain) isSettled.add(owner.scope);
+      if (value.isCertain) continue;
+      const caller = invocation.site.owner.scope;
+      if (askers.has(caller)) askers.get(caller).push(owner.scope);
+      else askers.set(caller, [owner.scope]);
+      pending.push(invocation.site);
     }
   }
-  return hasValue;
+  return reached;
 }
 
-// The same answer for every call to a variable at one place in a body.
-function callerValue(work, call, events) {
-  const key = JSON.stringify([call.name, call.site.scope, call.site.owner.name]);
-  if (!work.callers.has(key)) work.callers.set(key, callersAssignValue(work, call, events));
-  return work.callers.get(key);
+// Hand what each body found to the bodies that asked it, until nothing changes.
+function spreadToAskers({ askers, flags }, changed) {
+  while (changed.length > 0) {
+    const body = changed.pop();
+    for (const asker of askers.get(body) || []) {
+      let gained = false;
+      for (const flag of flags) {
+        if (!flag.has(body) || flag.has(asker)) continue;
+        flag.add(asker);
+        gained = true;
+      }
+      if (gained) changed.push(asker);
+    }
+  }
 }
 
-// Every value the call can find. The body's own bindings come before those of
-// the scopes around it.
-function valueAt(work, call, events, ranges) {
-  const { owner, scope } = call.site;
-  const isVisible = event => scope.startsWith(event.scope);
-  if (!owner) return valueBefore(work, viewFor(work, events, call, 'all', isVisible), call.position);
+// What the walk through the callers of a body found for one variable.
+function valueThroughCallers(work, name, site) {
+  const invokers = invokersOf(work, name);
+  const { scope } = site.owner;
+  if (!invokers.read.has(scope)) spreadToAskers(invokers, readInvokers(work, name, site));
+  const [hasValue, isUnbound, isSettled] = invokers.flags.map(flag => flag.has(scope));
+  return { hasValue, isUnbound, isSettled };
+}
 
-  const inBody = event => event.scope.startsWith(owner.scope);
-  const own = valueBefore(work, viewFor(work, events, call, 'own',
-    event => inBody(event) && isVisible(event)), call.position);
-  if (own.isCertain) return own;
-  const range = ranges.get(owner.name) ?? { min: END_POSITION, max: END_POSITION };
-  const outer = valueWhileInvoked(work, viewFor(work, events, call, 'outer',
-    event => !inBody(event) && isVisible(event)), range);
-  const hasCallerValue = callerValue(work, call, events);
+// Whether a body that invokes something binds the variable. When none does,
+// every caller passes the question on and only the places outside count.
+function isBoundByCallers(work, name) {
+  if (!work.boundByCallers.has(name)) {
+    const inBodies = bindingScopes(work, name).filter(scope => scope !== ROOT_SITE.scope);
+    work.boundByCallers.set(name, inBodies.some(scope => work.callers.some(owner => scope.startsWith(owner.scope))));
+  }
+  return work.boundByCallers.get(name);
+}
+
+// The invocations outside every body that reach a body through any number of
+// callers. They are the same for every variable that no caller binds.
+function outsideInvocations(work, { owner }) {
+  if (work.outside.has(owner.scope)) return work.outside.get(owner.scope);
+  const outside = [];
+  const seen = new Set([owner.scope]);
+  const pending = [owner];
+  while (pending.length > 0 && work.steps <= MAX_ORDER_STEPS) {
+    const invocations = work.invocations.get(pending.pop().name) || [];
+    work.steps += invocations.length + 1;
+    for (const invocation of invocations) {
+      const caller = invocation.site.owner;
+      if (!caller) outside.push(invocation);
+      else if (!seen.has(caller.scope)) {
+        seen.add(caller.scope);
+        pending.push(caller);
+      }
+    }
+  }
+  work.outside.set(owner.scope, outside);
+  return outside;
+}
+
+// What the places outside every body hold when they reach the body.
+function valueOutside(work, name, site) {
+  const outside = outsideInvocations(work, site);
+  work.steps += outside.length;
+  const values = outside.map(invocation => valueInScope(work, name, invocation.site, invocation.position));
   return {
-    hasValue: outer.hasValue || own.hasValue || hasCallerValue,
-    isUnbound: own.isUnbound && outer.isUnbound,
+    hasValue: values.some(value => value.hasValue),
+    isUnbound: values.some(value => value.isUnbound),
+    isSettled: values.length > 0,
+  };
+}
+
+// A body reads the scopes it is invoked from, through any number of callers,
+// as each of them is when it invokes. This collects the blocks they hold, and
+// says whether one of them holds a value or may hold nothing. A body that
+// nothing invokes, or only bodies that nothing invokes, is read as if it ran
+// after everything around it.
+function invokerValue(work, name, site) {
+  const key = `${name}\n${site.owner.scope}`;
+  if (work.invokerValues.has(key)) return work.invokerValues.get(key);
+  const found = isBoundByCallers(work, name)
+    ? valueThroughCallers(work, name, site)
+    : valueOutside(work, name, site);
+  const around = found.isSettled ? PASSED_ON : valueAround(work, name, site);
+  const value = { hasValue: found.hasValue || around.hasValue, isUnbound: found.isUnbound || around.isUnbound };
+  work.invokerValues.set(key, value);
+  return value;
+}
+
+// Every value the call can find. The bindings of its own body come before
+// those of the scopes that invoke the body.
+function valueAt(work, { name, site, position }) {
+  if (!site.owner) return valueInScope(work, name, site, position);
+  const own = valueInBody(work, name, site, position);
+  if (own.isCertain) return own;
+  const invoker = invokerValue(work, name, site);
+  return {
+    hasValue: own.hasValue || invoker.hasValue,
+    isUnbound: own.isUnbound && invoker.isUnbound,
   };
 }
 
@@ -308,20 +404,25 @@ function valueAt(work, call, events, ranges) {
  */
 function evaluateCalls(timeline) {
   const work = {
+    timeline,
     steps: 0,
+    events: new Map(),
     views: new Map(),
-    callers: new Map(),
+    scopes: new Map(),
+    invokers: new Map(),
+    invokerValues: new Map(),
+    boundByCallers: new Map(),
+    outside: new Map(),
     invocations: groupInvocations(timeline.invocations),
+    callers: callingBodies(timeline.invocations),
     definitions: new Set(),
   };
   const { definitions } = work;
   let unbound = false;
   if (timeline.calls.length === 0) return { definitions, unbound, exceeded: false };
 
-  const ranges = invocationRanges(timeline.invocations);
-  const cache = new Map();
   for (const call of timeline.calls) {
-    const value = valueAt(work, call, eventsFor(timeline, call.name, cache), ranges);
+    const value = valueAt(work, call);
     if (work.steps > MAX_ORDER_STEPS) return { definitions, unbound: true, exceeded: true };
     if (call.trusted && (value.hasValue || value.isUnbound)) unbound = true;
   }

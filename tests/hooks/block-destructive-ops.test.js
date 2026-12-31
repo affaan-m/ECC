@@ -326,9 +326,19 @@ if (test('configured PowerShell hooks deny an early or replaced script block cal
       '$b = $env:P\n& $b -Force C:/tmp/demo\nforeach ($x in 1) { $x }\n$b = { Get-Date }',
       '`a`a`a`a;$b={1};$b=$env:P;& $b',
       '$b = { Remove-Item -Force C:/tmp/demo }\n& { $b = { Get-Date } }\n& $b',
-      '$b = { Get-Date }\nfunction f { $b = $env:P; g }\nfunction g { & $b }\nf'
+      '$b = { Get-Date }\nfunction f { $b = $env:P; g }\nfunction g { & $b }\nf',
+      // What a function finds in the scopes that invoke it: a replacement that
+      // deletes, a caller that may bind nothing, and a second caller that does not.
+      'function g { & $b }\nfunction f { $b = $env:P; $b = { Remove-Item -Force C:/tmp/demo }; g }\nf',
+      'function g { & $b }\nfunction f { if ($x) { $b = { Get-Date } }; g }\nf',
+      'function g { & $b }\nfunction f { g }\nfunction h { $b = { Get-Date }; g }\nf; h',
+      `${Array.from({ length: 3000 }, (_, i) => `function f${i} { ${i === 2999 ? '& $b' : `f${i + 1}`} }`).join('\n')}\nfunction s { $b = $env:P; f0 }\ns`
     ];
-    const benign = '$b = { Get-Date }\nforeach ($x in 1) { $x }\n& $b';
+    const benignCommands = [
+      '$b = { Get-Date }\nforeach ($x in 1) { $x }\n& $b',
+      // The caller's current block decides, whatever it replaced or is around it.
+      '$b = $env:P\nfunction g { & $b }\nfunction f { $b = $env:P; $b = { Get-Date }; g }\nf'
+    ];
 
     for (const command of unsafe) {
       assert.strictEqual(spawn(blocker, command).status, 2, `block-destructive-ops should deny ${command}`);
@@ -342,11 +352,13 @@ if (test('configured PowerShell hooks deny an early or replaced script block cal
     const early = `$p = $env:P\n& $p --version\n${probe}`;
     assert.strictEqual(spawn(blocker, early, probes).status, 2, 'block-destructive-ops should deny the early call');
     assert.strictEqual(decision(spawn(gateguard, early, probes)), 'deny', 'GateGuard should deny the early call');
-    // The routine shell gate asks once; the benign command then goes through.
-    spawn(gateguard, benign);
-    assert.notStrictEqual(decision(spawn(gateguard, benign)), 'deny', 'GateGuard should allow the benign command');
-    const allowed = spawn(blocker, benign);
-    assert.strictEqual(allowed.status, 0, allowed.stderr);
+    // The routine shell gate asks once; a benign command then goes through.
+    for (const benign of benignCommands) {
+      spawn(gateguard, benign);
+      assert.notStrictEqual(decision(spawn(gateguard, benign)), 'deny', `GateGuard should allow ${benign}`);
+      const allowed = spawn(blocker, benign);
+      assert.strictEqual(allowed.status, 0, `block-destructive-ops should allow ${benign}: ${allowed.stderr}`);
+    }
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }

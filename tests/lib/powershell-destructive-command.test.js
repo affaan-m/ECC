@@ -825,6 +825,42 @@ test('a call in a body finds the values of the scopes that invoke the body', () 
   ]) expectSafe(`${outer}${rest}`);
 });
 
+test('a call in a body finds what each scope that invokes the body holds at that time', () => {
+  const callee = 'function g { & $b }\n';
+  const benign = '{ Get-Date }';
+  const destructive = '{ Remove-Item -Force C:/tmp/demo }';
+  // A finding holds with a loop in front too, where the reading from before
+  // the loop ended can add `dynamic-execution`.
+  const expectFound = (command, rule) => {
+    expectRules(command, [rule]);
+    const afterLoop = `foreach ($x in 1) { $x }\n${command}`;
+    assert.ok(classify(afterLoop).includes(rule), `missed ${rule} in ${JSON.stringify(afterLoop)}`);
+  };
+
+  // A caller that is certain to bind the variable decides the call, whatever
+  // it replaced and whatever the scopes around it hold.
+  for (const outer of ['', '$b = $env:P\n', `$b = ${destructive}\n`, `$b = ${benign}\n`]) {
+    const start = `${outer}${callee}`;
+    expectSafe(`${start}function f { $b = ${benign}; g }\nf`);
+    expectSafe(`${start}function f { $b = $env:P; $b = ${benign}; g }\nf`);
+    expectSafe(`${start}function f { g }\nfunction h { $b = ${destructive}; $b = ${benign}; f }\nh`);
+    expectFound(`${start}function f { $b = $env:P; $b = ${destructive}; g }\nf`, RULES.REMOVE_FORCE);
+    expectFound(`${start}function f { $b = ${benign}; $b = $env:P; g }\nf`, RULES.DYNAMIC_EXECUTION);
+  }
+
+  // A caller that may leave the variable alone passes the question on, and
+  // every caller is read.
+  for (const callers of [
+    'function f { $b = $env:P; if ($x) { $b = { Get-Date } }; g }\nf',
+    'function f { if ($x) { $b = { Get-Date } }; g }\nf',
+    'function f { g }\nfunction h { $b = { Get-Date }; g }\nf; h',
+    'function f { $b = { Get-Date }; g }\nf; g',
+  ]) expectFound(`${callee}${callers}`, RULES.DYNAMIC_EXECUTION);
+  expectSafe(`$b = ${benign}\n${callee}function f { if ($x) { $b = { Get-Item x } }; g }\nf`);
+  expectFound(`$b = ${destructive}\n${callee}function f { if ($x) { $b = ${benign} }; g }\nf`, RULES.REMOVE_FORCE);
+  expectFound(`$b = ${benign}\n${callee}function f { g }\nfunction h { $b = $env:P; g }\nf; h`, RULES.DYNAMIC_EXECUTION);
+});
+
 test('leaves the blocks that commands take as data inert', () => {
   const block = '{ Remove-Item -Force C:/tmp/demo }';
   for (const statement of [
@@ -1926,6 +1962,21 @@ test('resolves long invoked-function chains within the hook time budget', () => 
   const started = Date.now();
   expectRules(`${definitions.join('; ')}; f0`, [RULES.REMOVE_FORCE]);
   assert.ok(Date.now() - started < 4000, 'function resolution should remain below hook timeout');
+});
+
+test('reads long chains of callers for a variable call within the hook time budget', () => {
+  const chain = (length, body) => Array.from({ length }, (_, index) => `function f${index} { ${body(index)} }`).join('\n');
+  const last = 2999;
+  const calledLast = chain(last + 1, index => (index === last ? '& $b' : `f${index + 1}`));
+  const calledInEach = chain(last + 1, index => (index === last ? '& $b' : `& $b; f${index + 1}`));
+  const started = Date.now();
+  for (const functions of [calledLast, calledInEach]) {
+    expectSafe(`${functions}\nfunction s { $b = { Get-Date }; f0 }\ns`);
+    expectRules(`${functions}\nfunction s { $b = { Remove-Item -Force C:/tmp/demo }; f0 }\ns`, [RULES.REMOVE_FORCE]);
+    expectRules(`${functions}\nfunction s { $b = $env:P; f0 }\ns`, [RULES.DYNAMIC_EXECUTION]);
+    expectRules(`${functions}\nfunction s { $b = { Get-Date }; f0 }\ns; f${last}`, [RULES.DYNAMIC_EXECUTION]);
+  }
+  assert.ok(Date.now() - started < 8000, 'caller chains should remain bounded');
 });
 
 test('scans many sibling executable containers within the hook time budget', () => {

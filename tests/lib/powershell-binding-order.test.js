@@ -155,10 +155,115 @@ test('a body reads the scopes it is invoked from', () => {
     addInvocation(timeline, 'g', caller, positionAt(caller, invokeOffset));
     return { timeline, known };
   };
-  const before = run(1, 9);
-  assertResult(before.timeline, [before.known], true);
+  // The value replaced the block before the body ran, so the block is not read.
+  assertResult(run(1, 9).timeline, [], true);
   const after = run(9, 1);
   assertResult(after.timeline, [after.known], false);
+});
+
+// `g` calls `$b`, and `f` invokes `g` after `bind` has filled the body of `f`.
+function calledThrough(bind) {
+  const timeline = createBindingTimeline();
+  const callee = bodySite(ROOT_SITE, 20, 'g');
+  const caller = bodySite(ROOT_SITE, 40, 'f');
+  call(timeline, '$b', 5, callee);
+  const bound = bind(timeline, caller);
+  addInvocation(timeline, 'g', caller, positionAt(caller, 30));
+  return { timeline, caller, bound };
+}
+
+test('a caller that is certain to bind the variable hides the scopes around it', () => {
+  for (const outer of [value, block]) {
+    const { timeline, bound } = calledThrough((made, caller) => block(made, '$b', 2, caller));
+    outer(timeline, '$b', 0);
+    addInvocation(timeline, 'f', ROOT_SITE, [90]);
+    assertResult(timeline, [bound], false);
+  }
+});
+
+test('a caller is read at its current binding, not one it replaced', () => {
+  const replaced = calledThrough((made, caller) => {
+    value(made, '$b', 2, caller);
+    return block(made, '$b', 4, caller);
+  });
+  addInvocation(replaced.timeline, 'f', ROOT_SITE, [90]);
+  assertResult(replaced.timeline, [replaced.bound], false);
+
+  const unknown = calledThrough((made, caller) => {
+    const first = block(made, '$b', 2, caller);
+    value(made, '$b', 4, caller);
+    return first;
+  });
+  addInvocation(unknown.timeline, 'f', ROOT_SITE, [90]);
+  assertResult(unknown.timeline, [], true);
+});
+
+test('a binding in a branch of a caller leaves the scopes that invoke it in play', () => {
+  const inBranch = (made, caller) => block(made, '$b', 2, nestedSite(caller, 2, 'branch'));
+  const unbound = calledThrough(inBranch);
+  addInvocation(unbound.timeline, 'f', ROOT_SITE, [90]);
+  assertResult(unbound.timeline, [unbound.bound], true);
+
+  const known = calledThrough(inBranch);
+  const outer = block(known.timeline, '$b', 0);
+  addInvocation(known.timeline, 'f', ROOT_SITE, [90]);
+  assertResult(known.timeline, [known.bound, outer], false);
+});
+
+test('every invocation of a body is read', () => {
+  const { timeline, bound } = calledThrough((made, caller) => block(made, '$b', 2, caller));
+  addInvocation(timeline, 'f', ROOT_SITE, [90]);
+  assertResult(timeline, [bound], false);
+  addInvocation(timeline, 'g', bodySite(ROOT_SITE, 60, 'h'), [65]);
+  addInvocation(timeline, 'h', ROOT_SITE, [95]);
+  assertResult(timeline, [bound], true);
+});
+
+test('a long chain of callers and a cycle of them end', () => {
+  const timeline = createBindingTimeline();
+  const length = 20000;
+  const bodies = Array.from({ length }, (_, index) => bodySite(ROOT_SITE, index * 10, `f${index}`));
+  call(timeline, '$b', 5, bodies[length - 1]);
+  for (let index = 0; index < length; index += 1) {
+    const next = `f${(index + 1) % length}`;
+    addInvocation(timeline, next, bodies[index], positionAt(bodies[index], 2));
+  }
+  const known = block(timeline, '$b', length * 10);
+  addInvocation(timeline, 'f0', ROOT_SITE, [length * 10 + 5]);
+  assertResult(timeline, [known], false);
+  addInvocation(timeline, `f${length >> 1}`, ROOT_SITE, [1]);
+  assertResult(timeline, [known], true);
+});
+
+test('a body that only uninvoked bodies invoke is read as if it ran last', () => {
+  for (const names of [['f'], ['f', 'g']]) {
+    const timeline = createBindingTimeline();
+    const bodies = names.map((name, index) => bodySite(ROOT_SITE, 20 + index * 20, name));
+    value(timeline, '$b', 1);
+    call(timeline, '$b', 5, bodies[0]);
+    bodies.forEach((body, index) => addInvocation(timeline, names[(index + 1) % names.length], body, positionAt(body, 9)));
+    assertResult(timeline, [], true);
+    const known = block(timeline, '$b', 90);
+    assertResult(timeline, [known], false);
+  }
+});
+
+test('many variables called through a long chain of callers stay within the budget', () => {
+  const timeline = createBindingTimeline();
+  const length = 1000;
+  const bodies = Array.from({ length }, (_, index) => bodySite(ROOT_SITE, 10000 + index * 10, `f${index}`));
+  const blocks = Array.from({ length: 500 }, (_, index) => block(timeline, `$v${index}`, index));
+  for (let index = 0; index < length - 1; index += 1) {
+    addInvocation(timeline, `f${index + 1}`, bodies[index], positionAt(bodies[index], 2));
+  }
+  blocks.forEach((_, index) => call(timeline, `$v${index}`, 5, bodies[length - 1]));
+  addInvocation(timeline, 'f0', ROOT_SITE, [90000]);
+  const startedAt = Date.now();
+  const result = evaluateCalls(timeline);
+  assert.strictEqual(result.exceeded, false);
+  assert.strictEqual(result.unbound, false);
+  assert.strictEqual(result.definitions.size, blocks.length);
+  assert.ok(Date.now() - startedAt < 2000, 'evaluation took too long');
 });
 
 test('a command handed to another process keeps its bindings', () => {
