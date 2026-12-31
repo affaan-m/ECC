@@ -116,7 +116,7 @@ function writeClaudeState(homeDir, overrides = {}) {
   const installStatePath = overrides.installStatePath
     || path.join(targetRoot, 'ecc', 'install-state.json');
   const options = {
-    adapter: { id: 'claude-home', target: 'claude', kind: 'home' },
+    adapter: overrides.adapter || { id: 'claude-home', target: 'claude', kind: 'home' },
     targetRoot,
     installStatePath,
     request: {
@@ -434,6 +434,66 @@ function runTests() {
     } finally {
       cleanup(homeDir);
       cleanup(projectRoot);
+    }
+  })) passed++; else failed++;
+
+  if (test('repair from home preserves the Claude home install for later repairs from a project', () => {
+    const homeDir = createTempDir('install-lifecycle-home-');
+    try {
+      const options = { repoRoot: REPO_ROOT, homeDir, projectRoot: homeDir };
+      const plan = createInstallPlanFromRequest({
+        mode: 'manifest', target: 'claude', profileId: null,
+        moduleIds: ['skill-accessibility'], includeComponentIds: [], excludeComponentIds: [],
+        legacyLanguages: [],
+      }, { sourceRoot: REPO_ROOT, homeDir, projectRoot: homeDir });
+      writeInstallState(plan.installStatePath, plan.statePreview);
+
+      const repair = repairInstalledStates(options);
+      assert.strictEqual(readInstallState(plan.installStatePath).target.id, 'claude-home');
+      assert.strictEqual(repair.summary.checkedCount, 1);
+      assert.strictEqual(repair.summary.repairedCount, 1);
+
+      const preview = repairInstalledStates({
+        ...options, projectRoot: path.join(homeDir, 'project'), dryRun: true,
+      });
+      assert.strictEqual(preview.summary.checkedCount, 1);
+      assert.strictEqual(preview.summary.errorCount, 0);
+    } finally {
+      cleanup(homeDir);
+    }
+  })) passed++; else failed++;
+
+  for (const [owner, other] of [['claude-home', 'claude-project'], ['claude-project', 'claude-home']]) {
+    if (test(`only ${owner} can repair its shared Claude state path`, () => {
+      const homeDir = createTempDir('install-lifecycle-home-');
+      try {
+        writeClaudeState(homeDir, { adapter: getInstallTargetAdapter(owner) });
+        const options = { repoRoot: REPO_ROOT, homeDir, projectRoot: homeDir, dryRun: true };
+        const preview = repairInstalledStates({ ...options, targets: [other] });
+        assert.deepStrictEqual(preview.results, []);
+        const records = discoverInstalledStates({ ...options, targets: ['claude', 'claude-project'] });
+        assert.deepStrictEqual(records.filter(record => record.exists).map(record => record.adapter.id), [owner]);
+        const absent = records.find(record => record.adapter.id === other);
+        assert.strictEqual(absent.exists, false);
+        assert.strictEqual(absent.state, null);
+      } finally {
+        cleanup(homeDir);
+      }
+    })) passed++; else failed++;
+  }
+
+  if (test('recognizes a symlinked home when the project uses its physical path', () => {
+    const tempDir = createTempDir('install-lifecycle-home-');
+    try {
+      const homeDir = path.join(tempDir, 'home');
+      const projectRoot = path.join(tempDir, 'physical');
+      fs.mkdirSync(projectRoot);
+      fs.symlinkSync(projectRoot, homeDir, 'junction');
+      writeClaudeState(homeDir);
+      const records = discoverInstalledStates({ homeDir, projectRoot, targets: ['claude-project'] });
+      assert.strictEqual(records[0].exists, false);
+    } finally {
+      cleanup(tempDir);
     }
   })) passed++; else failed++;
 
