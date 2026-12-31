@@ -312,9 +312,9 @@ if (test('configured PowerShell hooks deny an early or replaced script block cal
       CLAUDE_PLUGIN_ROOT: root, ECC_HOOK_PROFILE: 'standard', ECC_BLOCK_DESTRUCTIVE: '1',
       GATEGUARD_STATE_DIR: path.join(scratch, 'state'), HOME: scratch, USERPROFILE: scratch,
       CLAUDE_SESSION_ID: 'powershell-binding-order', ECC_SESSION_ID: 'powershell-binding-order'
-    }, ['ECC_DISABLED_HOOKS', 'ECC_GATEGUARD', 'GATEGUARD_DISABLED', 'CLAUDE_TRANSCRIPT_PATH']);
-    const spawn = (entry, command) => spawnSync(entry.command, {
-      cwd: root, env, shell: true, encoding: 'utf8', timeout: 15000,
+    }, ['ECC_DISABLED_HOOKS', 'ECC_GATEGUARD', 'GATEGUARD_DISABLED', 'CLAUDE_TRANSCRIPT_PATH', 'GATEGUARD_ALLOW_COMMAND_PROBES']);
+    const spawn = (entry, command, extraEnv = {}) => spawnSync(entry.command, {
+      cwd: root, env: { ...env, ...extraEnv }, shell: true, encoding: 'utf8', timeout: 15000,
       input: JSON.stringify({ tool_name: 'PowerShell', tool_input: { command }, session_id: 'powershell-binding-order' })
     });
     const decision = result => {
@@ -333,6 +333,14 @@ if (test('configured PowerShell hooks deny an early or replaced script block cal
       assert.strictEqual(spawn(blocker, command).status, 2, `block-destructive-ops should deny ${command}`);
       assert.strictEqual(decision(spawn(gateguard, command)), 'deny', `GateGuard should deny ${command}`);
     }
+    // The opt-in for version probes clears a probe, not an earlier unsafe call.
+    const probes = { GATEGUARD_ALLOW_COMMAND_PROBES: '1' };
+    const probe = '$p = (Get-Command python).Source; & $p --version';
+    assert.strictEqual(spawn(blocker, probe).status, 2, 'a probe should be denied without the opt-in');
+    assert.strictEqual(spawn(blocker, probe, probes).status, 0, 'a probe should pass with the opt-in');
+    const early = `$p = $env:P\n& $p --version\n${probe}`;
+    assert.strictEqual(spawn(blocker, early, probes).status, 2, 'block-destructive-ops should deny the early call');
+    assert.strictEqual(decision(spawn(gateguard, early, probes)), 'deny', 'GateGuard should deny the early call');
     // The routine shell gate asks once; the benign command then goes through.
     spawn(gateguard, benign);
     assert.notStrictEqual(decision(spawn(gateguard, benign)), 'deny', 'GateGuard should allow the benign command');

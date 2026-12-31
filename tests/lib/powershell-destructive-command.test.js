@@ -790,6 +790,13 @@ test('a foreach statement does not hide a block given as an argument', () => {
   }
 });
 
+test('a block handed to Sort-Object or Select-Object does not hide a stored deletion', () => {
+  for (const alias of ['sort', 'select']) {
+    const command = `$b = { Remove-Item -Force C:/tmp/demo }\n$f = { $b = { 1 } }\n1 | ${alias} $f\n& $b`;
+    assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+  }
+});
+
 test('leaves the blocks that commands take as data inert', () => {
   const block = '{ Remove-Item -Force C:/tmp/demo }';
   for (const statement of [
@@ -2008,6 +2015,28 @@ test('clears bounded Get-Command probes under GATEGUARD_ALLOW_COMMAND_PROBES (#4
   assert.deepStrictEqual(
     classifyProbes('$p = (Get-Command python).Source; & $p --help'),
     [],
+  );
+});
+
+test('the probe allowance does not clear a call that a later value would explain', () => {
+  const env = { GATEGUARD_ALLOW_COMMAND_PROBES: '1' };
+  const probe = '$p = (Get-Command python).Source; & $p --version';
+  assert.deepStrictEqual(classify(probe, { env }), []);
+
+  for (const command of [
+    lines('$p = $env:P', '& $p --version', AFTER[1], '$p = (Get-Command python).Source'),
+    lines('$p = $env:P', '& $p --version', '$p = { Get-Date }'),
+    lines('& $p --version', probe),
+    lines(probe, '$p = { Get-Date }'),
+    lines(probe, AFTER[1], '$p = { Get-Date }'),
+    lines(AFTER[1], probe),
+    `& { ${probe} }`,
+  ]) {
+    assert.deepStrictEqual(classify(command, { env }), [RULES.DYNAMIC_EXECUTION], command);
+  }
+  assert.deepStrictEqual(
+    classify(lines(DEMO_BLOCK, '& { $b = { Get-Date } }', '& $b'), { env }),
+    [RULES.REMOVE_FORCE],
   );
 });
 
