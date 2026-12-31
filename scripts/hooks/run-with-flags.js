@@ -324,7 +324,9 @@ async function runHook(hookId, relScriptPath, profilesCsv, { raw, truncated, hoo
     writeStderr(`[Hook] lifecycle time budget exhausted for ${hookId}; skipping legacy hook`);
     return { stdout: '', exitCode: 0 };
   }
-  const childDeadline = deadline - Math.min(LEGACY_CHILD_RESERVE_MS, Math.floor(remaining / 2));
+  const childReserve = Math.min(LEGACY_CHILD_RESERVE_MS, Math.floor(remaining / 2));
+  const childDeadline = deadline - childReserve;
+  const runnerDeadline = deadline - Math.floor(childReserve / 2);
   const watchdogPreload = path.join(__dirname, 'hook-watchdog.js');
   const useWatchdogPreload = fs.existsSync(watchdogPreload);
   const childArgs = useWatchdogPreload
@@ -345,7 +347,7 @@ async function runHook(hookId, relScriptPath, profilesCsv, { raw, truncated, hoo
     encoding: 'utf8',
     env: childEnv,
     cwd: process.cwd(),
-    timeout: Math.max(1, childDeadline - Date.now()),
+    timeout: Math.max(1, runnerDeadline - Date.now()),
     killSignal: 'SIGKILL',
     windowsHide: true
   });

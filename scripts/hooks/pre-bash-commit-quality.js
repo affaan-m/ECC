@@ -42,6 +42,12 @@ function spawnWithHookDeadline(command, args, options = {}) {
   });
 }
 
+function throwIfDeadlineExceeded(result) {
+  if (result.error?.code === 'ETIMEDOUT') {
+    throw Object.assign(new Error('Hook child deadline expired'), { code: 'ETIMEDOUT' });
+  }
+}
+
 /**
  * Detect staged files for commit
  * @returns {string[]} Array of staged file paths
@@ -54,6 +60,7 @@ function getStagedFiles() {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe']
   });
+  throwIfDeadlineExceeded(result);
   if (result.status !== 0) {
     return [];
   }
@@ -65,6 +72,7 @@ function getStagedFileContent(filePath) {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe']
   });
+  throwIfDeadlineExceeded(result);
   if (result.status !== 0) {
     return null;
   }
@@ -82,6 +90,7 @@ function toLintPaths(files) {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe']
   });
+  throwIfDeadlineExceeded(result);
   if (result.status !== 0) {
     return files;
   }
@@ -201,7 +210,8 @@ function findFileIssues(filePath) {
         }
       }
     });
-  } catch {
+  } catch (error) {
+    if (error.code === 'ETIMEDOUT') throw error;
     // File not readable, skip
   }
   
