@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { detectProjectType, getElixirDeps } = require('../../scripts/lib/project-detect');
+const { scanElixirDeps } = require('../../scripts/lib/elixir-deps');
 
 function withMixProject(source, check) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-elixir-test-'));
@@ -85,4 +86,8 @@ test('Mix handles Unicode predicates, numbered raw sigils and tuple comments', (
       assert.deepStrictEqual(getElixirDeps(dir), expected, source);
     });
   }
+});
+
+test('Elixir scanner fails closed for an unfinished literal', () => {
+  assert.deepStrictEqual(scanElixirDeps('"unfinished\n{:phoenix, "~> 1.7"}'), []);
 });

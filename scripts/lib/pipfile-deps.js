@@ -25,36 +25,61 @@ function readPipfileKey(content, index) {
   return { name, end: quoted.end };
 }
 
-function readPipfileDeps(content) {
-  const deps = [];
+function* collectPipfileDeps(content) {
   let inPackages = false;
+  let inInlinePackages = false;
   for (const { index, depth } of tomlKeyStarts(content)) {
-    if (depth !== 0) continue;
+    if (depth > 1) continue;
+    if (depth === 1) {
+      if (inInlinePackages) {
+        const key = readPipfileKey(content, index);
+        if (key) yield key.name.toLowerCase();
+      }
+      continue;
+    }
+    inInlinePackages = false;
     if (content[index] === '[') {
       const packagesEnd = tomlKeyEnd(content, index + 1, 'packages');
       inPackages = content[packagesEnd] === ']';
       if (content[packagesEnd] === '.') {
         const key = readPipfileKey(content, packagesEnd + 1);
         if (key && /[.\]]/.test(content[skipTomlSpaces(content, key.end)])) {
-          deps.push(key.name.toLowerCase());
+          yield key.name.toLowerCase();
         }
       }
       continue;
     }
-    if (!inPackages) continue;
     const key = readPipfileKey(content, index);
     if (!key) continue;
     let cursor = key.end;
+    if (key.name === 'packages') {
+      const delimiter = skipTomlSpaces(content, cursor);
+      if (content[delimiter] === '=' && content[skipTomlSpaces(content, delimiter + 1)] === '{') {
+        inInlinePackages = true;
+        continue;
+      }
+      if (content[delimiter] === '.') {
+        const packageKey = readPipfileKey(content, delimiter + 1);
+        if (packageKey && /[.=]/.test(content[skipTomlSpaces(content, packageKey.end)])) {
+          yield packageKey.name.toLowerCase();
+        }
+        continue;
+      }
+    }
+    if (!inPackages || key.name === 'packages') continue;
     while (content[skipTomlSpaces(content, cursor)] === '.') {
       const segment = readPipfileKey(content, skipTomlSpaces(content, cursor) + 1);
       if (!segment) break;
       cursor = segment.end;
     }
     if (content[skipTomlSpaces(content, cursor)] === '=') {
-      deps.push(key.name.toLowerCase());
+      yield key.name.toLowerCase();
     }
   }
-  return deps;
+}
+
+function readPipfileDeps(content) {
+  return Array.from(collectPipfileDeps(content));
 }
 
 function getPipfileDeps(projectDir) {
