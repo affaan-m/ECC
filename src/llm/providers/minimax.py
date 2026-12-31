@@ -27,9 +27,11 @@ from llm.core.types import (
     Role,
     ToolCall,
 )
+from llm.providers.anthropic_compat import (
+    serialize_provider_value,
+    to_anthropic_messages,
+)
 from llm.providers.constants import EMPTY_FILTERED_RESPONSE_ERROR
-
-JSONValue = None | bool | int | float | str | list["JSONValue"] | dict[str, "JSONValue"]
 
 MINIMAX_BASE_URL = "https://api.minimax.io/v1"
 MINIMAX_ANTHROPIC_BASE_URL = "https://api.minimax.io/anthropic"
@@ -87,26 +89,6 @@ def _parse_tool_arguments(raw_arguments: str | None) -> dict[str, Any]:
     return {"value": arguments}
 
 
-def _serialize_provider_value(value: object) -> JSONValue:
-    if value is None or isinstance(value, str | int | float | bool):
-        return value
-    if isinstance(value, dict):
-        return {key: _serialize_provider_value(item) for key, item in value.items()}
-    if isinstance(value, list | tuple):
-        return [_serialize_provider_value(item) for item in value]
-
-    model_dump = getattr(value, "model_dump", None)
-    if callable(model_dump):
-        return _serialize_provider_value(model_dump(mode="json", exclude_none=True))
-    if hasattr(value, "__dict__"):
-        return {
-            key: _serialize_provider_value(item)
-            for key, item in vars(value).items()
-            if not key.startswith("_") and item is not None
-        }
-    raise TypeError(f"Unsupported provider value type: {type(value).__name__}")
-
-
 def _openai_message(message: Message) -> dict[str, Any]:
     result: dict[str, Any] = {
         "role": message.role.value,
@@ -135,66 +117,6 @@ def _openai_message(message: Message) -> dict[str, Any]:
     reasoning_content = message.metadata.get("openai_reasoning_content")
     if isinstance(reasoning_content, str):
         result["reasoning_content"] = reasoning_content
-    return result
-
-
-def _anthropic_content_blocks(content: object) -> list[dict[str, Any]]:
-    if isinstance(content, str):
-        return [] if not content else [{"type": "text", "text": content}]
-    if isinstance(content, list):
-        return [dict(block) for block in content]
-    raise TypeError("Anthropic message content must be text or content blocks")
-
-
-def _anthropic_message(message: Message) -> dict[str, Any]:
-    if message.role == Role.TOOL:
-        if not message.tool_call_id:
-            raise ValueError("Anthropic tool result messages require tool_call_id")
-        return {
-            "role": "user",
-            "content": [
-                {
-                    "type": "tool_result",
-                    "tool_use_id": message.tool_call_id,
-                    "content": message.content,
-                }
-            ],
-        }
-
-    if message.role == Role.ASSISTANT:
-        preserved_content = message.metadata.get("anthropic_content")
-        content = (
-            [dict(block) for block in preserved_content]
-            if isinstance(preserved_content, list)
-            else _anthropic_content_blocks(message.content)
-        )
-        if not preserved_content and message.tool_calls:
-            content.extend(
-                {
-                    "type": "tool_use",
-                    "id": tool_call.id,
-                    "name": tool_call.name,
-                    "input": tool_call.arguments,
-                }
-                for tool_call in message.tool_calls
-            )
-        return {"role": "assistant", "content": content}
-
-    return {"role": message.role.value, "content": message.content}
-
-
-def _anthropic_messages(messages: list[Message]) -> list[dict[str, Any]]:
-    result: list[dict[str, Any]] = []
-    for message in messages:
-        if message.role == Role.SYSTEM:
-            continue
-        converted = _anthropic_message(message)
-        if result and result[-1]["role"] == converted["role"]:
-            result[-1]["content"] = _anthropic_content_blocks(
-                result[-1]["content"]
-            ) + _anthropic_content_blocks(converted["content"])
-        else:
-            result.append(converted)
     return result
 
 
@@ -322,7 +244,7 @@ class MiniMaxProvider(LLMProvider):
         metadata: dict[str, Any] = {}
         reasoning_details = getattr(choice.message, "reasoning_details", None)
         if reasoning_details:
-            metadata["openai_reasoning_details"] = _serialize_provider_value(
+            metadata["openai_reasoning_details"] = serialize_provider_value(
                 reasoning_details
             )
 
@@ -349,7 +271,9 @@ class MiniMaxProvider(LLMProvider):
             system_parts.append(message.content)
         params: dict[str, Any] = {
             "model": llm_input.model or self.default_model,
-            "messages": _anthropic_messages(llm_input.messages),
+            "messages": to_anthropic_messages(
+                llm_input.messages, content_key="anthropic_content"
+            ),
             "max_tokens": (
                 llm_input.max_tokens
                 if llm_input.max_tokens is not None
@@ -381,7 +305,7 @@ class MiniMaxProvider(LLMProvider):
         response = self.client.messages.create(**params)
         if not response.content:
             raise ValueError(EMPTY_FILTERED_RESPONSE_ERROR)
-        preserved_content = _serialize_provider_value(response.content)
+        preserved_content = serialize_provider_value(response.content)
         text_parts: list[str] = []
         tool_calls: list[ToolCall] = []
         for block in response.content or []:
