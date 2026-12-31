@@ -19,6 +19,7 @@ Exclude anything that:
 
 | Skill | Reason |
 |---|---|
+| `database-write-safety` | Pending maintainer curation for the Pi core profile; available in the main catalog. |
 | `agent-payment-x402` | venture-specific x402 payments; wallet and network runtime |
 | `agent-sort` | ECC install planner over the full ECC catalog; not portable |
 | `agentic-os` | Claude-Code-only persistent OS mechanics (slash commands, memory, schedules) |
@@ -57,7 +58,6 @@ Exclude anything that:
 | `ecc-contribution-review` | ECC-specific contribution packet compiler over repository manifests and cross-harness review evidence |
 | `customs-trade-compliance` | customs/trade niche domain |
 | `data-scraper-agent` | scheduled network scraping agent |
-| `database-write-safety` | Pending maintainer curation for the Pi core profile; available in the main catalog. |
 | `deep-research` | requires firecrawl and exa SaaS MCP tools |
 | `defi-amm-security` | crypto/DeFi niche domain |
 | `delivery-gate` | Claude-Code-only stop hook |
