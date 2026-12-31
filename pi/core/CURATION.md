@@ -1,6 +1,6 @@
 # Curation
 
-pi/core includes 139 of 329 skills and 24 of 99 commands from the root of ECC.
+pi/core includes 139 of 330 skills and 24 of 99 commands from the root of ECC.
 Everything excluded is listed here with its reason.
 
 ## Rules
@@ -57,6 +57,7 @@ Exclude anything that:
 | `ecc-contribution-review` | ECC-specific contribution packet compiler over repository manifests and cross-harness review evidence |
 | `customs-trade-compliance` | customs/trade niche domain |
 | `data-scraper-agent` | scheduled network scraping agent |
+| `database-write-safety` | Pending maintainer curation for the Pi core profile; available in the main catalog. |
 | `deep-research` | requires firecrawl and exa SaaS MCP tools |
 | `defi-amm-security` | crypto/DeFi niche domain |
 | `delivery-gate` | Claude-Code-only stop hook |
