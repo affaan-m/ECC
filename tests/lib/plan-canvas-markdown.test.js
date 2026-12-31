@@ -88,6 +88,7 @@ function runTests() {
       );
     }
     assert.ok(renderMarkdown('- Task\n # Done').endsWith('</ul>\n<h1 id="done">Done</h1>'));
+    assert.strictEqual(renderMarkdown('#  '), '<h1 id="section"> </h1>');
     assert.ok(!renderMarkdown('    ## Example').includes('<h2'));
   })) passed++; else failed++;
 
