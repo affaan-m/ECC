@@ -34,7 +34,7 @@ Classify every extracted citation into one deterministic verdict:
 | `VERIFIED` | DOI resolves and neither registry reports a retraction | Keep citation |
 | `METADATA_MISMATCH` | Separate BibTeX drift check finds that claimed year or first-author surname disagrees with registry | Inspect and correct BibTeX/prose fields |
 | `RETRACTED` | Crossref retraction relation or OpenAlex `is_retracted: true` detected | Flag immediately; replace or explicitly note retraction |
-| `NOT_FOUND` | Both Crossref and OpenAlex return HTTP 404 | Treat as broken or fabricated; locate real DOI or remove |
+| `NOT_FOUND` | Both Crossref and OpenAlex return HTTP 404 | Unverified here; check doi.org or another registration agency before judging it |
 | `NETWORK_ERROR` | Transient timeout or HTTP 429/5xx | Retry with exponential backoff; never treat as verified |
 
 The CLI below performs DOI resolution and retraction checks. It does not parse claimed BibTeX authors or years, so it never assigns `METADATA_MISMATCH`. Apply the separate drift helper to parsed BibTeX metadata before using that verdict.
@@ -62,17 +62,28 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-DOI_RE = re.compile(r"\b(10\.\d{4,9}/[-._;()/:<>:A-Za-z0-9]+)\b")
-TRAILING_PUNCT = ".,;:)]}>\"'"
+DOI_RE = re.compile(r"\b(10\.\d{4,9}/[-._;()/:<>:+A-Za-z0-9]+)")
+TRAILING_PUNCT = ".,;:]}>\"'"
 
 
-def _container_details(line: str) -> tuple[str, int, int]:
-    """Return fence candidate text, indentation, and blockquote depth."""
+def strip_prose_punctuation(doi: str) -> str:
+    """Remove surrounding prose punctuation while preserving balanced DOI parentheses."""
+    doi = doi.rstrip(TRAILING_PUNCT)
+    while doi.endswith(")") and doi.count(")") > doi.count("("):
+        doi = doi[:-1].rstrip(TRAILING_PUNCT)
+    return doi
+
+
+def _container_details(line: str) -> tuple[str, int, int, bool]:
+    """Return fence candidate text, indentation, blockquote depth, and list-marker presence."""
     match = re.match(r"^(?:[ \t]*>[ \t]?)+", line)
     prefix = match.group(0) if match else ""
     rest = line[len(prefix):]
+    list_marker = re.match(r"^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+(.*)$", rest)
+    if list_marker:
+        rest = list_marker.group(1)
     indent = len(rest) - len(rest.lstrip(" "))
-    return rest[indent:], indent, prefix.count(">")
+    return rest[indent:], indent, prefix.count(">"), bool(list_marker)
 
 
 def strip_fenced_blocks(text: str) -> str:
@@ -81,14 +92,32 @@ def strip_fenced_blocks(text: str) -> str:
     fence_char = ""
     fence_len = 0
     fence_quote_depth = 0
+    fence_in_list = False
     tick_fence = chr(96) * 3
     tilde_fence = "~" * 3
     for line in text.splitlines():
-        stripped, indent, quote_depth = _container_details(line)
+        stripped, indent, quote_depth, in_list = _container_details(line)
         if fence_char and quote_depth < fence_quote_depth:
             fence_char = ""
             fence_len = 0
             fence_quote_depth = 0
+            fence_in_list = False
+        if fence_char and fence_in_list:
+            run = len(stripped) - len(stripped.lstrip(fence_char))
+            closing = stripped.startswith(fence_char * fence_len) and run >= fence_len and stripped[run:].strip() == ""
+            if closing:
+                fence_char = ""
+                fence_len = 0
+                fence_quote_depth = 0
+                fence_in_list = False
+                continue
+            if stripped and indent == 0 and not in_list:
+                fence_char = ""
+                fence_len = 0
+                fence_quote_depth = 0
+                fence_in_list = False
+            else:
+                continue
         if not fence_char:
             if indent <= 3 and (stripped.startswith(tick_fence) or stripped.startswith(tilde_fence)):
                 ch = stripped[0]
@@ -98,15 +127,17 @@ def strip_fenced_blocks(text: str) -> str:
                     fence_char = ch
                     fence_len = run
                     fence_quote_depth = quote_depth
+                    fence_in_list = in_list
                     continue
             kept.append(line)
-        elif quote_depth == fence_quote_depth and indent <= 3:
+        elif quote_depth == fence_quote_depth and indent <= 3 and not in_list:
             if stripped.startswith(fence_char * fence_len):
                 run = len(stripped) - len(stripped.lstrip(fence_char))
                 if run >= fence_len and stripped[run:].strip() == "":
                     fence_char = ""
                     fence_len = 0
                     fence_quote_depth = 0
+                    fence_in_list = False
     return "\n".join(kept)
 
 
@@ -116,7 +147,7 @@ def extract_dois(text: str) -> list[str]:
     seen: set[str] = set()
     dois: list[str] = []
     for match in DOI_RE.finditer(cleaned):
-        doi = match.group(1).rstrip(TRAILING_PUNCT)
+        doi = strip_prose_punctuation(match.group(1))
         key = doi.lower()
         if key not in seen:
             seen.add(key)
@@ -124,7 +155,7 @@ def extract_dois(text: str) -> list[str]:
     return dois
 
 
-def fetch_json(url: str, timeout: int = 12) -> tuple[int, dict | None]:
+def fetch_json(url: str, timeout: int = 12):
     req = urllib.request.Request(
         url,
         headers={
@@ -156,10 +187,10 @@ def verify_doi(doi: str) -> dict:
     cr_code, cr_data = fetch_json(f"https://api.crossref.org/works/{encoded}")
     oa_code, oa_data = fetch_json(f"https://api.openalex.org/works/https://doi.org/{encoded}")
 
-    cr_ok = cr_code == 200 and bool(cr_data)
-    oa_ok = oa_code == 200 and bool(oa_data)
-    cr_err = cr_code not in (200, 404)
-    oa_err = oa_code not in (200, 404)
+    cr_ok = cr_code == 200 and isinstance(cr_data, dict) and isinstance(cr_data.get("message"), dict) and bool(cr_data["message"])
+    oa_ok = oa_code == 200 and isinstance(oa_data, dict) and bool(oa_data.get("id"))
+    cr_err = cr_code != 404 and not cr_ok
+    oa_err = oa_code != 404 and not oa_ok
 
     if cr_code == 404 and oa_code == 404:
         return {"doi": doi, "status": "NOT_FOUND"}
@@ -250,7 +281,7 @@ def author_surname_matches(claimed_surname: str, reg_author: str, source: str) -
     return claimed_tokens == reg_tokens
 
 
-def check_bibtex_drift(bib_year: int | None, bib_first_author: str, record: dict) -> list[str]:
+def check_bibtex_drift(bib_year, bib_first_author: str, record: dict) -> list[str]:
     issues: list[str] = []
     reg_year = record.get("year")
     if bib_year and reg_year and abs(bib_year - reg_year) > 1:
