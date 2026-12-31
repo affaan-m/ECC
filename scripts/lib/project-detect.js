@@ -9,6 +9,15 @@
 
 const fs = require('fs');
 const path = require('path');
+const { scanElixirDeps } = require('./elixir-deps');
+const { getPipfileDeps } = require('./pipfile-deps');
+const {
+  readTomlQuotedValue,
+  stripTomlMultilineStrings,
+  tomlKeyStarts,
+  skipTomlSpaces,
+  tomlKeyEnd,
+} = require('./toml-keys');
 
 /**
  * Language detection rules.
@@ -194,115 +203,6 @@ function getPackageJsonDeps(projectDir) {
   }
 }
 
-/** Read one quoted TOML value, advancing monotonically even if unfinished. */
-function readTomlQuotedValue(content, start) {
-  const quote = content[start];
-  const delimiter = content.startsWith(quote.repeat(3), start) ? quote.repeat(3) : quote;
-  const multiline = delimiter.length === 3;
-  let index = start + delimiter.length;
-  // TOML trims a newline immediately after a multiline opening delimiter.
-  if (multiline && content.startsWith('\r\n', index)) index += 2;
-  else if (multiline && content[index] === '\n') index++;
-  let valueStart = index;
-  let value = '';
-  const continuation = /\\[ \t]*\r?\n[ \t\r\n]*/y;
-  while (index < content.length) {
-    if (quote === '"' && content[index] === '\\') {
-      if (multiline) {
-        continuation.lastIndex = index;
-        const match = continuation.exec(content);
-        if (match) {
-          value += content.slice(valueStart, index);
-          index = continuation.lastIndex;
-          valueStart = index;
-          continue;
-        }
-      }
-      index += 2;
-      continue;
-    }
-    if (content.startsWith(delimiter, index)) {
-      let end = index + delimiter.length;
-      // A multiline closing delimiter may be preceded by one or two quotes.
-      if (multiline) {
-        while (end < index + 5 && content[end] === quote) end++;
-      }
-      return { value: value + content.slice(valueStart, end - delimiter.length), end };
-    }
-    if (!multiline && (content[index] === '\n' || content[index] === '\r')) return null;
-    index++;
-  }
-  return null;
-}
-
-function stripTomlMultilineStrings(content) {
-  const tokens = /#[^\r\n]*|["']/g;
-  const parts = [];
-  let start = 0;
-  for (let token = tokens.exec(content); token; token = tokens.exec(content)) {
-    if (token[0].startsWith('#')) continue;
-    const quoted = readTomlQuotedValue(content, token.index);
-    if (!quoted) {
-      if (content.startsWith(token[0].repeat(3), token.index)) {
-        return parts.concat(content.slice(start, token.index)).join('');
-      }
-      continue;
-    }
-    tokens.lastIndex = quoted.end;
-    if (content.slice(token.index, quoted.end).includes('\n')) {
-      parts.push(content.slice(start, token.index), '""');
-      start = quoted.end;
-    }
-  }
-  return parts.concat(content.slice(start)).join('');
-}
-
-/** Visit TOML keys and table headers without entering strings or comments. */
-function* tomlKeyStarts(content) {
-  const tokens = /#[^\n]*|[^ \t\r]/g;
-  let depth = 0;
-  let keyStart = true;
-  for (let token = tokens.exec(content); token; token = tokens.exec(content)) {
-    const character = token[0][0];
-    if (character === '#') continue;
-    if (character === '\n') {
-      if (depth === 0) keyStart = true;
-      continue;
-    }
-    if (keyStart) yield { index: token.index, depth };
-    keyStart = character === '{' || character === ',';
-    if (character === '[' || character === '{') depth++;
-    if (character === ']' || character === '}') depth--;
-    if (character === '"' || character === "'") {
-      const quoted = readTomlQuotedValue(content, token.index);
-      if (!quoted) return;
-      tokens.lastIndex = quoted.end;
-    }
-  }
-}
-
-function skipTomlSpaces(content, index) {
-  while (content[index] === ' ' || content[index] === '\t') index++;
-  return index;
-}
-
-/** Match a key segment and return the position of the following delimiter. */
-function tomlKeyEnd(content, index, name) {
-  index = skipTomlSpaces(content, index);
-  const quote = content[index];
-  if (quote !== '"' && quote !== "'") {
-    return content.startsWith(name, index) ? skipTomlSpaces(content, index + name.length) : -1;
-  }
-  const quoted = readTomlQuotedValue(content, index);
-  if (!quoted) return -1;
-  // Only ASCII escapes can spell these names. Literal keys never decode escapes.
-  const value = quote === '"' ? quoted.value.replace(
-    /\\(?:u00|U000000|x)([0-7][0-9a-fA-F])/g,
-    (_, hex) => String.fromCharCode(parseInt(hex, 16))
-  ) : quoted.value;
-  return value === name ? skipTomlSpaces(content, quoted.end) : -1;
-}
-
 /** Only project.dependencies describes runtime requirements, even when a tool
  * environment or optional group declares a dependencies array first. */
 function projectDependencyArrayStart(content) {
@@ -405,37 +305,7 @@ function getPythonDeps(projectDir) {
     /* ignore */
   }
 
-  // Pipenv keeps runtime requirements in [packages]. Values may contain
-  // nested keys (e.g. extras or git), and [dev-packages] is a separate table.
-  try {
-    const pipfile = path.join(projectDir, 'Pipfile');
-    if (fs.existsSync(pipfile)) {
-      const content = fs.readFileSync(pipfile, 'utf8');
-      let inPackages = false;
-      for (const { index, depth } of tomlKeyStarts(content)) {
-        if (depth !== 0) continue;
-        if (content[index] === '[') {
-          inPackages = content[tomlKeyEnd(content, index + 1, 'packages')] === ']';
-        } else if (inPackages) {
-          const key = /^([\w-]+)|^"([\w.-]+)"|^'([\w.-]+)'/.exec(content.slice(index));
-          if (key) {
-            let cursor = index + key[0].length;
-            while (content[skipTomlSpaces(content, cursor)] === '.') {
-              cursor = skipTomlSpaces(content, cursor) + 1;
-              const segment = /^([\w-]+)|^"([\w.-]+)"|^'([\w.-]+)'/.exec(content.slice(cursor));
-              if (!segment) break;
-              cursor += segment[0].length;
-            }
-            if (content[skipTomlSpaces(content, cursor)] === '=') {
-              deps.push((key[1] || key[2] || key[3]).toLowerCase());
-            }
-          }
-        }
-      }
-    }
-  } catch {
-    /* ignore */
-  }
+  deps.push(...getPipfileDeps(projectDir));
 
   // pyproject.toml — simple extraction of dependency names
   try {
@@ -572,69 +442,6 @@ function getComposerDeps(projectDir) {
   } catch {
     return [];
   }
-}
-
-function advanceElixirLiteral(content, i, frame) {
-  const ch = content[i];
-  if (ch === '\\') {
-    return { frame, i: i + 2 };
-  } else if (frame.interpolate && content.startsWith('#{', i)) {
-    return { frame: { depth: 1, parent: frame }, i: i + 2 };
-  } else if (content.startsWith(frame.close, i) &&
-             (frame.close.length === 1 || /^[ \t]*$/.test(content.slice(content.lastIndexOf('\n', i) + 1, i)))) {
-    return { frame: frame.parent, i: i + frame.close.length };
-  }
-  return { frame, i: i + 1 };
-}
-
-function scanElixirDeps(content) {
-  // Track strings separately from interpolation expressions. A nested quote
-  // inside #{...} cannot close the surrounding literal.
-  const pairs = { '(': ')', '[': ']', '{': '}', '<': '>' };
-  const literal = /(~[a-zA-Z][a-zA-Z0-9]*)?("""|'''|["'])|(~[a-zA-Z][a-zA-Z0-9]*)([/|([{<])/y;
-  const character = /(?<![\p{ID_Continue}?])\?/uy;
-  const tuple = /\{(?:\s|#[^\r\n]*[\r\n])*:(?:(\w+)|"(\w+)"|'(\w+)')(?:\s|#[^\r\n]*[\r\n])*,/y;
-  const deps = [];
-  let frame = null;
-  let i = 0;
-  while (i < content.length) {
-    const ch = content[i];
-    if (frame && frame.close) {
-      ({ frame, i } = advanceElixirLiteral(content, i, frame));
-      continue;
-    }
-    // A trailing question mark in an identifier is not a character literal.
-    character.lastIndex = i;
-    if (ch === '?' && character.test(content)) {
-      i += content[i + 1] === '\\' ? 3 : 2;
-      continue;
-    }
-    if (ch === '#') {
-      while (i < content.length && !/[\r\n]/.test(content[i])) i++;
-      continue;
-    }
-    literal.lastIndex = i;
-    const match = literal.exec(content);
-    if (match) {
-      const opener = match[2] || match[4];
-      const sigil = match[1] || match[3];
-      frame = { parent: frame, close: pairs[opener] || opener, interpolate: !sigil || /^~[a-z]/.test(sigil) };
-      i = literal.lastIndex;
-      continue;
-    }
-    if (frame) {
-      if (ch === '{' || ch === '}') {
-        const depth = frame.depth + (ch === '{' ? 1 : -1);
-        frame = depth ? { ...frame, depth } : frame.parent;
-      }
-    } else if (ch === '{') {
-      tuple.lastIndex = i;
-      const dep = tuple.exec(content);
-      if (dep) deps.push(dep[1] || dep[2] || dep[3]);
-    }
-    i++;
-  }
-  return deps;
 }
 
 /**

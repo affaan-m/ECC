@@ -165,7 +165,7 @@ function runTests() {
         'name = "flask"',
         '[packages] # runtime',
         'FastAPI = {version = "*", extras = ["standard"]}',
-        'Flask.version = "*"',
+        'Flask . version = "*"',
         '"zope.interface" = "*"',
         "'requests' = '*'",
         '# django = "*"',
@@ -173,6 +173,27 @@ function runTests() {
         'flask = "*"'
       ].join('\n'));
       assert.deepStrictEqual(getPythonDeps(dir), ['fastapi', 'flask', 'zope.interface', 'requests']);
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['fastapi', 'flask']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('reads escaped and subtable Pipfile package keys without collecting options', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'Pipfile', [
+        '[packages]',
+        '"fl\\u0061sk" = "*"',
+        '[packages.fastapi]',
+        'version = "*"',
+        'extras = ["standard"]',
+        '[packages."zope.interface".options]',
+        'markers = "python_version >= \'3.11\'"',
+        '[dev-packages]',
+        'django = "*"'
+      ].join('\n'));
+      assert.deepStrictEqual(getPythonDeps(dir), ['flask', 'fastapi', 'zope.interface']);
       assert.deepStrictEqual(detectProjectType(dir).frameworks, ['fastapi', 'flask']);
     } finally {
       cleanupDir(dir);
@@ -611,92 +632,6 @@ function runTests() {
       assert.deepStrictEqual(getRustDeps(dir), []);
       assert.deepStrictEqual(getComposerDeps(dir), []);
       assert.deepStrictEqual(getElixirDeps(dir), []);
-    } finally {
-      cleanupDir(dir);
-    }
-  })) passed++; else failed++;
-
-  if (test('ignores inactive Mix tuples but reads spaced and multiline dependencies', () => {
-    const dir = createTempDir();
-    try {
-      writeTestFile(dir, 'mix.exs', [
-        'defmodule Example.MixProject do',
-        '  @moduledoc """',
-        '  To enable the web UI add {:phoenix, "~> 1.7"}',
-        '  """',
-        '  defp deps do',
-        '    [',
-        '      # {:phoenix, "~> 1.7"},',
-        '      { :ecto, "~> 3.0" }, # {:disabled, "~> 1.0"}',
-        '      {:custom, path: "lib/#dev"}, {:jason, "~> 1.0"},',
-        '      {',
-        '        :plug, "~> 1.0"}',
-        '    ]',
-        '  end',
-        'end'
-      ].join('\n'));
-      assert.deepStrictEqual(getElixirDeps(dir), ['ecto', 'custom', 'jason', 'plug']);
-      assert.ok(!detectProjectType(dir).frameworks.includes('phoenix'));
-    } finally {
-      cleanupDir(dir);
-    }
-  })) passed++; else failed++;
-
-  if (test('quotes and hashes inside sigils do not hide later Mix dependencies', () => {
-    const dir = createTempDir();
-    try {
-      writeTestFile(dir, 'mix.exs', [
-        'defmodule Example.MixProject do',
-        '  @quote ~r/"/',
-        '  @example ~S|{:disabled, 1}|',
-        '  @words ~w(foo #bar)',
-        '  defp deps, do: [{:phoenix, "~> 1.7"}]',
-        'end'
-      ].join('\n'));
-      assert.deepStrictEqual(getElixirDeps(dir), ['phoenix']);
-    } finally {
-      cleanupDir(dir);
-    }
-  })) passed++; else failed++;
-
-  if (test('Mix character literals and interpolated strings keep later dependencies visible', () => {
-    const dir = createTempDir();
-    try {
-      for (const literal of [
-        '?"', "?'", '?\\"', "?\\'", '?#',
-        '"#{String.trim("\\"")}"',
-        '"#{%{key: "{:disabled, 1}"}}"',
-        '"""\ninline """ marker\n{:disabled, 1}\n  """',
-        '~S"""\ninline """ marker\n{:disabled, 1}\n  """'
-      ]) {
-        writeTestFile(dir, 'mix.exs', [
-          'defmodule Example.MixProject do',
-          '  @value ' + literal,
-          '  defp deps, do: [{:phoenix, "~> 1.7"}]',
-          'end'
-        ].join('\n'));
-        assert.deepStrictEqual(getElixirDeps(dir), ['phoenix'], literal);
-      }
-    } finally {
-      cleanupDir(dir);
-    }
-  })) passed++; else failed++;
-
-  if (test('Mix handles Unicode predicates, numbered raw sigils and tuple comments', () => {
-    const dir = createTempDir();
-    try {
-      const cases = [
-        ['@flag !?"\n{:phoenix, "~> 1.7"}', ['phoenix']],
-        ['{:"phoenix", "~> 1.7"}', ['phoenix']],
-        ["{:'phoenix', 1}", ['phoenix']],
-        ['café?# {:phoenix, "~> 1.7"}', []],
-        ['@raw ~S2"#{literal"\n{:phoenix, "~> 1.7"}', ['phoenix']],
-        ['{:phoenix # note\n , "~> 1.7"}', ['phoenix']]
-      ];
-      for (const [source, expected] of cases) {
-        writeTestFile(dir, 'mix.exs', source);
-        assert.deepStrictEqual(getElixirDeps(dir), expected, source);
-      }
     } finally {
       cleanupDir(dir);
     }
