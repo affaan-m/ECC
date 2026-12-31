@@ -76,7 +76,7 @@ exact set matters, freeze it: capture the target keys (and the predicate
 inputs they were chosen with) into a temp/staging table inside the
 transaction, lock those keys in a consistent order, re-check that the
 predicate and its inputs still hold for the captured keys, abort if they
-changed, and write only the captured keys. Don't rely on SQL Server
+changed, and write only the captured keys. Freeze the approved server/database identity with the preview and revalidate it before the write (and at the start of every batch): a context change (`USE`, reconnect, pooled session in another database) must abort, because captured keys can match rows in the wrong database. Don't rely on SQL Server
 `REPEATABLE READ` for range protection either: it takes key-range locks only
 with a suitable index, and they can escalate into deadlocks — prefer the
 frozen key set, or `SERIALIZABLE` / `UPDLOCK, HOLDLOCK` with the index to
