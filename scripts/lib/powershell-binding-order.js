@@ -251,27 +251,29 @@ function groupInvocations(invocations) {
 function callersAssignValue(work, call, events) {
   const candidates = events.filter(event => !call.site.scope.startsWith(event.scope));
   work.steps += events.length + 1;
-  if (candidates.length === 0) return false;
+  if (candidates.length === 0) return { hasValue: false, hasBinding: false };
 
   let hasValue = false;
+  let hasBinding = false;
   const { name: owner } = call.site.owner;
   const seen = new Set([owner]);
   const pending = [owner];
   while (pending.length > 0) {
     for (const { site, position, owner: caller } of work.invocations.get(pending.pop()) || []) {
       work.steps += candidates.length;
-      if (work.steps > MAX_ORDER_STEPS) return true;
-      for (const event of candidates) {
-        if (!site.scope.startsWith(event.scope) || comparePositions(event.position, position) >= 0) continue;
-        if (event.definition) work.definitions.add(event.definition);
-        else hasValue = true;
-      }
+      if (work.steps > MAX_ORDER_STEPS) return { hasValue: true, hasBinding: true };
+      const invocationCall = { ...call, site };
+      const view = viewFor(work, candidates, invocationCall, `caller:${position.join('.')}`,
+        event => site.scope.startsWith(event.scope));
+      const value = valueBefore(work, view, position);
+      if (value.hasValue) hasValue = true;
+      if (!value.isUnbound) hasBinding = true;
       if (caller === null || seen.has(caller)) continue;
       seen.add(caller);
       pending.push(caller);
     }
   }
-  return hasValue;
+  return { hasValue, hasBinding };
 }
 
 // The same answer for every call to a variable at one place in a body.
@@ -295,10 +297,10 @@ function valueAt(work, call, events, ranges) {
   const range = ranges.get(owner.name) ?? { min: END_POSITION, max: END_POSITION };
   const outer = valueWhileInvoked(work, viewFor(work, events, call, 'outer',
     event => !inBody(event) && isVisible(event)), range);
-  const hasCallerValue = callerValue(work, call, events);
+  const caller = callerValue(work, call, events);
   return {
-    hasValue: outer.hasValue || own.hasValue || hasCallerValue,
-    isUnbound: own.isUnbound && outer.isUnbound,
+    hasValue: outer.hasValue || own.hasValue || caller.hasValue,
+    isUnbound: own.isUnbound && outer.isUnbound && !caller.hasBinding,
   };
 }
 

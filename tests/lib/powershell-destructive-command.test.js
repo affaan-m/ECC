@@ -825,6 +825,19 @@ test('a call in a body finds the values of the scopes that invoke the body', () 
   ]) expectSafe(`${outer}${rest}`);
 });
 
+test('a caller replacement discards the value it supersedes', () => {
+  const callee = 'function g { & $b }\n';
+  expectSafe(`${callee}function f { $b = $env:P; $b = { Get-Date }; g }\nf`);
+  expectRules(
+    `${callee}function f { $b = $env:P; $b = { Remove-Item -Force C:/tmp/demo }; g }\nf`,
+    [RULES.REMOVE_FORCE]
+  );
+  expectRules(
+    `${callee}function f { $b = $env:P; if ($x) { $b = { Get-Date } }; g }\nf`,
+    [RULES.DYNAMIC_EXECUTION]
+  );
+});
+
 test('leaves the blocks that commands take as data inert', () => {
   const block = '{ Remove-Item -Force C:/tmp/demo }';
   for (const statement of [
