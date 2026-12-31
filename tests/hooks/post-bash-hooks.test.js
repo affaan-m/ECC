@@ -95,6 +95,22 @@ if (test('no stderr message for git status command', () => {
   assert.strictEqual(result.stderr, '', 'stderr should be empty for non-build command');
 })) passed++; else failed++;
 
+if (test('no build notice when a command only mentions a build', () => {
+  const input = JSON.stringify({ tool_input: { command: 'echo npm run build' } });
+  const result = runScript(buildCompleteScript, input);
+  assert.strictEqual(result.status, 0, 'Should exit with code 0');
+  assert.strictEqual(result.stdout, input, 'Should pass through without a build notice');
+})) passed++; else failed++;
+
+if (test('accepts compound and environment-prefixed build commands', () => {
+  for (const command of ['cd app && npm run build', 'CI=1 npm run build']) {
+    const input = JSON.stringify({ tool_input: { command } });
+    const result = runScript(buildCompleteScript, input);
+    assert.strictEqual(result.status, 0, 'Should exit with code 0');
+    assert.ok(contextOf(result.stdout).includes('Build completed'), command);
+  }
+})) passed++; else failed++;
+
 console.log('\nStdout pass-through:');
 
 if (test('stdout carries the notice instead of the input for build command', () => {

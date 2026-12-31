@@ -434,6 +434,12 @@ if (test('afterFileEdit forwards user-visible console warnings', () => {
   }
 })) passed++; else failed++;
 
+if (test('afterShellExecution ignores text that only mentions a build', () => {
+  const result = runHook(AFTER_SHELL, { command: 'echo npm run build', output: '' });
+  assert.strictEqual(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /Build completed/);
+})) passed++; else failed++;
+
 if (test('afterFileEdit forwards user-visible design warnings', () => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-cursor-design-'));
   const editedFile = path.join(tempRoot, 'Hero.tsx');

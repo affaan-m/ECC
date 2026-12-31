@@ -10,7 +10,7 @@ function run(rawInput) {
   try {
     const input = typeof rawInput === 'string' ? JSON.parse(rawInput) : rawInput;
     const cmd = String(input.tool_input?.command || '');
-    if (/(npm run build|pnpm build|yarn build)/.test(cmd)) {
+    if (/(?:^|(?:&&|\|\||[;&|])\s*)(?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*(?:npm run build|pnpm build|yarn build)(?=\s|$)/.test(cmd)) {
       return {
         additionalContext: '[Hook] Build completed',
         exitCode: 0,
