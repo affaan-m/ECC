@@ -247,33 +247,31 @@ function groupInvocations(invocations) {
 // A body also reads the scopes it is invoked from, through any number of
 // callers. Those around its definition are left to `valueWhileInvoked`. This
 // collects the blocks bound there before each invocation, and says whether a
-// value was assigned or any caller may leave the variable unbound.
+// value was assigned.
 function callersAssignValue(work, call, events) {
   const candidates = events.filter(event => !call.site.scope.startsWith(event.scope));
   work.steps += events.length + 1;
-  if (candidates.length === 0) return { hasValue: false, isUnbound: true };
+  if (candidates.length === 0) return false;
 
   let hasValue = false;
-  const visit = ({ site, position, owner: caller }, seen) => {
-    work.steps += candidates.length;
-    if (work.steps > MAX_ORDER_STEPS) return true;
-    const invocationCall = { ...call, site };
-    const view = viewFor(work, candidates, invocationCall, `caller:${position.join('.')}`,
-      event => site.scope.startsWith(event.scope));
-    const value = valueBefore(work, view, position);
-    if (value.hasValue) hasValue = true;
-    if (value.isCertain) return false;
-    if (caller === null || seen.has(caller)) return true;
-    const parents = work.invocations.get(caller) || [];
-    if (parents.length === 0) return true;
-    const nextSeen = new Set(seen).add(caller);
-    return parents.some(parent => visit(parent, nextSeen));
-  };
-
   const { name: owner } = call.site.owner;
-  const isUnbound = (work.invocations.get(owner) || [])
-    .some(invocation => visit(invocation, new Set([owner])));
-  return { hasValue, isUnbound };
+  const seen = new Set([owner]);
+  const pending = [owner];
+  while (pending.length > 0) {
+    for (const { site, position, owner: caller } of work.invocations.get(pending.pop()) || []) {
+      work.steps += candidates.length;
+      if (work.steps > MAX_ORDER_STEPS) return true;
+      for (const event of candidates) {
+        if (!site.scope.startsWith(event.scope) || comparePositions(event.position, position) >= 0) continue;
+        if (event.definition) work.definitions.add(event.definition);
+        else hasValue = true;
+      }
+      if (caller === null || seen.has(caller)) continue;
+      seen.add(caller);
+      pending.push(caller);
+    }
+  }
+  return hasValue;
 }
 
 // The same answer for every call to a variable at one place in a body.
@@ -297,10 +295,10 @@ function valueAt(work, call, events, ranges) {
   const range = ranges.get(owner.name) ?? { min: END_POSITION, max: END_POSITION };
   const outer = valueWhileInvoked(work, viewFor(work, events, call, 'outer',
     event => !inBody(event) && isVisible(event)), range);
-  const caller = callerValue(work, call, events);
+  const hasCallerValue = callerValue(work, call, events);
   return {
-    hasValue: outer.hasValue || own.hasValue || caller.hasValue,
-    isUnbound: own.isUnbound && outer.isUnbound && caller.isUnbound,
+    hasValue: outer.hasValue || own.hasValue || hasCallerValue,
+    isUnbound: own.isUnbound && outer.isUnbound,
   };
 }
 
