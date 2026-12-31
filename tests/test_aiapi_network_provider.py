@@ -13,6 +13,8 @@ from llm.providers.aiapi_network import (
 )
 from llm.tools import ReActAgent, ToolExecutor, ToolRegistry
 
+pytestmark = pytest.mark.unit
+
 SEARCH = ToolDefinition(
     name="search",
     description="Search",
@@ -71,6 +73,8 @@ def test_defaults_and_environment(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_inherited_openai_headers_are_not_sent(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "authorization: Bearer other\nX-API-Key: other")
+    monkeypatch.setenv("OPENAI_ORG_ID", "org-other")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "proj-other")
     requests: list[httpx.Request] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -86,6 +90,8 @@ def test_inherited_openai_headers_are_not_sent(monkeypatch: pytest.MonkeyPatch) 
     assert requests[0].url == f"{AIAPI_NETWORK_BASE_URL}/chat/completions"
     assert requests[0].headers.get_list("authorization") == ["Bearer test"]
     assert "x-api-key" not in requests[0].headers
+    assert "openai-organization" not in requests[0].headers
+    assert "openai-project" not in requests[0].headers
 
 
 def test_request_and_served_model_attribution() -> None:
