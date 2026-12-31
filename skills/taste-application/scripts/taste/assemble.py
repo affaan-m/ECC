@@ -26,7 +26,9 @@ from . import frames as frame_mod
 
 
 def _run(cmd: list[str]) -> None:
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace"
+    )
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg failed: {' '.join(cmd[:6])}...\n{proc.stderr[-400:]}")
 
@@ -182,7 +184,10 @@ def concat(clips: list[str | Path], dst: str | Path, fps: float = 24.0) -> Path:
     dst = Path(dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     listing = dst.parent / f"{dst.stem}_concat.txt"
-    listing.write_text("".join(f"file '{c.resolve().as_posix()}'\n" for c in clips))
+    listing.write_text(
+        "".join(f"file '{c.resolve().as_posix()}'\n" for c in clips),
+        encoding="utf-8",
+    )
     _run([
         "ffmpeg", "-nostdin", "-loglevel", "error", "-y",
         "-f", "concat", "-safe", "0", "-i", str(listing),

@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createRequire } = require('node:module');
 const io = require('./context-profile-store-fs');
+const { sameFileIdentity } = require('./path-safety');
 const cache = new Map();
 const MAX_BYTES = 512 * 1024 * 1024;
 
@@ -31,7 +32,7 @@ function resolveExecutable(command, name = 'codex') {
   const fd = fs.openSync(executable, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
   try {
     const opened = fs.fstatSync(fd);
-    if (opened.dev !== before.stat.dev || opened.ino !== before.stat.ino || !opened.isFile()) throw new Error('Native executable identity changed');
+    if (!sameFileIdentity(opened, before.stat) || !opened.isFile()) throw new Error('Native executable identity changed');
     fs.readSync(fd, header, 0, 4, 0); io.recheck(before.chain);
   } finally { fs.closeSync(fd); }
   if (!nativeFormat(header)) {
@@ -62,7 +63,7 @@ function fingerprintExecutable(executable) {
   const fd = fs.openSync(executable, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
   try {
     const opened = fs.fstatSync(fd);
-    if (opened.ino !== before.stat.ino || opened.dev !== before.stat.dev || opened.size !== before.stat.size) throw new Error('Native executable changed during verification');
+    if (!sameFileIdentity(opened, before.stat) || opened.size !== before.stat.size) throw new Error('Native executable changed during verification');
     const hash = crypto.createHash('sha256'); const bytes = Buffer.alloc(512 * 1024); let total = 0;
     for (let count = fs.readSync(fd, bytes); count; count = fs.readSync(fd, bytes)) {
       if (total === 0 && !nativeFormat(bytes.subarray(0, count))) throw new Error('Native executable format is unsupported');

@@ -167,6 +167,32 @@ function runTests() {
     assert.ok(!out.includes('<em>'), `No <em> expected, got ${out}`);
   })) passed++; else failed++;
 
+  if (test('keeps marks that have spaces around them', () => {
+    for (const text of [
+      'cost = rows * columns * 8 bytes', 'SELECT * FROM a, then SELECT * FROM b',
+      'x ** 2 + y ** 2', 'a ~~ b ~~ c', 'a _ b _ c', '**not closed * here'
+    ]) {
+      assert.strictEqual(renderMarkdown(text), '<p>' + text + '</p>');
+    }
+    assert.strictEqual(renderMarkdown('**2 * 3** and *4 * 5*'), '<p><strong>2 * 3</strong> and <em>4 * 5</em></p>');
+  })) passed++; else failed++;
+
+  if (test('bold text may contain italics and the other way round', () => {
+    assert.strictEqual(
+      renderMarkdown('**Phase 1 (*optional*)**, *a **b** c*, **a *b***'),
+      '<p><strong>Phase 1 (<em>optional</em>)</strong>, <em>a <strong>b</strong> c</em>, <strong>a <em>b</em></strong></p>'
+    );
+    assert.strictEqual(renderMarkdown('***both***'), '<p><em><strong>both</strong></em></p>');
+    assert.strictEqual(renderMarkdown('**2*3** is 6'), '<p><strong>2*3</strong> is 6</p>');
+  })) passed++; else failed++;
+
+  if (test('a mark closes the nearest open one, so elements never overlap', () => {
+    assert.strictEqual(renderMarkdown('*a***b***a*'), '<p><em>a</em><strong>b</strong><em>a</em></p>');
+    assert.strictEqual(renderMarkdown('~~* c *b~~*'), '<p><del>* c *b</del>*</p>');
+    assert.strictEqual(renderMarkdown('*a ~~b* c~~'), '<p><em>a ~~b</em> c~~</p>');
+    assert.strictEqual(renderMarkdown('~~*b*~~ *~~b~~*'), '<p><del><em>b</em></del> <em><del>b</del></em></p>');
+  })) passed++; else failed++;
+
   if (test('inline code contents are not parsed further', () => {
     assert.strictEqual(renderMarkdown('`**x**`'), '<p><code>**x**</code></p>');
   })) passed++; else failed++;
@@ -189,10 +215,58 @@ function runTests() {
     );
   })) passed++; else failed++;
 
+  if (test('keeps step numbers when other content splits an ordered list', () => {
+    assert.strictEqual(
+      renderMarkdown('1. one\n\n2. two\n   ```sh\n   run\n   ```\n3. three\n4. four\n\n## Later\n5. five'),
+      '<ol>\n<li>one</li>\n</ol>\n<ol start="2">\n<li>two</li>\n</ol>\n' +
+      '<pre><code class="language-sh">run</code></pre>\n' +
+      '<ol start="3">\n<li>three</li>\n<li>four</li>\n</ol>\n' +
+      '<h2 id="later">Later</h2>\n<ol start="5">\n<li>five</li>\n</ol>'
+    );
+  })) passed++; else failed++;
+
+  if (test('takes the start number from the first item only', () => {
+    assert.strictEqual(renderMarkdown('0. zero\n5. one'), '<ol start="0">\n<li>zero</li>\n<li>one</li>\n</ol>');
+    assert.strictEqual(renderMarkdown('007. seven'), '<ol start="7">\n<li>seven</li>\n</ol>');
+    assert.strictEqual(renderMarkdown('01. one\n\n- bullet'), '<ol>\n<li>one</li>\n</ol>\n<ul>\n<li>bullet</li>\n</ul>');
+    assert.strictEqual(
+      renderMarkdown('- phase\n  1. one\n  - note\n  2. two'),
+      '<ul>\n<li>phase\n<ol>\n<li>one</li>\n</ol>\n<ul>\n<li>note</li>\n</ul>\n' +
+      '<ol start="2">\n<li>two</li>\n</ol>\n</li>\n</ul>'
+    );
+  })) passed++; else failed++;
+
   if (test('renders unordered list nested inside ordered list', () => {
     const out = renderMarkdown('1. step one\n   - detail\n2. step two');
     assert.ok(out.startsWith('<ol>'), 'Outer list should be <ol>');
     assert.ok(out.includes('<li>step one\n<ul>\n<li>detail</li>\n</ul>\n</li>'), `Nested <ul> expected, got ${out}`);
+  })) passed++; else failed++;
+
+  if (test('keeps wrapped lines inside their list item', () => {
+    assert.strictEqual(
+      renderMarkdown('1. Add the columns\n   and an index\n2. Backfill\nold rows\n3. Switch reads'),
+      '<ol>\n<li>Add the columns\nand an index</li>\n<li>Backfill\nold rows</li>\n<li>Switch reads</li>\n</ol>'
+    );
+    assert.strictEqual(
+      renderMarkdown('- parent\n  goes on\n  - child  \n    **goes** on\n- [ ] open\n  task\n\nAfter'),
+      '<ul>\n<li>parent\ngoes on\n<ul>\n<li>child<br>\n<strong>goes</strong> on</li>\n</ul>\n</li>\n' +
+      '<li class="task"><input type="checkbox" disabled> open\ntask</li>\n</ul>\n<p>After</p>'
+    );
+  })) passed++; else failed++;
+
+  if (test('a task without text keeps its checkbox', () => {
+    const task = (attributes, text) => '<li class="task"><input type="checkbox" ' + attributes + '> ' + text + '</li>\n';
+    assert.strictEqual(
+      renderMarkdown('- [ ] \n- [x] \n- [ ] \n  wrapped'),
+      '<ul>\n' + task('disabled', '') + task('disabled checked', '') + task('disabled', '\nwrapped') + '</ul>'
+    );
+  })) passed++; else failed++;
+
+  if (test('a quote, table or rule right after an item still ends the list', () => {
+    const list = '<ul>\n<li>item</li>\n</ul>\n';
+    assert.strictEqual(renderMarkdown('- item\n> quote'), list + '<blockquote>\n<p>quote</p>\n</blockquote>');
+    assert.ok(renderMarkdown('- item\nA | B\n---|---\n1 | 2').startsWith(list + '<table>'));
+    assert.strictEqual(renderMarkdown('- item\n---'), list + '<hr>');
   })) passed++; else failed++;
 
   if (test('renders task list items (checked and unchecked)', () => {
@@ -229,7 +303,7 @@ function runTests() {
   if (test('switching back to bullets after a numbered run starts a third list', () => {
     assert.strictEqual(
       renderMarkdown('1. one\n- bullet\n2. two'),
-      '<ol>\n<li>one</li>\n</ol>\n<ul>\n<li>bullet</li>\n</ul>\n<ol>\n<li>two</li>\n</ol>'
+      '<ol>\n<li>one</li>\n</ol>\n<ul>\n<li>bullet</li>\n</ul>\n<ol start="2">\n<li>two</li>\n</ol>'
     );
   })) passed++; else failed++;
 
@@ -347,6 +421,14 @@ function runTests() {
     assert.strictEqual(out, '<p>&lt;script&gt;alert(1)&lt;/script&gt;</p>');
   })) passed++; else failed++;
 
+  if (test('asterisks in the label of a blocked link stay apart from those around it', () => {
+    assert.strictEqual(renderMarkdown('[*a](javascript:x)*'), '<p>*a*</p>');
+    assert.strictEqual(
+      renderMarkdown('*[~~a*~~](javascript:x)'),
+      '<p>*<del>a*</del></p>'
+    );
+  })) passed++; else failed++;
+
   if (test('javascript: link renders as plain label text', () => {
     const out = renderMarkdown('[x](javascript:alert(1))');
     assert.ok(!out.includes('<a'), 'No anchor expected');
@@ -366,6 +448,28 @@ function runTests() {
     assert.ok(!out.includes('script:'), 'Payload URL must be dropped');
   })) passed++; else failed++;
 
+  if (test('a title or angle brackets cannot hide a blocked scheme', () => {
+    for (const target of [
+      'javascript:alert(1) "t"', '<javascript:alert(1)>', "<java script:alert(1)> 't'", '<data:text/html,x>', '<//evil.example>'
+    ]) {
+      assert.strictEqual(renderMarkdown(`[x](${target})`), '<p>x</p>', target);
+      assert.strictEqual(renderMarkdown(`![x](${target})`), '<p>x</p>', target);
+    }
+    assert.strictEqual(renderMarkdown('![a [b]](data:x)(c)'), '<p>a [b](c)</p>');
+    assert.strictEqual(renderMarkdown('![**x**](data:x)'), '<p><strong>x</strong></p>');
+  })) passed++; else failed++;
+
+  if (test('an image or code span cannot be part of an address', () => {
+    for (const target of ['![javascript:alert(1)](data:x)', '![a](b.png)', '`a`', 'docs/`a`.md "t"', '<`a b`>']) {
+      assert.strictEqual(renderMarkdown(`[x](${target})`), '<p>x</p>', target);
+    }
+    assert.strictEqual(renderMarkdown('![x](`a`.png)'), '<p>x</p>');
+    assert.strictEqual(
+      renderMarkdown('[![a](b.png) `c`](d.md)'),
+      '<p><a href="d.md"><img src="b.png" alt="a"> <code>c</code></a></p>'
+    );
+  })) passed++; else failed++;
+
   if (test('data: and vbscript: links are blocked', () => {
     assert.strictEqual(renderMarkdown('[x](data:text/html;base64,AAAA)'), '<p>x</p>');
     const vb = renderMarkdown('[x](vbscript:msgbox(1))');
@@ -377,6 +481,22 @@ function runTests() {
     const out = renderMarkdown('![x](javascript:alert(1))');
     assert.ok(!out.includes('<img'), 'No img expected');
     assert.ok(!out.includes('javascript'), 'Payload URL must be dropped');
+  })) passed++; else failed++;
+
+  if (test('backslash protocol-relative links and images are blocked', () => {
+    // Browsers normalize backslashes to slashes, so each of these resolves to
+    // https://evil.example/ instead of a path inside the plan canvas origin.
+    for (const target of ['\\\\evil.example/x', '/\\evil.example/x', '\\/evil.example/x', '\\evil.example']) {
+      const link = renderMarkdown(`[click](${target})`);
+      assert.ok(!link.includes('<a'), `No anchor expected for ${JSON.stringify(target)}, got ${link}`);
+      assert.ok(link.includes('click'), 'Label text should remain');
+      const image = renderMarkdown(`![pixel](${target})`);
+      assert.ok(!image.includes('<img'), `No image expected for ${JSON.stringify(target)}, got ${image}`);
+      assert.ok(image.includes('pixel'), 'Alt text should remain');
+    }
+    for (const target of ['a\\b.png', './diagram.png']) {
+      assert.ok(renderMarkdown(`![ok](${target})`).includes('<img'), `ordinary relative path should remain allowed: ${target}`);
+    }
   })) passed++; else failed++;
 
   if (test('raw <img onerror> HTML is escaped', () => {
@@ -433,6 +553,49 @@ function runTests() {
       renderMarkdown('![diagram](assets/plan.png)'),
       '<p><img src="assets/plan.png" alt="diagram"></p>'
     );
+  })) passed++; else failed++;
+
+  if (test('links to paths with brackets keep the whole path', () => {
+    assert.strictEqual(
+      renderMarkdown('Edit [app/blog/[slug]/page.tsx](app/(site)/blog/[slug]/page.tsx).'),
+      '<p>Edit <a href="app/(site)/blog/[slug]/page.tsx">app/blog/[slug]/page.tsx</a>.</p>'
+    );
+    assert.strictEqual(
+      renderMarkdown('(see [Rust](https://example.com/Rust_(language)))'),
+      '<p>(see <a href="https://example.com/Rust_(language)" target="_blank" rel="noopener">Rust</a>)</p>'
+    );
+    assert.strictEqual(renderMarkdown('![a [b]](img(1).png)'), '<p><img src="img(1).png" alt="a [b]"></p>');
+    assert.strictEqual(renderMarkdown('[a](b(c'), '<p>[a](b(c</p>');
+  })) passed++; else failed++;
+
+  if (test('angle-bracketed addresses keep unmatched closing parentheses', () => {
+    assert.strictEqual(
+      renderMarkdown('[spec](<docs/a)1.md>)'),
+      '<p><a href="docs/a)1.md">spec</a></p>'
+    );
+    assert.strictEqual(
+      renderMarkdown('![diagram](<assets/plan)1.png>)'),
+      '<p><img src="assets/plan)1.png" alt="diagram"></p>'
+    );
+  })) passed++; else failed++;
+
+  if (test('a link title is not part of the address', () => {
+    for (const title of ['"The docs"', "'The docs'", '(The docs)']) {
+      assert.strictEqual(renderMarkdown(`[docs](a.md ${title})`), '<p><a href="a.md">docs</a></p>');
+      assert.strictEqual(renderMarkdown(`![docs](a.png ${title})`), '<p><img src="a.png" alt="docs"></p>');
+    }
+    assert.strictEqual(renderMarkdown('[spec](<docs/my spec.md> "Spec")'), '<p><a href="docs/my spec.md">spec</a></p>');
+    assert.strictEqual(
+      renderMarkdown('[docs](a(1).md "Step 1)") and ![docs](a.png \'2) or (3\')'),
+      '<p><a href="a(1).md">docs</a> and <img src="a.png" alt="docs"></p>'
+    );
+  })) passed++; else failed++;
+
+  if (test('a long gap in a link target does not stall the page', () => {
+    const started = Date.now();
+    for (const md of ['[a](' + ' '.repeat(80000) + 'x)', '![a](' + '\t'.repeat(80000) + 'x']) renderMarkdown(md);
+    assert.ok(Date.now() - started < 1000, `Took ${Date.now() - started} ms`);
+    assert.strictEqual(renderMarkdown('[a](   b.md   "T"   )'), '<p><a href="b.md">a</a></p>');
   })) passed++; else failed++;
 
   if (test('inline formatting works inside link labels', () => {

@@ -682,7 +682,7 @@ function runTests() {
     );
   }) ? passed++ : failed++);
 
-  (test('prices Claude 5.5 generations and Haiku long prompts per request', () => {
+  (test('prices Claude 5.5 and 5.6 generations, Fable 5.1/5.2 and Haiku long prompts per request', () => {
     const priceMessages = messages => {
       const tmpHome = makeTempDir();
       const sessionId = `generation-rate-${process.pid}-${Date.now()}`;
@@ -716,6 +716,36 @@ function runTests() {
     assert.strictEqual(priceMessages([{
       model: 'claude-sonnet-5-5', usage: { cache_read_input_tokens: 1000 }
     }]).estimated_cost_usd, 0.0001);
+    // Opus 5.6 and Sonnet 5.6 keep the 5.5 prices; Fable/Mythos 5.1 and 5.2 have their own.
+    const cached = model => ({ model, usage: { cache_creation_input_tokens: 1000, cache_read_input_tokens: 1000 } });
+    assert.strictEqual(priceMessages([message('claude-opus-5-6', 1000, 1000)]).estimated_cost_usd, 0.024);
+    assert.strictEqual(priceMessages([cached('claude-opus-5-6')]).estimated_cost_usd, 0.0052);
+    assert.strictEqual(priceMessages([message('claude-sonnet-5-6', 1000, 1000)]).estimated_cost_usd, 0.012);
+    assert.strictEqual(priceMessages([cached('claude-sonnet-5-6')]).estimated_cost_usd, 0.0026);
+    assert.strictEqual(priceMessages([message('claude-fable-5-2', 1000, 1000)]).estimated_cost_usd, 0.048);
+    assert.strictEqual(priceMessages([cached('claude-fable-5-2')]).estimated_cost_usd, 0.0102);
+    assert.strictEqual(priceMessages([cached('claude-mythos-5-2')]).estimated_cost_usd, 0.0102);
+    assert.strictEqual(priceMessages([message('claude-fable-5-1', 1000, 1000)]).estimated_cost_usd, 0.06);
+    assert.strictEqual(priceMessages([cached('claude-fable-5-1')]).estimated_cost_usd, 0.01275);
+    assert.strictEqual(priceMessages([cached('claude-fable-5')]).estimated_cost_usd, 0.0135);
+    assert.strictEqual(priceMessages([cached('global.anthropic.claude-fable-5-2')]).estimated_cost_usd, 0.0102);
+    assert.strictEqual(priceMessages([message('claude-opus-5-60', 1000, 1000)]).estimated_cost_usd, 0.03);
+    assert.strictEqual(priceMessages([cached('claude-fable-5-20')]).estimated_cost_usd, 0.0135);
+    // One-hour cache writes bill at 2x input; the rest stay at the 1.25x table rate.
+    const split = (hour, fiveMinutes) => ({
+      model: 'claude-opus-5-5',
+      usage: {
+        cache_creation_input_tokens: hour + fiveMinutes,
+        cache_creation: { ephemeral_1h_input_tokens: hour, ephemeral_5m_input_tokens: fiveMinutes }
+      }
+    });
+    assert.strictEqual(priceMessages([split(1000, 0)]).estimated_cost_usd, 0.008);
+    assert.strictEqual(priceMessages([split(600, 400)]).estimated_cost_usd, 0.0068);
+    assert.strictEqual(priceMessages([split(0, 1000)]).estimated_cost_usd, 0.005);
+    assert.strictEqual(priceMessages([{
+      model: 'claude-opus-5-5',
+      usage: { cache_creation_input_tokens: 1000, cache_creation: { ephemeral_1h_input_tokens: 5000 } }
+    }]).estimated_cost_usd, 0.008);
     assert.strictEqual(priceMessages([{
       model: 'claude-haiku-5-5',
       usage: { cache_creation_input_tokens: 1000, cache_read_input_tokens: 1000 }
@@ -787,6 +817,101 @@ function runTests() {
       try { fs.unlinkSync(harnessCachePath); } catch { /* best-effort */ }
       fs.rmSync(tmpHome, { recursive: true, force: true });
     }
+  }) ? passed++ : failed++);
+
+  // 12. Folds subagent transcripts into the session total (#4499)
+  (test('folds direct and workflow subagent transcripts, deduped across files', () => {
+    const tmpHome = makeTempDir();
+    const transcriptPath = path.join(tmpHome, 'session.jsonl');
+    const mainUsage = { input_tokens: 1000, output_tokens: 500 };
+    writeTranscript(transcriptPath, [
+      { type: 'assistant', message: { id: 'msg_main', model: 'claude-sonnet-4-20250514', usage: mainUsage } },
+    ]);
+    const subagentsDir = path.join(tmpHome, 'session', 'subagents');
+    fs.mkdirSync(path.join(subagentsDir, 'workflows', 'run-1'), { recursive: true });
+    writeTranscript(path.join(subagentsDir, 'agent-child.jsonl'), [
+      // Same message.id as the main transcript: dedupe spans files, counted once.
+      { type: 'assistant', message: { id: 'msg_main', model: 'claude-sonnet-4-20250514', usage: mainUsage } },
+      { type: 'assistant', message: { id: 'msg_child', model: 'claude-opus-4-20250514', usage: { input_tokens: 2000, output_tokens: 1000 } } },
+    ]);
+    writeTranscript(path.join(subagentsDir, 'workflows', 'run-1', 'agent-wf.jsonl'), [
+      { type: 'assistant', message: { id: 'msg_wf', model: 'claude-sonnet-4-20250514', usage: { input_tokens: 100, output_tokens: 50 } } },
+    ]);
+
+    const result = runScript(
+      { session_id: 'subagent-fold-session', transcript_path: transcriptPath },
+      withTempHome(tmpHome)
+    );
+    assert.strictEqual(result.code, 0, `Expected exit code 0, got ${result.code}`);
+
+    const metricsFile = path.join(tmpHome, '.claude', 'metrics', 'costs.jsonl');
+    const row = JSON.parse(fs.readFileSync(metricsFile, 'utf8').trim());
+    assert.strictEqual(row.input_tokens, 3100, 'Expected main + direct subagent + workflow subagent inputs, deduped');
+    assert.strictEqual(row.output_tokens, 1550, 'Expected main + direct subagent + workflow subagent outputs, deduped');
+    // Sonnet legacy main+wf: (1000*3 + 500*15 + 100*3 + 50*15)/1e6 = 0.01155
+    // Opus legacy child on its own model: (2000*15 + 1000*75)/1e6 = 0.105
+    assert.strictEqual(row.estimated_cost_usd, 0.11655, 'Expected each transcript priced at its own model rates');
+
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }) ? passed++ : failed++);
+
+  // 13. Skips null/non-object transcript lines instead of losing the row
+  (test('skips null and non-object lines in main and subagent transcripts', () => {
+    const tmpHome = makeTempDir();
+    const transcriptPath = path.join(tmpHome, 'session.jsonl');
+    writeTranscript(transcriptPath, [
+      null,
+      'just a string',
+      42,
+      { type: 'assistant', message: { id: 'msg_main', model: 'claude-sonnet-4-20250514', usage: { input_tokens: 1000, output_tokens: 500 } } },
+    ]);
+    const subagentsDir = path.join(tmpHome, 'session', 'subagents');
+    fs.mkdirSync(subagentsDir, { recursive: true });
+    writeTranscript(path.join(subagentsDir, 'agent-child.jsonl'), [
+      null,
+      { type: 'assistant', message: { id: 'msg_child', model: 'claude-sonnet-4-20250514', usage: { input_tokens: 2000, output_tokens: 1000 } } },
+    ]);
+
+    const result = runScript(
+      { session_id: 'null-line-session', transcript_path: transcriptPath },
+      withTempHome(tmpHome)
+    );
+    assert.strictEqual(result.code, 0, `Expected exit code 0, got ${result.code}: ${result.stderr}`);
+
+    const row = JSON.parse(
+      fs.readFileSync(path.join(tmpHome, '.claude', 'metrics', 'costs.jsonl'), 'utf8').trim()
+    );
+    assert.strictEqual(row.input_tokens, 3000, 'Expected valid main + child usage retained');
+    assert.strictEqual(row.output_tokens, 1500, 'Expected valid main + child usage retained');
+
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }) ? passed++ : failed++);
+
+  // 14. Warns when subagent transcripts cannot be listed; main total kept
+  (test('warns on unreadable subagents directory and still counts the main transcript', () => {
+    const tmpHome = makeTempDir();
+    const transcriptPath = path.join(tmpHome, 'session.jsonl');
+    writeTranscript(transcriptPath, [
+      { type: 'assistant', message: { id: 'msg_main', model: 'claude-sonnet-4-20250514', usage: { input_tokens: 1000, output_tokens: 500 } } },
+    ]);
+    const sessionDir = path.join(tmpHome, 'session');
+    fs.mkdirSync(sessionDir, { recursive: true });
+    fs.writeFileSync(path.join(sessionDir, 'subagents'), 'not a directory');
+
+    const result = runScript(
+      { session_id: 'bad-subagents-session', transcript_path: transcriptPath },
+      withTempHome(tmpHome)
+    );
+    assert.strictEqual(result.code, 0, `Expected exit code 0, got ${result.code}: ${result.stderr}`);
+    assert.match(result.stderr, /cannot list subagent transcripts/, 'Expected a stderr warning');
+
+    const row = JSON.parse(
+      fs.readFileSync(path.join(tmpHome, '.claude', 'metrics', 'costs.jsonl'), 'utf8').trim()
+    );
+    assert.strictEqual(row.input_tokens, 1000, 'Expected main-transcript usage retained');
+    assert.strictEqual(row.output_tokens, 500, 'Expected main-transcript usage retained');
+
+    fs.rmSync(tmpHome, { recursive: true, force: true });
   }) ? passed++ : failed++);
 
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
