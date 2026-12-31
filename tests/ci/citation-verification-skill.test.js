@@ -26,6 +26,8 @@ listed = '- ' + chr(96) * 3 + 'bash\n echo\n ' + chr(96) * 3 + '\n\nSee 10.1234/
 assert extract_dois(listed) == ['10.1234/real'], extract_dois(listed)
 numbered = '1. ' + chr(96) * 3 + '\n    10.1234/synthetic\n    ' + chr(96) * 3 + '\n\nSee 10.1234/real'
 assert extract_dois(numbered) == ['10.1234/real'], extract_dois(numbered)
+next_item = '- ~~~\n example\n- Citation 10.1234/real'
+assert extract_dois(next_item) == ['10.1234/real'], extract_dois(next_item)
 
 def outgoing_retraction(url, timeout=12):
     if 'crossref' in url:

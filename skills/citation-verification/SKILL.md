@@ -111,7 +111,7 @@ def strip_fenced_blocks(text: str) -> str:
                 fence_quote_depth = 0
                 fence_in_list = False
                 continue
-            if stripped and indent == 0 and not in_list:
+            if stripped and indent == 0:
                 fence_char = ""
                 fence_len = 0
                 fence_quote_depth = 0
