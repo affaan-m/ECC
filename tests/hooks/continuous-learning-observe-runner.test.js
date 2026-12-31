@@ -201,6 +201,44 @@ function runTests() {
     });
   })) passed++; else failed++;
 
+  if (test('shell probe of a hung candidate is bounded and falls through to a working shell', () => {
+    // Regression for #4585: the spawnSync probe had no timeout, so on Windows a
+    // hung `bash.exe -c :` kept findShellBinary() waiting for days. With the
+    // probe timeout, the wedged candidate errors out and the loop moves on
+    // within ~SHELL_PROBE_TIMEOUT_MS per candidate.
+    const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-hung-shell-probe-'));
+    const hangPath = path.join(tempRoot, 'hang.cjs');
+    fs.writeFileSync(
+      hangPath,
+      '// Block inside the candidate process so the timeout leaves no child behind.\n' +
+        'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);\n',
+      'utf8'
+    );
+    try {
+      const start = Date.now();
+      const shell = withEnv(
+        { BASH: process.execPath, NODE_OPTIONS: `--require ${JSON.stringify(hangPath)}` },
+        () => observeRunner.findShellBinary()
+      );
+      const elapsed = Date.now() - start;
+
+      assert.ok(shell, 'findShellBinary must fall through to a working shell after the hung candidate');
+      assert.notStrictEqual(shell, hangPath, 'findShellBinary must not return the wedged candidate');
+      assert.ok(
+        elapsed >= observeRunner.SHELL_PROBE_TIMEOUT_MS - 500,
+        `findShellBinary returned after only ${elapsed}ms; the hung candidate must be waited out (~${observeRunner.SHELL_PROBE_TIMEOUT_MS}ms)`
+      );
+      assert.ok(
+        elapsed < 10000,
+        `findShellBinary took ${elapsed}ms; the hung candidate must time out promptly`
+      );
+      const working = spawnSync(shell, ['-c', ':'], { stdio: 'ignore', timeout: 5000 });
+      assert.strictEqual(working.status, 0, `findShellBinary must only return a working shell, got ${shell}`);
+    } finally {
+      fs.rmSync(tempRoot, { force: true, recursive: true });
+    }
+  })) passed++; else failed++;
+
   console.log(`\nPassed: ${passed}`);
   console.log(`Failed: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);
