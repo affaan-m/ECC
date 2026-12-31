@@ -160,6 +160,9 @@ if [ "$EVAL_MODE" != "playwright" ]; then
   # in modes that inspect existing screenshots or source instead.
   EVALUATOR_OPTIONS+=(--disallowedTools 'mcp__playwright__*')
 fi
+# Both tool options take a list, so Claude Code reads every following argument
+# as another tool. End the options here, or the prompt becomes one of them.
+EVALUATOR_OPTIONS+=(--)
 
 phase "GAN-STYLE HARNESS — Setup"
 

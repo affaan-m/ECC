@@ -143,6 +143,25 @@ function evaluatorCalls(calls) {
   return calls.filter(args => args[args.length - 1].startsWith('You are the Evaluator'));
 }
 
+// Claude Code declares both tool options as lists (`--allowedTools <tools...>`):
+// they take every argument up to the next option, or up to a bare `--`.
+function parseClaudeArgs(args) {
+  const lists = { '--allowedTools': [], '--disallowedTools': [] };
+  const positionals = [];
+  let list = null;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--') return { lists, positionals: [...positionals, ...args.slice(index + 1)] };
+    if (arg.startsWith('-')) {
+      list = lists[arg] || null;
+      if (arg === '--model') index += 1;
+    } else {
+      (list || positionals).push(arg);
+    }
+  }
+  return { lists, positionals };
+}
+
 const baseTools = ['Read', 'Write', 'Bash', 'Grep', 'Glob'];
 const browserTools = [
   'mcp__playwright__browser_navigate',
@@ -383,6 +402,23 @@ const results = Object.freeze([
       assertEvaluatorTools(calls, baseTools);
     });
   })),
+
+  test('every launch hands Claude the prompt instead of adding it to a tool list', () => {
+    for (const mode of ['playwright', 'screenshot', 'code-only']) {
+      withHarnessRun({ mode }, ({ result, calls }) => {
+        assert.strictEqual(result.status, 0, result.stderr);
+        const launches = calls.filter(args => args[0] === '-p').map(parseClaudeArgs);
+        assert.strictEqual(launches.length, 3);
+        for (const [index, role] of ['Planner', 'Generator', 'Evaluator'].entries()) {
+          const { lists, positionals } = launches[index];
+          assert.strictEqual(positionals.length, 1, `${mode}: the ${role} was launched without a prompt`);
+          assert.ok(positionals[0].startsWith(`You are the ${role} `));
+          assert.ok(lists['--allowedTools'].length <= 1);
+          assert.ok(lists['--disallowedTools'].length <= 1);
+        }
+      });
+    }
+  }),
 
   test('evaluator mode explicitly denies Playwright tools without changing other phases', () => {
     for (const mode of ['playwright', 'screenshot', 'code-only']) {
