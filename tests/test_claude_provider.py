@@ -424,6 +424,7 @@ def _result(call_id: str | None, text: str) -> Message:
     return Message(role=Role.TOOL, content=text, tool_call_id=call_id)
 
 
+@pytest.mark.unit
 def test_react_agent_sends_tool_calls_and_results_as_content_blocks() -> None:
     thinking = {"type": "thinking", "thinking": "", "signature": "sig"}
     cited = {
@@ -494,6 +495,7 @@ def test_react_agent_sends_tool_calls_and_results_as_content_blocks() -> None:
     ]
 
 
+@pytest.mark.unit
 def test_generate_keeps_the_first_of_two_results_for_a_tool_call() -> None:
     provider = make_provider(make_response([SimpleNamespace(type="text", text="ok")]))
 
@@ -529,6 +531,7 @@ def test_generate_keeps_the_first_of_two_results_for_a_tool_call() -> None:
     ]
 
 
+@pytest.mark.unit
 @pytest.mark.parametrize(
     ("history", "error"),
     [
