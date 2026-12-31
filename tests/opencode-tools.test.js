@@ -350,6 +350,25 @@ async function main() {
     }),
   ])
 
+  for (const [installed, option] of [
+    ["29.7.0", "--testPathPattern"],
+    ["30.0.0", "--testPathPatterns"],
+  ]) {
+    tests.push([
+      `run-tests: uses the pattern option of the installed Jest ${installed}`,
+      async () => withTempProject(["package-lock.json"], async (projectDir) => {
+        fs.writeFileSync(path.join(projectDir, "package.json"), JSON.stringify({ devDependencies: { jest: "*" } }))
+        const jestDir = path.join(projectDir, "node_modules", "jest")
+        fs.mkdirSync(jestDir, { recursive: true })
+        fs.writeFileSync(path.join(jestDir, "package.json"), JSON.stringify({ name: "jest", version: installed }))
+        const result = JSON.parse(await tools.runtests.execute(
+          { pattern: "math.test.ts" }, createMockContext(projectDir)
+        ))
+        assert.strictEqual(result.command, `npm run test -- ${option} math.test.ts`)
+      }),
+    ])
+  }
+
   // Jest's default reporters and Vitest's write coverage-final.json, not coverage-summary.json
   tests.push([
     "check-coverage: reads line coverage from coverage-final.json",
