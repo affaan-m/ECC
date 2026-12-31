@@ -68,10 +68,12 @@ cp docs/tr/examples/user-CLAUDE.md ~/.claude/CLAUDE.md
 # Diğer ayarlar korunur; mevcut bir statusLine varsa değiştirilir.
 mkdir -p ~/.claude
 [ -s ~/.claude/settings.json ] || echo '{}' > ~/.claude/settings.json
-jq --slurpfile example docs/tr/examples/statusline.json '.statusLine = $example[0].statusLine' \
-  ~/.claude/settings.json > ~/.claude/settings.json.tmp &&
-  cp ~/.claude/settings.json.tmp ~/.claude/settings.json &&
-  rm ~/.claude/settings.json.tmp
+(
+  umask 077
+  settings=$(readlink -f ~/.claude/settings.json)
+  jq --slurpfile example docs/tr/examples/statusline.json '.statusLine = $example[0].statusLine' \
+    "$settings" > "$settings.tmp" && mv "$settings.tmp" "$settings"
+)
 ```
 
 ## Notlar
