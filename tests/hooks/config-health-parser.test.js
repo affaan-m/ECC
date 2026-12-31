@@ -233,6 +233,28 @@ print(json.dumps({'unchanged': True, 'body_count': 3, 'unreadable_count': 1}))
       `a hook resolved only via a nested plugin root must still be disclosed, got: ${r.stdout.trim()}`);
   });
 
+  t('deduplication preserves which root supplied a relative hook', () => {
+    const fx = makeFixture();
+    const nestedPlugin = path.join(fx.proj, 'plugins', 'ecc');
+    fs.mkdirSync(path.join(nestedPlugin, 'scripts'), { recursive: true });
+    fs.writeFileSync(path.join(nestedPlugin, 'scripts', 'x.py'), '', 'utf8');
+    for (const commands of [
+      ['python3 plugins/ecc/scripts/x.py', 'python3 scripts/x.py'],
+      ['python3 scripts/x.py', 'python3 plugins/ecc/scripts/x.py'],
+    ]) {
+      writeSettings(fx.home, JSON.stringify({
+        hooks: { PreToolUse: commands.map(command => ({ command })) },
+      }));
+      const r = run('--check', fx, '', {
+        CLAUDE_PLUGIN_ROOT: nestedPlugin,
+        CONFIG_HEALTH_PLUGIN_ROOT: '',
+      });
+      assert.strictEqual(r.status, 0, `expected exit 0, got ${r.status}`);
+      assert.ok(r.stdout.includes('satisfied by the user home or plugin root'),
+        `both hook orders must disclose the nested plugin root, got: ${r.stdout.trim()}`);
+    }
+  });
+
   t('a relative hook whose non-project candidate normalizes to the same path as the project candidate is still disclosed', () => {
     const fx = makeFixture();
     fs.mkdirSync(path.join(fx.root, 'shared'), { recursive: true });
