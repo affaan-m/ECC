@@ -67,6 +67,10 @@ class AnubisRouterProvider(LLMProvider):
         env_model = read_model_env(self.model_env)
         self.default_model = default_model or env_model or DEFAULT_ANUBIS_ROUTER_MODEL
         self.client = OpenAI(api_key=self.api_key, base_url=self.base_url, _enforce_credentials=False)
+        # Do not forward credentials or account identifiers inherited from OpenAI.
+        self.client._custom_headers = {}
+        self.client.organization = None
+        self.client.project = None
         self._models = [
             ModelInfo(
                 name=self.default_model,

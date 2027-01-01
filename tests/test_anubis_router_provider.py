@@ -1,7 +1,9 @@
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
+from llm.core.interface import AuthenticationError
 from llm.core.types import (
     LLMInput,
     Message,
@@ -17,6 +19,12 @@ from llm.providers.anubis_router import (
 )
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _clean_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in ("API_KEY", "BASE_URL", "MODEL"):
+        monkeypatch.delenv(f"ANUBIS_ROUTER_{name}", raising=False)
 
 
 class _Completions:
@@ -71,6 +79,29 @@ def test_anubis_router_provider_reads_env_config(monkeypatch):
     assert provider.base_url == "http://localhost:8080/v1"
     assert provider.get_default_model() == "deepseek/deepseek-v4.1-flash"
     assert provider.validate_config() is True
+
+
+def test_inherited_openai_headers_are_not_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", "authorization: Bearer other\nX-API-Key: other")
+    monkeypatch.setenv("OPENAI_ORG_ID", "org-other")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "proj-other")
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(401, json={"error": {"message": "stop here"}})
+
+    provider = AnubisRouterProvider(api_key="test")
+    provider.client._client = httpx.Client(transport=httpx.MockTransport(respond))
+
+    with pytest.raises(AuthenticationError):
+        provider.generate(LLMInput(messages=[Message(role=Role.USER, content="hi")]))
+
+    assert requests[0].url == f"{ANUBIS_ROUTER_BASE_URL}/chat/completions"
+    assert requests[0].headers.get_list("authorization") == ["Bearer test"]
+    assert "x-api-key" not in requests[0].headers
+    assert "openai-organization" not in requests[0].headers
+    assert "openai-project" not in requests[0].headers
 
 
 def test_anubis_router_provider_sends_only_the_options_that_were_set():
