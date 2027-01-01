@@ -346,6 +346,19 @@ function lifecycleCases(runner = runChild, probe = classifyProbe, finish = finis
       assert.notStrictEqual(result.code, 0);
       assert.throws(() => probe(result), /infrastructure failure/);
     }],
+    ['a longer first-output deadline does not replace the deadline that starts at spawn', async () => {
+      // Both deadlines run and the one from spawn is due first. A run whose fixture had not
+      // written by then shows nothing, so it is repeated once with more time to start.
+      const source = "console.log('started'); setTimeout(() => {}, 10000);";
+      let result;
+      for (const timeout of [4 * STALL_MS, 16 * STALL_MS]) {
+        result = await inertChild(runner, source, [], { ...STALL_LIMITS, timeout, timeoutAfterOutput: 2 * timeout });
+        if (result.stdout.includes('started')) break;
+      }
+      assert.match(result.stdout, /started/, result.diagnostic);
+      assert.strictEqual(result.expiredBy, 'spawn', result.diagnostic);
+      assert.notStrictEqual(result.code, 0);
+    }],
     ['captured output is capped and overflow fails', async () => {
       const result = await inertChild(runner, "process.stdout.write('x'.repeat(131072));");
       assert.strictEqual(result.outputLimit, true);
