@@ -14,7 +14,7 @@ def reopen_check():
     return namespace
 
 
-@pytest.mark.parametrize("opened", [{}, {"gain": float("nan")}])
+@pytest.mark.parametrize("opened", [{}, {"gain": float("nan")}, {"gain": None}, {"gain": "unreadable"}])
 def test_unusable_reopened_reading_is_incomplete_not_lost(reopen_check, opened):
     lost, still = reopen_check["recall_findings"]({"gain": 0.95}, opened, {"gain": 0.95}, [])
 

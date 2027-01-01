@@ -125,16 +125,20 @@ def worker(phase, path, folder, *meters):
         (folder / "now.json").write_text(json.dumps(now))
 
 
+def finite(value):
+    return isinstance(value, (int, float)) and math.isfinite(value)
+
+
 def recall_findings(saved, opened, now, still):
     lost, incomplete = [], list(still)
     for name, value in saved.items():
         current = opened.get(name)
-        if name not in opened or not math.isfinite(current):
+        if name not in opened or not finite(current):
             if name not in incomplete:
                 incomplete.append(name)
             continue
         reference = value if name in still else now[name]
-        if any(math.isfinite(x) and not abs(current - x) < 1e-4 for x in (value, reference)):
+        if any(finite(x) and not abs(current - x) < 1e-4 for x in (value, reference)):
             lost.append(f"{name}: saved {value:.4f}, came back as {current:.4f}")
     return lost, incomplete
 
