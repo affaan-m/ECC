@@ -24,7 +24,8 @@ function isProvenPassiveHeredocLine(line) {
 
 const COMMAND_SEQUENCE_SEPARATORS = ['&&', '||', ';'];
 const NESTING_DEPTH_CHANGES = { '(': 1, '{': 1, ')': -1, '}': -1 };
-const UNSPLITTABLE_OPENERS = ["$'", '>(', '()', 'function '];
+const ANSI_C_QUOTE = "$'";
+const FUNCTION_KEYWORD = /^function\s/;
 const HEREDOC_OPERATOR = '<<';
 
 function heredocCommandSegment(line) {
@@ -43,7 +44,9 @@ function heredocCommandSegment(line) {
       if (ch === quote) quote = null;
       continue;
     }
-    if (UNSPLITTABLE_OPENERS.some(opener => line.startsWith(opener, i))) return line;
+    const opensSubstitution = ch === '(' && line[i - 1] === '$';
+    if (ch === '(' && !opensSubstitution) return line;
+    if (line.startsWith(ANSI_C_QUOTE, i) || FUNCTION_KEYWORD.test(line.slice(i))) return line;
     if (line.startsWith(HEREDOC_OPERATOR, i)) break;
     if (ch === '"' || ch === "'") {
       quote = ch;
