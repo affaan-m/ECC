@@ -22,6 +22,42 @@ function isProvenPassiveHeredocLine(line) {
   );
 }
 
+const COMMAND_SEQUENCE_SEPARATORS = ['&&', '||', ';'];
+const NESTING_DEPTH_CHANGES = { '(': 1, '{': 1, ')': -1, '}': -1 };
+const UNSPLITTABLE_OPENERS = ["$'", '>(', '()', 'function '];
+const HEREDOC_OPERATOR = '<<';
+
+function heredocCommandSegment(line) {
+  let quote = null;
+  let depth = 0;
+  let segmentStart = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '\\' && quote !== "'") {
+      i += 1;
+      continue;
+    }
+    if (quote !== "'") depth += NESTING_DEPTH_CHANGES[ch] || 0;
+    if (depth < 0) return line;
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (UNSPLITTABLE_OPENERS.some(opener => line.startsWith(opener, i))) return line;
+    if (line.startsWith(HEREDOC_OPERATOR, i)) break;
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (depth > 0) continue;
+    const separator = COMMAND_SEQUENCE_SEPARATORS.find(candidate => line.startsWith(candidate, i));
+    if (!separator) continue;
+    i += separator.length - 1;
+    segmentStart = i + 1;
+  }
+  return line.slice(segmentStart);
+}
+
 /**
  * Parse a heredoc delimiter after a verified `<<` operator.
  *
@@ -246,7 +282,7 @@ function stripHeredocBodies(input) {
     const line = lines[lineIndex];
     const heredocs = findHeredocs(line);
     if (heredocs === null) return raw;
-    if (heredocs.length > 0 && !isProvenPassiveHeredocLine(line)) return raw;
+    if (heredocs.length > 0 && !isProvenPassiveHeredocLine(heredocCommandSegment(line))) return raw;
     if (heredocs.length > 0) {
       pending = heredocs;
       headerIndex = lineIndex;

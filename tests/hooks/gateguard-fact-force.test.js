@@ -2654,6 +2654,66 @@ function runTests() {
   else failed++;
 
   if (
+    test('allows a passive heredoc that follows other commands on the opener line', () => {
+      for (const opener of [
+        "mkdir -p notes && cat > notes/rollback.sh <<'EOF'",
+        "mkdir -p notes; cat > notes/rollback.sh <<'EOF'",
+        "test -d notes || cat > notes.sh <<'EOF'",
+        'f=$(ls notes); cat >> "$f" <<\'EOF\'',
+        'mkdir -p notes/{a,b} && tee "${NOTES}/rollback.sh" <<-\'EOF\''
+      ]) {
+        expectAllow([opener, 'git checkout -- file.php', 'EOF'].join('\n'), opener);
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('still scans a heredoc body that a sequenced opener line may execute', () => {
+      for (const opener of [
+        "mkdir -p notes && bash <<'EOF'",
+        "{ bash; } <<'EOF'",
+        "while read line; do eval \"$line\"; done <<'EOF'",
+        "if true; then sh; fi <<'EOF'",
+        "run() { bash; }; run <<'EOF'",
+        "cat() { bash; }; cat <<'EOF'",
+        "function cat { bash; }; cat <<'EOF'",
+        "true; cat <<'EOF' | bash",
+        "true; { true; cat <<'EOF'; } | bash",
+        "true; cat > run.sh <<'EOF' && bash run.sh",
+        "true; cat > >(bash) <<'EOF'",
+        "exec > >(bash); cat <<'EOF'",
+        "bash -s \"; cat \" <<'EOF'",
+        "bash -s '&& cat ' <<'EOF'",
+        "bash -s ${x:-;cat } <<'EOF'",
+        'bash -s "${x:-";cat "}" <<\'EOF\'',
+        "bash -s $(true; cat args) <<'EOF'",
+        "bash <<'EOF'; cat notes"
+      ]) {
+        expectDestructiveDeny([opener, 'git reset --hard', 'EOF'].join('\n'), opener);
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('still scans commands around a heredoc that follows another command', () => {
+      for (const command of [
+        ["git reset --hard && cat > notes <<'EOF'", 'text', 'EOF'],
+        ["true && cat > notes <<'EOF'", 'text', 'EOF', 'git reset --hard'],
+        ['true && cat > notes <<EOF', '$(git reset --hard)', 'EOF'],
+        ["true && cat > notes <<'EOF'", 'git reset --hard']
+      ]) {
+        expectDestructiveDeny(command.join('\n'), command[0]);
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('does not rescan a here-string as a heredoc', () => {
       expectDestructiveDeny(
         ['cat <<<EOF', 'rm -rf /tmp/here-string-followup'].join('\n'),
