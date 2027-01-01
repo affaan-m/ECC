@@ -538,7 +538,7 @@ function parseSessionMetadata(content) {
     metadata.lastUpdated = updatedMatch[1];
   }
 
-  // Extract control-plane metadata
+  // Capture only the label's own line: an empty field must not borrow the next header.
   metadata.project = content.match(/\*\*Project:\*\*(.*)$/m)?.[1].trim() || null;
   metadata.branch = content.match(/\*\*Branch:\*\*(.*)$/m)?.[1].trim() || null;
   metadata.worktree = content.match(/\*\*Worktree:\*\*(.*)$/m)?.[1].trim() || null;
