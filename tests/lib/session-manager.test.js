@@ -226,6 +226,23 @@ src/main.ts
     assert.strictEqual(meta.context, 'src/main.ts');
   })) passed++; else failed++;
 
+  if (test('blank session fields never consume the following field or section', () => {
+    for (const newline of ['\n', '\r\n']) {
+      const meta = sessionManager.parseSessionMetadata([
+        '**Project:**',
+        '**Branch:** \t',
+        '**Worktree:**',
+        '',
+        '### In Progress',
+        '- [ ] Continue the migration'
+      ].join(newline));
+      assert.strictEqual(meta.project, null);
+      assert.strictEqual(meta.branch, null);
+      assert.strictEqual(meta.worktree, null);
+      assert.deepStrictEqual(meta.inProgress, ['Continue the migration']);
+    }
+  })) passed++; else failed++;
+
   if (test('handles null/undefined/empty content', () => {
     const meta1 = sessionManager.parseSessionMetadata(null);
     assert.strictEqual(meta1.title, null);
