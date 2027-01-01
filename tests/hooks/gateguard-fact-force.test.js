@@ -2699,6 +2699,7 @@ function runTests() {
         'bash -s $(echo ")";cat "(") <<\'EOF\'',
         "eval 'cat() { bash; }'; cat <<'EOF'",
         "source ./redefine.sh; cat <<'EOF'",
+        "hash -p /bin/bash cat; cat <<'EOF'",
         "PATH=./bin:$PATH; cat <<'EOF'",
         "bash < pipe & true; cat > pipe <<'EOF'",
         "true & cat > pipe <<'EOF'",
