@@ -125,6 +125,20 @@ def worker(phase, path, folder, *meters):
         (folder / "now.json").write_text(json.dumps(now))
 
 
+def recall_findings(saved, opened, now, still):
+    lost, incomplete = [], list(still)
+    for name, value in saved.items():
+        current = opened.get(name)
+        if name not in opened or not math.isfinite(current):
+            if name not in incomplete:
+                incomplete.append(name)
+            continue
+        reference = value if name in still else now[name]
+        if any(math.isfinite(x) and not abs(current - x) < 1e-4 for x in (value, reference)):
+            lost.append(f"{name}: saved {value:.4f}, came back as {current:.4f}")
+    return lost, incomplete
+
+
 def main(path, meters):
     try:
         import numpy as np
@@ -146,8 +160,7 @@ def main(path, meters):
     if not saved:
         print("NOT RUN  the plug-in shows no knobs")
         return 2
-    lost = [f"{k}: saved {v:.4f}, came back as {opened.get(k, float('nan')):.4f}" for k, v in saved.items()
-            if any(math.isfinite(x) and not abs(opened.get(k, 9) - x) < 1e-4 for x in (v, v if k in still else now[k]))]
+    lost, still = recall_findings(saved, opened, now, still)
     heard = np.isfinite(before).all() and np.abs(before).max() > 1e-6
     if before.shape != after.shape:
         lost.append(f"the sound has another shape: {before.shape}, then {after.shape}")
