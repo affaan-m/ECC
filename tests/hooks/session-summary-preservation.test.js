@@ -154,6 +154,18 @@ test('keeps a short saved summary when trailing notes exceed the startup budget'
   assert.ok(context.length <= 2000, String(context.length));
 });
 
+test('always reports truncation when priority content exceeds the cap', t => {
+  const entries = Array.from({ length: 10 }, (_, index) => ({ type: 'user', content: `Request ${index + 1} ${'x'.repeat(180)}` }));
+  const longSummary = `- ${Array(100).fill('Retain this decision.').join(' ')}`;
+  const current = fixture(t, '4498ffff-aaaa-4bbb-8ccc-cccccccc4498', `${START}\n${longSummary}\n<!-- LLM_SUMMARY:pre-compact:10:30 -->\n${END}`, entries);
+  const res = runHook(current.home, current.transcript, { ECC_SKIP_LLM_SUMMARY: '1' });
+  assert.strictEqual(res.status, 0, res.stderr);
+  const context = startContext(current.home, 1800);
+  assert.ok(context.includes('HISTORICAL REFERENCE ONLY'), context);
+  assert.ok(context.includes('[SessionStart truncated context.'), context);
+  assert.ok(context.length <= 1800, String(context.length));
+});
+
 test('preserves the history warning and newest task under a tight startup budget', t => {
   const entries = Array.from({ length: 10 }, (_, index) => ({ type: 'user', content: `Request ${index + 1} ${'x'.repeat(180)}` }));
   const tools = Array.from({ length: 30 }, (_, index) => ({

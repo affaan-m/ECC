@@ -234,7 +234,9 @@ function limitSessionStartContext(additionalContext, maxChars = getSessionStartM
     const summaryText = context.slice(prefix.length, tagStart);
     const summaryLength = Math.max(0, maxChars - marker.length - prefix.length - essential.length);
     const keptSummary = summaryText.slice(0, summaryLength).trimEnd();
-    return `${prefix}${keptSummary}${essential}${marker}${context.slice(priorityEnd)}`.slice(0, maxChars);
+    const priority = `${prefix}${keptSummary}${essential}`;
+    const priorityLength = Math.max(0, maxChars - marker.length);
+    return `${priority.slice(0, priorityLength).trimEnd()}${marker}${context.slice(priorityEnd)}`.slice(0, maxChars);
   }
 
   const prefixLength = Math.max(0, maxChars - marker.length);
