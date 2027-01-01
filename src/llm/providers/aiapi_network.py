@@ -143,7 +143,7 @@ class AIAPINetworkProvider(LLMProvider):
             }
             if llm_input.temperature != 1.0:
                 params["temperature"] = llm_input.temperature
-            if llm_input.max_tokens:
+            if llm_input.max_tokens is not None:
                 params["max_tokens"] = llm_input.max_tokens
             if llm_input.tools:
                 params["tools"] = [tool.to_openai_tool() for tool in llm_input.tools]

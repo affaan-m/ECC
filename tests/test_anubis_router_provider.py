@@ -17,6 +17,7 @@ from llm.providers.anubis_router import (
     DEFAULT_ANUBIS_ROUTER_MODEL,
     AnubisRouterProvider,
 )
+from llm.tools import ReActAgent, ToolExecutor, ToolRegistry
 
 pytestmark = pytest.mark.unit
 
@@ -167,3 +168,59 @@ def test_anubis_router_provider_parses_tool_calls(raw_arguments, arguments):
     assert output.tool_calls == [ToolCall(id="call_1", name="search", arguments=arguments)]
     assert output.stop_reason == "tool_calls"
     assert output.usage is None
+
+
+def test_blank_base_url_uses_the_hosted_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANUBIS_ROUTER_BASE_URL", "")
+
+    provider = AnubisRouterProvider(api_key="test")
+
+    assert provider.base_url == ANUBIS_ROUTER_BASE_URL
+
+
+async def test_agent_returns_reasoning_with_the_tool_result() -> None:
+    requests = []
+    responses = iter([
+        SimpleNamespace(
+            choices=[SimpleNamespace(
+                message=SimpleNamespace(
+                    content=None,
+                    reasoning_content="look it up",
+                    tool_calls=[SimpleNamespace(
+                        id="call_1",
+                        function=SimpleNamespace(name="search", arguments='{"query": "ecc"}'),
+                    )],
+                ),
+                finish_reason="tool_calls",
+            )],
+            model=DEFAULT_ANUBIS_ROUTER_MODEL,
+            usage=None,
+        ),
+        _response(choices=[SimpleNamespace(
+            message=SimpleNamespace(content="found", tool_calls=None),
+            finish_reason="stop",
+        )]),
+    ])
+
+    def create(**params):
+        requests.append(params)
+        return next(responses)
+
+    provider = AnubisRouterProvider(api_key="test")
+    provider.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    tool = ToolDefinition(
+        name="search",
+        description="Search",
+        parameters={"type": "object", "properties": {"query": {"type": "string"}}},
+    )
+    registry = ToolRegistry()
+    registry.register(tool, lambda query: f"result for {query}")
+
+    output = await ReActAgent(provider, ToolExecutor(registry)).run(
+        LLMInput(messages=[Message(role=Role.USER, content="find ecc")], tools=[tool])
+    )
+
+    assert output.content == "found"
+    _, assistant, result = requests[1]["messages"]
+    assert assistant["reasoning_content"] == "look it up"
+    assert result == {"role": "tool", "content": "result for ecc", "tool_call_id": "call_1"}

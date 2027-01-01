@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any
+from typing import Any, cast
 
 from openai import OpenAI
 
@@ -20,7 +20,15 @@ from llm.core.interface import (
     LLMProvider,
     RateLimitError,
 )
-from llm.core.types import LLMInput, LLMOutput, ModelInfo, ProviderType, ToolCall
+from llm.core.types import (
+    LLMInput,
+    LLMOutput,
+    Message,
+    ModelInfo,
+    ProviderType,
+    Role,
+    ToolCall,
+)
 from llm.providers.constants import EMPTY_FILTERED_RESPONSE_ERROR
 from llm.providers.model_config import read_model_env
 from llm.providers.openai_compat import to_openai_message_param
@@ -28,6 +36,7 @@ from llm.providers.openai_compat import to_openai_message_param
 ANUBIS_ROUTER_BASE_URL = "https://api.anubisrouter.com/v1"
 # A concrete model: the gateway has no automatic routing model.
 DEFAULT_ANUBIS_ROUTER_MODEL = "anthropic/claude-sonnet-5.5"
+REASONING_KEY = "anubis_router_reasoning_content"
 
 
 def _parse_tool_arguments(raw_arguments: str | None) -> dict[str, Any]:
@@ -42,6 +51,14 @@ def _parse_tool_arguments(raw_arguments: str | None) -> dict[str, Any]:
     if isinstance(arguments, dict):
         return arguments
     return {"value": arguments}
+
+
+def _to_message_param(message: Message) -> dict[str, Any]:
+    param = cast(dict[str, Any], to_openai_message_param(message))
+    reasoning = message.metadata.get(REASONING_KEY)
+    if message.role == Role.ASSISTANT and message.tool_calls and isinstance(reasoning, str):
+        param["reasoning_content"] = reasoning
+    return param
 
 
 class AnubisRouterProvider(LLMProvider):
@@ -63,7 +80,7 @@ class AnubisRouterProvider(LLMProvider):
         default_model: str | None = None,
     ) -> None:
         self.api_key = api_key or os.environ.get(self.api_key_env) or ""
-        self.base_url = base_url or os.environ.get(self.base_url_env, self.default_base_url)
+        self.base_url = base_url or os.environ.get(self.base_url_env) or self.default_base_url
         env_model = read_model_env(self.model_env)
         self.default_model = default_model or env_model or DEFAULT_ANUBIS_ROUTER_MODEL
         self.client = OpenAI(api_key=self.api_key, base_url=self.base_url, _enforce_credentials=False)
@@ -84,7 +101,7 @@ class AnubisRouterProvider(LLMProvider):
         try:
             params: dict[str, Any] = {
                 "model": llm_input.model or self.default_model,
-                "messages": [to_openai_message_param(msg) for msg in llm_input.messages],
+                "messages": [_to_message_param(msg) for msg in llm_input.messages],
             }
             if llm_input.temperature != 1.0:
                 params["temperature"] = llm_input.temperature
@@ -117,6 +134,11 @@ class AnubisRouterProvider(LLMProvider):
                     "total_tokens": response.usage.total_tokens,
                 }
 
+            metadata: dict[str, Any] = {}
+            reasoning = getattr(choice.message, "reasoning_content", None)
+            if isinstance(reasoning, str):
+                metadata[REASONING_KEY] = reasoning
+
             return LLMOutput(
                 content=choice.message.content or "",
                 tool_calls=tool_calls,
@@ -124,6 +146,7 @@ class AnubisRouterProvider(LLMProvider):
                 model=response.model,
                 usage=usage,
                 stop_reason=choice.finish_reason,
+                metadata=metadata,
             )
         except Exception as e:
             msg = str(e)

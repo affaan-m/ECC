@@ -146,3 +146,11 @@ async def test_agent_returns_reasoning_with_the_tool_result() -> None:
     _, assistant, result = requests[1]["messages"]
     assert assistant["reasoning_content"] == "look it up"
     assert result == {"role": "tool", "content": "result for ecc", "tool_call_id": "call_1"}
+
+
+def test_explicit_zero_token_limit_is_preserved() -> None:
+    provider, requests = _provider(_response())
+
+    provider.generate(LLMInput(messages=[Message(role=Role.USER, content="hi")], max_tokens=0))
+
+    assert requests[0]["max_tokens"] == 0
