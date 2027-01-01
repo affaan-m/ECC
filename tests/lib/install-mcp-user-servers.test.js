@@ -175,6 +175,21 @@ test('a retry after a failed update still updates the servers of the previous in
   assert.ok(!result.warnings.some(warning => warning.includes('existing MCP server')));
 });
 
+test('re-enabling a server does not claim an identical user configuration', t => {
+  const fixture = createFixture(t);
+  process.env.ECC_DISABLED_MCPS = 'browser';
+  fixture.install();
+  delete process.env.ECC_DISABLED_MCPS;
+  fixture.writeServers({ browser: ECC_BROWSER, docs: ECC_DOCS });
+
+  const result = fixture.install();
+  assert.deepEqual(fixture.servers(), { browser: ECC_BROWSER, docs: ECC_DOCS });
+  assert.deepEqual(fixture.recordedServers(), { docs: ECC_DOCS });
+  assert.ok(result.warnings.some(warning => warning.includes('"browser"')));
+  fixture.uninstall();
+  assert.deepEqual(fixture.servers(), { browser: ECC_BROWSER });
+});
+
 test('repair keeps a server the user changed after installation', t => {
   const fixture = createFixture(t);
   fixture.install();

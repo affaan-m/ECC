@@ -331,8 +331,15 @@ function withUserMcpServersPreserved(plan) {
       .filter(previous => previous.kind === 'merge-json'
         && comparablePath(previous.destinationPath) === comparablePath(operation.destinationPath))
       .map(previous => previous.mergePayload);
+    const recoveryPayload = {
+      ...operation.mergePayload,
+      mcpServers: Object.fromEntries(Object.entries(operation.mergePayload.mcpServers).filter(([name]) => (
+        recordedPayloads.some(recorded => isPlainObject(recorded?.mcpServers)
+          && Object.hasOwn(recorded.mcpServers, name))
+      )))
+    };
     const ownershipPayloads = recordedPayloads.length > 0
-      ? [...recordedPayloads, operation.mergePayload]
+      ? [...recordedPayloads, recoveryPayload]
       : recordedPayloads;
     const { payload, preserved } = omitUserMcpServers(
       operation.mergePayload, readConfig(operation), ownershipPayloads
