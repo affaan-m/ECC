@@ -153,6 +153,57 @@ function readTsConfig(configPath) {
   }
 }
 
+/** The config file a name in `extends` stands for, or null: a path, or a file in an npm package. */
+function findBaseConfig(name, fromDir) {
+  const names = [name, `${name}.json`, `${name}/tsconfig.json`];
+  if (path.isAbsolute(name) || /^\.\.?[\\/]/.test(name)) {
+    return names.map(file => path.resolve(fromDir, file)).find(file => file.endsWith('.json') && fs.existsSync(file)) || null;
+  }
+  for (const file of names) {
+    try {
+      const found = require.resolve(file, { paths: [fromDir] });
+      if (found.endsWith('.json')) return found;
+    } catch { /* not installed, or not under this name */ }
+  }
+  return null;
+}
+
+/**
+ * `files`, `include` (as absolute paths) and `paths` of a config with what it
+ * inherits through `extends`. As in tsc, each replaces the inherited one whole.
+ * `unresolved` is set if a base config was not found.
+ */
+function resolveTsConfig(configPath, seen = []) {
+  const { extends: bases, files, include, compilerOptions } = readTsConfig(configPath);
+  const absolute = list => list.map(entry => String(entry).startsWith('${configDir}') ? entry : path.resolve(path.dirname(configPath), String(entry)));
+  const inherited = [bases || []].flat().map(name => {
+    const base = findBaseConfig(String(name), path.dirname(configPath));
+    return base && !seen.includes(base) ? resolveTsConfig(base, [...seen, configPath]) : { unresolved: true };
+  });
+  return Object.assign({}, ...inherited,
+    Array.isArray(files) && { files: absolute(files) },
+    Array.isArray(include) && { include: absolute(include) },
+    compilerOptions?.paths && { paths: compilerOptions.paths });
+}
+
+function isInside(dir, file) {
+  const rel = path.relative(dir, file);
+  return !/^\.\.(?:[\\/]|$)/.test(rel) && !path.isAbsolute(rel);
+}
+
+/** The folders a config takes its files from. */
+function sourceDirs(configPath) {
+  const configDir = path.dirname(configPath);
+  const { files, include } = resolveTsConfig(configPath);
+  if (!files && !include) return [configDir];
+  return [...(files || []), ...(include || [])].map(entry => {
+    const file = path.resolve(entry.replace('${configDir}', () => configDir));
+    const fixed = file.split(/[*?]/)[0];
+    // `src` is a folder, `src/main.ts` a file in one, and `src/**/*.ts` starts in one.
+    return fixed === file && !path.extname(file) ? file : path.dirname(`${fixed}x`);
+  });
+}
+
 function withParentDirs(dir) {
   const parent = path.dirname(dir);
   return parent === dir ? [dir] : [dir, ...withParentDirs(parent)];
@@ -167,17 +218,40 @@ function hasLocalBin(startDir, name) {
   return Boolean(binDir) && fs.existsSync(path.join(binDir, name));
 }
 
-/** Does the config name this framework, or a package.json next to or above it depend on it? */
+function fileContains(file, pattern) {
+  try {
+    return pattern.test(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return false; // missing, or not ours to read
+  }
+}
+
+/** Does a folder hold files of this framework, or a .d.ts file that declares them? */
+function hasFrameworkFiles(dir, name) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return false; // missing, or not ours to read
+  }
+  const declares = new RegExp(`['"](?:\\*\\.)?${name}['"]`);
+  return entries.some(entry => entry.isFile() && (entry.name.endsWith(`.${name}`)
+      || (entry.name.endsWith('.d.ts') && fileContains(path.join(dir, entry.name), declares))))
+    || entries.some(entry => entry.isDirectory() && !/^(?:\.|node_modules$)/.test(entry.name)
+      && hasFrameworkFiles(path.join(dir, entry.name), name));
+}
+
+/**
+ * Does this config's project use the framework?
+ *
+ * The config or the package.json next to it says so. A package.json further up
+ * can be a workspace's and name it for another package, so look for its files.
+ */
 function usesFramework(configPath, name) {
-  const contains = (file, pattern) => {
-    try {
-      return pattern.test(fs.readFileSync(file, 'utf8'));
-    } catch {
-      return false; // missing, or not ours to read
-    }
-  };
-  return contains(configPath, new RegExp(`\\b${name}\\b`, 'i'))
-    || withParentDirs(path.dirname(configPath)).some(dir => contains(path.join(dir, 'package.json'), new RegExp(`"${name}"\\s*:`)));
+  const isDependencyIn = dir => fileContains(path.join(dir, 'package.json'), new RegExp(`"${name}"\\s*:`));
+  const [configDir, ...parents] = withParentDirs(path.dirname(configPath));
+  return fileContains(configPath, new RegExp(`\\b${name}\\b`, 'i')) || isDependencyIn(configDir)
+    || (parents.some(isDependencyIn) && sourceDirs(configPath).some(dir => hasFrameworkFiles(dir, name)));
 }
 
 /**
@@ -191,11 +265,10 @@ function skipReason(tsConfigDir, project) {
   const configPath = path.join(tsConfigDir, project);
   // Build output is missing or out of date while editing, so errors can be false.
   // tsc reads it for references, and through `paths` in an Angular workspace with a library.
-  const config = readTsConfig(configPath);
-  if (config.references?.length) return 'it has references of its own';
-  const importsBuildOutput = [config, readTsConfig(path.join(tsConfigDir, 'tsconfig.json'))]
-    .flatMap(({ compilerOptions }) => Object.values(compilerOptions?.paths || {}).flat())
-    .some(target => /(?:^|\/)(?:dist|build)\//.test(target));
+  if (readTsConfig(configPath).references?.length) return 'it has references of its own';
+  const importsBuildOutput = Object.values(resolveTsConfig(configPath).paths || {}).flat()
+    // `dist/lib` and `../ui/build`, but not the source folder `src/build`.
+    .some(target => /(?:^|\/)(?:dist|(?<!(?:^|\/)src\/)build)(?:\/|$)/.test(target));
   if (importsBuildOutput) return 'its paths point to build output';
 
   if (usesFramework(configPath, 'svelte')) return 'tsc cannot read .svelte files';
@@ -211,30 +284,31 @@ function skipReason(tsConfigDir, project) {
  * file there and exits 0, so check the referenced configs instead.
  */
 function findTsProjects(tsConfigDir, editedFiles) {
-  const config = readTsConfig(path.join(tsConfigDir, 'tsconfig.json'));
-  const listsNoFiles = (config.files || config.include) && !config.files?.length && !config.include?.length;
-  if (!listsNoFiles || !Array.isArray(config.references)) return [null];
+  const configPath = path.join(tsConfigDir, 'tsconfig.json');
+  const { references } = readTsConfig(configPath);
+  if (!Array.isArray(references)) return [null];
+  const { files, include, unresolved } = resolveTsConfig(configPath);
+  if (!(files || include) || files?.length || include?.length) return [null];
 
-  const candidates = config.references
+  const candidates = references
     .map(reference => reference?.path)
     .filter(ref => typeof ref === 'string')
     // As tsc does: a path that is not a .json file is a directory.
-    .map(ref => path.posix.normalize(ref.endsWith('.json') ? ref : `${ref}/tsconfig.json`))
-    // The name reaches cmd.exe on Windows, so allow plain file names only.
-    .filter(ref => /^\w[\w./-]*$/.test(ref) && fs.existsSync(path.join(tsConfigDir, ref)))
-    // A root config can reference every package; skip those in folders without an edit.
-    .filter(ref => editedFiles.some(file => file.startsWith(path.join(tsConfigDir, path.dirname(ref), path.sep))));
+    .map(ref => path.resolve(tsConfigDir, ref.endsWith('.json') ? ref : `${ref}/tsconfig.json`))
+    .filter(file => fs.existsSync(file))
+    // A root config can reference every package; skip those without an edit.
+    .filter(file => [path.dirname(file), ...sourceDirs(file)].some(dir => editedFiles.some(edited => isInside(dir, edited))))
+    .map(file => path.relative(tsConfigDir, file).replace(/\\/g, '/'));
   const projects = candidates.filter(ref => {
     const reason = skipReason(tsConfigDir, ref);
     if (reason) process.stderr.write(`[Hook] TypeScript check skipped for ${ref} in ${tsConfigDir}: ${reason}\n`);
     return !reason;
   });
-  // tsconfig.json can still inherit a file list through `extends`, so check it too.
-  const mayInheritFiles = config.extends && !(config.files && config.include);
-  if (candidates.length === 0 && !mayInheritFiles) {
+  if (candidates.length === 0) {
     process.stderr.write(`[Hook] TypeScript check skipped in ${tsConfigDir}: tsconfig.json lists no files and references no usable config\n`);
   }
-  return [...new Set(projects.length === 0 || mayInheritFiles ? [null, ...projects] : projects)];
+  // A base config that was not found may list files, so check tsconfig.json too.
+  return [...new Set(projects.length === 0 || unresolved ? [null, ...projects] : projects)];
 }
 
 // tsc --pretty false starts each diagnostic with the file it is about:
@@ -266,11 +340,18 @@ const UNREADABLE_IMPORT = 'the compiler cannot read its .vue or .svelte files';
 /** Why the result for a referenced config cannot be trusted or is incomplete, or null. */
 function projectProblem(compiler, stdout) {
   // A project can use these files without naming them in its config or package.json.
-  const unreadable = compiler === 'tsc' ? /: error TS\d+: .*\.(?:vue|svelte)\b/ : /: error TS\d+: .*\.svelte\b/;
+  // The errors name the module: `module './App.vue'`, `Module '"*.vue"'`, `import("*.svelte")`.
+  const unreadable = new RegExp(`: error TS\\d+: .*\\b(?:module '"?|import\\("|import of ')[^'"]*\\.${compiler === 'tsc' ? '(?:vue|svelte)' : 'svelte'}['"]`, 'i');
   if (unreadable.test(stdout)) return UNREADABLE_IMPORT;
   // After an error about the config itself, tsc checks no types.
   const configError = /^(?:[^\n]*\.json\(\d+,\d+\): )?error TS\d+: .*$/m.exec(stdout);
   return configError && configError[0];
+}
+
+function projectArgs(project, isWin) {
+  // A referenced config can have any name, so on Windows cmd.exe gets it as an
+  // environment value, which it does not parse.
+  return project ? ['-p', isWin ? '"%ECC_TSC_PROJECT%"' : project, ...NO_BUILD_INFO_ARGS] : [];
 }
 
 function typecheckBatch(tsConfigDir, project, editedFiles, timeoutMs) {
@@ -280,7 +361,7 @@ function typecheckBatch(tsConfigDir, project, editedFiles, timeoutMs) {
   // the npm package named `tsc`, which is not the compiler.
   // The Vue template checks with vue-tsc, which prints the same lines as tsc.
   const compiler = project && hasLocalBin(tsConfigDir, 'vue-tsc') ? 'vue-tsc' : 'tsc';
-  const args = ['--no-install', compiler, '--noEmit', '--pretty', 'false', ...(project ? ['-p', project, ...NO_BUILD_INFO_ARGS] : [])];
+  const args = ['--no-install', compiler, '--noEmit', '--pretty', 'false', ...projectArgs(project, isWin)];
   const result = spawnSync(npxBin, args, {
     cwd: tsConfigDir,
     encoding: 'utf8',
@@ -288,6 +369,7 @@ function typecheckBatch(tsConfigDir, project, editedFiles, timeoutMs) {
     timeout: timeoutMs,
     maxBuffer: TSC_MAX_BUFFER_BYTES,
     shell: isWin,
+    env: { ...process.env, ECC_TSC_PROJECT: project || '' },
   });
 
   // Only a completed compiler failure can produce actionable diagnostics, with
