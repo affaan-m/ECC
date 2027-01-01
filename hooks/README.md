@@ -49,11 +49,11 @@ idempotent updates and safe uninstall. On Windows, the Claude config root is
 
 | Hook | Matcher | Behavior | Exit Code |
 |------|---------|----------|-----------|
-| **Dev server blocker** | `Bash` | Blocks `npm run dev` etc. outside tmux — ensures log access | 2 (blocks) |
-| **Tmux reminder** | `Bash` | Suggests tmux for long-running commands (npm test, cargo build, docker) | 0 (warns) |
-| **Git push reminder** | `Bash` | Reminds to review changes before `git push` | 0 (warns) |
+| **Dev server in tmux** | `Bash` | Rewrites `npm run dev` etc. to run in a detached tmux session (a new `cmd` window on Windows); runs the original command if tmux is not installed | 0 (rewrites) |
+| **Tmux reminder** | `Bash` | `strict` profile only: suggests tmux for long-running commands (npm test, cargo build, docker) | 0 (warns) |
+| **Git push reminder** | `Bash` | `strict` profile only: reminds to review changes before `git push` | 0 (warns) |
 | **Destructive command block** | `Bash` | Opt-in (`ECC_BLOCK_DESTRUCTIVE=1`): hard-blocks the commands GateGuard classifies as destructive (`rm -rf`, `git push --force`, `git reset --hard`, ...) with no retry | 2 (blocks) |
-| **Pre-commit quality check** | `Bash` | Runs quality checks before `git commit`: lints staged files, validates commit message format when provided via `-m/--message`, detects console.log/debugger/secrets | 2 (blocks critical) / 0 (warns) |
+| **Pre-commit quality check** | `Bash` | `strict` profile only: runs quality checks before `git commit`: lints staged files, validates commit message format when provided via `-m/--message`, detects console.log/debugger/secrets | 2 (blocks critical) / 0 (warns) |
 | **Doc file warning** | `Write` | Warns about non-standard `.md`/`.txt` files (allows README, CLAUDE, CONTRIBUTING, CHANGELOG, LICENSE, SKILL, docs/, skills/); cross-platform path handling | 0 (warns) |
 | **Strategic compact** | `Edit\|Write` | Suggests manual `/compact` at logical intervals (every ~50 tool calls) | 0 (warns) |
 | **Hookify runtime** | `.*` | Evaluates enabled project-local Hookify rules before shell and file tools | 0 (structured warn/block decision) |
@@ -209,7 +209,7 @@ process.stdin.on('end', () => {
   // Access tool info
   const toolName = input.tool_name;        // "Edit", "Bash", "Write", etc.
   const toolInput = input.tool_input;      // Tool-specific parameters
-  const toolOutput = input.tool_output;    // Only available in PostToolUse
+  const toolResult = input.tool_response;  // Only available in PostToolUse
 
   // Warn (non-blocking): write to stderr
   console.error('[Hook] Warning message shown to Claude');
@@ -238,8 +238,9 @@ interface HookInput {
     new_string?: string;      // Edit: replacement text
     content?: string;         // Write: file content
   };
-  tool_output?: {             // PostToolUse only
-    output?: string;          // Command/tool output
+  tool_response?: {           // PostToolUse only; the shape depends on the tool
+    stdout?: string;          // Bash: standard output
+    stderr?: string;          // Bash: standard error
   };
 }
 ```
