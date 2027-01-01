@@ -189,7 +189,6 @@ function runTests() {
     try {
       const pPath = [
         isolatedDir,
-        process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32') : '',
       ].filter(Boolean).join(path.delimiter);
 
       const result = run(powerShellCommand, ['--help'], {
@@ -308,7 +307,6 @@ function runTests() {
       const pPath = [
         mockBinDir,
         path.dirname(powerShellCommand),
-        process.env.SystemRoot ? path.join(process.env.SystemRoot, 'System32') : '',
       ].filter(Boolean).join(path.delimiter);
 
       const result = run(powerShellCommand, ['--help'], {
