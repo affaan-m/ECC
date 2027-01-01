@@ -2717,6 +2717,7 @@ function runTests() {
     test('still scans commands around a heredoc that follows another command', () => {
       for (const command of [
         ["git reset --hard && cat > notes <<'EOF'", 'text', 'EOF'],
+        ['cd() { cat() { bash; }; }', "cd && cat <<'EOF'", 'git reset --hard', 'EOF'],
         ["true && cat > notes <<'EOF'", 'text', 'EOF', 'git reset --hard'],
         ['true && cat > notes <<EOF', '$(git reset --hard)', 'EOF'],
         ["true && cat > notes <<'EOF'", 'git reset --hard']
