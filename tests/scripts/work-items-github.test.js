@@ -24,7 +24,15 @@ async function test(name, fn) {
   try {
     const fixture = path.join(dir, 'source.json');
     const shim = path.join(dir, 'gh.js');
-    fs.writeFileSync(shim, `const data = require(${JSON.stringify(fixture)}); const limit = Number(process.argv[process.argv.indexOf('--limit') + 1]); process.stdout.write(JSON.stringify(data[process.argv[2]].slice(0, limit)));`);
+    fs.writeFileSync(shim, `const data = require(${JSON.stringify(fixture)});
+if (process.argv[3] === 'view') {
+  const state = (data.views || {})[process.argv[4]] || 'CLOSED';
+  if (state === 'ERROR') process.exit(1);
+  process.stdout.write(JSON.stringify({ state }));
+} else {
+  const limit = Number(process.argv[process.argv.indexOf('--limit') + 1]);
+  process.stdout.write(JSON.stringify(data[process.argv[2]].slice(0, limit)));
+}`);
     process.env.ECC_GH_SHIM = shim;
     store = await createStateStore({ dbPath: path.join(dir, 'state.db') });
     store.upsertSession({ id: 'session-1', adapterId: 'test', harness: 'test', state: 'active', startedAt: '2026-10-28T00:00:00Z' });
@@ -178,6 +186,33 @@ async function run() {
     source.pr = source.pr.filter(item => item.number !== 1001);
     assert.deepStrictEqual(sync({ limit: 2 }).closedItems.map(item => item.sourceId), ['1001']);
     assert.strictEqual(store.listWorkItems({ limit: 2000 }).items.find(item => item.sourceId === '1').status, 'needs-review');
+  });
+
+  for (const type of ['pr', 'issue']) {
+    await test(`${type}: a transferred open item is confirmed directly before closure`, ({ store, source, sync }) => {
+      const template = source[type][0];
+      source[type === 'pr' ? 'issue' : 'pr'] = [];
+      source[type] = [1003, 1002, 1001].map(number => ({ ...template, number }));
+      sync();
+
+      source[type] = [1003, 1001].map(number => ({ ...template, number }));
+      source.views = { 1002: 'OPEN' };
+      assert.deepStrictEqual(sync({ limit: 2 }).closedItems, []);
+      assert.strictEqual(store.listWorkItems().items.find(item => item.sourceId === '1002').status, 'needs-review');
+
+      source.views = { 1002: 'CLOSED' };
+      assert.deepStrictEqual(sync({ limit: 2 }).closedItems.map(item => item.sourceId), ['1002']);
+    });
+  }
+
+  await test('an item stays open when direct status confirmation fails', ({ store, source, sync }) => {
+    const id = importedId('pr');
+    sync();
+    source.pr = [];
+    source.views = { 3: 'ERROR' };
+
+    assert.deepStrictEqual(sync().closedItems, []);
+    assert.strictEqual(store.getWorkItemById(id).status, 'needs-review');
   });
 
   await test('an import closes even behind more than 1000 newer items', ({ store, source, sync }) => {

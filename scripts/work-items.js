@@ -326,6 +326,30 @@ function readOpenGithubNumbers(type, repo, page, limit) {
   return number => numbers.has(number) || number < oldestKnown;
 }
 
+function githubClosureCandidates(store, repo, options) {
+  const payload = store.listWorkItems({ limit: options.limit });
+  return payload.items.filter(item => {
+    if (!item.metadata || item.metadata.syncedBy !== 'ecc-work-items-sync-github') return false;
+    if (normalizeGithubRepo(item.metadata.repo) !== normalizeGithubRepo(repo)) return false;
+    if (item.status === 'closed' || item.status === 'done' || isLocallyManagedGithubItem(item)) return false;
+    return !(options.mayBeOpen[item.source]?.(Number(item.sourceId)) ?? true);
+  });
+}
+
+function readConfirmedClosedGithubItems(store, repo, options) {
+  const confirmed = new Set();
+  for (const item of githubClosureCandidates(store, repo, options)) {
+    const type = item.source === 'github-pr' ? 'pr' : 'issue';
+    try {
+      const current = runGhJson([type, 'view', item.sourceId, '--repo', repo, '--json', 'state']);
+      if (['CLOSED', 'MERGED'].includes(String(current.state).toUpperCase())) confirmed.add(item.id);
+    } catch {
+      // An unverifiable item stays open.
+    }
+  }
+  return confirmed;
+}
+
 function closeStaleGithubItems(store, repo, activeIds, options = {}) {
   const payload = store.listWorkItems({ limit: options.limit || 10000 });
   const closed = [];
@@ -349,6 +373,9 @@ function closeStaleGithubItems(store, repo, activeIds, options = {}) {
       continue;
     }
     if (options.mayBeOpen[item.source]?.(Number(item.sourceId)) ?? true) {
+      continue;
+    }
+    if (!options.confirmedClosed.has(item.id)) {
       continue;
     }
     closed.push(
@@ -381,6 +408,9 @@ function syncGithubWorkItems(store, options) {
     'github-issue': readOpenGithubNumbers('issue', repo, issues, limit)
   };
 
+  const reconciliationLimit = Math.max(limit * 4, 10000);
+  const confirmedClosed = readConfirmedClosedGithubItems(store, repo, { limit: reconciliationLimit, mayBeOpen });
+
   // Fetch before taking the store lock, then reconcile against one current snapshot.
   return store._database.transaction(() => {
     const syncedAt = new Date().toISOString();
@@ -399,7 +429,7 @@ function syncGithubWorkItems(store, options) {
       items.push(refreshGithubWorkItem(store, payload, syncedAt));
     }
 
-    const closedItems = closeStaleGithubItems(store, repo, activeIds, { limit: Math.max(limit * 4, 10000), mayBeOpen });
+    const closedItems = closeStaleGithubItems(store, repo, activeIds, { limit: reconciliationLimit, mayBeOpen, confirmedClosed });
     return {
       repo,
       syncedAt,

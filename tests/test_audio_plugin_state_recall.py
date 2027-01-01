@@ -41,7 +41,7 @@ def test_nonfinite_saved_reading_remains_incomplete(reopen_check):
     assert still == ["gain"]
 
 
-def test_special_controls_require_explicit_separate_testing(reopen_check):
+def test_special_controls_require_explicit_exclusion(reopen_check):
     plugin = SimpleNamespace(parameters={
         "bypass": SimpleNamespace(raw_value=0.0),
         "program": SimpleNamespace(raw_value=1.0),
