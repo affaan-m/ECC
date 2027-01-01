@@ -102,6 +102,7 @@ ALTER TABLE orders DROP COLUMN legacy_status;
 UPDATE users SET normalized_email = LOWER(email);
 
 -- İYİ: İlerleme ile batch güncelleme
+-- Tüm yazmalar normalized_email'i doldurduktan ve daha eski transaction'lar bittikten sonra başlayın.
 DO $$
 DECLARE
   batch_size INT := 10000;
@@ -112,7 +113,7 @@ BEGIN
     SET normalized_email = LOWER(email)
     WHERE id IN (
       SELECT id FROM users
-      WHERE normalized_email IS NULL
+      WHERE normalized_email IS NULL AND email IS NOT NULL
       LIMIT batch_size
       FOR UPDATE SKIP LOCKED
     );
@@ -122,6 +123,10 @@ BEGIN
     COMMIT;
   END LOOP;
 END $$;
+
+-- SKIP LOCKED, kilitli satırları atlayabilir. rows_remaining 0 olana kadar backfill'i yeniden çalıştırın.
+SELECT count(*) AS rows_remaining FROM users
+WHERE normalized_email IS NULL AND email IS NOT NULL;
 ```
 
 ## Prisma (TypeScript/Node.js)

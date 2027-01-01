@@ -155,6 +155,43 @@ def expand_placeholders(raw, env, single_quoted=False):
     return expanded, unresolved, expanded != raw
 
 
+def resolve_script_path_with_root(raw, project_dir, user_home, env, roots,
+                                  single_quoted=False):
+    """Turn a token from a hook command into paths, status, relativeness, and matched root.
+
+    Like :func:`resolve_script_path`, plus the exact normalized root entry from
+    ``roots`` whose candidate matched on disk when ``relative`` is ``True`` and
+    status is :data:`AUDIT_OK` (``None`` otherwise). Returning the matched root
+    directly avoids ambiguity when candidates from different roots normalize to
+    the same path.
+    """
+    expanded, unresolved, changed = expand_placeholders(
+        raw, env, single_quoted,
+    )
+    if unresolved:
+        return [], AUDIT_SKIP, False, None
+
+    if expanded.startswith('~'):
+        override = os.environ.get('CONFIG_HEALTH_USER_HOME')
+        base = override if override else os.path.expanduser('~')
+        candidates = [(None, os.path.join(base, expanded[1:].lstrip('/\\')))]
+        relative = False
+    elif os.path.isabs(expanded):
+        candidates = [(None, expanded)]
+        relative = False
+    else:
+        candidates = [(root, os.path.join(root, expanded)) for root in roots]
+        relative = True
+
+    if changed and not all(is_within(c, roots) for _, c in candidates):
+        return [], AUDIT_SKIP, relative, None
+
+    for root, candidate in candidates:
+        if os.path.exists(candidate):
+            return [candidate], AUDIT_OK, relative, root
+    return [c for _, c in candidates], AUDIT_MISSING, relative, None
+
+
 def resolve_script_path(raw, project_dir, user_home, env, roots,
                         single_quoted=False):
     """Turn a token from a hook command into the paths we are willing to judge.
@@ -196,32 +233,7 @@ def resolve_script_path(raw, project_dir, user_home, env, roots,
                            flood, and a monitor that cries wolf is worse than
                            no monitor.
     """
-    expanded, unresolved, changed = expand_placeholders(
-        raw, env, single_quoted,
+    paths, status, relative, _ = resolve_script_path_with_root(
+        raw, project_dir, user_home, env, roots, single_quoted,
     )
-    if unresolved:
-        return [], AUDIT_SKIP, False
-
-    if expanded.startswith('~'):
-        override = os.environ.get('CONFIG_HEALTH_USER_HOME')
-        base = override if override else os.path.expanduser('~')
-        candidates = [os.path.join(base, expanded[1:].lstrip('/\\'))]
-        relative = False
-    elif os.path.isabs(expanded):
-        candidates = [expanded]
-        relative = False
-    else:
-        candidates = [os.path.join(root, expanded) for root in roots]
-        relative = True
-
-    if changed and not all(is_within(c, roots) for c in candidates):
-        return [], AUDIT_SKIP, relative
-
-    existing = []
-    for candidate in candidates:
-        if os.path.exists(candidate):
-            existing.append(candidate)
-            break
-    if existing:
-        return existing, AUDIT_OK, relative
-    return candidates, AUDIT_MISSING, relative
+    return paths, status, relative

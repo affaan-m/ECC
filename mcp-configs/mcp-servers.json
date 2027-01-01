@@ -214,6 +214,11 @@
       "args": ["-y", "token-optimizer-mcp"],
       "description": "Token optimization for 95%+ context reduction via content deduplication and compression"
     },
+    "startupperks": {
+      "type": "http",
+      "url": "https://startupperks.co/mcp",
+      "description": "Optional. Free, with no account or key. Fourteen read-only tools cover offer search and details, eligibility matching, credit expiry, existing software spend, burn and runway estimates, banking comparison, credit stacks, document workflows, investor data rooms, post-credit cloud savings, hiring packets, and customer agreements. Sends queries and any supplied company profile, funding and location, team size, software and cloud spend, credit balances, and workflow or transaction details to StartupPerks. Results link to provider terms and may include partner links; verify eligibility and costs before applying."
+    },
     "laraplugins": {
       "type": "http",
       "url": "https://laraplugins.io/mcp/plugins",

@@ -102,6 +102,7 @@ ALTER TABLE orders DROP COLUMN legacy_status;
 UPDATE users SET normalized_email = LOWER(email);
 
 -- BIEN: Actualización en lotes con progreso
+-- Empieza cuando todas las escrituras rellenen normalized_email y hayan terminado las transacciones anteriores.
 DO $$
 DECLARE
   batch_size INT := 10000;
@@ -112,7 +113,7 @@ BEGIN
     SET normalized_email = LOWER(email)
     WHERE id IN (
       SELECT id FROM users
-      WHERE normalized_email IS NULL
+      WHERE normalized_email IS NULL AND email IS NOT NULL
       LIMIT batch_size
       FOR UPDATE SKIP LOCKED
     );
@@ -122,6 +123,10 @@ BEGIN
     COMMIT;
   END LOOP;
 END $$;
+
+-- SKIP LOCKED puede dejar filas que estaban bloqueadas. Repite el backfill hasta que rows_remaining sea 0.
+SELECT count(*) AS rows_remaining FROM users
+WHERE normalized_email IS NULL AND email IS NOT NULL;
 ```
 
 ## Prisma (TypeScript/Node.js)

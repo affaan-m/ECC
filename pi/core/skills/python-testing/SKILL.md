@@ -248,6 +248,33 @@ def auth_headers(client):
     return {"Authorization": f"Bearer {token}"}
 ```
 
+### Conftest.py for Shared Fixtures (FastAPI)
+
+FastAPI's `TestClient` is synchronous, so endpoint tests do not need `async`/`await` or an async test plugin. Use it as a context manager so application startup and shutdown handlers run:
+
+```python
+# tests/conftest.py
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+
+@pytest.fixture
+def client():
+    with TestClient(app) as test_client:
+        yield test_client
+
+
+@pytest.fixture
+def auth_headers(client):
+    response = client.post(
+        "/api/login", json={"username": "test", "password": "test"}
+    )
+    token = response.json()["token"]
+    return {"Authorization": f"Bearer {token}"}
+```
+
 ## Parametrization
 
 ### Basic Parametrization
@@ -689,6 +716,25 @@ def test_create_user(client):
     })
     assert response.status_code == 201
     assert response.json["name"] == "Alice"
+```
+
+### Testing API Endpoints (FastAPI)
+
+```python
+# tests/test_api.py
+def test_get_user(client):
+    response = client.get("/api/users/1")
+    assert response.status_code == 200
+    assert response.json()["id"] == 1
+
+
+def test_create_user(client):
+    response = client.post(
+        "/api/users",
+        json={"name": "Alice", "email": "alice@example.com"},
+    )
+    assert response.status_code == 201
+    assert response.json()["name"] == "Alice"
 ```
 
 ### Testing Database Operations
