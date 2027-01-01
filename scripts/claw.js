@@ -157,15 +157,23 @@ function askClaude(systemPrompt, history, userMessage, model) {
 
 function parseTurns(history) {
   const turns = [];
-  // Bound the input: the lazy `[\s\S]*?` body re-scans toward EOF from each
-  // `### [` start, so a very large/adversarial history file can drive O(n^2)
-  // scanning (ReDoS). Session histories are far below this cap.
+  // Session histories are far below this cap.
   const text = String(history || '');
   const safe = text.length > 5_000_000 ? text.slice(0, 5_000_000) : text;
-  const regex = /### \[([^\]]+)\] ([^\n]+)\n([\s\S]*?)\n---\n/g;
+  // A reply can contain its own `---` line, so a separator ends a turn only
+  // before the next turn header; the last turn ends at the last separator.
+  const header = /### \[([^\]\n]+)\] ([^\n]+)\n/g;
+  const separator = /\n---\n(?=\s*### \[[^\]\n]+\] [^\n]+\n)/g;
   let match;
-  while ((match = regex.exec(safe)) !== null) {
-    turns.push({ timestamp: match[1], role: match[2], content: match[3] });
+  while ((match = header.exec(safe)) !== null) {
+    const start = header.lastIndex;
+    separator.lastIndex = start;
+    const next = separator.exec(safe);
+    const end = next ? next.index : safe.lastIndexOf('\n---\n');
+    if (end < start) break;
+    turns.push({ timestamp: match[1], role: match[2], content: safe.slice(start, end) });
+    if (!next) break;
+    header.lastIndex = end;
   }
   return turns;
 }
