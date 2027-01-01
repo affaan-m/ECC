@@ -217,13 +217,28 @@ function limitSessionStartContext(additionalContext, maxChars = getSessionStartM
   const summaryEnd = summaryStart === -1 ? -1 : context.indexOf('<!-- ECC:SUMMARY:END -->', summaryStart);
   const summary = summaryEnd === -1 ? '' : context.slice(summaryStart, summaryEnd);
   const llmTag = summary.match(/\r?\n<!-- LLM_SUMMARY:[^>]*-->/);
-  const prioritized = llmTag
-    ? `${context.slice(0, summaryStart + summaryStartMarker.length)}\n[SessionStart truncated the retained LLM summary to preserve refreshed tasks.]${context.slice(summaryStart + llmTag.index)}`
-    : context;
-  if (prioritized.length <= maxChars) return prioritized;
+  if (llmTag) {
+    const prefix = context.slice(0, summaryStart + summaryStartMarker.length);
+    const tagStart = summaryStart + llmTag.index;
+    const tasks = context.slice(tagStart, summaryEnd).match(/\r?\n### Tasks\r?\n/);
+    let priorityEnd = tagStart + llmTag[0].length;
+    if (tasks) {
+      const tasksStart = tagStart + tasks.index;
+      const afterTasks = context.slice(tasksStart + tasks[0].length, summaryEnd);
+      const nextSection = afterTasks.match(/\r?\n### /);
+      priorityEnd = nextSection
+        ? tasksStart + tasks[0].length + nextSection.index
+        : summaryEnd;
+    }
+    const essential = context.slice(tagStart, priorityEnd);
+    const summaryText = context.slice(prefix.length, tagStart);
+    const summaryLength = Math.max(0, maxChars - marker.length - prefix.length - essential.length);
+    const keptSummary = summaryText.slice(0, summaryLength).trimEnd();
+    return `${prefix}${keptSummary}${essential}${marker}${context.slice(priorityEnd)}`.slice(0, maxChars);
+  }
 
   const prefixLength = Math.max(0, maxChars - marker.length);
-  return `${prioritized.slice(0, prefixLength).trimEnd()}${marker}`.slice(0, maxChars);
+  return `${context.slice(0, prefixLength).trimEnd()}${marker}`.slice(0, maxChars);
 }
 
 function pruneExpiredSessions(searchDirs, retentionDays) {

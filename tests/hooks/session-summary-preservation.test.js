@@ -125,6 +125,18 @@ test('keeps refreshed tasks visible when a retained summary exceeds the startup 
   assert.ok(context.length <= 8000, String(context.length));
 });
 
+test('keeps a short saved summary when trailing notes exceed the startup budget', t => {
+  const notes = `### Notes for Next Session\n- ${Array(300).fill('Keep this note.').join(' ')}`;
+  const current = fixture(t, '4498eeee-ffff-4aaa-8bbb-bbbbbbbb4498', `${START}\n- Durable decision\n<!-- LLM_SUMMARY:pre-compact:10:30 -->\n${END}\n${notes}`, [{ type: 'user', content: 'Keep the summary and task visible' }]);
+  const res = runHook(current.home, current.transcript, { ECC_SKIP_LLM_SUMMARY: '1' });
+  assert.strictEqual(res.status, 0, res.stderr);
+  const context = startContext(current.home, 2000);
+  assert.ok(context.includes('- Durable decision'), context);
+  assert.ok(context.includes('- Keep the summary and task visible'), context);
+  assert.ok(context.includes('HISTORICAL REFERENCE ONLY'), context);
+  assert.ok(context.length <= 2000, String(context.length));
+});
+
 test('preserves the history warning and newest task under a tight startup budget', t => {
   const entries = Array.from({ length: 10 }, (_, index) => ({ type: 'user', content: `Request ${index + 1} ${'x'.repeat(180)}` }));
   const tools = Array.from({ length: 30 }, (_, index) => ({
