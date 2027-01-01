@@ -69,6 +69,7 @@ const {
   getOperationPreviousContent,
   getOperationPreviousJson,
   getOperationTextContent,
+  isPlainObject,
   jsonContainsSubset,
 } = require('./install/json-ops');
 const OPENCODE_BUILD_ARTIFACT = path.join('.opencode', 'dist');
@@ -560,7 +561,13 @@ function uninstallMergeJson(operation, trustedRoot) {
   );
   // A server the user changed after install is theirs; removing only the keys
   // that still match would leave it without a command.
-  const removable = omitUserMcpServers(payload, currentValue, [payload]).payload;
+  const pendingPayload = operation.pendingMergePayload;
+  const installedPayload = isPlainObject(pendingPayload) && jsonContainsSubset(currentValue, pendingPayload)
+    ? pendingPayload
+    : payload;
+  const removable = omitUserMcpServers(
+    installedPayload, currentValue, [payload, pendingPayload].filter(Boolean)
+  ).payload;
   const nextValue = deepRemoveJsonSubset(currentValue, removable);
   if (nextValue === JSON_REMOVE_SENTINEL) {
     const removedPath = removeContainedPath(
@@ -1499,7 +1506,7 @@ function prepareRepairMigration(plan, record) {
       operations: migration.finalState.operations,
       statePreview: migration.finalState,
       warnings: [
-        ...(Array.isArray(plan.warnings) ? plan.warnings : []),
+        ...(Array.isArray(preservedPlan.warnings) ? preservedPlan.warnings : []),
         ...migration.warnings,
       ],
     },

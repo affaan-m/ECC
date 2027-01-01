@@ -170,9 +170,10 @@ function preserveUnwrittenFiles(state, migration, writtenDestinations) {
       // An MCP config that was not written still holds the servers of the
       // previous install. With the new ones on record, a retry would take the
       // old ones for the user's.
-      return operation.kind === 'copy-file' || (mergesMcpServers(operation) && mergesMcpServers(previous))
-        ? previous
-        : operation;
+      if (mergesMcpServers(operation) && mergesMcpServers(previous)) {
+        return { ...previous, pendingMergePayload: operation.mergePayload };
+      }
+      return operation.kind === 'copy-file' ? previous : operation;
     }),
   };
 }

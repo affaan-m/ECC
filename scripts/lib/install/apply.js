@@ -330,19 +330,9 @@ function withUserMcpServersPreserved(plan) {
     const recordedPayloads = previousOperations
       .filter(previous => previous.kind === 'merge-json'
         && comparablePath(previous.destinationPath) === comparablePath(operation.destinationPath))
-      .map(previous => previous.mergePayload);
-    const recoveryPayload = {
-      ...operation.mergePayload,
-      mcpServers: Object.fromEntries(Object.entries(operation.mergePayload.mcpServers).filter(([name]) => (
-        recordedPayloads.some(recorded => isPlainObject(recorded?.mcpServers)
-          && Object.hasOwn(recorded.mcpServers, name))
-      )))
-    };
-    const ownershipPayloads = recordedPayloads.length > 0
-      ? [...recordedPayloads, recoveryPayload]
-      : recordedPayloads;
+      .flatMap(previous => [previous.mergePayload, previous.pendingMergePayload].filter(Boolean));
     const { payload, preserved } = omitUserMcpServers(
-      operation.mergePayload, readConfig(operation), ownershipPayloads
+      operation.mergePayload, readConfig(operation), recordedPayloads
     );
     for (const name of preserved) {
       warnings.add(`Kept your existing MCP server "${name}" in ${operation.destinationPath}; ECC does not manage it.`);
@@ -1026,6 +1016,9 @@ function applyInstallPlanLocked(rawPlan, dependencies = {}, settingsLockHeld = f
     ...plan,
     operations: migration.appliedOperations,
   };
+  const requestedOperations = new Map(plan.operations.map((operation, index) => [
+    operation, requestedPlan.operations[index]
+  ]));
   const preparedClaudeSettings = preflightClaudeSettingsOperations(appliedPlan);
   const linkIndex = buildLinkIndexForPlan(appliedPlan);
   const hasLegacyMigration = migration.legacyOperationsToRemove.length > 0;
@@ -1067,7 +1060,9 @@ function applyInstallPlanLocked(rawPlan, dependencies = {}, settingsLockHeld = f
       assertSafeInstallOperation(appliedPlan, operation);
       assertSafeClaudeSkillOperation(appliedPlan, operation);
       if (typeof beforeOperationWrite === 'function') {
-        beforeOperationWrite({ plan: appliedPlan, operation });
+        beforeOperationWrite({
+          plan: appliedPlan, operation, requestedOperation: requestedOperations.get(operation)
+        });
       }
       assertNoNewUserOwnedFile(migration, operation, appliedPlan);
       if (operation.sourceRelativePath === 'manifests/install-assets/commonjs-scripts-package.json') {
