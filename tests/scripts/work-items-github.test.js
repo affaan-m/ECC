@@ -24,7 +24,15 @@ async function test(name, fn) {
   try {
     const fixture = path.join(dir, 'source.json');
     const shim = path.join(dir, 'gh.js');
-    fs.writeFileSync(shim, `const data = require(${JSON.stringify(fixture)}); process.stdout.write(JSON.stringify(data[process.argv[2]]));`);
+    fs.writeFileSync(shim, `const data = require(${JSON.stringify(fixture)});
+if (process.argv[3] === 'view') {
+  const state = (data.views || {})[process.argv[4]] || 'CLOSED';
+  if (state === 'ERROR') process.exit(1);
+  process.stdout.write(JSON.stringify({ state }));
+} else {
+  const limit = Number(process.argv[process.argv.indexOf('--limit') + 1]);
+  process.stdout.write(JSON.stringify(data[process.argv[2]].slice(0, limit)));
+}`);
     process.env.ECC_GH_SHIM = shim;
     store = await createStateStore({ dbPath: path.join(dir, 'state.db') });
     store.upsertSession({ id: 'session-1', adapterId: 'test', harness: 'test', state: 'active', startedAt: '2026-10-28T00:00:00Z' });
@@ -148,6 +156,81 @@ async function run() {
     const reopened = store.getWorkItemById(id);
     assert.strictEqual(reopened.status, 'needs-review');
     assert.strictEqual(reopened.metadata.sourceClosedAt, undefined);
+  });
+
+  for (const type of ['pr', 'issue']) {
+    await test(`${type}: a full page closes only items that GitHub no longer lists as open`, ({ store, source, sync }) => {
+      const status = number => store.listWorkItems().items.find(item => item.sourceId === String(number)).status;
+      const template = source[type][0];
+      source[type === 'pr' ? 'issue' : 'pr'] = [];
+      source[type] = [4, 3, 2, 1].map(number => ({ ...template, number }));
+      sync();
+
+      // Newest first, like gh: 2 falls off the page of 2 but is open, 1 is gone.
+      source[type] = source[type].slice(0, 3);
+      const result = sync({ limit: 2 });
+      assert.deepStrictEqual(result.closedItems.map(item => item.sourceId), ['1']);
+      assert.deepStrictEqual([4, 3, 2, 1].map(status), ['needs-review', 'needs-review', 'needs-review', 'closed']);
+
+      // Once 2 is really closed, the next sync closes it too.
+      source[type] = source[type].slice(0, 2);
+      assert.deepStrictEqual(sync({ limit: 2 }).closedItems.map(item => item.sourceId), ['2']);
+    });
+  }
+
+  await test('an open list too long to read in full closes only what it covers', ({ store, source, sync }) => {
+    const template = source.pr[0];
+    source.pr = Array.from({ length: 1002 }, (_, index) => ({ ...template, number: 1002 - index }));
+    sync({ limit: 1002 });
+    // 1001 is gone; 1 is still open but older than the 1000 numbers that are read.
+    source.pr = source.pr.filter(item => item.number !== 1001);
+    assert.deepStrictEqual(sync({ limit: 2 }).closedItems.map(item => item.sourceId), ['1001']);
+    assert.strictEqual(store.listWorkItems({ limit: 2000 }).items.find(item => item.sourceId === '1').status, 'needs-review');
+  });
+
+  for (const type of ['pr', 'issue']) {
+    await test(`${type}: a transferred open item is confirmed directly before closure`, ({ store, source, sync }) => {
+      const template = source[type][0];
+      source[type === 'pr' ? 'issue' : 'pr'] = [];
+      source[type] = [1003, 1002, 1001].map(number => ({ ...template, number }));
+      sync();
+
+      source[type] = [1003, 1001].map(number => ({ ...template, number }));
+      source.views = { 1002: 'OPEN' };
+      assert.deepStrictEqual(sync({ limit: 2 }).closedItems, []);
+      assert.strictEqual(store.listWorkItems().items.find(item => item.sourceId === '1002').status, 'needs-review');
+
+      source.views = { 1002: 'CLOSED' };
+      assert.deepStrictEqual(sync({ limit: 2 }).closedItems.map(item => item.sourceId), ['1002']);
+    });
+  }
+
+  await test('an item stays open when direct status confirmation fails', ({ store, source, sync }) => {
+    const id = importedId('pr');
+    sync();
+    source.pr = [];
+    source.views = { 3: 'ERROR' };
+
+    const result = sync();
+    assert.deepStrictEqual(result.closedItems, []);
+    assert.strictEqual(result.closureWarnings.length, 1);
+    assert.match(result.closureWarnings[0], /github-example%2Frepo-pr-3 stays open because its status check failed/);
+    assert.strictEqual(store.getWorkItemById(id).status, 'needs-review');
+
+    source.views = { 3: 'INVALID' };
+    const invalid = sync();
+    assert.deepStrictEqual(invalid.closedItems, []);
+    assert.match(invalid.closureWarnings[0], /status check returned an unrecognized state/);
+    assert.strictEqual(store.getWorkItemById(id).status, 'needs-review');
+  });
+
+  await test('an import closes even behind more than 1000 newer items', ({ store, source, sync }) => {
+    sync();
+    for (let index = 0; index < 1001; index++) {
+      store.upsertWorkItem({ id: `manual-${index}`, source: 'manual', title: 'Newer', status: 'open', updatedAt: '2100-01-01T00:00:00Z' });
+    }
+    source.issue = [];
+    assert.deepStrictEqual(sync().closedItems.map(item => item.sourceId), ['8']);
   });
 
   await test('local hold alone survives refresh and disappearance', ({ store, source, sync }) => {
