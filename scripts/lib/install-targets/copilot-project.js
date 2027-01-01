@@ -22,6 +22,7 @@ const COPILOT_HELPER_PATHS = new Set([
   'scripts/setup-package-manager.js',
   'scripts/lib/package-manager.js',
   'scripts/lib/utils.js',
+  'scripts/lib/trusted-command-syntax.js',
   'scripts/lib/agent-data-home.js',
   'scripts/lib/path-safety.js',
 ]);

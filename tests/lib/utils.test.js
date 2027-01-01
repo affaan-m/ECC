@@ -1437,9 +1437,9 @@ function runTests() {
     assert.strictEqual(result.success, true);
   })) passed++; else failed++;
 
-  if (test('runCommand allows metacharacters inside single quotes', () => {
+  if (test('runCommand applies shell-specific single-quote handling', () => {
     const result = utils.runCommand("node -e 'process.exit(0);'");
-    assert.strictEqual(result.success, true);
+    assert.strictEqual(result.success, process.platform !== 'win32');
   })) passed++; else failed++;
 
   if (test('runCommand blocks unquoted metacharacters alongside quoted ones', () => {
@@ -1485,6 +1485,51 @@ function runTests() {
     const result = utils.runCommand(secret);
     assert.strictEqual(result.success, false);
     assert.ok(!result.output.includes('secret_password_123'), 'Should not leak command contents');
+  })) passed++; else failed++;
+
+  if (test('runCommand applies shell-specific quote-nesting handling', () => {
+    const result = utils.runCommand("node --version '\"' ; echo INJECTED # '\"'");
+    assert.strictEqual(result.success, process.platform === 'win32');
+    if (process.platform !== 'win32') assert.ok(result.output.includes('metacharacters not allowed'));
+  })) passed++; else failed++;
+
+  if (test('runCommand applies shell-specific escaped-quote handling', () => {
+    const result = utils.runCommand('node --version "\\"" ; echo INJECTED # "');
+    assert.strictEqual(result.success, process.platform === 'win32');
+    if (process.platform !== 'win32') assert.ok(result.output.includes('metacharacters not allowed'));
+  })) passed++; else failed++;
+
+  if (test('runCommand blocks unclosed quote', () => {
+    const result = utils.runCommand('node --version "unclosed');
+    assert.strictEqual(result.success, false);
+    assert.ok(result.output.includes('metacharacters not allowed'));
+  })) passed++; else failed++;
+
+  if (test('runCommand blocks Windows cmd.exe quoting bypasses on every host', () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+    const hostPlatform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      const cases = [
+        "node --version 'x & echo INJECTED'",
+        "node --version 'x | echo INJECTED'",
+        'node --version "x\\" & echo INJECTED & rem "',
+        'node --version \'"\' "& echo INJECTED"',
+        'node --version \'^"& echo INJECTED & rem ^"\'',
+        'node --version ^"& echo INJECTED ^"',
+        'node --version \'^^"safe" & echo INJECTED "safe^^"\'',
+      ];
+      for (const cmd of cases) {
+        const result = utils.runCommand(cmd);
+        assert.strictEqual(result.success, false, `Expected blocked on win32: ${cmd}`);
+        assert.ok(result.output.includes('metacharacters not allowed'), `Unexpected output for ${cmd}: ${result.output}`);
+      }
+      const execOptions = hostPlatform === 'win32' ? {} : { shell: process.env.SHELL || '/bin/sh' };
+      const benign = utils.runCommand('node -e "console.log(1);process.exit(0)"', execOptions);
+      assert.strictEqual(benign.success, true, 'Benign double-quoted argument should remain allowed on win32');
+    } finally {
+      Object.defineProperty(process, 'platform', originalDescriptor);
+    }
   })) passed++; else failed++;
 
   // ── Round 31: getGitModifiedFiles with empty patterns ──

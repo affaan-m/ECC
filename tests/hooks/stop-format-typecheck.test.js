@@ -501,6 +501,25 @@ if (test('Stop ignores error lines from a tsc run that exits 0', () => {
   assert.strictEqual(JSON.parse(result.stdout).decision, undefined, result.stdout);
 })) passed++; else failed++;
 
+if (test('Stop does not let npx download `tsc` when TypeScript is missing, and says so', () => {
+  // What the real npx does without TypeScript: with --no-install it gives up,
+  // otherwise it downloads and runs the deprecated npm package named `tsc`.
+  const downloaded = path.join(accumulatorTempRoot, 'npx-downloaded-tsc');
+  const { result } = runStopWithFakeTsc([
+    "if (process.argv.includes('--no-install')) {",
+    "  console.error('npm error npx canceled due to missing packages and no YES option: [\"tsc@2.0.4\"]');",
+    '} else {',
+    `  require('fs').writeFileSync(${JSON.stringify(downloaded)}, '');`,
+    "  console.log('This is not the tsc command you are looking for');",
+    '}',
+    'process.exitCode = 1;',
+    '',
+  ].join('\n'));
+  assert.ok(!fs.existsSync(downloaded), 'npx must not download a package');
+  assert.ok(result.stderr.includes('is TypeScript installed?'), result.stderr);
+  assert.strictEqual(JSON.parse(result.stdout).decision, undefined, result.stdout);
+})) passed++; else failed++;
+
 if (test('stop hook clears accumulator after processing duplicates', () => {
   cleanAccumFile();
   fs.writeFileSync(getAccumFile(), '/nonexistent/x.ts\n/nonexistent/x.ts\n/nonexistent/y.ts\n', 'utf8');

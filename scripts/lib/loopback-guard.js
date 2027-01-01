@@ -1,5 +1,7 @@
 'use strict';
 
+const net = require('node:net');
+
 /**
  * Host/Origin gating for ECC's loopback HTTP servers (control pane, plan
  * canvas). DNS rebinding can point an attacker-controlled hostname at
@@ -8,6 +10,24 @@
  */
 
 const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+
+// Lowercase a hostname, normalizing bracketed IPv6 literals through the
+// URL parser (the same normalization isAllowedOrigin gets from `new URL`),
+// so `[0:0:0:0:0:0:0:1]` and `[::1]` compare equal on both paths.
+function normalizeHostname(hostname) {
+  const lower = hostname.toLowerCase();
+  if (!lower.startsWith('[')) return lower;
+  // Only normalize a complete, valid IPv6 literal. Malformed bracketed
+  // values (userinfo tricks, embedded tabs/control chars) are retained
+  // verbatim instead of being coerced into a valid hostname.
+  const inner = lower.endsWith(']') ? lower.slice(1, -1) : null;
+  if (inner === null || net.isIP(inner) !== 6) return lower;
+  try {
+    return new URL(`http://${lower}/`).hostname.toLowerCase();
+  } catch {
+    return lower;
+  }
+}
 
 // Extract the hostname portion of an HTTP Host header value, stripping any
 // port. Returns null when the header is missing or malformed.
@@ -21,12 +41,12 @@ function parseHostHeader(value) {
     const port = Number(match[2]);
     if (!Number.isInteger(port) || port > 65535) return null;
   }
-  return match[1].toLowerCase();
+  return normalizeHostname(match[1]);
 }
 
 function buildAllowedHostnames(configuredHost) {
   const set = new Set(LOOPBACK_HOSTNAMES);
-  if (configuredHost) set.add(String(configuredHost).toLowerCase());
+  if (configuredHost) set.add(normalizeHostname(String(configuredHost)));
   return set;
 }
 
