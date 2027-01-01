@@ -121,6 +121,7 @@ def interactive_select(
             ("ollama", "Local Ollama models"),
             ("anubis_router", "Anubis Router (Claude, GPT, Gemini and DeepSeek with one key)"),
             ("aiapi_network", "AI API (aiapi.network), hosted third-party gateway"),
+            ("quicksilverpro", "QuickSilver Pro, hosted third-party gateway"),
         ]
 
     if models_per_provider is None:
@@ -156,6 +157,11 @@ def interactive_select(
                 ("deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
                 ("glm-5.3-flash", "GLM 5.3 Flash"),
                 ("gpt-6.1-terra", "GPT-6.1 Terra"),
+            ],
+            "quicksilverpro": [
+                ("deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash 1214"),
+                ("glm-5.4", "GLM 5.4"),
+                ("gpt-6.2-sol", "GPT-6.2 Sol"),
             ],
         }
 
