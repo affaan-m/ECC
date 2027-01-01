@@ -1,5 +1,16 @@
 #!/usr/bin/env node
 const { hookEnabled, readStdin, runExistingHook, transformToClaude } = require('./adapter');
+
+// The edit hooks hand their warning to Claude Code as PostToolUse additionalContext on
+// stdout. Cursor shows hook stderr, so print the warning there.
+function forwardAdditionalContext(result) {
+  try {
+    const context = JSON.parse(result?.stdout || '').hookSpecificOutput?.additionalContext;
+    if (context) process.stderr.write(`${context}\n`);
+  } catch {
+    // Pass-through output carries no warning.
+  }
+}
 readStdin().then(raw => {
   try {
     const input = JSON.parse(raw);
@@ -13,10 +24,10 @@ readStdin().then(raw => {
       runExistingHook('post-edit-accumulator.js', claudeStr);
     }
     if (hookEnabled('post:edit:console-warn', ['standard', 'strict'])) {
-      runExistingHook('post-edit-console-warn.js', claudeStr, { forwardStderr: true });
+      forwardAdditionalContext(runExistingHook('post-edit-console-warn.js', claudeStr, { forwardStderr: true }));
     }
     if (hookEnabled('post:edit:design-quality-check', ['standard', 'strict'])) {
-      runExistingHook('design-quality-check.js', claudeStr, { forwardStderr: true });
+      forwardAdditionalContext(runExistingHook('design-quality-check.js', claudeStr, { forwardStderr: true }));
     }
   } catch {
     // Cursor post-event hooks fail open on malformed or partial payloads.

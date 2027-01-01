@@ -1,7 +1,7 @@
 {
   "coverage": {
     "skills": 330,
-    "withTriggers": 43
+    "withTriggers": 44
   },
   "generatedAt": "2026-12-21T12:11:19.440Z",
   "id": "skill-triggers@1",
@@ -10,7 +10,7 @@
     "id": "hand-seeded",
     "source": "manual-curation-pending-regeneration"
   },
-  "registryDigest": "185e1209b42b7b5a79ee15ee07a325bd292df4082aefe8541916f7b02199e638",
+  "registryDigest": "a6598d04c38c414849cfd7603e78f88165afbdf3cec9b06fa264c662343daebc",
   "schemaVersion": 1,
   "triggers": {
     "skill:agent-runtime-gateway-smoke-test": [
@@ -37,6 +37,16 @@
       "offset pagination",
       "limit query parameter",
       "pagination defaults"
+    ],
+    "skill:audio-plugin-state-recall": [
+      "vst3 plugin forgets settings",
+      "knobs reset when project reopens",
+      "juce getstateinformation empty",
+      "save and restore plugin state",
+      "audio plugin preset recall",
+      "test vst3 state without a daw",
+      "setstateinformation not working",
+      "plugin sounds different after reload"
     ],
     "skill:backend-patterns": [
       "express api",
@@ -388,5 +398,5 @@
       "yoruba accents not rendering"
     ]
   },
-  "triggersDigest": "b00be40af04a07aec545fb55cd23ca3fce77d0613ca392a3177bbc2f0238fc9c"
+  "triggersDigest": "ea92d50ae064578f5e939ff7e5f9bc6b8b932e9c94ca54617f3313d4f266e517"
 }
