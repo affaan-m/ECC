@@ -901,6 +901,7 @@
       "kind": "skills",
       "description": "Media generation, technical explainers, and AI-assisted editing skills.",
       "paths": [
+        "skills/audio-plugin-state-recall",
         "skills/blender-motion-state-inspection",
         "skills/fal-ai-media",
         "skills/manim-video",
@@ -1564,6 +1565,7 @@
       "description": "Shared utility files required by installed commands and platform tools.",
       "paths": [
         "scripts/lib/utils.js",
+        "scripts/lib/trusted-command-syntax.js",
         "scripts/lib/agent-data-home.js",
         "scripts/lib/path-safety.js"
       ],
