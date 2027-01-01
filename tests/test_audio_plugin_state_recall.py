@@ -1,4 +1,5 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -38,3 +39,14 @@ def test_nonfinite_saved_reading_remains_incomplete(reopen_check):
 
     assert lost == []
     assert still == ["gain"]
+
+
+def test_special_controls_require_explicit_separate_testing(reopen_check):
+    plugin = SimpleNamespace(parameters={
+        "bypass": SimpleNamespace(raw_value=0.0),
+        "program": SimpleNamespace(raw_value=1.0),
+        "gain": SimpleNamespace(raw_value=0.5),
+        "meter": SimpleNamespace(raw_value=0.0),
+    })
+
+    assert reopen_check["knobs"](plugin, ["meter"]) == {"bypass": 0.0, "program": 1.0, "gain": 0.5}
