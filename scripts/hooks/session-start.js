@@ -23,7 +23,7 @@ const {
   log
 } = require('../lib/utils');
 const { resolveProjectContext, writeSessionLease, resolveSessionId, getHomunculusDir } = require('../lib/observer-sessions');
-const { resolveHookSessionId } = require('../lib/hook-session');
+const { resolveHookSessionId, isEmptySessionTemplate } = require('../lib/hook-session');
 const { getPackageManager, getSelectionPrompt } = require('../lib/package-manager');
 const { listAliases } = require('../lib/session-aliases');
 const { detectProjectType } = require('../lib/project-detect');
@@ -256,6 +256,35 @@ function pruneExpiredSessions(searchDirs, retentionDays) {
   return removed;
 }
 
+// A different explicit Worktree or Repo must never match by project name alone.
+function matchesLegacyProject(content, project, worktree, repo) {
+  if (!project || worktree || repo) return false;
+  const field = content.match(/\*\*Project:\*\*\s*(.+)$/m);
+  return Boolean(field && field[1].trim() === project);
+}
+
+function matchesRecordedRepo(recorded, current) {
+  if (!recorded && !current) return true;
+  return sameRepoIdentity(recorded, current);
+}
+
+function sessionLocation(content, headerOnly) {
+  if (headerOnly) {
+    // A quoted path in a task or note cannot establish fallback eligibility.
+    const end = content.search(/\r?\n---\r?\n/);
+    if (end < 0) return {};
+    const header = content.slice(0, end);
+    return {
+      worktree: header.match(/^\*\*Worktree:\*\*[ \t]*([^\r\n]+)$/m)?.[1].trim(),
+      repo: header.match(/^\*\*Repo:\*\*[ \t]*([^\r\n]+)$/m)?.[1].trim()
+    };
+  }
+  return {
+    worktree: content.match(/\*\*Worktree:\*\*\s*(.+)$/m)?.[1].trim(),
+    repo: content.match(/\*\*Repo:\*\*\s*(.+)$/m)?.[1].trim()
+  };
+}
+
 /**
  * Select the best matching session for the current working directory.
  *
@@ -269,7 +298,7 @@ function pruneExpiredSessions(searchDirs, retentionDays) {
  * to avoid duplicate I/O in the caller.
  *
  * Priority (highest to lowest):
- *   1. Exact worktree (cwd) match — most recent
+ *   1. Exact worktree (cwd) match — skip untouched Stop templates within that worktree only
  *   2. Repository identity match: the session was recorded in another
  *      worktree or subdirectory of the same repository. Identity is the
  *      main worktree's common git dir (issue #3160), taken from the
@@ -309,23 +338,27 @@ function selectMatchingSession(sessions, cwd, currentProject) {
   let projectMatch = null;
   let projectMatchContent = null;
   let readableSessions = 0;
+  let skippedEmptyWorktree = false;
 
   for (const session of sessions) {
     const content = readFile(session.path);
     if (!content) continue;
     readableSessions++;
 
-    // Extract **Worktree:** and **Repo:** fields
-    const worktreeMatch = content.match(/\*\*Worktree:\*\*\s*(.+)$/m);
-    const sessionWorktree = worktreeMatch ? worktreeMatch[1].trim() : '';
-    const repoFieldMatch = content.match(/\*\*Repo:\*\*\s*(.+)$/m);
-    const sessionRepo = repoFieldMatch ? repoFieldMatch[1].trim() : '';
+    const { worktree: sessionWorktree, repo: sessionRepo } = sessionLocation(content, skippedEmptyWorktree);
 
-    // Exact worktree match — best possible, return immediately
+    // An untouched template does not supersede the last saved handoff.
     // Normalize both paths to handle symlinks and case-insensitive filesystems
     if (sessionWorktree && normalizePath(sessionWorktree) === normalizedCwd) {
+      const empty = isEmptySessionTemplate(content);
+      if ((skippedEmptyWorktree || empty) && !matchesRecordedRepo(sessionRepo, currentRepoId)) return null;
+      if (empty) {
+        skippedEmptyWorktree = true;
+        continue;
+      }
       return { session, content, matchReason: 'worktree' };
     }
+    if (skippedEmptyWorktree) continue;
 
     // Repository identity match (#3160): the summary lookup is scoped to the
     // repository, not the cwd path, so a session recorded in worktree A is
@@ -342,18 +375,15 @@ function selectMatchingSession(sessions, cwd, currentProject) {
       }
     }
 
-    // Project name match is only safe for legacy session files written before
-    // Worktree/Repo metadata existed. A different explicit Worktree or Repo
-    // is not a match.
-    if (!projectMatch && currentProject && !sessionWorktree && !sessionRepo) {
-      const projectFieldMatch = content.match(/\*\*Project:\*\*\s*(.+)$/m);
-      const sessionProject = projectFieldMatch ? projectFieldMatch[1].trim() : '';
-      if (sessionProject && sessionProject === currentProject) {
-        projectMatch = session;
-        projectMatchContent = content;
-      }
+    if (!projectMatch && matchesLegacyProject(content, currentProject, sessionWorktree, sessionRepo)) {
+      projectMatch = session;
+      projectMatchContent = content;
     }
   }
+
+  // An empty exact match must not broaden selection to another worktree
+  // or a legacy record with only a project name.
+  if (skippedEmptyWorktree) return null;
 
   if (repoMatch) {
     return { session: repoMatch, content: repoMatchContent, matchReason: 'repo' };
