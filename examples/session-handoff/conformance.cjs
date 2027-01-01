@@ -17,6 +17,16 @@ const facts = { ask, scope, constraint };
 const all = Object.keys(facts);
 const id = '11111111-1111-4111-8111-111111111111';
 
+function hookEnvironment() {
+  const bin = path.dirname(process.execPath);
+  if (process.platform !== 'win32') return { PATH: bin };
+  const keys = ['SystemRoot', 'WINDIR', 'ComSpec', 'PATHEXT'];
+  return {
+    ...Object.fromEntries(keys.filter(key => process.env[key]).map(key => [key, process.env[key]])),
+    PATH: [bin, path.join(process.env.SystemRoot, 'System32')].join(path.delimiter)
+  };
+}
+
 function observed(text) {
   return all.filter(key => text.includes(facts[key]));
 }
@@ -37,24 +47,20 @@ function check(spec) {
     const config = path.join(home, '.claude');
     fs.mkdirSync(cwd);
     const env = {
+      ...hookEnvironment(),
       HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home,
-      PATH: path.dirname(process.execPath), CLAUDE_CONFIG_DIR: config, ECC_AGENT_DATA_HOME: config,
+      CLAUDE_CONFIG_DIR: config, ECC_AGENT_DATA_HOME: config,
       CLV2_HOMUNCULUS_DIR: path.join(home, 'learning'), CLAUDE_PLUGIN_ROOT: checkout,
       ECC_SKIP_LLM_SUMMARY: '1', ECC_SESSION_RETENTION_DAYS: '0', CLAUDE_CODE_PACKAGE_MANAGER: 'npm',
       ...spec.env
     };
-    if (process.platform === 'win32') {
-      for (const key of ['SystemRoot', 'WINDIR', 'ComSpec', 'PATHEXT']) {
-        if (process.env[key]) env[key] = process.env[key];
-      }
-      env.PATH += path.delimiter + path.join(process.env.SystemRoot, 'System32');
-    }
 
     const transcript = path.join(home, id + '.jsonl');
     const turns = spec.turns || [ask, scope, constraint];
     assert.deepEqual(observed(turns.join('\n')), all);
-    const entries = turns.map(content => ({ type: 'user', message: { role: 'user', content } }));
-    entries.push({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: noise }] } });
+    // A text sibling would be saved if the writer stopped excluding the whole carrier turn.
+    const carrier = [{ type: 'tool_result', content: noise }, { type: 'text', text: noise }];
+    const entries = [...turns, carrier].map(content => ({ type: 'user', message: { role: 'user', content } }));
     fs.writeFileSync(transcript, entries.map(line => JSON.stringify(line)).join('\n') + '\n');
     hook('session-end.js', { hook_event_name: 'Stop', session_id: id, cwd, transcript_path: transcript }, cwd, env);
     const dir = path.join(config, 'session-data');
