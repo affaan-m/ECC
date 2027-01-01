@@ -49,4 +49,4 @@ def test_special_controls_require_explicit_exclusion(reopen_check):
         "meter": SimpleNamespace(raw_value=0.0),
     })
 
-    assert reopen_check["knobs"](plugin, ["meter"]) == {"bypass": 0.0, "program": 1.0, "gain": 0.5}
+    assert reopen_check["knobs"](plugin, ["meter"]) == {"gain": 0.5}

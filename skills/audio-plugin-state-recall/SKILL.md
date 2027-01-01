@@ -58,7 +58,7 @@ Needs Python and `pip install pedalboard numpy`. Pedalboard is an outside packag
 
     python reopen_check.py "build/My Effect.vst3" [meter ...]
 
-Turns every knob, including bypass and program, away from where it starts. A control named after the path is excluded from every reading and must be tested manually.
+Turns every knob except bypass and program away from where it starts. Bypass and program need separate manual checks so a bypassed signal cannot hide broken recall. A control named after the path is also excluded from every reading and must be tested manually.
 Saves, renders one second of a fixed test signal, then opens the
 saved settings in a NEW process and compares. Name read-only values such as meters after the path to leave them out.
 Loads native code: use it on plug-ins you built or trust.
@@ -77,7 +77,7 @@ def signal():
 
 
 def knobs(plugin, skip):
-    skip = set(skip)
+    skip = set(skip) | {"bypass", "program"}
     return {k: p.raw_value for k, p in plugin.parameters.items() if k not in skip}
 
 
