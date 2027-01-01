@@ -19,7 +19,12 @@ function fixture(t) {
   fs.writeFileSync(shimPath, [
     "const fs = require('node:fs');",
     'const response = JSON.parse(fs.readFileSync(process.env.ECC_IDENTITY_RESPONSE, "utf8"));',
-    'process.stdout.write(JSON.stringify(response[process.argv[2]]));'
+    "if (process.argv[3] === 'view') {",
+    "  const state = (response.views || {})[process.argv[4]] || 'CLOSED';",
+    '  process.stdout.write(JSON.stringify({ state }));',
+    '} else {',
+    '  process.stdout.write(JSON.stringify(response[process.argv[2]]));',
+    '}'
   ].join('\n'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
 

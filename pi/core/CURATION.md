@@ -1,6 +1,6 @@
 # Curation
 
-pi/core includes 139 of 329 skills and 24 of 99 commands from the root of ECC.
+pi/core includes 139 of 330 skills and 24 of 99 commands from the root of ECC.
 Everything excluded is listed here with its reason.
 
 ## Rules
@@ -28,6 +28,7 @@ Exclude anything that:
 | `autonomous-agent-harness` | Claude-Code-only autonomous harness (hooks, scheduling, computer use) |
 | `autonomous-loops` | Claude-Code-only autonomous loops |
 | `benchmark-methodology` | competitive/marketing benchmarking |
+| `audio-plugin-state-recall` | niche audio plug-in domain pack |
 | `blender-motion-state-inspection` | niche 3D/Blender domain pack |
 | `brand-discovery` | brand/marketing content |
 | `brand-voice` | marketing/outreach voice profiling |
