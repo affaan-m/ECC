@@ -159,6 +159,26 @@ function runTests() {
       assert.strictEqual(result.status, 2, `three genuine edits must block, got ${result.status}: ${result.stderr}`);
     })) passed++; else failed++;
 
+    if (test('separates adjacent damaged records before excluding API copies', () => {
+      const entries = [1, 2, 3].map(i => ({
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: `toolu_${i}`, name: 'Edit', input: { file_path: `f${i}.js` } }] },
+      }));
+      const truncate = entry => JSON.stringify(entry, null, 2)
+        .replace('"name": "Edit"', '"name"\n: "Edit"')
+        .split('\n').slice(0, 10).join('\n');
+      const lines = [
+        JSON.stringify(entries[0]),
+        JSON.stringify(entries[1]),
+        truncate(entries[2]),
+        truncate({ ...entries[2], type: 'api-request-blob' }),
+      ];
+      const copied = path.join(ctx.root, 'adjacent-truncated-records.jsonl');
+      fs.writeFileSync(copied, lines.join('\n'), 'utf8');
+      const result = runHook(ctx, { transcript_path: copied });
+      assert.strictEqual(result.status, 2, `three genuine edits must block, got ${result.status}: ${result.stderr}`);
+    })) passed++; else failed++;
+
     if (test('blocks on critical disk space when stop_hook_active is absent', () => {
       const result = runHook(ctx, {}, 1);
       assert.strictEqual(result.status, 2, `expected block, got ${result.status}: ${result.stderr}`);

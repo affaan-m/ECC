@@ -110,6 +110,28 @@ try {
     assert.ok(boundary.calls <= 30, `parsed ${boundary.calls} records across the command boundary`);
   });
 
+  test('keeps a recent command while resolving pending expanded bodies', () => {
+    const command = (id, name) => JSON.stringify({ type: 'user', uuid: `u-${id}`, promptId: id, message: { role: 'user', content: [
+      `<command-message>${name}</command-message>`,
+      `<command-name>/${name}</command-name>`,
+      `<command-args>${id}</command-args>`,
+    ].join('\n') } });
+    const body = (id, uuid, text) => JSON.stringify({ type: 'user', isMeta: true, uuid, parentUuid: `u-${id}`, promptId: id, message: {
+      role: 'user', content: [{ type: 'text', text }],
+    } });
+    const lines = [
+      user('older text'),
+      command('a', 'alpha'),
+      command('b', 'beta'),
+      body('a', 'body-a-1', '# /alpha\n\nfirst expanded body'),
+      body('a', 'body-a-2', '# /alpha\n\nsecond expanded body'),
+      ...Array.from({ length: 23 }, (_, index) => user(`later ${index}`)),
+    ];
+    const { result } = extractWithParseCount(transcript(lines));
+    assert.strictEqual(result, ['**User:** /alpha a', '**User:** /beta b', ...Array.from({ length: 23 }, (_, index) =>
+      `**User:** later ${index}`)].join('\n\n'));
+  });
+
   test('bounds history when unmatched metadata falls outside the recent window', () => {
     const wrapper = JSON.stringify({ type: 'user', uuid: 'u1', promptId: 'p1', message: { role: 'user', content: [
       '<command-message>plan</command-message>',

@@ -144,6 +144,8 @@ def count_edits(text: str) -> int:
         except json.JSONDecodeError:
             record = None
         if not isinstance(record, dict):
+            if text[position] == '{':
+                flush_malformed()
             newline = text.find('\n', position)
             if newline < 0:
                 malformed.append(text[position:])

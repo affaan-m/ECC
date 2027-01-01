@@ -119,7 +119,10 @@ function slashCommandText(text) {
  */
 function extractConversationText(transcriptPath) {
   let turns = [];
+  let deferredTurns = [];
   const expandedBodies = new Map();
+  const expandedBodyTurnKeys = new Map();
+  const resolvedExpandedBodyKeys = new Set();
   try {
     // Older records cannot change a summary once its most recent turns are full.
     for (const line of transcriptLinesBackwards(transcriptPath)) {
@@ -146,6 +149,7 @@ function extractConversationText(transcriptPath) {
             entryTurns = [...entryTurns, { role: 'User', text: typed.slice(0, 400) }];
             if (entry.uuid && entry.promptId) {
               const key = `${entry.promptId.length}:${entry.promptId}${entry.uuid}`;
+              resolvedExpandedBodyKeys.add(key);
               const pending = expandedBodies.get(key) || [];
               const bodySet = new Set(pending);
               turns = turns.filter(turn => !bodySet.has(turn));
@@ -161,6 +165,7 @@ function extractConversationText(transcriptPath) {
             if (entry.isMeta === true && entry.parentUuid && entry.promptId) {
               const key = `${entry.promptId.length}:${entry.promptId}${entry.parentUuid}`;
               expandedBodies.set(key, [...(expandedBodies.get(key) || []), turn]);
+              expandedBodyTurnKeys.set(turn, key);
             }
           }
         }
@@ -180,9 +185,18 @@ function extractConversationText(transcriptPath) {
         // Skip unparseable lines
       }
       turns = [...entryTurns, ...turns];
-      if (turns.length > MAX_TURNS) turns = turns.slice(-MAX_TURNS);
+      if (turns.length > MAX_TURNS) {
+        const overflow = turns.slice(0, -MAX_TURNS);
+        if (expandedBodies.size > 0) deferredTurns = [...overflow, ...deferredTurns].slice(-MAX_TURNS);
+        turns = turns.slice(-MAX_TURNS);
+      }
       for (const [key, pending] of expandedBodies) {
         if (pending.every(turn => !turns.includes(turn))) expandedBodies.delete(key);
+      }
+      if (expandedBodies.size === 0 && deferredTurns.length > 0) {
+        const restored = deferredTurns.filter(turn => !resolvedExpandedBodyKeys.has(expandedBodyTurnKeys.get(turn)));
+        deferredTurns = [];
+        turns = [...turns.slice(0, entryTurns.length), ...restored, ...turns.slice(entryTurns.length)].slice(-MAX_TURNS);
       }
       if (turns.length >= MAX_TURNS && expandedBodies.size === 0) break;
     }
