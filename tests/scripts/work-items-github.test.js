@@ -211,7 +211,16 @@ async function run() {
     source.pr = [];
     source.views = { 3: 'ERROR' };
 
-    assert.deepStrictEqual(sync().closedItems, []);
+    const result = sync();
+    assert.deepStrictEqual(result.closedItems, []);
+    assert.strictEqual(result.closureWarnings.length, 1);
+    assert.match(result.closureWarnings[0], /github-example%2Frepo-pr-3 stays open because its status check failed/);
+    assert.strictEqual(store.getWorkItemById(id).status, 'needs-review');
+
+    source.views = { 3: 'INVALID' };
+    const invalid = sync();
+    assert.deepStrictEqual(invalid.closedItems, []);
+    assert.match(invalid.closureWarnings[0], /status check returned an unrecognized state/);
     assert.strictEqual(store.getWorkItemById(id).status, 'needs-review');
   });
 

@@ -338,16 +338,19 @@ function githubClosureCandidates(store, repo, options) {
 
 function readConfirmedClosedGithubItems(store, repo, options) {
   const confirmed = new Set();
+  const closureWarnings = [];
   for (const item of githubClosureCandidates(store, repo, options)) {
     const type = item.source === 'github-pr' ? 'pr' : 'issue';
     try {
       const current = runGhJson([type, 'view', item.sourceId, '--repo', repo, '--json', 'state']);
-      if (['CLOSED', 'MERGED'].includes(String(current.state).toUpperCase())) confirmed.add(item.id);
-    } catch {
-      // An unverifiable item stays open.
+      const state = String(current && current.state || '').toUpperCase();
+      if (['CLOSED', 'MERGED'].includes(state)) confirmed.add(item.id);
+      else if (state !== 'OPEN') closureWarnings.push(`${item.id} stays open because its status check returned an unrecognized state.`);
+    } catch (error) {
+      closureWarnings.push(`${item.id} stays open because its status check failed: ${error.message}`);
     }
   }
-  return confirmed;
+  return { confirmed, closureWarnings };
 }
 
 function closeStaleGithubItems(store, repo, activeIds, options = {}) {
@@ -409,7 +412,7 @@ function syncGithubWorkItems(store, options) {
   };
 
   const reconciliationLimit = Math.max(limit * 4, 10000);
-  const confirmedClosed = readConfirmedClosedGithubItems(store, repo, { limit: reconciliationLimit, mayBeOpen });
+  const { confirmed: confirmedClosed, closureWarnings } = readConfirmedClosedGithubItems(store, repo, { limit: reconciliationLimit, mayBeOpen });
 
   // Fetch before taking the store lock, then reconcile against one current snapshot.
   return store._database.transaction(() => {
@@ -436,6 +439,7 @@ function syncGithubWorkItems(store, options) {
       prCount: prs.length,
       issueCount: issues.length,
       closedCount: closedItems.length,
+      closureWarnings,
       items,
       closedItems
     };
@@ -517,6 +521,7 @@ function printGithubSyncResult(payload) {
   console.log(`  Open PRs: ${payload.prCount}`);
   console.log(`  Open issues: ${payload.issueCount}`);
   console.log(`  Closed stale items: ${payload.closedCount}`);
+  for (const warning of payload.closureWarnings || []) console.log(`  Warning: ${warning}`);
   if (payload.items.length === 0 && payload.closedItems.length === 0) {
     console.log('  Work items changed: none');
     return;
