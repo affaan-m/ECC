@@ -2659,7 +2659,7 @@ function runTests() {
         "mkdir -p notes && cat > notes/rollback.sh <<'EOF'",
         "mkdir -p notes; cat > notes/rollback.sh <<'EOF'",
         "test -d notes || cat > notes.sh <<'EOF'",
-        'f=$(ls notes); cat >> "$f" <<\'EOF\'',
+        'cd "$HOME/notes" && touch "a b" && cat >> "$NOTE" <<\'EOF\'',
         'mkdir -p notes/{a,b} && tee "${NOTES}/rollback.sh" <<-\'EOF\''
       ]) {
         expectAllow([opener, 'git checkout -- file.php', 'EOF'].join('\n'), opener);
@@ -2694,7 +2694,16 @@ function runTests() {
         "bash -s ${x:-;cat } <<'EOF'",
         'bash -s "${x:-";cat "}" <<\'EOF\'',
         "bash -s $(true; cat args) <<'EOF'",
-        "bash <<'EOF'; cat notes"
+        "bash <<'EOF'; cat notes",
+        'bash -s ${x:-"}";cat "{"} <<\'EOF\'',
+        'bash -s $(echo ")";cat "(") <<\'EOF\'',
+        "eval 'cat() { bash; }'; cat <<'EOF'",
+        "source ./redefine.sh; cat <<'EOF'",
+        "PATH=./bin:$PATH; cat <<'EOF'",
+        "bash < pipe & true; cat > pipe <<'EOF'",
+        "true & cat > pipe <<'EOF'",
+        "echo $(id); cat <<'EOF'",
+        "mkdir notes; bash <<'EOF'"
       ]) {
         expectDestructiveDeny([opener, 'git reset --hard', 'EOF'].join('\n'), opener);
       }

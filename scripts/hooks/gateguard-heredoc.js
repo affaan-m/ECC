@@ -22,43 +22,13 @@ function isProvenPassiveHeredocLine(line) {
   );
 }
 
-const COMMAND_SEQUENCE_SEPARATORS = ['&&', '||', ';'];
-const NESTING_DEPTH_CHANGES = { '(': 1, '{': 1, ')': -1, '}': -1 };
-const ANSI_C_QUOTE = "$'";
-const FUNCTION_KEYWORD = /^function\s/;
-const HEREDOC_OPERATOR = '<<';
+const HARMLESS_COMMAND = '(?:cd|echo|ls|mkdir|pwd|test|touch|true)';
+const PLAIN_VARIABLE = '\\$(?=\\w)|\\$\\{\\w+\\}';
+const PLAIN_WORD = `(?:[\\w./,:=@%+~{}*?-]|${PLAIN_VARIABLE}|'[^']*'|"(?:[^"\`$\\\\]|${PLAIN_VARIABLE})*")+`;
+const HARMLESS_PRELUDE = new RegExp(`^(?:[ \\t]*${HARMLESS_COMMAND}(?:[ \\t]+${PLAIN_WORD})*[ \\t]*(?:&&|\\|\\||;))+`);
 
 function heredocCommandSegment(line) {
-  let quote = null;
-  let depth = 0;
-  let segmentStart = 0;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (ch === '\\' && quote !== "'") {
-      i += 1;
-      continue;
-    }
-    if (quote !== "'") depth += NESTING_DEPTH_CHANGES[ch] || 0;
-    if (depth < 0) return line;
-    if (quote) {
-      if (ch === quote) quote = null;
-      continue;
-    }
-    const opensSubstitution = ch === '(' && line[i - 1] === '$';
-    if (ch === '(' && !opensSubstitution) return line;
-    if (line.startsWith(ANSI_C_QUOTE, i) || FUNCTION_KEYWORD.test(line.slice(i))) return line;
-    if (line.startsWith(HEREDOC_OPERATOR, i)) break;
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
-    if (depth > 0) continue;
-    const separator = COMMAND_SEQUENCE_SEPARATORS.find(candidate => line.startsWith(candidate, i));
-    if (!separator) continue;
-    i += separator.length - 1;
-    segmentStart = i + 1;
-  }
-  return line.slice(segmentStart);
+  return line.replace(HARMLESS_PRELUDE, '');
 }
 
 /**
