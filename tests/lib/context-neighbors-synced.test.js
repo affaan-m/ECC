@@ -164,7 +164,7 @@ test('synced skills are not read while a settings file cannot be used', () => wi
   const off = JSON.stringify({ enabledPlugins: { 'legal@synced': false }, skillOverrides: { pdf: 'off' } });
   const all = ['claude:anthropic-skills/pdf', 'claude:plugin:legal@synced/triage-nda', 'claude:user/my-notes'];
   assert.deepEqual(listed(discover({ projectDir })), all, 'missing settings files turn nothing off');
-  const unusable = { 'UTF-16': Buffer.from(`\ufeff${off}`, 'utf16le'), 'a Latin-1 byte': Buffer.from(off.replace('{', '{"note":"\u00e9",'), 'latin1'),
+  const unusable = { 'UTF-16': Buffer.from(`\ufeff${off}`, 'utf16le'), 'a Latin-1 byte': Buffer.from(off.replace(/^\{/, '{"note":"\u00e9",'), 'latin1'),
     'a trailing comma': `${off.slice(0, -1)},}`, 'too large': off + ' '.repeat(1024 * 1024), 'not an object': '[]' };
   for (const [name, content] of Object.entries(unusable)) {
     for (const [root, file] of [[config, 'settings.json'], [project, 'settings.json'], [project, 'settings.local.json']]) {
