@@ -13,6 +13,14 @@ const { readHooksConfig } = require('../../scripts/lib/hooks-config');
 
 const SKIP_BASH = process.platform === 'win32';
 
+// post-edit-console-warn.js hands its warning to Claude as PostToolUse additionalContext.
+function consoleWarnText(result) {
+  if (!result.stdout.startsWith('{"hookSpecificOutput"')) return '';
+  const output = JSON.parse(result.stdout).hookSpecificOutput;
+  assert.strictEqual(output.hookEventName, 'PostToolUse');
+  return output.additionalContext;
+}
+
 function toBashPath(filePath) {
   if (process.platform !== 'win32') {
     return filePath;
@@ -2013,7 +2021,8 @@ async function runTests() {
       const stdinJson = JSON.stringify({ tool_input: { file_path: testFile } });
       const result = await runScript(path.join(scriptsDir, 'post-edit-console-warn.js'), stdinJson);
 
-      assert.ok(result.stderr.includes('console.log'), 'Should warn about console.log');
+      assert.ok(consoleWarnText(result).includes('console.log'), 'Should warn about console.log');
+      assert.strictEqual(result.stderr, '', 'Claude never sees stderr from a hook that exits 0');
       cleanupTestDir(testDir);
     })
   )
@@ -2030,6 +2039,7 @@ async function runTests() {
       const result = await runScript(path.join(scriptsDir, 'post-edit-console-warn.js'), stdinJson);
 
       assert.ok(!result.stderr.includes('console.log'), 'Should not warn for non-JS files');
+      assert.strictEqual(result.stdout, stdinJson, 'Should pass the input through');
       cleanupTestDir(testDir);
     })
   )
@@ -2046,6 +2056,7 @@ async function runTests() {
       const result = await runScript(path.join(scriptsDir, 'post-edit-console-warn.js'), stdinJson);
 
       assert.ok(!result.stderr.includes('WARNING'), 'Should not warn for clean files');
+      assert.strictEqual(result.stdout, stdinJson, 'Should pass the input through');
       cleanupTestDir(testDir);
     })
   )
@@ -2077,13 +2088,14 @@ async function runTests() {
       const stdinJson = JSON.stringify({ tool_input: { file_path: testFile } });
       const result = await runScript(path.join(scriptsDir, 'post-edit-console-warn.js'), stdinJson);
 
-      assert.ok(result.stderr.includes('console.log'), 'Should warn about console.log');
-      // Count how many "debug N" lines appear in stderr (the line-number output)
-      const debugLines = result.stderr.split('\n').filter(l => /^\d+:/.test(l.trim()));
+      const warning = consoleWarnText(result);
+      assert.ok(warning.includes('console.log'), 'Should warn about console.log');
+      // Count how many "debug N" lines appear in the warning (the line-number output)
+      const debugLines = warning.split('\n').filter(l => /^\d+:/.test(l.trim()));
       assert.ok(debugLines.length <= 5, `Should show at most 5 matches, got ${debugLines.length}`);
       // Should include debug 1 but not debug 8 (sliced)
-      assert.ok(result.stderr.includes('debug 1'), 'Should include first match');
-      assert.ok(!result.stderr.includes('debug 8'), 'Should not include 8th match');
+      assert.ok(warning.includes('debug 1'), 'Should include first match');
+      assert.ok(!warning.includes('debug 8'), 'Should not include 8th match');
       cleanupTestDir(testDir);
     })
   )
@@ -4907,7 +4919,6 @@ async function runTests() {
       assert.strictEqual(typeof consoleWarn.run, 'function');
       assert.deepStrictEqual(consoleWarn.run(stdinJson), {
         stdout: stdinJson,
-        stderr: '',
         exitCode: 0,
       });
     })
@@ -4949,7 +4960,7 @@ async function runTests() {
       const result = await runScript(path.join(scriptsDir, 'post-edit-console-warn.js'), stdinJson);
       assert.strictEqual(result.code, 0);
       // The regex /console\.log/ matches even in comments — this is intentional
-      assert.ok(result.stderr.includes('console.log'), 'Should detect console.log even in comments');
+      assert.ok(consoleWarnText(result).includes('console.log'), 'Should detect console.log even in comments');
       cleanupTestDir(testDir);
     })
   )
@@ -5601,8 +5612,8 @@ async function runTests() {
       const result = await runScript(path.join(scriptsDir, 'post-edit-console-warn.js'), stdinJson);
 
       assert.strictEqual(result.code, 0, 'Should exit 0');
-      // Count line number reports in stderr (format: "N: console.log(...)")
-      const lineReports = (result.stderr.match(/^\d+:/gm) || []).length;
+      // Count line number reports in the warning (format: "N: console.log(...)")
+      const lineReports = (consoleWarnText(result).match(/^\d+:/gm) || []).length;
       assert.strictEqual(lineReports, 5, `Should report max 5 matches, got ${lineReports}`);
       cleanupTestDir(testDir);
     })

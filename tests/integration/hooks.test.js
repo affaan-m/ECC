@@ -694,9 +694,10 @@ async function runTests() {
         tool_output: { output: 'Creating pull request...\nhttps://github.com/owner/repo/pull/123' }
       }, { HOME: testDir, USERPROFILE: testDir });
 
+      const context = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
       assert.ok(
-        result.stderr.includes('PR created') || result.stderr.includes('github.com'),
-        'Should extract and log PR URL'
+        context.includes('PR created: https://github.com/owner/repo/pull/123'),
+        `Should return the PR URL as additionalContext, got: ${result.stdout}`
       );
     } finally {
       cleanupTestDir(testDir);
