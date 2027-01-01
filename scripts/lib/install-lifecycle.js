@@ -12,7 +12,7 @@ const { isPackageSourcePath, resolvePackageSourcePath } = require('./install/pac
 const { createInstallPlanFromRequest } = require('./install/runtime');
 const {
   assertNoNewUserOwnedFile,
-  omitUserMcpServers,
+  matchingRecordedMcpServers,
   prepareUserOwnedFileGuard,
 } = require('./install/ownership-guard');
 const { withOpenCodeInstallLocks } = require('./install/opencode-install-lock');
@@ -561,13 +561,13 @@ function uninstallMergeJson(operation, trustedRoot) {
   );
   // A server the user changed after install is theirs; removing only the keys
   // that still match would leave it without a command.
-  const pendingPayload = operation.pendingMergePayload;
-  const installedPayload = isPlainObject(pendingPayload) && jsonContainsSubset(currentValue, pendingPayload)
-    ? pendingPayload
+  const recordedPayloads = [
+    payload,
+    ...(Array.isArray(operation.pendingMergePayloads) ? operation.pendingMergePayloads : [])
+  ].filter(Boolean);
+  const removable = recordedPayloads.some(candidate => isPlainObject(candidate?.mcpServers))
+    ? { ...payload, mcpServers: matchingRecordedMcpServers(currentValue, recordedPayloads) }
     : payload;
-  const removable = omitUserMcpServers(
-    installedPayload, currentValue, [payload, pendingPayload].filter(Boolean)
-  ).payload;
   const nextValue = deepRemoveJsonSubset(currentValue, removable);
   if (nextValue === JSON_REMOVE_SENTINEL) {
     const removedPath = removeContainedPath(

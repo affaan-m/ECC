@@ -266,9 +266,79 @@ test('a retry recognizes either side of an interrupted MCP update', t => {
   fixture.install();
   assert.deepEqual(fixture.servers(), next);
   assert.deepEqual(fixture.recordedServers(), next);
-  assert.ok(!fixture.state().operations.some(operation => operation.pendingMergePayload));
+  assert.ok(!fixture.state().operations.some(operation => operation.pendingMergePayloads));
   fixture.writeState(checkpoint);
   fixture.writeServers(next);
+  fixture.uninstall();
+  assert.ok(!fs.existsSync(fixture.configPath));
+});
+
+test('uninstall chooses ownership evidence separately for each server', t => {
+  const fixture = createFixture(t);
+  fixture.install();
+  const next = {
+    browser: { command: 'npx', args: ['-y', 'browser-mcp@2.0.0'] },
+    docs: { command: 'npx', args: ['-y', 'docs-mcp@2.0.0'] },
+    added: { command: 'npx', args: ['-y', 'added-mcp@1.0.0'] }
+  };
+  fixture.shipServers(next);
+  let checkpoint;
+  assert.throws(() => applyInstallPlan(fixture.plan(), {
+    beforeInstallStateWrite({ state }) {
+      if (!checkpoint) checkpoint = structuredClone(state);
+    },
+    beforeOperationWrite({ operation }) {
+      if (operation.kind === 'merge-json') throw new Error('interrupted');
+    }
+  }), /interrupted/);
+
+  fixture.writeState(checkpoint);
+  fixture.writeServers({ ...next, browser: USER_BROWSER });
+  fixture.uninstall();
+  assert.deepEqual(fixture.servers(), { browser: USER_BROWSER });
+});
+
+test('repeated interrupted updates retain the installed pending definition', t => {
+  const fixture = createFixture(t);
+  fixture.install();
+  const version2 = {
+    browser: { command: 'npx', args: ['-y', 'browser-mcp@2.0.0'] },
+    docs: ECC_DOCS,
+    added: { command: 'npx', args: ['-y', 'added-mcp@1.0.0'] }
+  };
+  fixture.shipServers(version2);
+  let checkpoint2;
+  assert.throws(() => applyInstallPlan(fixture.plan(), {
+    beforeInstallStateWrite({ state }) {
+      if (!checkpoint2) checkpoint2 = structuredClone(state);
+    },
+    beforeOperationWrite({ operation }) {
+      if (operation.kind === 'merge-json') throw new Error('interrupted');
+    }
+  }), /interrupted/);
+  fixture.writeState(checkpoint2);
+  fixture.writeServers(version2);
+
+  const version3 = {
+    ...version2,
+    browser: { command: 'npx', args: ['-y', 'browser-mcp@3.0.0'] }
+  };
+  fixture.shipServers(version3);
+  let checkpoint3;
+  assert.throws(() => applyInstallPlan(fixture.plan(), {
+    beforeInstallStateWrite({ state }) {
+      if (!checkpoint3) checkpoint3 = structuredClone(state);
+    },
+    beforeOperationWrite({ operation }) {
+      if (operation.kind === 'merge-json') throw new Error('interrupted again');
+    }
+  }), /interrupted again/);
+  fixture.writeState(checkpoint3);
+  assert.deepEqual(fixture.servers(), version2);
+
+  fixture.install();
+  assert.deepEqual(fixture.servers(), version3);
+  assert.deepEqual(fixture.recordedServers(), version3);
   fixture.uninstall();
   assert.ok(!fs.existsSync(fixture.configPath));
 });

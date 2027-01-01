@@ -2,6 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { isDeepStrictEqual } = require('util');
 
 const { readInstallState } = require('../install-state');
 const { hasEditedCodexUserConfig } = require('./codex-user-config');
@@ -171,7 +172,11 @@ function preserveUnwrittenFiles(state, migration, writtenDestinations) {
       // previous install. With the new ones on record, a retry would take the
       // old ones for the user's.
       if (mergesMcpServers(operation) && mergesMcpServers(previous)) {
-        return { ...previous, pendingMergePayload: operation.mergePayload };
+        const priorPending = Array.isArray(previous.pendingMergePayloads) ? previous.pendingMergePayloads : [];
+        const pendingMergePayloads = priorPending.some(candidate => isDeepStrictEqual(candidate, operation.mergePayload))
+          ? priorPending
+          : [...priorPending, operation.mergePayload];
+        return { ...previous, pendingMergePayloads };
       }
       return operation.kind === 'copy-file' ? previous : operation;
     }),
@@ -207,8 +212,25 @@ function omitUserMcpServers(payload, currentConfig, recordedPayloads) {
   };
 }
 
+function matchingRecordedMcpServers(currentConfig, recordedPayloads) {
+  if (!isPlainObject(currentConfig?.mcpServers)) return {};
+  const names = new Set(recordedPayloads.flatMap(recorded => (
+    isPlainObject(recorded?.mcpServers) ? Object.keys(recorded.mcpServers) : []
+  )));
+  return Object.fromEntries([...names].flatMap(name => {
+    if (!Object.hasOwn(currentConfig.mcpServers, name)) return [];
+    const matching = recordedPayloads.find(recorded => (
+      isPlainObject(recorded?.mcpServers)
+      && Object.hasOwn(recorded.mcpServers, name)
+      && jsonContainsSubset(currentConfig.mcpServers[name], recorded.mcpServers[name])
+    ));
+    return matching ? [[name, matching.mcpServers[name]]] : [];
+  }));
+}
+
 module.exports = {
   assertNoNewUserOwnedFile,
+  matchingRecordedMcpServers,
   omitUserMcpServers,
   prepareUserOwnedFileGuard,
   preserveUnwrittenFiles,

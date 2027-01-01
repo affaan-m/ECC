@@ -330,7 +330,10 @@ function withUserMcpServersPreserved(plan) {
     const recordedPayloads = previousOperations
       .filter(previous => previous.kind === 'merge-json'
         && comparablePath(previous.destinationPath) === comparablePath(operation.destinationPath))
-      .flatMap(previous => [previous.mergePayload, previous.pendingMergePayload].filter(Boolean));
+      .flatMap(previous => [
+        previous.mergePayload,
+        ...(Array.isArray(previous.pendingMergePayloads) ? previous.pendingMergePayloads : [])
+      ].filter(Boolean));
     const { payload, preserved } = omitUserMcpServers(
       operation.mergePayload, readConfig(operation), recordedPayloads
     );
