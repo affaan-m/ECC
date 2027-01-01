@@ -434,6 +434,38 @@ if (test('afterFileEdit forwards user-visible console warnings', () => {
   }
 })) passed++; else failed++;
 
+if (test('afterShellExecution reports a created PR and no build notice', () => {
+  const pr = runHook(AFTER_SHELL, {
+    command: 'gh pr create --title "Test"',
+    output: 'https://github.com/owner/repo/pull/123',
+  });
+  assert.strictEqual(pr.status, 0, pr.stderr);
+  assert.match(pr.stderr, /PR created: https:\/\/github\.com\/owner\/repo\/pull\/123/);
+
+  const build = runHook(AFTER_SHELL, { command: 'npm run build', output: '' });
+  assert.strictEqual(build.status, 0, build.stderr);
+  assert.strictEqual(build.stderr, '');
+})) passed++; else failed++;
+
+if (test('afterFileEdit forwards user-visible design warnings', () => {
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-cursor-design-'));
+  const editedFile = path.join(tempRoot, 'Hero.tsx');
+  writeFile(editedFile, 'export const Hero = () => <div>Get Started</div>;\n');
+
+  try {
+    const result = runHook(AFTER_FILE_EDIT, { file_path: editedFile }, {
+      ECC_DISABLED_HOOKS: [
+        'post:edit:accumulator',
+        'post:edit:console-warn',
+      ].join(','),
+    }, tempRoot);
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.match(result.stderr, /DESIGN CHECK/);
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true });
+  }
+})) passed++; else failed++;
+
 if (test('Stop reserves time for lifecycle hooks before the format batch', () => {
   const fixture = createInstalledCursorFixture();
   try {

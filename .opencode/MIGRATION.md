@@ -81,12 +81,7 @@ The ECC OpenCode configuration includes translated hooks:
 
 ### 1. Install OpenCode
 
-```bash
-# Install OpenCode CLI
-npm install -g opencode
-# or
-curl -fsSL https://opencode.ai/install | bash
-```
+Follow the [official OpenCode installation instructions](https://opencode.ai/docs/) for your platform and OpenCode version.
 
 ### 2. Use the ECC OpenCode Configuration
 
