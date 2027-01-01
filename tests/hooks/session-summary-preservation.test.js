@@ -5,8 +5,25 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { test } = require('node:test');
+const { test: nodeTest } = require('node:test');
 const { getDateString, sanitizeSessionId } = require('../../scripts/lib/utils');
+
+let passed = 0;
+let failed = 0;
+
+function test(name, fn) {
+  return nodeTest(name, async context => {
+    try {
+      await fn(context);
+      passed++;
+    } catch (error) {
+      failed++;
+      throw error;
+    }
+  });
+}
+
+process.on('exit', () => console.log(`Results: Passed: ${passed}, Failed: ${failed}`));
 
 const START = '<!-- ECC:SUMMARY:START -->';
 const END = '<!-- ECC:SUMMARY:END -->';
