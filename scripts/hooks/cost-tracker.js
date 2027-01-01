@@ -53,6 +53,14 @@ const {
 
 const HARNESS_COST_MAX_AGE_SECONDS = 300;
 
+// Keep numeric strings from statusline writers, but don't coerce null, booleans,
+// blank strings or arrays into authoritative numbers.
+function harnessNumber(value) {
+  if (typeof value === 'number') return value;
+  if (typeof value === 'string' && value.trim()) return Number(value);
+  return NaN;
+}
+
 /**
  * Read authoritative harness cost from the per-session cache file.
  * @param {string} sessionId
@@ -65,8 +73,8 @@ function readHarnessCost(sessionId, maxAgeSeconds) {
     const fp = path.join(os.tmpdir(), `harness-cost-${sessionId}.json`);
     if (!fs.existsSync(fp)) return null;
     const obj = JSON.parse(fs.readFileSync(fp, 'utf8'));
-    const ts = Number(obj && obj.ts);
-    const cost = Number(obj && obj.cost_usd);
+    const ts = harnessNumber(obj?.ts);
+    const cost = harnessNumber(obj?.cost_usd);
     if (!Number.isFinite(ts) || !Number.isFinite(cost) || cost < 0) return null;
     const age = Math.floor(Date.now() / 1000) - ts;
     if (age < 0 || age > maxAgeSeconds) return null;
