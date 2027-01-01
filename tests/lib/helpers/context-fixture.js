@@ -60,4 +60,28 @@ function createDirectoryLink(source, destination, platform = process.platform) {
   fs.symlinkSync(source, destination, platform === 'win32' ? 'junction' : 'dir');
 }
 
-module.exports = { KERNEL, createDirectoryLink, fixture, update, withFixture, write };
+function skill(root, relative, name, description) {
+  write(root, path.join(relative, 'SKILL.md'), `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\nBody\n`);
+}
+
+const POSTGRES = 'Tune slow postgres queries with index design, explain analyze plans and query rewrites.';
+const QUERY = 'tune these slow postgres queries with better index design and explain analyze plans';
+
+function routingFixture(repoRoot) {
+  const skills = { 'postgres-indexing': POSTGRES,
+    'release-notes': 'Draft release notes and changelog entries from merged pull requests.' };
+  for (let index = 0; index < 30; index += 1) skills[`filler-${index}`] = `Covers topic${index} area${index} subject${index}.`;
+  for (const [id, description] of Object.entries(skills)) {
+    write(repoRoot, `skills/${id}/SKILL.md`, `---\nname: ${id}\ndescription: ${description}\n---\n\n# ${id}\n`);
+  }
+  update(repoRoot, 'manifests/install-modules.json', value => ({ ...value, modules: value.modules.map(module => ({
+    ...module, paths: [...module.paths, ...Object.keys(skills).map(id => `skills/${id}`)] })) }));
+}
+
+const userSkill = { source: 'plugin:dba-kit', name: 'slow-postgres-queries',
+  description: 'Tune slow postgres queries: better index design, explain analyze plans for slow postgres queries.' };
+const nearSkill = { source: 'plugin:dba-kit', name: 'slow-query-tuner',
+  description: 'Tune slow postgres queries: index design, explain analyze plans, slow query plans and postgres query rewrites.' };
+const weakSkill = { source: 'user', name: 'sql-style', description: 'Format postgres SQL files with a consistent style.' };
+
+module.exports = { KERNEL, POSTGRES, QUERY, createDirectoryLink, fixture, nearSkill, routingFixture, skill, update, userSkill, weakSkill, withFixture, write };
