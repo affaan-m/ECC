@@ -212,20 +212,18 @@ function limitSessionStartContext(additionalContext, maxChars = getSessionStartM
   const marker = '\n\n[SessionStart truncated context. Set ECC_SESSION_START_MAX_CHARS to raise the cap or ECC_SESSION_START_CONTEXT=off to disable injected context.]';
   log(`[SessionStart] Truncated additional context from ${context.length} to ${maxChars} chars`);
 
-  const summaryStart = context.indexOf('<!-- ECC:SUMMARY:START -->');
+  const summaryStartMarker = '<!-- ECC:SUMMARY:START -->';
+  const summaryStart = context.indexOf(summaryStartMarker);
   const summaryEnd = summaryStart === -1 ? -1 : context.indexOf('<!-- ECC:SUMMARY:END -->', summaryStart);
   const summary = summaryEnd === -1 ? '' : context.slice(summaryStart, summaryEnd);
   const llmTag = summary.match(/\r?\n<!-- LLM_SUMMARY:[^>]*-->/);
-  if (llmTag) {
-    const suffix = context.slice(summaryStart + llmTag.index);
-    const prefixLength = maxChars - marker.length - suffix.length;
-    if (prefixLength > 0) {
-      return `${context.slice(0, prefixLength).trimEnd()}${marker}${suffix}`;
-    }
-  }
+  const prioritized = llmTag
+    ? `${context.slice(0, summaryStart + summaryStartMarker.length)}\n[SessionStart truncated the retained LLM summary to preserve refreshed tasks.]${context.slice(summaryStart + llmTag.index)}`
+    : context;
+  if (prioritized.length <= maxChars) return prioritized;
 
   const prefixLength = Math.max(0, maxChars - marker.length);
-  return `${context.slice(0, prefixLength).trimEnd()}${marker}`.slice(0, maxChars);
+  return `${prioritized.slice(0, prefixLength).trimEnd()}${marker}`.slice(0, maxChars);
 }
 
 function pruneExpiredSessions(searchDirs, retentionDays) {
