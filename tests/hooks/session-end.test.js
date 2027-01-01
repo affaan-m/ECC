@@ -445,15 +445,79 @@ function runTests() {
       );
 
       for (let stop = 0; stop < 2; stop++) {
+        if (stop === 1) {
+          fs.appendFileSync(transcript, JSON.stringify({ type: 'user', content: 'Verify the refreshed task list' }) + '\n');
+        }
         const res = runHook(home, transcript, { ECC_SKIP_LLM_SUMMARY: '1' });
         assert.strictEqual(res.status || 0, 0, `hook exited ${res.status}: ${res.stderr}`);
         const out = fs.readFileSync(sessionFile, 'utf8');
         assert.strictEqual(countOccurrences(out, 'LLM-WRITTEN decision'), 1, `LLM summary should survive Stop ${stop + 1}:\n${out}`);
         assert.ok(out.includes('<!-- LLM_SUMMARY:pre-compact:10:30 -->'), `tag should be kept:\n${out}`);
         assert.ok(out.includes('- Fix the login bug'), `mechanical tasks should refresh:\n${out}`);
+        if (stop === 1) assert.ok(out.includes('- Verify the refreshed task list'), out);
         assert.strictEqual(countOccurrences(out, START), 1, `START marker should appear once:\n${out}`);
         assert.strictEqual(countOccurrences(out, END), 1, `END marker should appear once:\n${out}`);
       }
+
+      const bin = path.join(home, 'bin');
+      fs.mkdirSync(bin);
+      fs.writeFileSync(path.join(bin, 'claude'), '#!/bin/sh\ncat >/dev/null\necho "- PERIODIC decision"\n', { mode: 0o755 });
+      const periodic = runHook(home, transcript, {
+        ECC_LLM_SUMMARY_INTERVAL: '1', ECC_SKIP_LLM_SUMMARY: '', PATH: `${bin}:${process.env.PATH}`
+      });
+      assert.strictEqual(periodic.status, 0, periodic.stderr);
+      let out = fs.readFileSync(sessionFile, 'utf8');
+      assert.ok(out.includes('- PERIODIC decision\n<!-- LLM_SUMMARY:session-end -->'), out);
+      assert.ok(!out.includes('LLM-WRITTEN decision'), 'a new summary replaces the old one');
+      const preserved = runHook(home, transcript, { ECC_SKIP_LLM_SUMMARY: '1' });
+      assert.strictEqual(preserved.status, 0, preserved.stderr);
+      out = fs.readFileSync(sessionFile, 'utf8');
+      assert.strictEqual(countOccurrences(out, '- PERIODIC decision'), 1, out);
+      assert.ok(out.includes('- Verify the refreshed task list'), out);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }) ? passed++ : failed++);
+
+  (test('does not extract an LLM tag from notes beyond the first summary block', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-session-end-'));
+    try {
+      const uuid = '4498bbbb-cccc-4ddd-8eee-eeeeeeee4498';
+      const transcript = path.join(home, `${uuid}.jsonl`);
+      fs.writeFileSync(transcript, JSON.stringify({ type: 'user', content: 'Keep the notes once' }) + '\n');
+      const sessionFile = sessionFileFor(home, uuid);
+      fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+      const note = '### Notes for Next Session\n- Example tag follows\n<!-- LLM_SUMMARY:pre-compact:10:30 -->';
+      fs.writeFileSync(sessionFile, `# Session: notes\n**Date:** ${getDateString()}\n---\n${START}\nUntagged summary\n${END}\n${note}\n${END}\n`);
+
+      const res = runHook(home, transcript, { ECC_SKIP_LLM_SUMMARY: '1' });
+      assert.strictEqual(res.status, 0, res.stderr);
+      const out = fs.readFileSync(sessionFile, 'utf8');
+      assert.strictEqual(countOccurrences(out, note), 1, out);
+      assert.ok(out.includes('- Keep the notes once'), out);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }) ? passed++ : failed++);
+
+  (test('keeps refreshed tasks visible when a retained summary exceeds the startup budget', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-session-end-'));
+    try {
+      const uuid = '4498cccc-dddd-4eee-8fff-ffffffff4498';
+      const transcript = path.join(home, `${uuid}.jsonl`);
+      fs.writeFileSync(transcript, JSON.stringify({ type: 'user', content: 'Keep the newest task visible' }) + '\n');
+      const sessionFile = sessionFileFor(home, uuid);
+      fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+      const longSummary = `- ${Array(500).fill('Retain this decision.').join(' ')}`;
+      fs.writeFileSync(sessionFile, `# Session: long\n**Date:** ${getDateString()}\n---\n${START}\n${longSummary}\n<!-- LLM_SUMMARY:pre-compact:10:30 -->\n${END}\n`);
+
+      const res = runHook(home, transcript, { ECC_SKIP_LLM_SUMMARY: '1' });
+      assert.strictEqual(res.status, 0, res.stderr);
+      assert.ok(fs.readFileSync(sessionFile, 'utf8').includes(longSummary), 'the saved summary remains intact');
+      const context = startContext(home);
+      assert.ok(context.includes('- Keep the newest task visible'), context);
+      assert.ok(context.includes('[SessionStart truncated context.'), context);
+      assert.ok(context.length <= 8000, String(context.length));
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }

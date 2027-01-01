@@ -210,9 +210,21 @@ function limitSessionStartContext(additionalContext, maxChars = getSessionStartM
   }
 
   const marker = '\n\n[SessionStart truncated context. Set ECC_SESSION_START_MAX_CHARS to raise the cap or ECC_SESSION_START_CONTEXT=off to disable injected context.]';
-  const prefixLength = Math.max(0, maxChars - marker.length);
   log(`[SessionStart] Truncated additional context from ${context.length} to ${maxChars} chars`);
 
+  const summaryStart = context.indexOf('<!-- ECC:SUMMARY:START -->');
+  const summaryEnd = summaryStart === -1 ? -1 : context.indexOf('<!-- ECC:SUMMARY:END -->', summaryStart);
+  const summary = summaryEnd === -1 ? '' : context.slice(summaryStart, summaryEnd);
+  const llmTag = summary.match(/\r?\n<!-- LLM_SUMMARY:[^>]*-->/);
+  if (llmTag) {
+    const suffix = context.slice(summaryStart + llmTag.index);
+    const prefixLength = maxChars - marker.length - suffix.length;
+    if (prefixLength > 0) {
+      return `${context.slice(0, prefixLength).trimEnd()}${marker}${suffix}`;
+    }
+  }
+
+  const prefixLength = Math.max(0, maxChars - marker.length);
   return `${context.slice(0, prefixLength).trimEnd()}${marker}`.slice(0, maxChars);
 }
 

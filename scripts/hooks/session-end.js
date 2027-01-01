@@ -271,9 +271,11 @@ function maybeGenerateLlmSummary(transcriptPath, summary) {
  */
 function extractPreservedLlmSummary(content) {
   const blockPattern = new RegExp(
-    `${escapeRegExp(SUMMARY_START_MARKER)}\\r?\\n([\\s\\S]*?)\\r?\\n(<!-- LLM_SUMMARY:[^>]*-->)\\r?\\n[\\s\\S]*?${escapeRegExp(SUMMARY_END_MARKER)}`
+    `${escapeRegExp(SUMMARY_START_MARKER)}\\r?\\n([\\s\\S]*?)\\r?\\n${escapeRegExp(SUMMARY_END_MARKER)}`
   );
-  const match = content.match(blockPattern);
+  const block = content.match(blockPattern);
+  if (!block) return null;
+  const match = block[1].match(/^([\s\S]*?)\r?\n(<!-- LLM_SUMMARY:[^>]*-->)(?:\r?\n|$)/);
   if (!match) return null;
   const text = match[1].trim();
   return text ? { text, tag: match[2] } : null;
