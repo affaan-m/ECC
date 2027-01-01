@@ -331,8 +331,11 @@ function withUserMcpServersPreserved(plan) {
       .filter(previous => previous.kind === 'merge-json'
         && comparablePath(previous.destinationPath) === comparablePath(operation.destinationPath))
       .map(previous => previous.mergePayload);
+    const ownershipPayloads = recordedPayloads.length > 0
+      ? [...recordedPayloads, operation.mergePayload]
+      : recordedPayloads;
     const { payload, preserved } = omitUserMcpServers(
-      operation.mergePayload, readConfig(operation), recordedPayloads
+      operation.mergePayload, readConfig(operation), ownershipPayloads
     );
     for (const name of preserved) {
       warnings.add(`Kept your existing MCP server "${name}" in ${operation.destinationPath}; ECC does not manage it.`);
@@ -1038,10 +1041,11 @@ function applyInstallPlanLocked(rawPlan, dependencies = {}, settingsLockHeld = f
       // before the first copy. A later failure is retryable and uninstall can
       // clean the entire partial install, including non-skill files. During
       // legacy migration the bridge also retains the prior managed operations.
+      const checkpointState = preserveUnwrittenFiles(migration.bridgeState, migration, new Set());
       if (typeof beforeInstallStateWrite === 'function') {
-        beforeInstallStateWrite({ plan: appliedPlan, state: migration.bridgeState });
+        beforeInstallStateWrite({ plan: appliedPlan, state: checkpointState });
       }
-      persistInstallState(plan.installStatePath, migration.bridgeState);
+      persistInstallState(plan.installStatePath, checkpointState);
     }
 
     let finalState;
@@ -1352,4 +1356,5 @@ module.exports = {
   assertSafeInstallOperation,
   prepareHookConsentMigration,
   previewInstallPlan,
+  withUserMcpServersPreserved,
 };

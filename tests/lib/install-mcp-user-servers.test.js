@@ -79,6 +79,7 @@ function createFixture(t) {
     uninstall: () => single(uninstallInstalledStates(lifecycleOptions)),
     servers: () => JSON.parse(fs.readFileSync(configPath, 'utf8')).mcpServers,
     writeServers: servers => writeJson(configPath, { mcpServers: servers }),
+    writeState: state => writeJson(statePath, state),
     recordedServers: () => readInstallState(statePath).operations
       .find(operation => operation.kind === 'merge-json').mergePayload.mcpServers,
   };
@@ -172,6 +173,49 @@ test('a retry after a failed update still updates the servers of the previous in
   assert.deepEqual(fixture.servers(), next);
   assert.deepEqual(fixture.recordedServers(), next);
   assert.ok(!result.warnings.some(warning => warning.includes('existing MCP server')));
+});
+
+test('repair keeps a server the user changed after installation', t => {
+  const fixture = createFixture(t);
+  fixture.install();
+  fixture.writeServers({ browser: USER_BROWSER, docs: ECC_DOCS });
+
+  const result = fixture.repair();
+  assert.deepEqual(fixture.servers(), { browser: USER_BROWSER, docs: ECC_DOCS });
+  assert.deepEqual(fixture.recordedServers(), { docs: ECC_DOCS });
+  assert.notEqual(result.status, 'error');
+  fixture.uninstall();
+  assert.deepEqual(fixture.servers(), { browser: USER_BROWSER });
+});
+
+test('a retry recognizes either side of an interrupted MCP update', t => {
+  const fixture = createFixture(t);
+  fixture.install();
+  const next = { browser: { command: 'npx', args: ['-y', 'browser-mcp@2.0.0'] }, docs: ECC_DOCS };
+  fixture.shipServers(next);
+  let checkpoint;
+  assert.throws(() => applyInstallPlan(fixture.plan(), {
+    beforeInstallStateWrite({ state }) {
+      if (!checkpoint) checkpoint = structuredClone(state);
+    },
+    beforeOperationWrite({ operation }) {
+      if (operation.kind === 'merge-json') throw new Error('interrupted');
+    }
+  }), /interrupted/);
+
+  fixture.writeState(checkpoint);
+  assert.deepEqual(fixture.servers(), { browser: ECC_BROWSER, docs: ECC_DOCS });
+  fixture.install();
+  assert.deepEqual(fixture.servers(), next);
+  assert.deepEqual(fixture.recordedServers(), next);
+
+  fixture.writeState(checkpoint);
+  fixture.writeServers(next);
+  fixture.install();
+  assert.deepEqual(fixture.servers(), next);
+  assert.deepEqual(fixture.recordedServers(), next);
+  fixture.uninstall();
+  assert.ok(!fs.existsSync(fixture.configPath));
 });
 
 test('install restores an ECC server the user removed and uninstall deletes the file it created', t => {

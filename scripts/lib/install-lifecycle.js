@@ -1482,14 +1482,15 @@ function prepareRepairMigration(plan, record) {
     installStatePath: record.installStatePath,
     statePreview: buildAdapterDerivedStatePreview(plan.statePreview, record),
   };
-  const initialMigration = prepareClaudeSkillMigration(trustedPlan);
+  const preservedPlan = require('./install/apply').withUserMcpServersPreserved(trustedPlan);
+  const initialMigration = prepareClaudeSkillMigration(preservedPlan);
   // Repair normalizes recorded target metadata to the adapter-derived roots.
   // Preserve its recorded operations as the ownership evidence.
   const guardedMigration = prepareUserOwnedFileGuard(
-    trustedPlan, initialMigration, buildAdapterDerivedStatePreview(record.state, record)
+    preservedPlan, initialMigration, buildAdapterDerivedStatePreview(record.state, record)
   );
   const migration = trustedPlan.target === 'opencode'
-    ? require('./install/apply').prepareHookConsentMigration(trustedPlan, guardedMigration)
+    ? require('./install/apply').prepareHookConsentMigration(preservedPlan, guardedMigration)
     : guardedMigration;
   return {
     migration,
