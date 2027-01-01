@@ -390,4 +390,3 @@ test('the suggestion hook lists matching synced skills from a discovered snapsho
   assert.match(both, /- "slow-postgres-queries" \("claude:anthropic-skills"\): /);
   assert.match(both, /- "slow-query-tuner" \("claude:plugin:dba-kit@synced"\): /);
 }));
-
