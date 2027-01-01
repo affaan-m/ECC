@@ -49,8 +49,10 @@ const checkCoverageTool: ToolDefinition = tool({
         try {
           const content = JSON.parse(fs.readFileSync(fullPath, "utf-8"))
           coverageData = parseCoverageData(content)
-          coverageFile = coveragePath
-          break
+          if (coverageData) {
+            coverageFile = coveragePath
+            break
+          }
         } catch {
           // Continue to next file
         }
@@ -128,9 +130,16 @@ interface CoverageResult {
   suggestion?: string
 }
 
-function parseCoverageData(data: unknown): CoverageSummary {
-  // Handle istanbul/nyc format
-  if (typeof data === "object" && data !== null && "total" in data) {
+interface IstanbulFileCoverage {
+  statementMap: Record<string, { start: { line: number } }>
+  s: Record<string, number>
+}
+
+function parseCoverageData(data: unknown): CoverageSummary | null {
+  if (typeof data !== "object" || data === null) return null
+
+  // Handle the summary format (coverage-summary.json)
+  if ("total" in data) {
     const istanbulData = data as Record<string, unknown>
     const total = istanbulData.total as Record<string, { total: number; covered: number }>
 
@@ -164,9 +173,43 @@ function parseCoverageData(data: unknown): CoverageSummary {
     }
   }
 
-  // Default empty result
-  return {
-    total: { lines: 0, covered: 0, percentage: 0 },
-    files: [],
+  // Handle the per-file format (coverage-final.json), which has no totals
+  const files = Object.entries(data)
+    .filter(([, value]) => isIstanbulFileCoverage(value))
+    .map(([file, value]) => ({ file, ...countLines(value) }))
+  if (files.length === 0) return null
+
+  const lines = files.reduce((sum, f) => sum + f.lines, 0)
+  const covered = files.reduce((sum, f) => sum + f.covered, 0)
+  // As for the summary format, nothing measured is 0%, not a pass
+  return { total: { lines, covered, percentage: lines > 0 ? toPercentage(covered, lines) : 0 }, files }
+}
+
+function isIstanbulFileCoverage(value: unknown): value is IstanbulFileCoverage {
+  if (!isRecord(value) || !isRecord(value.statementMap) || !isRecord(value.s)) return false
+  const counts = value.s
+  return Object.entries(value.statementMap).every(([id, location]) =>
+    isRecord(location) && isRecord(location.start) &&
+    typeof location.start.line === "number" && typeof counts[id] === "number"
+  )
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+// Istanbul's line coverage: a line counts when a statement starts on it, and is
+// covered when any of those statements ran.
+function countLines(coverage: IstanbulFileCoverage) {
+  const lineCovered = new Map<number, boolean>()
+  for (const [id, { start }] of Object.entries(coverage.statementMap)) {
+    lineCovered.set(start.line, lineCovered.get(start.line) || coverage.s[id] > 0)
   }
+  const lines = lineCovered.size
+  const covered = [...lineCovered.values()].filter(Boolean).length
+  return { lines, covered, percentage: toPercentage(covered, lines) }
+}
+
+function toPercentage(covered: number, lines: number): number {
+  return lines > 0 ? (covered / lines) * 100 : 100
 }

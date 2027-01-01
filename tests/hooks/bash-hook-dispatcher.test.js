@@ -346,8 +346,10 @@ process.stdout.write(JSON.stringify({ result, seen, rewrites }));
     };
     const result = runScript(postDispatcher, payload);
     assert.strictEqual(result.status, 0);
-    assert.ok(result.stderr.includes('PR created: https://github.com/owner/repo/pull/42'));
-    assert.ok(result.stderr.includes('gh pr review 42 --repo owner/repo'));
+    const output = JSON.parse(result.stdout).hookSpecificOutput;
+    assert.strictEqual(output.hookEventName, 'PostToolUse');
+    assert.ok(output.additionalContext.includes('PR created: https://github.com/owner/repo/pull/42'));
+    assert.ok(output.additionalContext.includes('gh pr review 42 --repo owner/repo'));
   })) passed++; else failed++;
 
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);

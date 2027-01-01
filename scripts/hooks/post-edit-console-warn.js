@@ -10,6 +10,7 @@
  */
 
 const { readFile } = require('../lib/utils');
+const { buildPostToolUseAdditionalContext } = require('./pretooluse-visible-output');
 
 const MAX_DIRECT_STDIN_BYTES = 16 * 1024 * 1024;
 function run(data) {
@@ -38,9 +39,9 @@ function run(data) {
     // Invalid input — pass through
   }
 
+  // Claude never sees stderr from a hook that exits 0, so the warning goes in additionalContext.
   return {
-    stdout: data,
-    stderr: warnings.join('\n'),
+    stdout: warnings.length > 0 ? buildPostToolUseAdditionalContext(warnings) : data,
     exitCode: 0,
   };
 }

@@ -25,11 +25,17 @@ function defaultConfigPaths(cwd = process.cwd(), env = process.env) {
   const home = homeDir(env);
   const paths = [path.join(home, 'Library', 'Application Support', 'ecc2', 'config.toml'), path.join(home, '.config', 'ecc2', 'config.toml'), path.join(home, '.claude', 'ecc2.toml')];
 
+  const ancestorDirs = [];
   let current = path.resolve(cwd);
   while (current && current !== path.dirname(current)) {
-    paths.push(path.join(current, '.claude', 'ecc2.toml'));
-    paths.push(path.join(current, 'ecc2.toml'));
+    ancestorDirs.push(current);
     current = path.dirname(current);
+  }
+  ancestorDirs.reverse();
+
+  for (const dir of ancestorDirs) {
+    paths.push(path.join(dir, '.claude', 'ecc2.toml'));
+    paths.push(path.join(dir, 'ecc2.toml'));
   }
 
   return Array.from(new Set(paths));
