@@ -68,6 +68,33 @@ test('decodes quoted keys in dotted project dependencies',
 test('decodes inline project keys without treating literal keys as escaped',
   "'proj\\u0065ct' = { dependencies = ['django'] }\n\"proj\\u0065ct\" = { \"depend\\u0065ncies\" = ['flask'] }\n",
   ['flask'], ['flask']);
+test('detects runtime frameworks in a Poetry dependency table',
+  '[tool.poetry.dependencies]\npython = "^3.11"\n"FastAPI" = { version = "^0.115", extras = ["standard"] }\nuvicorn = "^0.30"\n[tool.poetry.group.dev.dependencies]\ndjango = "^5"\n',
+  ['fastapi', 'uvicorn'], ['fastapi']);
+test('recognizes a Unicode escape in the Poetry table name',
+  '[tool."po\\u0065try".dependencies]\nflask = "^3"\n',
+  ['flask'], ['flask']);
+test('uses Poetry for dynamic dependencies without enabling optional frameworks',
+  '[project]\ndynamic = ["dependencies"]\n[tool.poetry.dependencies]\nflask = "^3"\ndjango = { version = "^5", optional = true }\n',
+  ['flask'], ['flask']);
+test('keeps a Poetry package only if at least one version constraint is required',
+  `[tool.poetry.dependencies]
+django = [
+  { version = "^4", python = "<3.12", optional = true },
+  { version = "^5", python = ">=3.12", optional = true },
+]
+flask = [
+  { version = "^2", python = "<3.11", optional = true },
+  { version = "^3", python = ">=3.11" },
+]
+`,
+  ['flask'], ['flask']);
+test('uses the project dependency array when Poetry provides extra locking information',
+  '[project]\ndependencies = ["fastapi"]\n[tool.poetry.dependencies]\nfastapi = { source = "internal" }\n',
+  ['fastapi'], ['fastapi']);
+test('keeps an explicit empty project dependency list',
+  '[project]\ndependencies = []\n[tool.poetry.dependencies]\nflask = "^3"\n',
+  [], []);
 test('ignores Hatch environment dependencies before the project table',
   '[tool.hatch.envs.test]\r\ndependencies = ["pytest"]\r\n[project]\r\ndependencies = ["fastapi[standard]"]\r\n',
   ['fastapi'], ['fastapi']);
