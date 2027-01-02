@@ -419,9 +419,9 @@ async function applyPreflightedManagedPlan(entry) {
         assertOperationUnchanged(operation);
       }
     },
-    beforeOperationWrite({ operation }) {
+    beforeOperationWrite({ operation, requestedOperation }) {
       assertStateUnchanged();
-      const destination = assertOperationUnchanged(operation);
+      const destination = assertOperationUnchanged(requestedOperation || operation);
       ownedDestinations.add(destination);
       writtenDestinations.add(destination);
     },

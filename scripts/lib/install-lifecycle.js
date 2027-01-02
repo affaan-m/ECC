@@ -10,7 +10,11 @@ const { readInstallState, validateInstallState } = require('./install-state');
 const { assertWithinTrustedRoot, isWithinRoot } = require('./path-safety');
 const { isPackageSourcePath, resolvePackageSourcePath } = require('./install/package-source');
 const { createInstallPlanFromRequest } = require('./install/runtime');
-const { assertNoNewUserOwnedFile, prepareUserOwnedFileGuard } = require('./install/ownership-guard');
+const {
+  assertNoNewUserOwnedFile,
+  matchingRecordedMcpServers,
+  prepareUserOwnedFileGuard,
+} = require('./install/ownership-guard');
 const { withOpenCodeInstallLocks } = require('./install/opencode-install-lock');
 const { isCodexUserConfig } = require('./install/codex-user-config');
 const {
@@ -65,6 +69,7 @@ const {
   getOperationPreviousContent,
   getOperationPreviousJson,
   getOperationTextContent,
+  isPlainObject,
   jsonContainsSubset,
 } = require('./install/json-ops');
 const OPENCODE_BUILD_ARTIFACT = path.join('.opencode', 'dist');
@@ -554,7 +559,16 @@ function uninstallMergeJson(operation, trustedRoot) {
   const currentValue = readJsonNoFollow(
     getManagedDestination(existingDestination, trustedRoot, 'uninstall').managedPath
   );
-  const nextValue = deepRemoveJsonSubset(currentValue, payload);
+  // A server the user changed after install is theirs; removing only the keys
+  // that still match would leave it without a command.
+  const recordedPayloads = [
+    payload,
+    ...(Array.isArray(operation.pendingMergePayloads) ? operation.pendingMergePayloads : [])
+  ].filter(Boolean);
+  const removable = recordedPayloads.some(candidate => isPlainObject(candidate?.mcpServers))
+    ? { ...payload, mcpServers: matchingRecordedMcpServers(currentValue, recordedPayloads) }
+    : payload;
+  const nextValue = deepRemoveJsonSubset(currentValue, removable);
   if (nextValue === JSON_REMOVE_SENTINEL) {
     const removedPath = removeContainedPath(
       operation.destinationPath,
@@ -961,6 +975,28 @@ function buildDiscoveryRecord(adapter, context, location = null, knownState = nu
   }
 }
 
+function belongsToOtherScope(adapter, record, context) {
+  if (!record.state || record.state.target.id === adapter.id) {
+    return false;
+  }
+
+  const owner = listInstallTargetAdapters().find(candidate => candidate.id === record.state.target.id);
+  if (!owner || owner.kind === adapter.kind || !compareStringArrays(owner.rootSegments, adapter.rootSegments)) {
+    return false;
+  }
+
+  const ownerPath = owner.getInstallStatePath(context);
+  if (path.resolve(ownerPath) === path.resolve(record.installStatePath)) {
+    return true;
+  }
+  try {
+    return fs.realpathSync(ownerPath) === fs.realpathSync(record.installStatePath);
+  } catch {
+    // Keep the normal mismatch diagnostics if the other path cannot be resolved.
+    return false;
+  }
+}
+
 function discoverInstalledStates(options = {}) {
   const context = {
     homeDir: options.homeDir || process.env.HOME || os.homedir(),
@@ -972,6 +1008,10 @@ function discoverInstalledStates(options = {}) {
   return targets.flatMap(target => {
     const adapter = getInstallTargetAdapter(target);
     const canonicalRecord = buildDiscoveryRecord(adapter, context);
+    if (belongsToOtherScope(adapter, canonicalRecord, context)) {
+      // Status reconciliation needs an absent record to clear a stale entry for this scope.
+      return [{ ...canonicalRecord, exists: false, state: null }];
+    }
     if (adapter.target === 'opencode') {
       const legacyLocation = getLegacyOpencodeLocation(context.homeDir);
       const legacyInspection = inspectLegacyOpencodeState(legacyLocation);
@@ -1449,14 +1489,15 @@ function prepareRepairMigration(plan, record) {
     installStatePath: record.installStatePath,
     statePreview: buildAdapterDerivedStatePreview(plan.statePreview, record),
   };
-  const initialMigration = prepareClaudeSkillMigration(trustedPlan);
+  const preservedPlan = require('./install/apply').withUserMcpServersPreserved(trustedPlan);
+  const initialMigration = prepareClaudeSkillMigration(preservedPlan);
   // Repair normalizes recorded target metadata to the adapter-derived roots.
   // Preserve its recorded operations as the ownership evidence.
   const guardedMigration = prepareUserOwnedFileGuard(
-    trustedPlan, initialMigration, buildAdapterDerivedStatePreview(record.state, record)
+    preservedPlan, initialMigration, buildAdapterDerivedStatePreview(record.state, record)
   );
   const migration = trustedPlan.target === 'opencode'
-    ? require('./install/apply').prepareHookConsentMigration(trustedPlan, guardedMigration)
+    ? require('./install/apply').prepareHookConsentMigration(preservedPlan, guardedMigration)
     : guardedMigration;
   return {
     migration,
@@ -1465,7 +1506,7 @@ function prepareRepairMigration(plan, record) {
       operations: migration.finalState.operations,
       statePreview: migration.finalState,
       warnings: [
-        ...(Array.isArray(plan.warnings) ? plan.warnings : []),
+        ...(Array.isArray(preservedPlan.warnings) ? preservedPlan.warnings : []),
         ...migration.warnings,
       ],
     },
