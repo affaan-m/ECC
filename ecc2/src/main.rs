@@ -44,6 +44,120 @@ pub(crate) mod test_support {
             let _ = std::env::set_current_dir(&self.original_dir);
         }
     }
+
+    /// Interpreter that runs a fixture script written by [`write_fixture_script`].
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) enum FixtureInterpreter {
+        /// A POSIX shell script (`#!/bin/sh`).
+        PosixShell,
+        /// A Python 3 script (`#!/usr/bin/env python3`).
+        Python,
+    }
+
+    /// POSIX shell used to run shell fixtures: `/bin/sh` on Unix. Windows has no
+    /// `/bin/sh`, so use the `sh.exe` bundled with Git for Windows (located from
+    /// `git --exec-path`), falling back to `sh` on `PATH`.
+    pub(crate) fn posix_shell() -> PathBuf {
+        #[cfg(windows)]
+        {
+            git_bundled_sh().unwrap_or_else(|| PathBuf::from("sh"))
+        }
+        #[cfg(not(windows))]
+        {
+            PathBuf::from("/bin/sh")
+        }
+    }
+
+    #[cfg(windows)]
+    fn git_bundled_sh() -> Option<PathBuf> {
+        let output = std::process::Command::new("git")
+            .arg("--exec-path")
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        // e.g. C:/Program Files/Git/mingw64/libexec/git-core -> C:/Program Files/Git.
+        // Prefer the `bin/sh.exe` launcher: it puts Git's `usr/bin` (sleep, cat,
+        // ...) on PATH, which the raw `usr/bin/sh.exe` does not do by itself.
+        let exec_path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+        exec_path
+            .ancestors()
+            .flat_map(|dir| [dir.join("bin/sh.exe"), dir.join("usr/bin/sh.exe")])
+            .find(|candidate| candidate.is_file())
+    }
+
+    /// Writes `script` to `path` and returns the path a test should spawn.
+    ///
+    /// On Unix the script is marked executable and runs through its shebang, so
+    /// `path` itself is returned. Windows ignores shebangs and can only spawn
+    /// `.exe`/`.cmd` files, so a `<path>.cmd` launcher that runs the script with
+    /// `interpreter` is written next to it and returned instead.
+    pub(crate) fn write_fixture_script(
+        path: &Path,
+        script: &str,
+        interpreter: FixtureInterpreter,
+    ) -> Result<PathBuf> {
+        std::fs::write(path, script)
+            .with_context(|| format!("Failed to write fixture script {}", path.display()))?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = interpreter;
+            let mut permissions = std::fs::metadata(path)?.permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(path, permissions)?;
+            Ok(path.to_path_buf())
+        }
+
+        #[cfg(windows)]
+        {
+            let interpreter = match interpreter {
+                FixtureInterpreter::PosixShell => posix_shell(),
+                FixtureInterpreter::Python => PathBuf::from("python"),
+            };
+            let mut launcher = path.as_os_str().to_owned();
+            launcher.push(".cmd");
+            let launcher = PathBuf::from(launcher);
+            std::fs::write(
+                &launcher,
+                format!(
+                    "@\"{}\" \"{}\" %*\r\n",
+                    interpreter.display(),
+                    path.display()
+                ),
+            )
+            .with_context(|| format!("Failed to write fixture launcher {}", launcher.display()))?;
+            Ok(launcher)
+        }
+    }
+
+    /// Renders `path` for embedding in a POSIX shell fixture script. On Windows
+    /// the MSYS shell accepts `C:/...` paths, while backslashes would be read as
+    /// escapes, so separators are normalised to `/`.
+    pub(crate) fn shell_path(path: &Path) -> String {
+        let rendered = path.display().to_string();
+        if cfg!(windows) {
+            rendered.replace('\\', "/")
+        } else {
+            rendered
+        }
+    }
+
+    /// Makes a freshly initialised test repository behave the same on every
+    /// platform: Git for Windows enables `core.autocrlf` system-wide, which would
+    /// otherwise rewrite fixture files to CRLF on checkout.
+    pub(crate) fn normalize_test_repo_line_endings(repo: &Path) -> Result<()> {
+        let status = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["config", "core.autocrlf", "false"])
+            .status()
+            .context("Failed to run git config core.autocrlf")?;
+        anyhow::ensure!(status.success(), "git config core.autocrlf failed");
+        Ok(())
+    }
 }
 
 use anyhow::{Context, Result};
@@ -5554,11 +5668,7 @@ fn load_legacy_schedule_drafts(source: &Path) -> Result<Vec<LegacyScheduleDraft>
         .with_context(|| format!("read legacy scheduler jobs: {}", jobs_path.display()))?;
     let value: serde_json::Value = serde_json::from_str(&text)
         .with_context(|| format!("parse legacy scheduler jobs JSON: {}", jobs_path.display()))?;
-    let source_path = jobs_path
-        .strip_prefix(source)
-        .unwrap_or(&jobs_path)
-        .display()
-        .to_string();
+    let source_path = legacy_relative_path(&jobs_path, source);
 
     let entries: Vec<&serde_json::Value> = match &value {
         serde_json::Value::Array(items) => items.iter().collect(),
@@ -5609,11 +5719,7 @@ fn load_legacy_remote_dispatch_json_file(
         .with_context(|| format!("read legacy remote dispatch JSON: {}", path.display()))?;
     let value: serde_json::Value = serde_json::from_str(&text)
         .with_context(|| format!("parse legacy remote dispatch JSON: {}", path.display()))?;
-    let source_path = path
-        .strip_prefix(source)
-        .unwrap_or(path)
-        .display()
-        .to_string();
+    let source_path = legacy_relative_path(path, source);
 
     let entries = extract_legacy_remote_dispatch_entries(&value);
     Ok(entries
@@ -5630,11 +5736,7 @@ fn load_legacy_remote_dispatch_jsonl_file(
     let file = File::open(path)
         .with_context(|| format!("open legacy remote dispatch JSONL: {}", path.display()))?;
     let reader = BufReader::new(file);
-    let source_path = path
-        .strip_prefix(source)
-        .unwrap_or(path)
-        .display()
-        .to_string();
+    let source_path = legacy_relative_path(path, source);
 
     let mut drafts = Vec::new();
     for (index, line) in reader.lines().enumerate() {
@@ -6461,11 +6563,7 @@ fn build_legacy_skill_draft(
 ) -> Result<LegacySkillDraft> {
     let body = fs::read_to_string(path)
         .with_context(|| format!("read legacy skill file {}", path.display()))?;
-    let source_path = path
-        .strip_prefix(source)
-        .unwrap_or(path)
-        .display()
-        .to_string();
+    let source_path = legacy_relative_path(path, source);
     let relative_to_skills = path.strip_prefix(skills_dir).unwrap_or(path);
     let title = extract_legacy_skill_title(relative_to_skills, &body);
     let summary = extract_legacy_skill_summary(&body).unwrap_or_else(|| title.clone());
@@ -6733,11 +6831,7 @@ fn build_legacy_tool_draft(
     let body =
         fs::read(path).with_context(|| format!("read legacy tool file {}", path.display()))?;
     let body = String::from_utf8_lossy(&body).into_owned();
-    let source_path = path
-        .strip_prefix(source)
-        .unwrap_or(path)
-        .display()
-        .to_string();
+    let source_path = legacy_relative_path(path, source);
     let relative_to_tools = path.strip_prefix(tools_dir).unwrap_or(path);
     let title = extract_legacy_tool_title(relative_to_tools);
     let summary = extract_legacy_tool_summary(&body).unwrap_or_else(|| title.clone());
@@ -6861,6 +6955,18 @@ fn format_legacy_tool_import_summary_markdown(report: &LegacyToolImportReport) -
     }
 
     lines.join("\n")
+}
+
+/// Path of `path` relative to the legacy workspace `base`, always written with
+/// `/` separators so generated migration templates and summaries read the same
+/// on every platform.
+fn legacy_relative_path(path: &Path, base: &Path) -> String {
+    let relative = path.strip_prefix(base).unwrap_or(path).display().to_string();
+    if std::path::MAIN_SEPARATOR == '\\' {
+        relative.replace('\\', "/")
+    } else {
+        relative
+    }
 }
 
 fn import_legacy_plugins(source: &Path, output_dir: &Path) -> Result<LegacyPluginImportReport> {
@@ -6988,11 +7094,7 @@ fn build_legacy_plugin_draft(
     let body =
         fs::read(path).with_context(|| format!("read legacy plugin file {}", path.display()))?;
     let body = String::from_utf8_lossy(&body).into_owned();
-    let source_path = path
-        .strip_prefix(source)
-        .unwrap_or(path)
-        .display()
-        .to_string();
+    let source_path = legacy_relative_path(path, source);
     let relative_to_plugins = path.strip_prefix(plugins_dir).unwrap_or(path);
     let title = extract_legacy_tool_title(relative_to_plugins);
     let summary = extract_legacy_tool_summary(&body).unwrap_or_else(|| title.clone());

@@ -3685,7 +3685,10 @@ fn kill_process(pid: u32) -> Result<()> {
         .status()
         .with_context(|| format!("Failed to invoke taskkill for process {pid}"))?;
 
-    if status.success() {
+    // taskkill exits with 128 when the process no longer exists. Treat that as
+    // success, matching the Unix path where ESRCH from kill(2) is ignored.
+    const TASKKILL_PROCESS_NOT_FOUND: i32 = 128;
+    if status.success() || status.code() == Some(TASKKILL_PROCESS_NOT_FOUND) {
         Ok(())
     } else {
         Err(anyhow::anyhow!("taskkill exited with status {status}"))
@@ -4290,6 +4293,7 @@ mod tests {
     use anyhow::{Context, Result};
     use chrono::{Duration, Utc};
     use std::fs;
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::process::Command as StdCommand;
@@ -5181,7 +5185,8 @@ mod tests {
 
     fn init_git_repo(path: &Path) -> Result<()> {
         fs::create_dir_all(path)?;
-        run_git(path, ["init", "-q"])?;
+        run_git(path, ["init", "-q", "-b", "main"])?;
+        crate::test_support::normalize_test_repo_line_endings(path)?;
         run_git(path, ["config", "user.name", "ECC Tests"])?;
         run_git(path, ["config", "user.email", "ecc-tests@example.com"])?;
         // Keep fixtures hermetic: a global core.hooksPath (e.g. identity-checking
@@ -5208,18 +5213,17 @@ mod tests {
     }
 
     fn write_fake_claude(root: &Path) -> Result<(PathBuf, PathBuf)> {
-        let script_path = root.join("fake-claude.sh");
         let log_path = root.join("fake-claude.log");
         let script = format!(
-            "#!/usr/bin/env python3\nimport os\nimport pathlib\nimport signal\nimport sys\nimport time\n\nlog_path = pathlib.Path(r\"{}\")\nlog_path.write_text(os.getcwd() + \"\\n\", encoding=\"utf-8\")\nwith log_path.open(\"a\", encoding=\"utf-8\") as handle:\n    handle.write(\" \".join(sys.argv[1:]) + \"\\n\")\n    handle.write(\"ECC_SESSION_ID=\" + os.environ.get(\"ECC_SESSION_ID\", \"\") + \"\\n\")\n    handle.write(\"CLAUDE_SESSION_ID=\" + os.environ.get(\"CLAUDE_SESSION_ID\", \"\") + \"\\n\")\n    handle.write(\"CLAUDE_PROJECT_DIR=\" + os.environ.get(\"CLAUDE_PROJECT_DIR\", \"\") + \"\\n\")\n    handle.write(\"CLAUDE_CODE_ENTRYPOINT=\" + os.environ.get(\"CLAUDE_CODE_ENTRYPOINT\", \"\") + \"\\n\")\n    handle.write(\"CLAUDE_PACKAGE_MANAGER=\" + os.environ.get(\"CLAUDE_PACKAGE_MANAGER\", \"\") + \"\\n\")\n    handle.write(\"CLAUDE_CODE_PACKAGE_MANAGER=\" + os.environ.get(\"CLAUDE_CODE_PACKAGE_MANAGER\", \"\") + \"\\n\")\n    handle.write(\"CLAUDE_PLUGIN_ROOT=\" + os.environ.get(\"CLAUDE_PLUGIN_ROOT\", \"\") + \"\\n\")\n    handle.write(\"ECC_HARNESS=\" + os.environ.get(\"ECC_HARNESS\", \"\") + \"\\n\")\n\ndef handle_term(signum, frame):\n    raise SystemExit(0)\n\nsignal.signal(signal.SIGTERM, handle_term)\nwhile True:\n    time.sleep(0.1)\n",
+            "#!/usr/bin/env python3\nimport os\nimport pathlib\nimport signal\nimport sys\nimport time\n\nlog_path = pathlib.Path(r\"{}\")\nlog_path.write_text(os.getcwd() + \"\\n\", encoding=\"utf-8\")\nwith log_path.open(\"a\", encoding=\"utf-8\") as handle:\n    handle.write(\" \".join(sys.argv[1:]) + \"\\n\")\n    handle.write(\"ECC_SESSION_ID=\" + os.environ.get(\"ECC_SESSION_ID\", \"\") + \"\\n\")\n    handle.write(\"CLAUDE_SESSION_ID=\" + os.environ.get(\"CLAUDE_SESSION_ID\", \"\") + \"\\n\")\n    handle.write(\"CLAUDE_PROJECT_DIR=\" + os.environ.get(\"CLAUDE_PROJECT_DIR\", \"\") + \"\\n\")\n    handle.write(\"CLAUDE_CODE_ENTRYPOINT=\" + os.environ.get(\"CLAUDE_CODE_ENTRYPOINT\", \"\") + \"\\n\")\n    handle.write(\"CLAUDE_PACKAGE_MANAGER=\" + os.environ.get(\"CLAUDE_PACKAGE_MANAGER\", \"\") + \"\\n\")\n    handle.write(\"CLAUDE_CODE_PACKAGE_MANAGER=\" + os.environ.get(\"CLAUDE_CODE_PACKAGE_MANAGER\", \"\") + \"\\n\")\n    handle.write(\"CLAUDE_PLUGIN_ROOT=\" + os.environ.get(\"CLAUDE_PLUGIN_ROOT\", \"\") + \"\\n\")\n    handle.write(\"ECC_HARNESS=\" + os.environ.get(\"ECC_HARNESS\", \"\") + \"\\n\")\n\ndef handle_term(signum, frame):\n    raise SystemExit(0)\n\nsignal.signal(signal.SIGTERM, handle_term)\n# Exit eventually so a test that never stops this fixture cannot leave it running forever.\ndeadline = time.monotonic() + 120\nwhile time.monotonic() < deadline:\n    time.sleep(0.1)\n",
             log_path.display()
         );
 
-        fs::write(&script_path, script)?;
-        let mut permissions = fs::metadata(&script_path)?.permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&script_path, permissions)?;
-
+        let script_path = crate::test_support::write_fixture_script(
+            &root.join("fake-claude.sh"),
+            &script,
+            crate::test_support::FixtureInterpreter::Python,
+        )?;
         Ok((script_path, log_path))
     }
 
@@ -5239,6 +5243,7 @@ mod tests {
         anyhow::bail!("timed out waiting for {}", path.display());
     }
 
+    #[cfg(unix)]
     fn wait_for_text(path: &Path, needle: &str) -> Result<String> {
         for _ in 0..200 {
             if path.exists() {
