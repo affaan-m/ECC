@@ -1,0 +1,341 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "ecc.qualification-report.v1",
+  "title": "ECC Qualification Report",
+  "description": "Internal technical qualification of an ECC release candidate Not a third-party or regulatory certification. Every indicator is measured by scripts/ecc-qualify.js; a dimension that was not measured is NOT_EVALUATED and never counts as passed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "release_candidate",
+    "reference_release",
+    "evaluation_environment",
+    "catalog_integrity",
+    "documentation_integrity",
+    "routing_intelligence",
+    "context_intelligence",
+    "agent_quality",
+    "orchestration",
+    "execution_quality",
+    "memory_quality",
+    "resource_efficiency",
+    "security",
+    "governance",
+    "reliability",
+    "maintainability",
+    "regressions",
+    "critical_findings",
+    "known_limitations",
+    "quality_gates",
+    "global_score",
+    "maturity_level",
+    "qualification_status",
+    "evidence"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "release_candidate": {
+      "type": "object",
+      "required": [
+        "version"
+      ],
+      "properties": {
+        "version": {
+          "type": "string"
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "reference_release": {
+      "type": "object"
+    },
+    "evaluation_environment": {
+      "type": "object",
+      "required": [
+        "node",
+        "platform"
+      ]
+    },
+    "catalog_integrity": {
+      "$ref": "#/definitions/dimension"
+    },
+    "documentation_integrity": {
+      "$ref": "#/definitions/dimension"
+    },
+    "routing_intelligence": {
+      "$ref": "#/definitions/dimension"
+    },
+    "context_intelligence": {
+      "$ref": "#/definitions/dimension"
+    },
+    "agent_quality": {
+      "$ref": "#/definitions/dimension"
+    },
+    "orchestration": {
+      "$ref": "#/definitions/dimension"
+    },
+    "execution_quality": {
+      "$ref": "#/definitions/dimension"
+    },
+    "memory_quality": {
+      "$ref": "#/definitions/dimension"
+    },
+    "resource_efficiency": {
+      "$ref": "#/definitions/dimension"
+    },
+    "security": {
+      "$ref": "#/definitions/dimension"
+    },
+    "governance": {
+      "$ref": "#/definitions/dimension"
+    },
+    "reliability": {
+      "$ref": "#/definitions/dimension"
+    },
+    "maintainability": {
+      "$ref": "#/definitions/dimension"
+    },
+    "regressions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "indicator",
+          "baseline",
+          "candidate"
+        ]
+      }
+    },
+    "critical_findings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "known_limitations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "dimension",
+          "impact",
+          "scope",
+          "resolution"
+        ],
+        "properties": {
+          "dimension": {
+            "type": "string"
+          },
+          "impact": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "resolution": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "quality_gates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "eliminatory",
+          "status",
+          "detail"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "eliminatory": {
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "PASS",
+              "FAIL"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "global_score": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "coverage",
+        "partial",
+        "weights",
+        "formula"
+      ],
+      "properties": {
+        "value": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "coverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "partial": {
+          "type": "boolean"
+        },
+        "weights": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "formula": {
+          "type": "string"
+        }
+      }
+    },
+    "maturity_level": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 5
+    },
+    "qualification_status": {
+      "enum": [
+        "QUALIFIED",
+        "QUALIFIED_WITH_LIMITATIONS",
+        "NOT_QUALIFIED",
+        "BLOCKED",
+        "NOT_EVALUATED"
+      ]
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "command"
+        ]
+      }
+    },
+    "comparison": {
+      "description": "Before/after table, present only with --baseline.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "indicator",
+          "baseline",
+          "candidate",
+          "delta",
+          "verdict"
+        ],
+        "properties": {
+          "indicator": {
+            "type": "string"
+          },
+          "baseline": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "candidate": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "delta": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "verdict": {
+            "enum": [
+              "IMPROVED",
+              "REGRESSED",
+              "UNCHANGED",
+              "NOT_COMPARABLE"
+            ]
+          }
+        }
+      }
+    },
+    "generated_at": {
+      "type": "string"
+    }
+  },
+  "definitions": {
+    "dimension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "score",
+        "indicators",
+        "evidence",
+        "notes"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "PASS",
+            "FAIL",
+            "PARTIAL",
+            "STRUCTURAL_ONLY",
+            "NOT_EVALUATED"
+          ]
+        },
+        "score": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "indicators": {
+          "type": "object"
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "notes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}
