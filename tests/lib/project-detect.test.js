@@ -60,6 +60,21 @@ function runTests() {
   let passed = 0;
   let failed = 0;
 
+  if (test('detects frameworks in JSON manifests saved with a UTF-8 BOM', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'package.json', '\uFEFF{"dependencies":{"react":"^19"}}');
+      writeTestFile(dir, 'composer.json', '\uFEFF{"require":{"laravel/framework":"^11"}}');
+      const { frameworks } = detectProjectType(dir);
+      assert.ok(frameworks.includes('react'));
+      assert.ok(frameworks.includes('laravel'));
+      writeTestFile(dir, 'package.json', '\uFEFF{invalid');
+      assert.deepStrictEqual(getPackageJsonDeps(dir), []);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   // Rule definitions tests
   console.log('Rule Definitions:');
 
@@ -137,6 +152,49 @@ function runTests() {
       writeTestFile(dir, 'requirements.txt', 'flask==3.0.0\nrequests>=2.31');
       const result = detectProjectType(dir);
       assert.ok(result.frameworks.includes('flask'));
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('detects runtime frameworks from Pipfile without mixing in other tables', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'Pipfile', [
+        '[[source]]',
+        'name = "flask"',
+        '[packages] # runtime',
+        'FastAPI = {version = "*", extras = ["standard"]}',
+        'Flask . version = "*"',
+        '"zope.interface" = "*"',
+        "'requests' = '*'",
+        '# django = "*"',
+        '[dev-packages]',
+        'flask = "*"'
+      ].join('\n'));
+      assert.deepStrictEqual(getPythonDeps(dir), ['fastapi', 'flask', 'zope.interface', 'requests']);
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['fastapi', 'flask']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('reads escaped and subtable Pipfile package keys without collecting options', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'Pipfile', [
+        '[packages]',
+        '"fl\\u0061sk" = "*"',
+        '[packages.fastapi]',
+        'version = "*"',
+        'extras = ["standard"]',
+        '[packages."zope.interface".options]',
+        'markers = "python_version >= \'3.11\'"',
+        '[dev-packages]',
+        'django = "*"'
+      ].join('\n'));
+      assert.deepStrictEqual(getPythonDeps(dir), ['flask', 'fastapi', 'zope.interface']);
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['fastapi', 'flask']);
     } finally {
       cleanupDir(dir);
     }
