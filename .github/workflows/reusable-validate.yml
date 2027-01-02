@@ -30,6 +30,9 @@ jobs:
       - name: Install validation dependencies
         run: npm ci --ignore-scripts
 
+      - name: Check Phase 0 prose and adapter freeze
+        run: npm run phase0:check
+
       - name: Validate agents
         run: node scripts/ci/validate-agents.js
 
