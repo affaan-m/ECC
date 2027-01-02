@@ -119,7 +119,7 @@ if [[ -n "$BROWSER_PATH" ]]; then
         err "Browser file is not executable: $BROWSER_PATH"
         exit 1
     fi
-    BROWSER_PATH="$(CDPATH= cd -- "$(dirname "$BROWSER_PATH")" && pwd)/$(basename "$BROWSER_PATH")"
+    BROWSER_PATH="$(CDPATH='' cd -P -- "$(dirname -- "$BROWSER_PATH")" && pwd)/$(basename -- "$BROWSER_PATH")"
 fi
 
 # Resolve output to absolute path (the export later runs from a temp dir that is deleted)

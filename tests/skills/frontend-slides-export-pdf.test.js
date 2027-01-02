@@ -12,6 +12,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const vm = require('vm');
 const { spawnSync } = require('child_process');
 
 const SCRIPT = path.join(__dirname, '..', '..', 'skills', 'frontend-slides', 'scripts', 'export-pdf.sh');
@@ -29,7 +30,7 @@ function test(name, fn) {
 }
 
 function withStubbedExport(htmlRelPath, fn) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'slides-export-'));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'slides-export-')));
   try {
     const bin = path.join(root, 'bin');
     const work = path.join(root, 'work');
@@ -86,6 +87,29 @@ function withStubbedExport(htmlRelPath, fn) {
   }
 }
 
+function runGeneratedLaunches(scriptCopy, browserArg) {
+  const source = fs.readFileSync(scriptCopy, 'utf8');
+  const selector = source.match(/^const BROWSER_PATH = process\.argv\[\d+\] \|\| '';$/m);
+  assert.ok(selector, 'generated script is missing the browser path selector');
+  const launchFunction = source.match(/^async function launchBrowser\(\) \{[\s\S]*?^\}$/m);
+  assert.ok(launchFunction, 'generated script is missing launchBrowser');
+  const calls = [];
+  const sandbox = {
+    process: { argv: ['node', 'export-slides.mjs', '', '', '', '', '', '', browserArg] },
+    chromium: {
+      launch(...args) {
+        calls.push(JSON.stringify(args));
+        return {};
+      },
+    },
+  };
+  vm.runInNewContext(
+    `${selector[0]}\n${launchFunction[0]}\nlaunchBrowser();\nlaunchBrowser();\n`,
+    sandbox
+  );
+  return calls.map((call) => JSON.parse(call));
+}
+
 function runTests() {
   console.log('\n=== Testing frontend-slides export-pdf.sh ===\n');
 
@@ -116,7 +140,7 @@ function runTests() {
   })) passed++; else failed++;
 
   if (test('default run still installs Playwright Chromium', () => {
-    withStubbedExport('presentation.html', ({ work, run, logPath }) => {
+    withStubbedExport('presentation.html', ({ work, run, logPath, scriptCopy }) => {
       const result = run(['./presentation.html']);
       assert.strictEqual(result.status, 0, result.stdout + result.stderr);
       assert.ok(fs.existsSync(path.join(work, 'presentation.pdf')));
@@ -125,6 +149,9 @@ function runTests() {
       const nodeLine = log.split('\n').find((line) => line.startsWith('node\t'));
       assert.ok(nodeLine, 'node was not invoked');
       assert.strictEqual(nodeLine.split('\t')[8], '');
+      const generated = fs.readFileSync(scriptCopy, 'utf8');
+      assert.strictEqual((generated.match(/await launchBrowser\(\)/g) || []).length, 2);
+      assert.deepStrictEqual(runGeneratedLaunches(scriptCopy, ''), [[], []]);
     });
   })) passed++; else failed++;
 
@@ -141,7 +168,10 @@ function runTests() {
       assert.strictEqual(nodeLine.split('\t')[8], browser);
       const generated = fs.readFileSync(scriptCopy, 'utf8');
       assert.strictEqual((generated.match(/await launchBrowser\(\)/g) || []).length, 2);
-      assert.ok(generated.includes('chromium.launch({ executablePath: BROWSER_PATH })'));
+      assert.deepStrictEqual(runGeneratedLaunches(scriptCopy, browser), [
+        [{ executablePath: browser }],
+        [{ executablePath: browser }],
+      ]);
     });
   })) passed++; else failed++;
 
@@ -155,6 +185,34 @@ function runTests() {
         .find((line) => line.startsWith('node\t'));
       assert.ok(nodeLine, 'node was not invoked');
       assert.strictEqual(nodeLine.split('\t')[8], browser);
+    });
+  })) passed++; else failed++;
+
+  if (test('--browser resolves dash-leading and symlinked paths to the validated file', () => {
+    withStubbedExport('presentation.html', ({ work, run, logPath }) => {
+      const dashBrowser = path.join(work, '-browser');
+      fs.writeFileSync(dashBrowser, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const dashResult = run(['./presentation.html', '--browser', '-browser']);
+      assert.strictEqual(dashResult.status, 0, dashResult.stdout + dashResult.stderr);
+      let nodeLine = fs.readFileSync(logPath, 'utf8')
+        .split('\n')
+        .find((line) => line.startsWith('node\t'));
+      assert.ok(nodeLine, 'node was not invoked for a dash-leading browser path');
+      assert.strictEqual(nodeLine.split('\t')[8], dashBrowser);
+
+      fs.mkdirSync(path.join(work, 'real', 'sub'), { recursive: true });
+      const validatedBrowser = path.join(work, 'real', 'browser');
+      fs.writeFileSync(validatedBrowser, '#!/bin/sh\n# validated target\n', { mode: 0o755 });
+      const otherBrowser = path.join(work, 'browser');
+      fs.writeFileSync(otherBrowser, '#!/bin/sh\n# different logical target\n', { mode: 0o755 });
+      fs.symlinkSync(path.join('real', 'sub'), path.join(work, 'link'), 'dir');
+      const symlinkResult = run(['./presentation.html', '--browser', 'link/../browser']);
+      assert.strictEqual(symlinkResult.status, 0, symlinkResult.stdout + symlinkResult.stderr);
+      nodeLine = fs.readFileSync(logPath, 'utf8')
+        .split('\n')
+        .find((line) => line.startsWith('node\t'));
+      assert.ok(nodeLine, 'node was not invoked for a symlinked browser path');
+      assert.strictEqual(nodeLine.split('\t')[8], validatedBrowser);
     });
   })) passed++; else failed++;
 
