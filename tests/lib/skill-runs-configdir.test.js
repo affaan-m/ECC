@@ -7,7 +7,7 @@
  * explicit homeDir/runsFilePath override and the default (no CLAUDE_CONFIG_DIR)
  * stay unchanged.
  *
- * Run: node tests/lib/skill-runs-configdir.test.js
+ * Run: npm run test:configdir
  */
 'use strict';
 
@@ -18,6 +18,7 @@ const path = require('path');
 
 const tracker = require('../../scripts/lib/skill-evolution/tracker');
 
+const TEST_FILE = 'tests/lib/skill-runs-configdir.test.js';
 const previousConfigDir = process.env.CLAUDE_CONFIG_DIR;
 const previousHome = process.env.HOME;
 const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-config-dir-'));
@@ -59,7 +60,7 @@ try {
   );
 } catch (error) {
   failed = true;
-  console.error(`\u2717 ${error.message}`);
+  console.error(`\u2715 ${TEST_FILE} - ${error.message}`);
 } finally {
   if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
   else process.env.CLAUDE_CONFIG_DIR = previousConfigDir;
@@ -69,10 +70,6 @@ try {
   fs.rmSync(homeDir, { recursive: true, force: true });
 }
 
-if (failed) {
-  console.log('\nResults: Passed: 0, Failed: 1');
-  process.exit(1);
-}
+if (failed) process.exit(1);
 
-console.log('\nResults: Passed: 1, Failed: 0');
-console.log('\u2713 skill-run ledger follows CLAUDE_CONFIG_DIR; default and overrides unchanged');
+console.log(`ok 1 - skill-run ledger follows CLAUDE_CONFIG_DIR (default and overrides unchanged)`);
