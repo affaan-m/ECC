@@ -5,6 +5,7 @@ from llm.providers.anubis_router import AnubisRouterProvider
 from llm.providers.astraflow import AstraflowCNProvider, AstraflowProvider
 from llm.providers.atlas import AtlasProvider
 from llm.providers.claude import ClaudeProvider
+from llm.providers.martllm import MartLLMProvider
 from llm.providers.minimax import MiniMaxProvider
 from llm.providers.ollama import OllamaProvider
 from llm.providers.openai import OpenAIProvider
@@ -17,6 +18,7 @@ __all__ = (
     "AstraflowProvider",
     "AtlasProvider",
     "ClaudeProvider",
+    "MartLLMProvider",
     "MiniMaxProvider",
     "OpenAIProvider",
     "OllamaProvider",

@@ -29,6 +29,7 @@ class TestProviderType:
         assert ProviderType.ASTRAFLOW_CN.value == "astraflow_cn"
         assert ProviderType.MINIMAX.value == "minimax"
         assert ProviderType.AIAPI_NETWORK.value == "aiapi_network"
+        assert ProviderType.MARTLLM.value == "martllm"
 
 
 class TestMessage:

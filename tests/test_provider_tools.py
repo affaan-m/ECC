@@ -14,6 +14,7 @@ from llm.providers.aiapi_network import AIAPINetworkProvider
 from llm.providers.anubis_router import AnubisRouterProvider
 from llm.providers.astraflow import AstraflowProvider
 from llm.providers.atlas import AtlasProvider
+from llm.providers.martllm import MartLLMProvider
 from llm.providers.claude import ClaudeProvider
 from llm.providers.constants import EMPTY_FILTERED_RESPONSE_ERROR
 from llm.providers.ollama import OllamaProvider
@@ -170,7 +171,7 @@ def test_openai_provider_rejects_structured_text_only_roles(role: Role) -> None:
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "provider_type",
-    [OpenAIProvider, AnubisRouterProvider, AstraflowProvider, AtlasProvider, AIAPINetworkProvider],
+    [OpenAIProvider, AnubisRouterProvider, AstraflowProvider, AtlasProvider, AIAPINetworkProvider, MartLLMProvider],
 )
 def test_openai_compatible_provider_serializes_assistant_tool_calls(
     provider_type: Callable[..., LLMProvider],

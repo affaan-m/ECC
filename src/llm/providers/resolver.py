@@ -12,6 +12,7 @@ from llm.providers.anubis_router import AnubisRouterProvider
 from llm.providers.astraflow import AstraflowCNProvider, AstraflowProvider
 from llm.providers.atlas import AtlasProvider
 from llm.providers.claude import ClaudeProvider
+from llm.providers.martllm import MartLLMProvider
 from llm.providers.minimax import MiniMaxProvider
 from llm.providers.model_config import read_model_env
 from llm.providers.ollama import OllamaProvider
@@ -24,6 +25,7 @@ _PROVIDER_MAP: dict[ProviderType, type[LLMProvider]] = {
     ProviderType.ASTRAFLOW_CN: AstraflowCNProvider,
     ProviderType.ATLAS: AtlasProvider,
     ProviderType.CLAUDE: ClaudeProvider,
+    ProviderType.MARTLLM: MartLLMProvider,
     ProviderType.MINIMAX: MiniMaxProvider,
     ProviderType.OPENAI: OpenAIProvider,
     ProviderType.OLLAMA: OllamaProvider,
@@ -40,6 +42,7 @@ _MODEL_ENV_VARS: dict[type[LLMProvider], tuple[str, ...]] = {
     AstraflowCNProvider: (AstraflowCNProvider.model_env, AstraflowProvider.model_env),
     MiniMaxProvider: (MiniMaxProvider.model_env,),
     AIAPINetworkProvider: (AIAPINetworkProvider.model_env,),
+    MartLLMProvider: (MartLLMProvider.model_env,),
 }
 
 LLM_ENV_FILE = ".llm.env"
