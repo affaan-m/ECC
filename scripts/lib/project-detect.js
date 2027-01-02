@@ -9,6 +9,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { getJavaDeps } = require('./java-deps');
 
 /**
  * Language detection rules.
@@ -620,6 +621,7 @@ function detectProjectType(projectDir) {
   const pyDeps = getPythonDeps(projectDir);
   const goDeps = getGoDeps(projectDir);
   const rustDeps = getRustDeps(projectDir);
+  const javaDeps = getJavaDeps(projectDir);
   const composerDeps = getComposerDeps(projectDir);
   const elixirDeps = getElixirDeps(projectDir);
 
@@ -644,6 +646,9 @@ function detectProjectType(projectDir) {
           break;
         case 'rust':
           depList = rustDeps;
+          break;
+        case 'java':
+          depList = javaDeps;
           break;
         case 'php':
           depList = composerDeps;
@@ -710,6 +715,7 @@ module.exports = {
   getPythonDeps,
   getGoDeps,
   getRustDeps,
+  getJavaDeps,
   getComposerDeps,
   getElixirDeps
 };
