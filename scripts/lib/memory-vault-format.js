@@ -46,6 +46,63 @@ const FRONTMATTER_FIELDS = Object.freeze([
 const FRONTMATTER_KEYS = new Map(FRONTMATTER_FIELDS);
 const FATAL_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
+function isPlausibleJsonWebTokenHeader(value) {
+  try {
+    const header = JSON.parse(Buffer.from(value, 'base64url').toString('utf8'));
+    return header !== null && typeof header === 'object' && !Array.isArray(header);
+  } catch {
+    return false;
+  }
+}
+
+function hasJsonObjectPrefix(value) {
+  const decoded = Buffer.from(value.slice(0, 24), 'base64url').toString('utf8');
+  return decoded.trimStart().startsWith('{');
+}
+
+function hasJsonWebToken(text) {
+  const segments = text.split('.');
+  for (let index = 0; index <= segments.length - 3; index += 1) {
+    const segment = segments[index];
+    let tokenStart = segment.length;
+    while (tokenStart > 0 && /[A-Za-z0-9_-]/.test(segment[tokenStart - 1])) tokenStart -= 1;
+    if (!/^[A-Za-z0-9_-]+$/.test(segments[index + 1])
+      || !/^[A-Za-z0-9_-]{10,}/.test(segments[index + 2])) continue;
+    let attempts = 0;
+    for (let position = tokenStart; position < segment.length - 2 && attempts < 8; position += 1) {
+      if ((position === 0 || !/[A-Za-z0-9]/.test(segment[position - 1]))
+        && position + 3 < segment.length) {
+        const header = segment.slice(position);
+        if (hasJsonObjectPrefix(header)) {
+          attempts += 1;
+          if (isPlausibleJsonWebTokenHeader(header)) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function hasUrlEmbeddedCredentials(text) {
+  const segments = text.split('://');
+  for (let index = 0; index < segments.length - 1; index += 1) {
+    const prefix = segments[index];
+    let schemeStart = prefix.length;
+    while (schemeStart > 0 && /[a-z0-9+.-]/i.test(prefix[schemeStart - 1])) schemeStart -= 1;
+    const scheme = prefix.slice(schemeStart);
+    const startsAtBoundary = /^[a-z]/i.test(scheme)
+      && (schemeStart === 0 || !/[a-z0-9]/i.test(prefix[schemeStart - 1]));
+    if (!startsAtBoundary && !/[+.-][a-z]/i.test(scheme)) continue;
+    const userinfo = /^[^/\s@?#]+@/.exec(segments[index + 1]);
+    if (userinfo) {
+      const passwordlessSsh = ['ssh', 'git+ssh'].includes(scheme.toLowerCase())
+        && !userinfo[0].slice(0, -1).includes(':');
+      if (!passwordlessSsh) return true;
+    }
+  }
+  return false;
+}
+
 const SECRET_PATTERNS = Object.freeze([
   { label: 'provider API key', pattern: /\bsk-[A-Za-z0-9_-]{16,}\b/i },
   { label: 'Stripe key', pattern: /\b(?:sk|rk)_live_[A-Za-z0-9]{16,}\b/ },
@@ -56,6 +113,8 @@ const SECRET_PATTERNS = Object.freeze([
   { label: 'Google API key', pattern: /\bAIza[A-Za-z0-9_-]{16,}\b/ },
   { label: 'Slack token', pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/ },
   { label: 'AWS access key', pattern: /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/ },
+  { label: 'JSON Web Token', detect: hasJsonWebToken },
+  { label: 'URL embedded credentials', detect: hasUrlEmbeddedCredentials },
   { label: 'private key', pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
 ]);
 
@@ -291,7 +350,7 @@ function collectStrings(value) {
 function findPotentialSecrets(value) {
   const text = typeof value === 'string' ? value : collectStrings(value).join('\n');
   return SECRET_PATTERNS
-    .filter(item => item.pattern.test(text))
+    .filter(item => item.detect ? item.detect(text) : item.pattern.test(text))
     .map(item => item.label)
     .filter((label, index, labels) => labels.indexOf(label) === index);
 }

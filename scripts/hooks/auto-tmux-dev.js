@@ -12,11 +12,11 @@
  * Benefits:
  * - Dev server runs detached (doesn't block Claude Code)
  * - Session persists (can run `tmux capture-pane -t <session> -p` to see logs on Unix)
- * - Session name matches project directory (allows multiple projects simultaneously)
+ * - Session name is the project directory plus "-ecc-dev" (allows multiple projects simultaneously)
  *
  * Session management (Unix):
  * - Checks tmux availability before transforming
- * - Kills any existing session with the same name (clean restart)
+ * - Kills the session a previous run started (clean restart)
  * - Creates new detached session
  * - Reports session name and how to view logs
  *
@@ -111,11 +111,13 @@ function run(rawInput) {
           const escapedCmd = paneCmd.replace(/'/g, "'\\''");
 
           // Build the transformed command:
-          // 1. Kill existing session (silent if doesn't exist); "=" makes tmux
-          //    match the name exactly instead of killing a session it prefixes
+          // 1. Kill the session a previous run started (silent if doesn't exist).
+          //    "-ecc-dev" keeps it apart from the user's own session, which may be
+          //    named after the project; "=" makes tmux match the name exactly
+          //    instead of killing a session it prefixes
           // 2. Create new detached session with the dev command
           // 3. Echo confirmation message with instructions for viewing logs
-          const transformedCmd = `SESSION="${sessionName}"; tmux kill-session -t "=$SESSION" 2>/dev/null || true; tmux new-session -d -s "$SESSION" '${escapedCmd}' && echo "[Hook] Dev server started in tmux session '${sessionName}'. View logs: tmux capture-pane -t ${sessionName} -p -S -100"`;
+          const transformedCmd = `SESSION="${sessionName}-ecc-dev"; tmux kill-session -t "=$SESSION" 2>/dev/null || true; tmux new-session -d -s "$SESSION" '${escapedCmd}' && echo "[Hook] Dev server started in tmux session '$SESSION'. View logs: tmux capture-pane -t $SESSION -p -S -100"`;
           return JSON.stringify({
             ...input,
             tool_input: {

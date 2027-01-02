@@ -192,6 +192,44 @@ for (const args of [
   })]);
 }
 
+for (const [args, message] of [
+  [['listing', '--project', 'p'], /listing requires --state-root/],
+  [['listing', '--state-root', 's'], /listing requires --project/],
+  [['listing', '--state-root', 's', '--project', 'p', '--target', 'claude'], /--target is unavailable for listing/],
+  [['set', 'lean', '--state-root', 's', '--remove'], /Unknown argument: --remove/],
+]) {
+  tests.push([`parses listing arguments strictly: ${args.join(' ')}`, () => withFixture(run => {
+    const result = run([...args, '--json']);
+    assert.notStrictEqual(result.status, 0);
+    assert.match(JSON.parse(result.stdout).summary, message);
+  })]);
+}
+
+tests.push(['listing prints its result in text mode', () => {
+  const temporary = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'ecc-profile-listing-'));
+  try {
+    const project = path.join(temporary, 'project');
+    const skill = path.join(project, '.claude', 'skills', 'python-patterns');
+    const stateRoot = path.join(temporary, 'managed');
+    fs.mkdirSync(skill, { recursive: true });
+    fs.copyFileSync(path.join(ROOT, 'skills', 'python-patterns', 'SKILL.md'), path.join(skill, 'SKILL.md'));
+    const run = args => spawnSync(process.execPath, [CLI, 'profile', ...args], {
+      cwd: temporary, encoding: 'utf8', timeout: 30_000, maxBuffer: 4 * 1024 * 1024,
+      env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: temporary, USERPROFILE: temporary,
+        CLAUDE_CONFIG_DIR: path.join(temporary, 'claude-home'),
+        ...(process.env.NODE_V8_COVERAGE ? { NODE_V8_COVERAGE: process.env.NODE_V8_COVERAGE } : {}) },
+    });
+    const setup = run(['set', 'lean', '--state-root', stateRoot, '--target', 'claude']);
+    assert.strictEqual(setup.status, 0, setup.stderr);
+    const preview = run(['listing', '--state-root', stateRoot, '--project', project, '--dry-run']);
+    assert.strictEqual(preview.status, 0, preview.stderr);
+    assert.match(preview.stdout, /"status": "proposed"/);
+    assert.match(preview.stdout, /"python-patterns"/);
+    assert.doesNotMatch(preview.stdout, /^undefined$/m);
+    assert.match(run(['--help']).stdout, /ecc profile listing --state-root/);
+  } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
+}]);
+
 function main() {
   let passed = 0;
   for (const [name, test] of tests) {
