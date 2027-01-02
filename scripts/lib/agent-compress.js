@@ -237,6 +237,12 @@ function extractSummary(body, maxSentences = 1) {
     let end = match.index + match[0].length;
     if (match[2] && !closers.has(end - match[2].length)) end -= match[2].length;
     if (match[1] && !closers.has(end - match[1].length)) continue;
+    // Example and clarification markers introduce the rest of this sentence,
+    // even when the period is followed by closing Markdown emphasis.
+    if (match[0][0] === '.' && end < firstParagraph.length) {
+      const prefix = firstParagraph.slice(Math.max(0, match.index - 4), match.index);
+      if (/(?:^|[^a-z0-9])(?:e\.g|i\.e)$/i.test(prefix)) continue;
+    }
     sentences.push(firstParagraph.slice(start, end).trim());
     if (sentences.length === maxSentences) return sentences.join(' ');
     start = end;
