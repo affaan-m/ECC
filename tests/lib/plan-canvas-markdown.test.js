@@ -355,6 +355,26 @@ function runTests() {
     assert.ok(!out.includes('style='), 'No style attributes at all');
   })) passed++; else failed++;
 
+  if (test('pads short table rows with empty cells that keep their alignment', () => {
+    const out = renderMarkdown('| Task | Hours |\n| --- | ---: |\n| Draft |');
+    assert.ok(out.includes('<tr><td>Draft</td><td style="text-align:right"></td></tr>'));
+  })) passed++; else failed++;
+
+  if (test('ignores table cells beyond the last header column', () => {
+    const out = renderMarkdown('| Task | Hours |\n| --- | --- |\n| Review | 2 | extra |');
+    assert.ok(out.includes('<tr><td>Review</td><td>2</td></tr>'));
+  })) passed++; else failed++;
+
+  if (test('limits padding per table without dropping later rows or showing extra cells', () => {
+    const header = '| H '.repeat(257) + '|';
+    const delimiter = '| --- '.repeat(257) + '|';
+    const rows = Array(256).fill('| x |'); // 256 missing cells per row
+    const out = renderMarkdown([header, delimiter, ...rows, '| last |', header + ' extra |'].join('\n'));
+    assert.strictEqual(out.split('<td></td>').length - 1, 65536);
+    assert.ok(out.includes('<tr><td>last</td></tr>'));
+    assert.ok(!out.includes('extra'));
+  })) passed++; else failed++;
+
   // Code fence tests
   console.log('\nFenced Code Blocks:');
 
