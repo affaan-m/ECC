@@ -175,7 +175,9 @@ function stallTests() {
     assert.ok(readLines(marker).length > 0, `the commit check should have reached git: ${diagnostic(result)}`);
     assert.ok(result.elapsedMs < DEADLINE_MS + STARTUP_ALLOWANCE_MS, diagnostic(result));
     assert.strictEqual(result.status, 0, diagnostic(result));
-    assert.ok(/bootstrap execution failed: .*(ETIMEDOUT|SIGTERM)/.test(result.stderr), diagnostic(result));
+    assert.ok(result.stderr.includes('Hook child deadline expired'), diagnostic(result));
+    assert.ok(!result.stderr.includes('No staged files found'), diagnostic(result));
+    assert.ok(!result.stderr.includes('PASS: All checks passed'), diagnostic(result));
   }));
 
   results.push(test('a commit command runs in a supervised child; a plain one stays in-process', () => {

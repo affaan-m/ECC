@@ -21,6 +21,33 @@ const fs = require('fs');
 
 const MAX_STDIN = 1024 * 1024; // 1MB limit
 
+function spawnWithHookDeadline(command, args, options = {}) {
+  const deadline = Number(process.env.ECC_HOOK_DEADLINE_MS);
+  const bounded = Number.isSafeInteger(deadline) && deadline > 0;
+  const remaining = deadline - Date.now();
+  if (bounded && remaining <= 0) {
+    return {
+      status: null,
+      stdout: '',
+      stderr: '',
+      error: Object.assign(new Error('Hook child deadline expired'), { code: 'ETIMEDOUT' })
+    };
+  }
+  return spawnSync(command, args, {
+    ...options,
+    ...(bounded ? {
+      timeout: Math.max(1, Math.min(options.timeout ?? Infinity, remaining)),
+      killSignal: 'SIGKILL'
+    } : {})
+  });
+}
+
+function throwIfDeadlineExceeded(result, lintResults) {
+  if (result.error?.code === 'ETIMEDOUT') {
+    throw Object.assign(new Error('Hook child deadline expired'), { code: 'ETIMEDOUT', lintResults });
+  }
+}
+
 /**
  * Detect staged files for commit
  * @returns {string[]} Array of staged file paths
@@ -29,10 +56,11 @@ function getStagedFiles() {
   // -z: without it Git quotes non-ASCII and special names, and the quoted
   // name matches no extension below. diff.relative=false keeps every name
   // relative to the repository root, whatever the session's directory.
-  const result = spawnSync('git', ['-c', 'diff.relative=false', 'diff', '--cached', '--name-only', '-z', '--diff-filter=ACMR'], {
+  const result = spawnWithHookDeadline('git', ['-c', 'diff.relative=false', 'diff', '--cached', '--name-only', '-z', '--diff-filter=ACMR'], {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe']
   });
+  throwIfDeadlineExceeded(result);
   if (result.status !== 0) {
     return [];
   }
@@ -40,10 +68,11 @@ function getStagedFiles() {
 }
 
 function getStagedFileContent(filePath) {
-  const result = spawnSync('git', ['show', `:${filePath}`], {
+  const result = spawnWithHookDeadline('git', ['show', `:${filePath}`], {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe']
   });
+  throwIfDeadlineExceeded(result);
   if (result.status !== 0) {
     return null;
   }
@@ -57,10 +86,11 @@ function getStagedFileContent(filePath) {
  * @returns {string[]} Absolute paths, or the input when the root is unknown
  */
 function toLintPaths(files) {
-  const result = spawnSync('git', ['rev-parse', '--show-toplevel'], {
+  const result = spawnWithHookDeadline('git', ['rev-parse', '--show-toplevel'], {
     encoding: 'utf8',
     stdio: ['pipe', 'pipe', 'pipe']
   });
+  throwIfDeadlineExceeded(result);
   if (result.status !== 0) {
     return files;
   }
@@ -180,7 +210,8 @@ function findFileIssues(filePath) {
         }
       }
     });
-  } catch {
+  } catch (error) {
+    if (error.code === 'ETIMEDOUT') throw error;
     // File not readable, skip
   }
   
@@ -472,7 +503,7 @@ function getLinterInvocation(command, args, platform = process.platform) {
 function runLinterCommand(command, args) {
   try {
     const invocation = getLinterInvocation(command, args);
-    return spawnSync(invocation.command, invocation.args, { ...invocation.options, shell: false });
+    return spawnWithHookDeadline(invocation.command, invocation.args, { ...invocation.options, shell: false });
   } catch (error) {
     return { status: null, stdout: '', stderr: '', error };
   }
@@ -496,21 +527,24 @@ function runLinter(files) {
   const pyFiles = files.filter(f => f.endsWith('.py'));
   const goFiles = files.filter(f => f.endsWith('.go'));
   
-  const results = {
+  let results = {
     eslint: null,
     pylint: null,
     golint: null
   };
-  
   // Run ESLint if available
   if (jsFiles.length > 0) {
     const eslintBin = process.platform === 'win32' ? 'eslint.cmd' : 'eslint';
     const eslintPath = path.join(process.cwd(), 'node_modules', '.bin', eslintBin);
     if (fs.existsSync(eslintPath)) {
       const result = runLinterCommand(eslintPath, jsFiles);
-      results.eslint = {
-        success: result.status === 0,
-        output: commandOutput(result)
+      throwIfDeadlineExceeded(result, results);
+      results = {
+        ...results,
+        eslint: {
+          success: result.status === 0,
+          output: commandOutput(result)
+        }
       };
     }
   }
@@ -519,16 +553,19 @@ function runLinter(files) {
   if (pyFiles.length > 0) {
     try {
       const pylintPath = resolveCommand('pylint');
-      if (!pylintPath) {
-        results.pylint = null;
-      } else {
+      if (pylintPath) {
         const result = runLinterCommand(pylintPath, ['--output-format=text', ...pyFiles]);
-        results.pylint = {
-          success: result.status === 0,
-          output: commandOutput(result)
+        throwIfDeadlineExceeded(result, results);
+        results = {
+          ...results,
+          pylint: {
+            success: result.status === 0,
+            output: commandOutput(result)
+          }
         };
       }
-    } catch {
+    } catch (error) {
+      if (error.code === 'ETIMEDOUT') throw error;
       // Pylint not available
     }
   }
@@ -537,16 +574,19 @@ function runLinter(files) {
   if (goFiles.length > 0) {
     try {
       const golintPath = resolveCommand('golint');
-      if (!golintPath) {
-        results.golint = null;
-      } else {
+      if (golintPath) {
         const result = runLinterCommand(golintPath, goFiles);
-        results.golint = {
-          success: golintSucceeded(result),
-          output: commandOutput(result)
+        throwIfDeadlineExceeded(result, results);
+        results = {
+          ...results,
+          golint: {
+            success: golintSucceeded(result),
+            output: commandOutput(result)
+          }
         };
       }
-    } catch {
+    } catch (error) {
+      if (error.code === 'ETIMEDOUT') throw error;
       // golint not available
     }
   }
@@ -570,6 +610,7 @@ function mayRunChildProcess(command) {
 }
 
 function evaluate(rawInput) {
+  let errorCount = 0;
   try {
     const input = JSON.parse(rawInput);
     const command = input.tool_input?.command || '';
@@ -597,7 +638,6 @@ function evaluate(rawInput) {
     // Check each staged file
     const filesToCheck = stagedFiles.filter(shouldCheckFile);
     let totalIssues = 0;
-    let errorCount = 0;
     let warningCount = 0;
     let infoCount = 0;
     
@@ -631,7 +671,16 @@ function evaluate(rawInput) {
     }
     
     // Run linter
-    const lintResults = runLinter(toLintPaths(filesToCheck));
+    let lintResults = { eslint: null, pylint: null, golint: null };
+    let lintError = null;
+    try {
+      lintResults = runLinter(toLintPaths(filesToCheck));
+    } catch (error) {
+      if (error.code !== 'ETIMEDOUT') throw error;
+      lintError = error;
+      lintResults = error.lintResults || lintResults;
+      console.error(`[Hook] Error: ${error.message}`);
+    }
     
     if (lintResults.eslint && !lintResults.eslint.success) {
       console.error('\nESLint Issues:');
@@ -665,12 +714,15 @@ function evaluate(rawInput) {
         console.error('\n[Hook] WARNING: Warnings found. Consider fixing them, but commit is allowed.');
         console.error('[Hook] To bypass these checks, use: git commit --no-verify');
       }
+    } else if (lintError) {
+      console.error('\n[Hook] Checks incomplete because a linter exceeded the deadline.');
     } else {
       console.error('\n[Hook] PASS: All checks passed!');
     }
     
   } catch (error) {
     console.error(`[Hook] Error: ${error.message}`);
+    if (errorCount > 0) return { output: rawInput, exitCode: 2 };
     // Non-blocking on error
   }
   

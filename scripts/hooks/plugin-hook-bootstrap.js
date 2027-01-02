@@ -172,8 +172,10 @@ function findBashBinary() {
 
 // The supervised child's overall budget: 30 s, or less when an upstream
 // bootstrap already set an earlier ECC_HOOK_DEADLINE_MS (as run-with-flags.js
-// does). The child inherits the deadline it runs under.
+// does). Reserve margin before the outer timeout so the child's own timer can
+// stop its grandchildren before spawnSync kills the child.
 const NODE_CHILD_TIMEOUT_MS = 30000;
+const CHILD_RESERVE_MS = 500;
 
 function resolveChildDeadline(nowMs) {
   const inherited = Number(process.env.ECC_HOOK_DEADLINE_MS);
@@ -190,6 +192,7 @@ function spawnNode(rootDir, relPath, raw, args, options = {}) {
   if (remaining <= 0) {
     return { status: null, error: new Error(`time budget exhausted before ${relPath} started`) };
   }
+  const childDeadline = deadline - Math.min(CHILD_RESERVE_MS, Math.floor(remaining / 2));
   const hookEnv = {
     ...process.env,
     CLAUDE_PLUGIN_ROOT: rootDir,
@@ -197,13 +200,14 @@ function spawnNode(rootDir, relPath, raw, args, options = {}) {
     ECC_HOOK_INPUT_MAX_BYTES: String(options.maxStdin),
     ECC_HOOK_INPUT_TRUNCATED_UPSTREAM: options.truncated ? '1' : '0',
     ECC_HOOK_CONTEXT_JSON: JSON.stringify(options.hookContext || {}),
-    ECC_HOOK_DEADLINE_MS: String(deadline),
+    ECC_HOOK_DEADLINE_MS: String(childDeadline),
   };
   const result = spawnSync(process.execPath, [resolveTarget(rootDir, relPath), ...args], {
     input: raw,
     env: hookEnv,
     cwd: process.cwd(),
     timeout: remaining,
+    killSignal: 'SIGKILL',
     windowsHide: true,
   });
   return withComparisonInput(result, Buffer.from(raw, 'utf8'));
