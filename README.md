@@ -175,7 +175,7 @@ Access to 72 agents, 330 skills, and 99 legacy command shims, plus hooks, rules,
 For Claude Code plugin setup, updates, scope changes, and hook-profile changes:
 
 ```bash
-npx ecc-universal@2.2.3 setup
+npx ecc-universal install --guided
 ```
 
 #### Windows first-time walkthrough
