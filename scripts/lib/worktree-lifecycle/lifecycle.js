@@ -141,6 +141,7 @@ function analyzeWorktree(worktree, options, git) {
     branch: branch || null,
     state,
     head: worktree.head || null,
+    locked: Boolean(worktree.locked),
     dirty,
     ahead: aheadBehind ? aheadBehind.ahead : null,
     behind: aheadBehind ? aheadBehind.behind : null,
@@ -208,7 +209,9 @@ function planCleanup(report) {
 
     const unmergedWork = (w.ahead || 0) > 0;
 
-    if (w.state === 'merged') {
+    if (w.locked) {
+      keep.push({ path: w.path, branch: w.branch, reason: 'worktree is locked' });
+    } else if (w.state === 'merged') {
       // Safe to remove: nothing unique to lose.
       remove.push({ path: w.path, branch: w.branch, reason: 'fully merged into base' });
     } else if (w.dirty) {
