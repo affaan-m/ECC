@@ -993,6 +993,7 @@ ECC/
 |   |-- postgres-patterns/          # PostgreSQL optimization patterns
 |   |-- nutrient-document-processing/ # Document processing with Nutrient API
 |   |-- database-migrations/        # Migration patterns (Prisma, Drizzle, Django, Go)
+│   ├── database-write-safety/     # Safe database writes: preview, bound, verify
 |   |-- api-design/                 # REST API design, pagination, error responses
 |   |-- deployment-patterns/        # CI/CD, Docker, health checks, rollbacks
 |   |-- docker-patterns/            # Docker Compose, networking, volumes, container security

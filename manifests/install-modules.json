@@ -310,6 +310,7 @@
       "paths": [
         "skills/clickhouse-io",
         "skills/database-migrations",
+        "skills/database-write-safety",
         "skills/jpa-patterns",
         "skills/mybatis-patterns",
         "skills/mysql-patterns",
