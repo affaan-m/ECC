@@ -1,0 +1,5 @@
+.lake/
+lakefile.olean
+*.olean
+*.ilean
+*.trace
