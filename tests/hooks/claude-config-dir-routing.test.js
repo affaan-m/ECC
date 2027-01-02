@@ -58,6 +58,7 @@ function runHook(hookFile, { profile, home, stdin = '{}', args = [], env = {} })
       HOME: home,
       USERPROFILE: home,
       CLAUDE_CONFIG_DIR: profile,
+      ECC_AGENT_DATA_HOME: undefined,
       ECC_PLAN_CANVAS_STATE_DIR: undefined,
       ECC_MCP_HEALTH_STATE_PATH: undefined,
       ...env,
@@ -160,6 +161,26 @@ function runTests() {
     assert.match(
       fs.readFileSync(path.join(home, '.claude-work', 'bash-commands.log'), 'utf8'),
       /echo tilde/
+    );
+  }));
+
+  console.log('\nskill-run-tracker.js');
+
+  record(test('writes the skill-run log under CLAUDE_CONFIG_DIR', () => {
+    const { home, profile } = makeProfile();
+    runHook('run-with-flags.js', {
+      home,
+      profile,
+      args: ['post:skill:track', 'scripts/hooks/skill-run-tracker.js', 'standard,strict'],
+      stdin: JSON.stringify({ tool_name: 'Skill', tool_input: { skill: 'routed-skill' } }),
+    });
+    assert.ok(
+      !fs.existsSync(path.join(home, '.claude', 'state', 'skill-runs.jsonl')),
+      'the default profile must not receive another profile\'s runs'
+    );
+    assert.match(
+      fs.readFileSync(path.join(profile, 'state', 'skill-runs.jsonl'), 'utf8'),
+      /routed-skill/
     );
   }));
 
