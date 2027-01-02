@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "rules": [
+    {
+      "id": "common.testing.types",
+      "source": "rules/common/testing.md",
+      "severity": "error",
+      "require": { "required_tests": ["integration", "e2e", "unit"] }
+    },
+    {
+      "id": "common.style.file-lines",
+      "source": "rules/common/coding-style.md",
+      "severity": "warning",
+      "require": { "max_file_lines": 800 }
+    },
+    {
+      "id": "common.testing.coverage",
+      "source": "rules/common/testing.md",
+      "severity": "error",
+      "require": { "min_coverage_percent": 80 }
+    }
+  ]
+}
