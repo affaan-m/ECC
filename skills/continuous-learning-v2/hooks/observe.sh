@@ -79,6 +79,10 @@ SKILL_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 . "${SCRIPT_DIR}/../scripts/lib/homunculus-dir.sh"
 CONFIG_DIR="$(_clv2_resolve_homunculus_dir)"
 
+# Close storage that an older version left open, including its logs and archives.
+# This runs before the early exits so that it also covers disabled observation.
+[ ! -d "$CONFIG_DIR" ] || chmod 700 "$CONFIG_DIR" || true
+
 # Skip if disabled (check both default and CLV2_CONFIG-derived locations)
 if [ -f "$CONFIG_DIR/disabled" ]; then
   exit 0
@@ -467,7 +471,6 @@ fi
 export PROJECT_ID_ENV="$PROJECT_ID"
 export PROJECT_NAME_ENV="$PROJECT_NAME"
 export OBSERVATION_CWD_ENV="$STDIN_CWD"
-export STORAGE_DIR_ENV="$CONFIG_DIR"
 
 _CLV2_WRITE_RC=0
 HOOK_PHASE="$HOOK_PHASE" HOOK_PHASE_FALLBACK="$HOOK_PHASE_FALLBACK" "$PYTHON_CMD" -c '
@@ -483,13 +486,6 @@ try:
 except Exception:
     pass
 import time
-
-# Close storage that an older version left open, including its logs and archives.
-# Done here because a chmod command would be one more process per tool call.
-try:
-    os.chmod(os.environ["STORAGE_DIR_ENV"], 0o700)
-except OSError:
-    pass
 
 try:
     data = json.loads(sys.stdin.read())

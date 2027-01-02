@@ -142,6 +142,11 @@ test('other users cannot reach a new observation log or one left open by an olde
     fs.chmodSync(storage, 0o755);
     runObserve(homeDir, { event: 'PreToolUse' });
     assert.strictEqual(modeOf(storage), 0o700, 'an open storage folder is closed on the next run');
+
+    fs.writeFileSync(path.join(storage, 'disabled'), '');
+    fs.chmodSync(storage, 0o755);
+    runObserve(homeDir, { event: 'PreToolUse' });
+    assert.strictEqual(modeOf(storage), 0o700, 'it is closed even when observation is turned off');
   } finally {
     process.umask(previousUmask);
   }
