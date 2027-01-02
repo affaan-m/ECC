@@ -49,7 +49,7 @@ idempotent updates and safe uninstall. On Windows, the Claude config root is
 
 | Hook | Matcher | Behavior | Exit Code |
 |------|---------|----------|-----------|
-| **Dev server in tmux** | `Bash` | Rewrites `npm run dev` etc. to run in a detached tmux session (a new `cmd` window on Windows); runs the original command if tmux is not installed | 0 (rewrites) |
+| **Dev server in tmux** | `Bash` | Rewrites `npm run dev` etc. to run in a detached tmux session (a new `cmd` window on Windows); leaves the command as is if tmux is not installed, if it uses `&` other than at the end, or, on Windows, if it has shell characters or a prefix such as `VAR=value` or `sudo` | 0 (rewrites) |
 | **Tmux reminder** | `Bash` | `strict` profile only: suggests tmux for long-running commands (npm test, cargo build, docker) | 0 (warns) |
 | **Git push reminder** | `Bash` | `strict` profile only: reminds to review changes before `git push` | 0 (warns) |
 | **Destructive command block** | `Bash` | Opt-in (`ECC_BLOCK_DESTRUCTIVE=1`): hard-blocks the commands GateGuard classifies as destructive (`rm -rf`, `git push --force`, `git reset --hard`, ...) with no retry | 2 (blocks) |
@@ -238,10 +238,8 @@ interface HookInput {
     new_string?: string;      // Edit: replacement text
     content?: string;         // Write: file content
   };
-  tool_response?: {           // PostToolUse only; the shape depends on the tool
-    stdout?: string;          // Bash: standard output
-    stderr?: string;          // Bash: standard error
-  };
+  tool_response?: unknown;    // PostToolUse only; the shape depends on the tool,
+                              // e.g. Bash sends { stdout, stderr }
 }
 ```
 
