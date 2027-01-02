@@ -48,11 +48,12 @@ function makeProfile() {
 
 // No ECC_* override is passed anywhere here: an override would route the hook
 // before it reached the CLAUDE_CONFIG_DIR fallback under test.
-function runHook(hookFile, { profile, home, stdin = '{}', args = [], env = {} }) {
+function runHook(hookFile, { profile, home, stdin = '{}', args = [], env = {}, cwd = process.cwd() }) {
   fs.mkdirSync(home, { recursive: true });
   return spawnSync('node', [path.join(hooksDir, hookFile), ...args], {
     input: stdin,
     encoding: 'utf8',
+    cwd,
     env: {
       ...process.env,
       HOME: home,
@@ -61,6 +62,7 @@ function runHook(hookFile, { profile, home, stdin = '{}', args = [], env = {} })
       ECC_AGENT_DATA_HOME: undefined,
       CURSOR_VERSION: undefined,
       CURSOR_PROJECT_DIR: undefined,
+      CLAUDE_PROJECT_DIR: undefined,
       ECC_HOOKS_ENABLED: 'true',
       ECC_HOOK_PROFILE: 'standard',
       ECC_DISABLED_HOOKS: undefined,
@@ -177,6 +179,7 @@ function runTests() {
     runHook('run-with-flags.js', {
       home,
       profile,
+      cwd: home,
       args: ['post:skill:track', 'scripts/hooks/skill-run-tracker.js', 'standard,strict'],
       stdin: JSON.stringify({ tool_name: 'Skill', tool_input: { skill: 'routed-skill' } }),
     });
