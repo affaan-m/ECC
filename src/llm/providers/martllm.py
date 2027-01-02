@@ -46,6 +46,11 @@ def _parse_tool_arguments(raw_arguments: str | None) -> dict[str, Any]:
         arguments = json.loads(raw_arguments)
     except json.JSONDecodeError:
         return {"raw": raw_arguments}
+    try:
+        # json.loads accepts NaN/Infinity (and 1e400), which tool-history replay refuses.
+        json.dumps(arguments, allow_nan=False)
+    except ValueError:
+        return {"raw": raw_arguments}
 
     if isinstance(arguments, dict):
         return arguments
