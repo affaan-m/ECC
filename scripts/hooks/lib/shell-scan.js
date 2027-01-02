@@ -1,5 +1,11 @@
 'use strict';
 
+const ANSI_C_DELIMITER_ESCAPES = {
+  a: '\x07', b: '\x08', e: '\x1b', E: '\x1b', f: '\x0c',
+  n: '\n', r: '\r', t: '\t', v: '\x0b', '\\': '\\',
+  "'": "'", '"': '"', '?': '?',
+};
+
 // Finite literal shell scanner for block-no-verify. This is not an interpreter:
 // aliases, generated programs, expansion results and foreign languages remain
 // opaque. Every scan/queued region spends one shared input-proportional budget.
@@ -50,6 +56,37 @@ function delimiterEscape(input, i, word) {
   return i + 1;
 }
 
+function ansiCDelimiterEscape(input, i, budget) {
+  const next = input[i + 1];
+  if (next === undefined) return { value: '\\', end: i };
+  if (Object.hasOwn(ANSI_C_DELIMITER_ESCAPES, next)) {
+    budget.spend(1);
+    return { value: ANSI_C_DELIMITER_ESCAPES[next], end: i + 1 };
+  }
+
+  if (/[0-7]/.test(next)) {
+    let end = i + 1;
+    while (end + 1 < input.length && end < i + 3 && /[0-7]/.test(input[end + 1])) end++;
+    budget.spend(end - i);
+    return { value: String.fromCharCode(parseInt(input.slice(i + 1, end + 1), 8)), end };
+  }
+
+  if (next === 'x' && /[\da-f]/i.test(input[i + 2] || '')) {
+    let end = i + 2;
+    if (/[\da-f]/i.test(input[i + 3] || '')) end++;
+    budget.spend(end - i);
+    return { value: String.fromCharCode(parseInt(input.slice(i + 2, end + 1), 16)), end };
+  }
+
+  if (next === 'c' && input[i + 2] !== undefined) {
+    budget.spend(2);
+    return { value: String.fromCharCode(input.charCodeAt(i + 2) ^ 0x40), end: i + 2 };
+  }
+
+  budget.spend(1);
+  return { value: `\\${next}`, end: i + 1 };
+}
+
 function readDelimiterWord(input, start, budget) {
   const word = { value: '', quote: null, began: false, quoted: false, end: start };
   let i = start;
@@ -61,11 +98,23 @@ function readDelimiterWord(input, start, budget) {
       else word.value += c;
       continue;
     }
+    if (word.quote === "$'") {
+      if (c === "'") word.quote = null;
+      else if (c === '\\') {
+        const escaped = ansiCDelimiterEscape(input, i, budget);
+        word.value += escaped.value;
+        i = escaped.end;
+      } else word.value += c;
+      continue;
+    }
     if (c === '\\') { i = delimiterEscape(input, i, word); continue; }
     if (word.quote === '"') {
       if (c === '"') word.quote = null;
       else word.value += c;
       continue;
+    }
+    if (c === '$' && input[i + 1] === "'") {
+      word.quote = "$'"; word.began = true; word.quoted = true; i++; continue;
     }
     if (c === "'" || c === '"') { word.quote = c; word.began = true; word.quoted = true; continue; }
     if (/[\s;|&()<>]/.test(c) || (!word.began && c === '#')) break;
