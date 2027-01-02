@@ -64,7 +64,7 @@ function score(rows) {
 }
 
 function validPrompt(prompt) {
-  return prompt && typeof prompt.query === 'string'
+  return prompt && typeof prompt.query === 'string' && prompt.query.trim().length > 0
     && Array.isArray(prompt.expected) && prompt.expected.length > 0
     && prompt.expected.every(id => typeof id === 'string' && SKILL_ID.test(id));
 }
@@ -75,7 +75,7 @@ function readCorpus(corpusPath) {
   for (const set of SETS) {
     const prompts = corpus && corpus[set];
     const valid = Array.isArray(prompts) && prompts.length > 0 && prompts.every(validPrompt);
-    if (!valid) throw new Error(`routing corpus ${corpusPath}: "${set}" must be a non-empty array of { query, expected } prompts`);
+    if (!valid) throw new Error(`routing corpus ${corpusPath}: "${set}" must be a non-empty array of { query, expected } prompts with non-blank queries`);
   }
   return corpus;
 }
@@ -88,7 +88,7 @@ function evaluateHoldout({ repoRoot = DEFAULT_REPO_ROOT, corpusPath = HOLDOUT_CO
   const corpus = JSON.parse(fs.readFileSync(corpusPath, 'utf8'));
   const prompts = corpus && corpus.paraphrased;
   if (!Array.isArray(prompts) || !prompts.length || !prompts.every(validPrompt)) {
-    throw new Error(`holdout corpus ${corpusPath}: "paraphrased" must be a non-empty array of { query, expected } prompts`);
+    throw new Error(`holdout corpus ${corpusPath}: "paraphrased" must be a non-empty array of { query, expected } prompts with non-blank queries`);
   }
   const rows = prompts.map(({ query, expected }, index) => {
     const result = resolve({ repoRoot, selectionMode: 'auto', load: false,
