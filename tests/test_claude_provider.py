@@ -1,3 +1,4 @@
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -8,8 +9,9 @@ import httpx2
 import pytest
 from anthropic import Anthropic
 
-from llm.core.types import LLMInput, Message, Role
+from llm.core.types import LLMInput, Message, Role, ToolCall, ToolDefinition
 from llm.providers.claude import ClaudeProvider, _needs_explicit_adaptive_thinking
+from llm.tools.executor import ReActAgent, ToolExecutor, ToolRegistry
 
 # The HTTP library the installed SDK builds on: 0.x uses httpx, 1.0 onward
 # httpx2. pyproject allows both generations, so the transport must match.
@@ -408,3 +410,160 @@ def test_competing_version_header_spellings_follow_sdk_precedence(
             with pytest.raises(ValueError, match="does not support temperature"):
                 provider.generate(request)
             assert not requests
+
+
+def _call(call_id: str, city: str) -> ToolCall:
+    return ToolCall(id=call_id, name="weather", arguments={"city": city})
+
+
+def _calls(*tool_calls: ToolCall, text: str = "") -> Message:
+    return Message(role=Role.ASSISTANT, content=text, tool_calls=list(tool_calls))
+
+
+def _result(call_id: str | None, text: str) -> Message:
+    return Message(role=Role.TOOL, content=text, tool_call_id=call_id)
+
+
+@pytest.mark.unit
+def test_react_agent_sends_tool_calls_and_results_as_content_blocks() -> None:
+    thinking = {"type": "thinking", "thinking": "", "signature": "sig"}
+    cited = {
+        "type": "text",
+        "text": "Pune is in the list.",
+        "citations": [
+            {
+                "type": "char_location",
+                "cited_text": "Pune",
+                "document_index": 0,
+                "document_title": None,
+                "start_char_index": 0,
+                "end_char_index": 4,
+            }
+        ],
+    }
+    uses = [
+        {"type": "tool_use", "id": "toolu_1", "name": "weather", "input": {"city": "Pune"}},
+        {"type": "tool_use", "id": "toolu_2", "name": "weather", "input": {"city": None}},
+    ]
+    replies = [
+        ([thinking, cited, *uses], "tool_use"),
+        ([{"type": "text", "text": "24 in Pune"}], "end_turn"),
+    ]
+    requests: list[dict[str, Any]] = []
+
+    def answer(request: Any) -> Any:
+        requests.append(json.loads(request.content))
+        content, stop_reason = replies[len(requests) - 1]
+        return http.Response(
+            200,
+            json={
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-test",
+                "content": content,
+                "stop_reason": stop_reason,
+                "stop_sequence": None,
+                "usage": {"input_tokens": 1, "output_tokens": 1},
+            },
+        )
+
+    provider = ClaudeProvider(api_key="test-key")
+    provider.client = Anthropic(
+        api_key="test-key", http_client=http.Client(transport=http.MockTransport(answer))
+    )
+    registry = ToolRegistry()
+    tool = ToolDefinition(name="weather", description="", parameters={})
+    registry.register(tool, lambda city: "24" if city else "Which city?")
+    question = Message(role=Role.USER, content="Weather?")
+
+    output = asyncio.run(
+        ReActAgent(provider, ToolExecutor(registry)).run(LLMInput(messages=[question], tools=[tool]))
+    )
+
+    assert output.content == "24 in Pune"
+    assert requests[1]["messages"] == [
+        {"role": "user", "content": "Weather?"},
+        {"role": "assistant", "content": [thinking, cited, *uses]},
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": "24"},
+                {"type": "tool_result", "tool_use_id": "toolu_2", "content": "Which city?"},
+            ],
+        },
+    ]
+
+
+@pytest.mark.unit
+def test_generate_keeps_the_first_of_two_results_for_a_tool_call() -> None:
+    provider = make_provider(make_response([SimpleNamespace(type="text", text="ok")]))
+
+    provider.generate(
+        LLMInput(
+            messages=[
+                Message(role=Role.USER, content="Weather?"),
+                _calls(_call("toolu_1", "Pune"), text="Checking."),
+                _result("toolu_1", "24"),
+                _result("toolu_1", "25"),
+                Message(role=Role.USER, content="And tomorrow?"),
+                _result("toolu_1", "26"),
+            ]
+        )
+    )
+
+    assert provider.client.messages.last_params["messages"] == [
+        {"role": "user", "content": "Weather?"},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "Checking."},
+                {"type": "tool_use", "id": "toolu_1", "name": "weather", "input": {"city": "Pune"}},
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": "24"},
+                {"type": "text", "text": "And tomorrow?"},
+            ],
+        },
+    ]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("history", "error"),
+    [
+        ([_calls(_call("toolu_1", "Pune"))], "Tool calls without a result: toolu_1"),
+        (
+            [
+                _calls(_call("toolu_1", "Pune"), _call("toolu_2", "Delhi")),
+                _result("toolu_1", "24"),
+                Message(role=Role.USER, content="Well?"),
+                _result("toolu_2", "11"),
+            ],
+            "Tool calls without a result: toolu_2",
+        ),
+        (
+            [_result("toolu_1", "24"), _calls(_call("toolu_1", "Pune"))],
+            "Tool result 'toolu_1' does not follow its tool call",
+        ),
+        (
+            [_calls(_call("toolu_1", "Pune")), _result(None, "24")],
+            "Tool result '' does not follow its tool call",
+        ),
+    ],
+    ids=["no-result", "interrupted", "result-first", "no-id"],
+)
+def test_generate_rejects_unpaired_tool_history_before_the_request(
+    history: list[Message], error: str
+) -> None:
+    provider = make_provider(make_response([SimpleNamespace(type="text", text="ok")]))
+
+    with pytest.raises(ValueError, match=error):
+        provider.generate(
+            LLMInput(messages=[Message(role=Role.USER, content="Weather?"), *history])
+        )
+
+    assert provider.client.messages.last_params == {}

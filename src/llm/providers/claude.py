@@ -7,7 +7,7 @@ import re
 from inspect import signature
 from typing import Any
 
-from anthropic import Anthropic
+from anthropic import Anthropic, BaseModel
 from anthropic.resources.messages import Messages
 
 from llm.core.interface import (
@@ -16,9 +16,22 @@ from llm.core.interface import (
     LLMProvider,
     RateLimitError,
 )
-from llm.core.types import LLMInput, LLMOutput, ModelInfo, ProviderType, Role, ToolCall
+from llm.core.types import (
+    LLMInput,
+    LLMOutput,
+    Message,
+    ModelInfo,
+    ProviderType,
+    Role,
+    ToolCall,
+)
+from llm.providers.anthropic_compat import (
+    serialize_provider_value,
+    to_anthropic_messages,
+)
 
 _DEFAULT_MODEL = "claude-sonnet-5-5"
+_CONTENT_KEY = "claude_content"
 _SDK_SUPPORTS_SAMPLING = "temperature" in signature(Messages.create).parameters
 # Family and version of a model ID: "claude-opus-4-8" -> ("opus", 4, 8). A date
 # suffix is not a minor version: "claude-sonnet-4-20250514" -> ("sonnet", 4, 0).
@@ -43,6 +56,48 @@ def _needs_explicit_adaptive_thinking(model: str) -> bool:
         return False
     family, major, minor = version
     return major >= 5 or (family == "opus" and (major, minor) >= (4, 7))
+
+
+def _pair_tool_results(messages: list[Message]) -> list[Message]:
+    """Return the history with one result directly after each tool call.
+
+    The Messages API wants the results in the turn after the calls. A repeated
+    result is dropped, so the first answer to a call stays. Every other mismatch
+    raises ``ValueError``.
+    """
+    paired: list[Message] = []
+    waiting: list[str] = []
+    answered: set[str] = set()
+    for message in messages:
+        if message.role == Role.TOOL:
+            call_id = message.tool_call_id or ""
+            if call_id in waiting:
+                waiting.remove(call_id)
+                answered.add(call_id)
+            elif call_id in answered:
+                continue
+            else:
+                raise ValueError(f"Tool result {call_id!r} does not follow its tool call")
+        elif message.role != Role.SYSTEM:
+            if waiting:
+                break
+            waiting = [tool_call.id for tool_call in message.tool_calls or []]
+        paired.append(message)
+    if waiting:
+        raise ValueError(f"Tool calls without a result: {', '.join(waiting)}")
+    return paired
+
+
+def _response_blocks(content: list[Any]) -> list[Any]:
+    """Return the blocks with every field the API sent, so they can go back.
+
+    Null fields stay: the API requires some of them, such as the
+    ``document_title`` of a citation from a document without a title.
+    """
+    return [
+        block.to_dict(mode="json") if isinstance(block, BaseModel) else serialize_provider_value(block)
+        for block in content
+    ]
 
 
 class ClaudeProvider(LLMProvider):
@@ -105,9 +160,7 @@ class ClaudeProvider(LLMProvider):
                 if not isinstance(message.content, str):
                     raise TypeError("System messages must contain text")
                 system_parts.append(message.content)
-            api_messages = [
-                msg.to_dict() for msg in input.messages if msg.role not in (Role.SYSTEM,)
-            ]
+            api_messages = to_anthropic_messages(_pair_tool_results(input.messages), content_key=_CONTENT_KEY)
 
             params: dict[str, Any] = {
                 "model": model,
@@ -172,6 +225,9 @@ class ClaudeProvider(LLMProvider):
                     "cache_read_input_tokens": getattr(response.usage, "cache_read_input_tokens", 0),
                 },
                 stop_reason=response.stop_reason,
+                metadata={_CONTENT_KEY: _response_blocks(response.content)}
+                if response.content
+                else {},
             )
         except Exception as e:
             msg = str(e)
