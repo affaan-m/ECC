@@ -237,6 +237,7 @@ function runTests() {
   t('reads v2 plugin file and filters disabled plugins, ecc first', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-render-test-'));
     try {
+      fs.mkdirSync(path.join(tmpDir, '.git'));
       fs.mkdirSync(path.join(tmpDir, 'plugins'), { recursive: true });
       fs.writeFileSync(path.join(tmpDir, 'plugins', 'installed_plugins.json'), JSON.stringify({
         version: 2,
@@ -250,7 +251,7 @@ function runTests() {
         enabledPlugins: { 'zeta@market': true, 'ecc@ecc': true, 'off-plugin@market': false },
       }));
 
-      const plugins = readInstalledPlugins(tmpDir);
+      const plugins = readInstalledPlugins(tmpDir, tmpDir);
       assert.strictEqual(plugins.length, 2);
       assert.strictEqual(plugins[0].name, 'ecc');
       assert.strictEqual(plugins[0].version, '2.2.0');
@@ -259,10 +260,49 @@ function runTests() {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+  t('selects the newest plugin by instant within the applicable scope', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-render-test-'));
+    try {
+      fs.mkdirSync(path.join(dir, '.git'));
+      fs.mkdirSync(path.join(dir, 'plugins'));
+      const plugins = {
+        'example@market': [
+          { scope: 'user', version: '3', lastUpdated: '2026-02-02T00:00:00Z' },
+          { scope: 'project', projectPath: dir, version: '1', lastUpdated: '2026-02-01T01:00:00+05:00' },
+          { scope: 'project', projectPath: dir, version: '2', installedAt: '2026-01-31T22:00:00Z' },
+        ],
+      };
+      fs.writeFileSync(path.join(dir, 'plugins', 'installed_plugins.json'), JSON.stringify({ plugins }));
+      assert.deepStrictEqual(readInstalledPlugins(dir, dir), [{ name: 'example', version: '2' }]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
   t('missing plugin file returns empty array', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-render-test-'));
     try {
       assert.deepStrictEqual(readInstalledPlugins(tmpDir), []);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+  t('reads plugin inventory and settings saved with a UTF-8 BOM', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-render-bom-test-'));
+    try {
+      fs.mkdirSync(path.join(tmpDir, '.git'));
+      fs.mkdirSync(path.join(tmpDir, 'plugins'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, 'plugins', 'installed_plugins.json'), '\uFEFF' + JSON.stringify({
+        version: 2,
+        plugins: {
+          'ecc@ecc': [{ version: '2.2.3', scope: 'user' }],
+          'off-plugin@market': [{ version: '9.9.9', scope: 'user' }],
+        },
+      }));
+      fs.writeFileSync(path.join(tmpDir, 'settings.json'), '\uFEFF' + JSON.stringify({
+        enabledPlugins: { 'ecc@ecc': true, 'off-plugin@market': false },
+      }));
+
+      assert.deepStrictEqual(readInstalledPlugins(tmpDir, tmpDir), [{ name: 'ecc', version: '2.2.3' }]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

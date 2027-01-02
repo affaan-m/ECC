@@ -204,6 +204,31 @@ function runTests() {
     passed++;
   else failed++;
 
+  if (
+    test('readCurrentTask accepts a UTF-8 BOM in todo files', () => {
+      const tmpConfig = makeTempConfig();
+      const originalConfig = process.env.CLAUDE_CONFIG_DIR;
+      try {
+        process.env.CLAUDE_CONFIG_DIR = tmpConfig;
+        const todosDir = path.join(tmpConfig, 'todos');
+        fs.mkdirSync(todosDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(todosDir, 'bom-session-agent-main.json'),
+          '\uFEFF' + JSON.stringify([{ status: 'in_progress', activeForm: 'Fix BOM parsing' }]),
+          'utf8'
+        );
+
+        assert.strictEqual(readCurrentTask('bom-session'), 'Fix BOM parsing');
+      } finally {
+        if (originalConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+        else process.env.CLAUDE_CONFIG_DIR = originalConfig;
+        fs.rmSync(tmpConfig, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
   // Summary
   console.log(`\nResults: ${passed} passed, ${failed} failed\n`);
   return { passed, failed };

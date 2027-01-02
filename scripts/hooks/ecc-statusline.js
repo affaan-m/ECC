@@ -90,7 +90,7 @@ function readCurrentTask(sessionId) {
     }
     if (!latest) return '';
 
-    const todos = JSON.parse(fs.readFileSync(latest.filename, 'utf8'));
+    const todos = JSON.parse(fs.readFileSync(latest.filename, 'utf8').replace(/^\uFEFF/, ''));
     const inProgress = todos.find(t => t.status === 'in_progress');
     return inProgress?.activeForm || '';
   } catch {

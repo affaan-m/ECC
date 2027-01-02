@@ -74,5 +74,16 @@ for (const code of ['EPERM', 'EACCES', 'EBUSY']) {
   });
 }
 
+test('reads a UTF-8 BOM aliases file without discarding existing entries', () => {
+  aliases.setAlias('preserved', '/original');
+  const file = aliases.getAliasesPath();
+  fs.writeFileSync(file, '\uFEFF' + fs.readFileSync(file, 'utf8'), 'utf8');
+  assert.strictEqual(aliases.resolveAlias('preserved').sessionPath, '/original');
+  assert.strictEqual(aliases.setAlias('added', '/new').success, true);
+  const loaded = aliases.loadAliases();
+  assert.strictEqual(loaded.aliases.preserved.sessionPath, '/original');
+  assert.strictEqual(loaded.aliases.added.sessionPath, '/new');
+});
+
 console.log(`Results: Passed: ${passed}, Failed: ${failed}`);
 process.exitCode = failed ? 1 : 0;

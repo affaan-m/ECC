@@ -230,7 +230,7 @@ function pluginProjectRoot(workspace) {
 function pluginEnablement(files) {
   return files.reduce((enabled, file) => {
     try {
-      const value = JSON.parse(fs.readFileSync(file, 'utf8')).enabledPlugins;
+      const value = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')).enabledPlugins;
       return value && typeof value === 'object' && !Array.isArray(value) ? { ...enabled, ...value } : enabled;
     } catch { return enabled; /* Missing or malformed optional display settings. */ }
   }, {});
@@ -248,12 +248,20 @@ function readInstalledPlugins(claudeDir, workspace) {
   try {
     const dir = claudeDir || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude');
     const installed = JSON.parse(
-      fs.readFileSync(path.join(dir, 'plugins', 'installed_plugins.json'), 'utf8')
+      fs.readFileSync(path.join(dir, 'plugins', 'installed_plugins.json'), 'utf8').replace(/^\uFEFF/, '')
     );
     const project = pluginProjectRoot(workspace);
     const normalized = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
     const enabled = pluginEnablement([path.join(dir, 'settings.json'),
       path.join(project, '.claude', 'settings.json'), path.join(project, '.claude', 'settings.local.json')]);
+    const updatedAt = entry => {
+      for (const value of [entry.lastUpdated, entry.installedAt]) {
+        if (typeof value !== 'string') continue;
+        const timestamp = Date.parse(value);
+        if (Number.isFinite(timestamp)) return timestamp;
+      }
+      return -Infinity;
+    };
     const ranks = { user: 0, project: 1, local: 2 };
     const applicable = entry => entry && typeof entry === 'object' &&
       ((!entry.scope || entry.scope === 'user') ||
@@ -265,7 +273,7 @@ function readInstalledPlugins(claudeDir, workspace) {
       if (enabled[id] === false) continue;
       const entry = (Array.isArray(entries) ? entries : [entries]).filter(applicable).sort((a, b) =>
         (ranks[b.scope || 'user'] - ranks[a.scope || 'user']) ||
-        String(b.lastUpdated || b.installedAt || '').localeCompare(String(a.lastUpdated || a.installedAt || '')) ||
+        (updatedAt(b) - updatedAt(a)) ||
         String(b.version || '').localeCompare(String(a.version || '')))[0];
       if (!entry) continue;
       plugins.push({ name: id.split('@')[0], version: entry?.version || '' });
