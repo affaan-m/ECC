@@ -196,16 +196,16 @@ function runTests() {
 
   testWithTmux('restarting the dev session does not kill a session whose name it prefixes', () => {
     // tmux resolves `-t name` to a session that name prefixes when no exact
-    // match exists, so `app` would kill `app-other`. A private TMUX_TMPDIR
-    // keeps the test off the developer's own tmux server.
+    // match exists, so `app-ecc-dev` would kill `app-ecc-dev-other`. A private
+    // TMUX_TMPDIR keeps the test off the developer's own tmux server.
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-auto-tmux-dev-'));
     const cwd = path.join(tmp, 'app');
     fs.mkdirSync(cwd);
     const env = { ...process.env, TMUX_TMPDIR: tmp };
     delete env.TMUX;
     try {
-      const fixture = spawnSync('tmux', ['new-session', '-d', '-s', 'app-other', 'sleep 60'], { env, encoding: 'utf8' });
-      assert.ok(!fixture.error && fixture.status === 0, `Could not create app-other: ${fixture.error || fixture.stderr}`);
+      const fixture = spawnSync('tmux', ['new-session', '-d', '-s', 'app-ecc-dev-other', 'sleep 60'], { env, encoding: 'utf8' });
+      assert.ok(!fixture.error && fixture.status === 0, `Could not create app-ecc-dev-other: ${fixture.error || fixture.stderr}`);
       const hook = spawnSync('node', [script], {
         cwd,
         encoding: 'utf8',
@@ -214,8 +214,8 @@ function runTests() {
       const command = JSON.parse(hook.stdout).tool_input.command;
       const restart = spawnSync('sh', ['-c', command], { cwd, env, encoding: 'utf8' });
       assert.ok(!restart.error && restart.status === 0, `Rewritten command failed: ${restart.error || restart.stderr}`);
-      const other = spawnSync('tmux', ['has-session', '-t', '=app-other'], { env });
-      assert.strictEqual(other.status, 0, 'The unrelated app-other session must survive');
+      const other = spawnSync('tmux', ['has-session', '-t', '=app-ecc-dev-other'], { env });
+      assert.strictEqual(other.status, 0, 'The unrelated app-ecc-dev-other session must survive');
     } finally {
       spawnSync('tmux', ['kill-server'], { env });
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -224,10 +224,10 @@ function runTests() {
 
   testWithTmux('restarting the dev session replaces the existing session of that exact name', () => {
     // The prefix case above would still pass if the hook stopped killing
-    // sessions at all, so here the old `app` session carries a marker variable
-    // that must be gone after the restart, while `app-other` survives. The
-    // fixture dev script keeps the replacement running, so deleting `app`
-    // without starting a new one fails the has-session check.
+    // sessions at all, so here the old `app-ecc-dev` session carries a marker
+    // variable that must be gone after the restart, while `app-ecc-dev-other`
+    // survives. The fixture dev script keeps the replacement running, so deleting
+    // `app-ecc-dev` without starting a new one fails the has-session check.
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-auto-tmux-dev-'));
     const cwd = path.join(tmp, 'app');
     fs.mkdirSync(cwd);
@@ -235,12 +235,12 @@ function runTests() {
     const env = { ...process.env, TMUX_TMPDIR: tmp };
     delete env.TMUX;
     try {
-      for (const name of ['app', 'app-other']) {
+      for (const name of ['app-ecc-dev', 'app-ecc-dev-other']) {
         const fixture = spawnSync('tmux', ['new-session', '-d', '-s', name, 'sleep 60'], { env, encoding: 'utf8' });
         assert.ok(!fixture.error && fixture.status === 0, `Could not create ${name}: ${fixture.error || fixture.stderr}`);
       }
-      const mark = spawnSync('tmux', ['set-environment', '-t', '=app', 'ECC_MARKER', 'old'], { env, encoding: 'utf8' });
-      assert.ok(!mark.error && mark.status === 0, `Could not mark app: ${mark.error || mark.stderr}`);
+      const mark = spawnSync('tmux', ['set-environment', '-t', '=app-ecc-dev', 'ECC_MARKER', 'old'], { env, encoding: 'utf8' });
+      assert.ok(!mark.error && mark.status === 0, `Could not mark app-ecc-dev: ${mark.error || mark.stderr}`);
       const hook = spawnSync('node', [script], {
         cwd,
         encoding: 'utf8',
@@ -249,12 +249,38 @@ function runTests() {
       const command = JSON.parse(hook.stdout).tool_input.command;
       const restart = spawnSync('sh', ['-c', command], { cwd, env, encoding: 'utf8' });
       assert.ok(!restart.error && restart.status === 0, `Rewritten command failed: ${restart.error || restart.stderr}`);
-      const replacement = spawnSync('tmux', ['has-session', '-t', '=app'], { env });
-      assert.strictEqual(replacement.status, 0, 'A new app session must be running after the restart');
-      const marker = spawnSync('tmux', ['show-environment', '-t', '=app', 'ECC_MARKER'], { env, encoding: 'utf8' });
-      assert.ok(marker.status !== 0 || marker.stdout.trim() !== 'ECC_MARKER=old', 'The old app session must be replaced');
-      const other = spawnSync('tmux', ['has-session', '-t', '=app-other'], { env });
-      assert.strictEqual(other.status, 0, 'The unrelated app-other session must survive');
+      const replacement = spawnSync('tmux', ['has-session', '-t', '=app-ecc-dev'], { env });
+      assert.strictEqual(replacement.status, 0, 'A new app-ecc-dev session must be running after the restart');
+      const marker = spawnSync('tmux', ['show-environment', '-t', '=app-ecc-dev', 'ECC_MARKER'], { env, encoding: 'utf8' });
+      assert.ok(marker.status !== 0 || marker.stdout.trim() !== 'ECC_MARKER=old', 'The old app-ecc-dev session must be replaced');
+      const other = spawnSync('tmux', ['has-session', '-t', '=app-ecc-dev-other'], { env });
+      assert.strictEqual(other.status, 0, 'The unrelated app-ecc-dev-other session must survive');
+    } finally {
+      spawnSync('tmux', ['kill-server'], { env });
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  testWithTmux('starting the dev server does not kill a session the user named after the project', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-auto-tmux-dev-'));
+    const cwd = path.join(tmp, 'app');
+    fs.mkdirSync(cwd);
+    const env = { ...process.env, TMUX_TMPDIR: tmp };
+    delete env.TMUX;
+    try {
+      // The pid tells the user's session from a new one that took its name.
+      const own = spawnSync('tmux', ['new-session', '-d', '-P', '-F', '#{pane_pid}', '-s', 'app', 'sleep 60'], { env, encoding: 'utf8' });
+      assert.ok(!own.error && own.status === 0, `Could not create app: ${own.error || own.stderr}`);
+      const hook = spawnSync('node', [script], {
+        cwd,
+        encoding: 'utf8',
+        input: JSON.stringify({ tool_input: { command: 'npm run dev' } }),
+      });
+      const command = JSON.parse(hook.stdout).tool_input.command;
+      const start = spawnSync('sh', ['-c', command], { cwd, env, encoding: 'utf8' });
+      assert.ok(!start.error && start.status === 0, `Rewritten command failed: ${start.error || start.stderr}`);
+      const panes = spawnSync('tmux', ['list-panes', '-a', '-F', '#{pane_pid}'], { env, encoding: 'utf8' });
+      assert.ok(panes.stdout.split('\n').includes(own.stdout.trim()), "The user's own app session must survive");
     } finally {
       spawnSync('tmux', ['kill-server'], { env });
       fs.rmSync(tmp, { recursive: true, force: true });

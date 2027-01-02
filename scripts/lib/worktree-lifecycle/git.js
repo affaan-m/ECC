@@ -126,6 +126,7 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
             head: null,
             detached: false,
             bare: false,
+            locked: false,
             isMain: worktrees.length === 0
           };
         } else if (current && line.startsWith('branch ')) {
@@ -136,6 +137,8 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
           current.detached = true;
         } else if (current && line === 'bare') {
           current.bare = true;
+        } else if (current && (line === 'locked' || line.startsWith('locked '))) {
+          current.locked = true;
         }
       }
 

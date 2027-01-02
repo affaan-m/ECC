@@ -46,7 +46,23 @@ function parseHostHeader(value) {
 
 function buildAllowedHostnames(configuredHost) {
   const set = new Set(LOOPBACK_HOSTNAMES);
-  if (configuredHost) set.add(normalizeHostname(String(configuredHost)));
+  if (configuredHost) {
+    const trimmed = String(configuredHost).trim();
+    if (trimmed) {
+      if (net.isIP(trimmed) === 6) {
+        const bracketed = normalizeHostname(`[${trimmed}]`);
+        set.add(bracketed);
+        set.add(bracketed.slice(1, -1));
+      } else {
+        const normalized = normalizeHostname(trimmed);
+        set.add(normalized);
+        if (normalized.startsWith('[') && normalized.endsWith(']')) {
+          const inner = normalized.slice(1, -1);
+          if (net.isIP(inner) === 6) set.add(inner);
+        }
+      }
+    }
+  }
   return set;
 }
 
