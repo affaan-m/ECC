@@ -417,6 +417,19 @@ test('graphDistance: direct edge is 1, two hops is 2, unreachable is Infinity', 
 });
 
 // ── collision risk channels ──
+test('collisionRisk: repeated file entries preserve the strongest overlap in either order', () => {
+  // The second edit uses an equivalent path but touches unrelated lines.
+  const hit = { path: 'src/a.js', lines: [[1, 3]], weight: 0.75 };
+  const miss = { path: './src/a.js', lines: [[20, 25]] };
+  // Compare a whole sequence of edits to one matching range.
+  const single = { files: [{ path: 'src/a.js', lines: [[2, 2]] }] };
+  for (const files of [[hit, miss], [miss, hit]]) {
+    // Neither argument order nor edit order should change the overlap.
+    assert.strictEqual(collisionRisk(single, { files }).channels.overlap, 0.75);
+    assert.strictEqual(collisionRisk({ files }, single).channels.overlap, 0.75);
+  }
+});
+
 test('collisionRisk: two agents editing the SAME file ⇒ high risk', () => {
   // Whole-file edits to the same file (no line info) ⇒ full overlap.
   const a = { agentId: 'a', files: [{ path: 'src/api/users.js' }] };
