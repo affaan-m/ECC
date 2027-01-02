@@ -185,6 +185,12 @@ test('exec -a sets argv0: the program is the word after its value', () => {
   assert.strictEqual(messageText('exec -a name git commit -m "fix: a"'), '"fix: a"');
   assert.strictEqual(messageText('exec -cl git commit -m "fix: a"'), '"fix: a"');
   assert.strictEqual(findCommitMessage('exec -a git echo commit -m x'), null);
+  // -a may end a cluster (-ca, -la) and take the next word, or have its value attached.
+  for (const options of ['-ca name', '-la name', '-cla name', '-aname', '-acl']) {
+    assert.strictEqual(messageText(`exec ${options} git commit -m "fix: a"`), '"fix: a"', options);
+  }
+  assert.strictEqual(findCommitMessage('exec -ca git echo commit -m x'), null);
+  assert.strictEqual(messageText('env -iu HOME git commit -m "fix: a"'), '"fix: a"');
 });
 
 test('env -S splits its payload into arguments, and the words after it follow them', () => {
@@ -232,6 +238,7 @@ test('substitutions run in an unquoted here-document, in backquotes and in ${...
   assert.strictEqual(messageText('cat <<EOF\nE\\\nOF\ngit commit -m "fix: a"\nEOF'), '"fix: a"\nEOF');
   assert.strictEqual(findCommitMessage("cat <<'EOF'\n$(git commit -m \"x\")\nEOF"), null);
   assert.strictEqual(findCommitMessage("cat <<'EOF'\nE\\\nOF\ngit commit -m x\nEOF"), null);
+  assert.strictEqual(messageText(': <<OUT "$(cat <<IN\nbody\nIN\n)"\nignored\nOUT\ngit commit -m "fix: a"'), '"fix: a"');
   assert.strictEqual(findCommitMessage('cat <<`git commit -m Bad.`\nx\n`git commit -m Bad.`'), null);
   assert.strictEqual(messageText('echo `git commit -m "fix: a"`'), '"fix: a"`');
   assert.strictEqual(messageText('echo ${u:-$(git commit -m "fix: a")}'), '"fix: a")}');

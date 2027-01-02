@@ -107,6 +107,10 @@ test('an unquoted here-document runs its substitutions, a quoted one does not', 
   }
 });
 
+test('a here-document opened in a substitution does not read the body of one opened before it', () => {
+  assert.deepStrictEqual(values(': <<OUT "$(cat <<IN\nbody\nIN\n)"\nignored\nOUT\nb'), [['cat'], [':', '$(cat <<IN\nbody\nIN\n)'], ['b']]);
+});
+
 test('a here-document delimiter is not expanded, so its substitutions do not run', () => {
   assert.deepStrictEqual(values('cat <<`a -m x`\nbody\n`a -m x`\nb'), [['cat'], ['b']]);
   assert.deepStrictEqual(values('cat <<$(a)\n$(b)\n$(a)\nc'), [['b'], ['cat'], ['c']]);

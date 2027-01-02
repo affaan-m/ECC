@@ -59,15 +59,19 @@ function addCommand(state, words) {
   (state.inFunction > 0 ? state.deferred : state.commands).push(words);
 }
 
-/** Parse the commands of a $( ), <( ) or >( ) body from `from`. The index after its `)`, or -1. */
+/**
+ * Parse the commands of a $( ), <( ) or >( ) body from `from`. The index after its `)`, or -1.
+ * The body has its own pending here-documents: one opened before it is read after the outer line.
+ */
 function parseNested(state, from) {
-  const outer = state.pos;
-  const { inFunction } = state;
+  const outer = { pos: state.pos, inFunction: state.inFunction, heredocs: state.heredocs };
   state.pos = from;
+  state.heredocs = [];
   const closed = parseList(state, true);
   const end = state.pos;
-  state.pos = outer;
-  state.inFunction = inFunction;
+  state.pos = outer.pos;
+  state.inFunction = outer.inFunction;
+  state.heredocs = outer.heredocs;
   return closed ? end : -1;
 }
 

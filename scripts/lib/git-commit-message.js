@@ -124,9 +124,23 @@ function wrapperOptions(words, index, wrapper) {
       if (attached || split[0].endsWith('=')) return { payload: attached, index: i + 1 };
       return words[i + 1] && words[i + 1].value !== null ? { payload: words[i + 1].value, index: i + 2 } : null;
     }
-    if (WRAPPER_VALUE_OPTIONS[wrapper].has(option)) i++;
+    if (takesNextWord(option, WRAPPER_VALUE_OPTIONS[wrapper])) i++;
   }
   return { index: words.length };
+}
+
+/**
+ * Whether a wrapper option takes the next word as its value: a value option itself (`-a`,
+ * `--unset`), or a short-flag cluster that ends with one (`-ca`, `-iu`). One earlier in the
+ * cluster takes the rest of it instead (`-aname`).
+ */
+function takesNextWord(option, valueOptions) {
+  if (valueOptions.has(option)) return true;
+  if (!/^-[^-]/.test(option)) return false;
+  for (let index = 1; index < option.length; index++) {
+    if (valueOptions.has(`-${option[index]}`)) return index === option.length - 1;
+  }
+  return false;
 }
 
 /**
