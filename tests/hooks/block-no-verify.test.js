@@ -2344,7 +2344,23 @@ const sedCases = [
   ['e command after a newline label is scanned', "sed ':a\ne git commit --no-verify'", 2],
   ['e command after a t branch is scanned', "printf x | sed 'tX;e git commit --no-verify'", 2],
   ['plain label without following commands stays data', "sed ':a' 'git commit --no-verify'", 0],
-  ['b branch alone stays data', "sed 'bx' 'git commit --no-verify'", 0]
+  ['b branch alone stays data', "sed 'bx' 'git commit --no-verify'", 0],
+  // q/Q take an optional exit code ending at `;`, `}`, or newline, so an `e`
+  // command after `;` still executes on non-matching lines.
+  ['e command after q quit is scanned', "printf x | sed '2q;e git push --no-verify'", 2],
+  ['e command after Q quit is scanned', "printf x | sed '2Q;e git push --no-verify'", 2],
+  ['e command after braced q quit is scanned', "printf x | sed '2{q}e git push --no-verify'", 2],
+  ['plain q quit without following e stays data', "sed '2q' 'git commit --no-verify'", 0],
+  ['comment after q quit stays data even with semicolon', "sed '2q # example; e git push --no-verify' file", 0],
+  // Delimiters inside regex bracket expressions [...] do not end the pattern.
+  ['s///e with delimiter inside bracket expression is scanned', "printf / | sed 's/[/]/git push --no-verify/e'", 2],
+  ['s///e with leading ] and delimiter inside bracket expression is scanned', "printf / | sed 's/[]/]/git push --no-verify/e'", 2],
+  ['s///e with POSIX character class and delimiter inside [...] is scanned', "printf / | sed 's/[[:digit:]/]/git push --no-verify/e'", 2],
+  ['s/// with spaced e flag and bracket expression is scanned', "printf / | sed 's/[/]/$(git push --no-verify)/ e'", 2],
+  ['s/// with tab-separated g and e flags is scanned', "printf / | sed 's/[/]/$(git push --no-verify)/g\te'", 2],
+  ['regex address with bracket expression and spaced s/// e flag is scanned', "printf / | sed '/[/]/s/./$(git push --no-verify)/ e'", 2],
+  ['regex address with delimiter inside bracket expression is scanned', "printf / | sed '/[/]/e git push --no-verify'", 2],
+  ['non-executing s/// with delimiter inside bracket expression stays data', "sed 's/[/]/x/' 'git commit --no-verify'", 0]
 ];
 for (const [name, command, expected] of sedCases) {
   if (test(`sed model ${name}`, () => {
