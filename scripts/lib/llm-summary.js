@@ -88,6 +88,19 @@ function* transcriptLinesBackwards(transcriptPath) {
 }
 
 /**
+ * Whether a transcript entry is Claude Code's copy of a message it sent to the
+ * API. The conversation has entries of its own, so a reader that also took
+ * these copies would see its messages and tool calls twice.
+ */
+function isApiRequestCopy(entry) {
+  return entry?.type === 'api-request-blob';
+}
+
+function isUserEntry(entry) {
+  return !isApiRequestCopy(entry) && (entry.type === 'user' || entry.message?.role === 'user');
+}
+
+/**
  * Extract the last MAX_TURNS user+assistant turns from a JSONL transcript.
  * Read only the suffix needed for those turns. Complete records spanning
  * chunks remain intact, so unusually large/non-conversation tails can still
@@ -102,7 +115,7 @@ function extractConversationText(transcriptPath) {
       let entryTurns = [];
       try {
         const entry = JSON.parse(line);
-        const isUser = entry.type === 'user' || entry.message?.role === 'user';
+        const isUser = isUserEntry(entry);
         const isAssistant = entry.type === 'assistant';
 
         if (isUser) {
@@ -260,4 +273,4 @@ function generateSessionSummary(transcriptPath, { onSkip = () => {} } = {}) {
   }
 }
 
-module.exports = { generateSessionSummary, extractConversationText, isClassifierNotice, getContextRemainingPct, getContextThreshold, getLLMModel };
+module.exports = { generateSessionSummary, extractConversationText, isApiRequestCopy, isClassifierNotice, getContextRemainingPct, getContextThreshold, getLLMModel };
