@@ -505,6 +505,112 @@ test('rejects symlink-decoy realpath escapes pointing into untrusted directory',
   }
 });
 
+test('normalizes edit_file Target/Replacement and batch Edits for GateGuard change profiling', () => {
+  const { profileChange } = require(path.join(REPO_ROOT, 'scripts', 'lib', 'gateguard-change-profile'));
+
+  const single = normalizeAntigravityToClaude({
+    conversationId: 'conv-edit-single',
+    toolCall: {
+      name: 'edit_file',
+      args: {
+        Path: '/workspace/app/src/util.js',
+        Target: '// old comment',
+        Replacement: '// new comment',
+      },
+    },
+  });
+  assert.strictEqual(single.tool_name, 'Edit');
+  assert.strictEqual(single.tool_input.old_string, '// old comment');
+  assert.strictEqual(single.tool_input.new_string, '// new comment');
+  assert.strictEqual('Target' in single.tool_input, false);
+  assert.strictEqual('Replacement' in single.tool_input, false);
+
+  const batch = normalizeAntigravityToClaude({
+    conversationId: 'conv-edit-batch',
+    toolCall: {
+      name: 'edit_file',
+      args: {
+        Path: '/workspace/app/src/util.js',
+        Edits: [
+          { Target: 'const a = 1;', Replacement: 'const a = 2;' },
+          { Target: 'const b = 3;', Replacement: 'const b = 4;' },
+        ],
+      },
+    },
+  });
+  assert.deepStrictEqual(batch.tool_input.edits, [
+    { old_string: 'const a = 1;', new_string: 'const a = 2;' },
+    { old_string: 'const b = 3;', new_string: 'const b = 4;' },
+  ]);
+  assert.strictEqual('Edits' in batch.tool_input, false);
+
+  const profile = profileChange({
+    tool: 'Edit',
+    filePath: batch.tool_input.file_path,
+    edits: batch.tool_input.edits,
+  });
+  assert.strictEqual(profile.known, true);
+  assert.strictEqual(profile.language, 'js');
+});
+
+test('normalizes legacy replace_file_content, multi_replace_file_content, write_to_file CodeContent, and create_file', () => {
+  const rep = normalizeAntigravityToClaude({
+    toolCall: {
+      name: 'replace_file_content',
+      args: {
+        TargetFile: '/workspace/app/index.js',
+        TargetContent: 'foo()',
+        ReplacementContent: 'bar()',
+      },
+    },
+  });
+  assert.strictEqual(rep.tool_input.old_string, 'foo()');
+  assert.strictEqual(rep.tool_input.new_string, 'bar()');
+  assert.strictEqual('TargetContent' in rep.tool_input, false);
+  assert.strictEqual('ReplacementContent' in rep.tool_input, false);
+
+  const multi = normalizeAntigravityToClaude({
+    toolCall: {
+      name: 'multi_replace_file_content',
+      args: {
+        TargetFile: '/workspace/app/index.js',
+        ReplacementChunks: [
+          { TargetContent: 'alpha', ReplacementContent: 'beta' },
+        ],
+      },
+    },
+  });
+  assert.deepStrictEqual(multi.tool_input.edits, [{ old_string: 'alpha', new_string: 'beta' }]);
+  assert.strictEqual('ReplacementChunks' in multi.tool_input, false);
+
+  const legacyWrite = normalizeAntigravityToClaude({
+    toolCall: {
+      name: 'write_to_file',
+      args: {
+        TargetFile: '/workspace/app/new.js',
+        CodeContent: 'export const ok = true;',
+      },
+    },
+  });
+  assert.strictEqual(legacyWrite.tool_name, 'Write');
+  assert.strictEqual(legacyWrite.tool_input.content, 'export const ok = true;');
+  assert.strictEqual('CodeContent' in legacyWrite.tool_input, false);
+
+  const created = normalizeAntigravityToClaude({
+    toolCall: {
+      name: 'create_file',
+      args: {
+        Path: '/workspace/app/created.js',
+        Content: 'console.log(1);',
+      },
+    },
+  });
+  assert.strictEqual(created.tool_name, 'Write');
+  assert.strictEqual(created.tool_input.file_path, '/workspace/app/created.js');
+  assert.strictEqual(created.tool_input.content, 'console.log(1);');
+  assert.strictEqual('Content' in created.tool_input, false);
+});
+
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
 if (failed > 0) {
   process.exit(1);
