@@ -112,7 +112,7 @@ function detectFromLockFile(projectDir = process.cwd()) {
 }
 
 /**
- * Detect package manager from package.json packageManager field
+ * Detect package manager from package.json packageManager or devEngines.packageManager
  */
 function detectFromPackageJson(projectDir = process.cwd()) {
   const packageJsonPath = path.join(projectDir, 'package.json');
@@ -121,6 +121,11 @@ function detectFromPackageJson(projectDir = process.cwd()) {
   if (content) {
     try {
       const pkg = JSON.parse(content);
+      // Follow Corepack's fallback only when the top-level declaration is absent.
+      if (pkg.packageManager === undefined) {
+        const name = pkg.devEngines?.packageManager?.name;
+        return isSupportedPackageManager(name) ? name : null;
+      }
       if (pkg.packageManager) {
         // Format: "pnpm@8.6.0" or just "pnpm"
         const pmName = pkg.packageManager.split('@')[0];
@@ -161,7 +166,7 @@ function getAvailablePackageManagers() {
  * Detection priority:
  * 1. Environment variable CLAUDE_PACKAGE_MANAGER
  * 2. Project-specific config (in .claude/package-manager.json)
- * 3. package.json packageManager field
+ * 3. package.json packageManager or devEngines.packageManager
  * 4. Lock file detection
  * 5. Global user preference (in ~/.claude/package-manager.json)
  * 6. Default to npm (no child processes spawned)
@@ -201,7 +206,7 @@ function getPackageManager(options = {}) {
     }
   }
 
-  // 3. Check package.json packageManager field
+  // 3. Check package.json packageManager or devEngines.packageManager
   const fromPackageJson = detectFromPackageJson(projectDir);
   if (fromPackageJson) {
     return {
