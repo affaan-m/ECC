@@ -32,6 +32,25 @@ function runTests() {
   // --- parseFrontmatter ---
 
   if (
+    test('nested metadata and block text cannot replace catalog fields', () => {
+      for (const indent of ['', '  ']) {
+        const header = [
+          '# catalog metadata', 'name: reviewer', 'tools: Read, Grep',
+          'metadata:', '  name: owner', '  tools: Write', 'notes: |',
+          '  model: example', 'description: Reviews changes',
+        ].map(line => indent + line);
+        const { frontmatter } = parseFrontmatter(['---', ...header, '---', 'Body'].join('\n'));
+        assert.strictEqual(frontmatter.name, 'reviewer');
+        assert.deepStrictEqual(frontmatter.tools, ['Read', 'Grep']);
+        assert.strictEqual(frontmatter.model, undefined);
+        assert.strictEqual(frontmatter.description, 'Reviews changes');
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('parseFrontmatter extracts YAML frontmatter and body', () => {
       const content = '---\nname: test-agent\ndescription: A test\ntools: ["Read", "Grep"]\nmodel: sonnet\n---\n\nBody text here.';
       const { frontmatter, body } = parseFrontmatter(content);
@@ -137,6 +156,45 @@ function runTests() {
       const body = '```\ncode here\n```\n\nActual summary sentence.';
       const summary = extractSummary(body);
       assert.strictEqual(summary, 'Actual summary sentence.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('extractSummary keeps examples and clarifications with their sentence', () => {
+      const first = 'Check manifests, e.g. package.json, i.e. the root file.';
+      assert.strictEqual(extractSummary(first + ' Then report.'), first);
+      assert.strictEqual(extractSummary('Review e.g. URLs. Next. Last.', 2), 'Review e.g. URLs. Next.');
+      for (const marker of ['**e.g.**', '_i.e._', '*E.G.*']) {
+        const example = `Check manifests, ${marker} package.json.`;
+        assert.strictEqual(extractSummary(example + ' Then report.'), example);
+      }
+      assert.strictEqual(extractSummary('Use Vue.js. Next.'), 'Use Vue.js.');
+      assert.strictEqual(
+        extractSummary('Explain the abbreviation "e.g." Then report.'),
+        'Explain the abbreviation "e.g."'
+      );
+      assert.strictEqual(
+        extractSummary('Explain the marker (i.e.) Then report.'),
+        'Explain the marker (i.e.)'
+      );
+      assert.strictEqual(
+        extractSummary('Explain the abbreviation e.g. Then report.'),
+        'Explain the abbreviation e.g.'
+      );
+      assert.strictEqual(
+        extractSummary('Recognize each marker e.g. TODO and FIXME. Then report.'),
+        'Recognize each marker e.g. TODO and FIXME.'
+      );
+      assert.strictEqual(
+        extractSummary('Recognize transition words, e.g. Next and Finally. Then report.'),
+        'Recognize transition words, e.g. Next and Finally.'
+      );
+      assert.strictEqual(
+        extractSummary('Explain the abbreviation e.g. Return findings.'),
+        'Explain the abbreviation e.g.'
+      );
     })
   )
     passed++;

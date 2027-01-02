@@ -15,9 +15,16 @@ function parseFrontmatter(content) {
   }
 
   const frontmatter = {};
+  let rootIndent;
   for (const line of match[1].split('\n')) {
+    // Only peer keys of the first mapping entry describe the agent.
+    const trimmed = line.trimStart();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const indent = line.length - trimmed.length;
     const colonIdx = line.indexOf(':');
     if (colonIdx === -1) continue;
+    rootIndent ??= indent;
+    if (indent !== rootIndent) continue;
 
     const key = line.slice(0, colonIdx).trim();
     let value = line.slice(colonIdx + 1).trim();
@@ -237,6 +244,18 @@ function extractSummary(body, maxSentences = 1) {
     let end = match.index + match[0].length;
     if (match[2] && !closers.has(end - match[2].length)) end -= match[2].length;
     if (match[1] && !closers.has(end - match[1].length)) continue;
+    // Example and clarification markers introduce the rest of this sentence,
+    // unless closing punctuation or a discourse marker starts the next sentence.
+    if (match[0][0] === '.' && end < firstParagraph.length) {
+      const prefix = firstParagraph.slice(Math.max(0, match.index - 4), match.index);
+      const hasClosingMark = /["'’”)\]]/.test(match[0]);
+      const beforeMarker = firstParagraph.slice(Math.max(0, match.index - 40), match.index);
+      const namesLiteral = /\bthe\s+(?:abbreviation|acronym|initialism)\s+(?:e\.g|i\.e)$/i.test(beforeMarker);
+      const following = firstParagraph.slice(end);
+      const startsCapitalizedSentence = /^\s*[A-Z][a-z]+(?:\s|$)/.test(following);
+      const endsLiteralSentence = namesLiteral && startsCapitalizedSentence;
+      if (!hasClosingMark && !endsLiteralSentence && /(?:^|[^a-z0-9])(?:e\.g|i\.e)$/i.test(prefix)) continue;
+    }
     sentences.push(firstParagraph.slice(start, end).trim());
     if (sentences.length === maxSentences) return sentences.join(' ');
     start = end;
