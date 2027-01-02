@@ -26,6 +26,13 @@ const {
   readSkillExecutionRecords,
 } = require('../../scripts/lib/skill-evolution/tracker');
 
+// The tests below move only the home folder. These would send their runs to the
+// developer's real log, or to Cursor's folder, instead.
+delete process.env.CLAUDE_CONFIG_DIR;
+delete process.env.ECC_AGENT_DATA_HOME;
+delete process.env.CURSOR_VERSION;
+delete process.env.CURSOR_PROJECT_DIR;
+
 let passed = 0;
 let failed = 0;
 
