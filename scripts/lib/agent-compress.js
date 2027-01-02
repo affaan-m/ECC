@@ -15,9 +15,16 @@ function parseFrontmatter(content) {
   }
 
   const frontmatter = {};
+  let rootIndent;
   for (const line of match[1].split('\n')) {
+    // Only peer keys of the first mapping entry describe the agent.
+    const trimmed = line.trimStart();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const indent = line.length - trimmed.length;
     const colonIdx = line.indexOf(':');
     if (colonIdx === -1) continue;
+    rootIndent ??= indent;
+    if (indent !== rootIndent) continue;
 
     const key = line.slice(0, colonIdx).trim();
     let value = line.slice(colonIdx + 1).trim();
