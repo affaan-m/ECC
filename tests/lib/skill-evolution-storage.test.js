@@ -32,6 +32,41 @@ function test(name, fn) {
   }
 }
 
+function checkFailedSnapshotAppend({ skillDir }, fragment) {
+  const previous = versioning.createVersion(skillDir, { timestamp: '2026-03-01T00:00:00Z' });
+  const logPath = versioning.getEvolutionLogPath(skillDir, 'amendments');
+  const priorLog = fs.readFileSync(logPath, 'utf8');
+  fs.unlinkSync(previous.path);
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '# Updated\n');
+  const appendFileSync = fs.appendFileSync;
+  const failure = new Error('Injected amendment log failure');
+  fs.appendFileSync = (file, ...args) => {
+    if (file === logPath) {
+      if (fragment) appendFileSync(file, fragment);
+      throw failure;
+    }
+    return appendFileSync(file, ...args);
+  };
+  try {
+    assert.throws(() => versioning.createVersion(skillDir), error => error === failure);
+  } finally {
+    fs.appendFileSync = appendFileSync;
+  }
+  assert.equal(fs.existsSync(previous.path), false);
+  assert.equal(fs.readFileSync(logPath, 'utf8'), priorLog + fragment);
+  const retry = versioning.createVersion(skillDir, { timestamp: '2026-03-02T00:00:00Z' });
+  assert.equal(retry.version, previous.version);
+  assert.equal(fs.readFileSync(retry.path, 'utf8'), '# Updated\n');
+  assert.ok(fs.readFileSync(logPath, 'utf8').startsWith(priorLog + fragment));
+  assert.deepEqual(versioning.getEvolutionLog(skillDir, 'amendments').map(row => row.created_at),
+    [previous.created_at, retry.created_at]);
+}
+
+test('a failed snapshot log append leaves no replacement under an old version number',
+  fixture => checkFailedSnapshotAppend(fixture, ''));
+test('a retry after a partial snapshot log append starts a new JSONL row',
+  fixture => checkFailedSnapshotAppend(fixture, '{"event":"snap'));
+
 test('snapshot creation preserves occupied directories and links plus earlier snapshots', fixture => {
   const { root, skillDir, versionsDir } = fixture;
   versioning.createVersion(skillDir);
