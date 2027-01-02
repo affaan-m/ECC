@@ -382,14 +382,24 @@ function getExecutableCandidates(command) {
   return [command, ...pathExt.split(';').filter(Boolean).map(ext => `${command}${ext.toLowerCase()}`)];
 }
 
+function isFile(candidate) {
+  try {
+    return fs.statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function resolveCommand(command) {
   if (isPathLike(command)) {
-    return getExecutableCandidates(command).find(candidate => fs.existsSync(candidate)) || null;
+    return getExecutableCandidates(command).find(isFile) || null;
   }
 
-  for (const dir of getPathEnv().split(path.delimiter).filter(Boolean)) {
+  for (const rawDir of getPathEnv().split(path.delimiter)) {
+    const dir = rawDir.trim().replace(/^"+|"+$/g, '');
+    if (!dir) continue;
     for (const candidate of getExecutableCandidates(path.join(dir, command))) {
-      if (fs.existsSync(candidate)) {
+      if (isFile(candidate)) {
         return candidate;
       }
     }
@@ -432,7 +442,14 @@ function getLinterInvocation(command, args, platform = process.platform) {
     // stay literal. Disabling delayed expansion likewise preserves exclamation
     // marks. Quotes and line controls remain invalid because they could escape
     // the quoted token boundary or create another command line.
-    const values = [command, ...args];
+    // Resolve bare .cmd/.bat names on PATH to full paths: when cmd.exe runs a
+    // quoted bare batch name found on PATH, %~dp0 inside the shim expands to
+    // cwd instead of the shim's directory (breaking npm's npx.cmd).
+    const resolvedCommand =
+      process.platform === 'win32' && !isPathLike(command)
+        ? resolveCommand(command) || command
+        : command;
+    const values = [resolvedCommand, ...args];
     for (let index = 0; index < values.length; index++) {
       environment[`${CMD_TOKEN_ENV_PREFIX}${index}`] = validateCmdToken(values[index]);
     }

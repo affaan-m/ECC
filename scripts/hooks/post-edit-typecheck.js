@@ -9,9 +9,10 @@
  * and reports only errors related to the edited file.
  */
 
-const { execFileSync } = require("child_process");
+const { spawnSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
+const { getLinterInvocation } = require("./pre-bash-commit-quality");
 
 const MAX_DIRECT_STDIN_BYTES = 16 * 1024 * 1024;
 
@@ -76,20 +77,25 @@ if (require.main === module) {
         }
 
         if (fs.existsSync(path.join(dir, "tsconfig.json"))) {
-          try {
-            // Use npx.cmd on Windows to avoid shell: true which enables command injection
-            const npxBin = process.platform === "win32" ? "npx.cmd" : "npx";
-            // Without --no-install and with no TypeScript installed, npx downloads
-            // and runs the npm package named `tsc`, which is not the compiler.
-            execFileSync(npxBin, ["--no-install", "tsc", "--noEmit", "--pretty", "false"], {
-              cwd: dir,
-              encoding: "utf8",
-              stdio: ["pipe", "pipe", "pipe"],
-              timeout: 30000,
-            });
-          } catch (err) {
+          // On Windows, .cmd shims cannot be spawned directly without cmd.exe.
+          // Route npx.cmd through getLinterInvocation so arguments pass via
+          // environment variables without shell parsing.
+          const npxBin = process.platform === "win32" ? "npx.cmd" : "npx";
+          // Without --no-install and with no TypeScript installed, npx downloads
+          // and runs the npm package named `tsc`, which is not the compiler.
+          const invocation = getLinterInvocation(
+            npxBin,
+            ["--no-install", "tsc", "--noEmit", "--pretty", "false"],
+            process.platform,
+          );
+          const result = spawnSync(invocation.command, invocation.args, {
+            ...invocation.options,
+            cwd: dir,
+            timeout: 30000,
+          });
+          if (!result.error && typeof result.status === "number" && result.status !== 0) {
             // tsc exits non-zero when there are errors — filter to edited file
-            const output = (err.stdout || "") + (err.stderr || "");
+            const output = (result.stdout || "") + (result.stderr || "");
             // Compute paths that uniquely identify the edited file.
             // tsc output uses paths relative to its cwd (the tsconfig dir),
             // so check for the relative path, absolute path, and original path.
@@ -98,7 +104,7 @@ if (require.main === module) {
             const relPath = path.relative(dir, resolvedPath);
             const candidates = new Set([filePath, resolvedPath, relPath]);
             const relevantLines = output
-              .split("\n")
+              .split(/\r?\n/)
               .filter((line) => diagnosticMatchesFile(line, candidates))
               .slice(0, 10);
 
@@ -107,7 +113,7 @@ if (require.main === module) {
                 "[Hook] TypeScript errors in " + path.basename(filePath) + ":",
               );
               relevantLines.forEach((line) => console.error(line));
-            } else if (err.status > 0 && !/error TS\d+:/.test(output)) {
+            } else if (result.status > 0 && !/error TS\d+:/.test(output)) {
               // tsc prints a code with every error. Without one, npx found no
               // TypeScript, or ran the wrong `tsc` from its cache.
               console.error(
