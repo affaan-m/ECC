@@ -93,6 +93,11 @@
       "args": ["-y", "@railway/mcp-server"],
       "description": "Railway deployments"
     },
+    "zipline": {
+      "type": "http",
+      "url": "https://zipline.fast/mcp",
+      "description": "Optional. GitHub Actions jobs on Zipline's hosted Linux runners: list runs, read job logs, rerun jobs, cancel runs, check costs and caches. Needs a Zipline account; signs in with GitHub over OAuth, no API key. 12,000 vCPU-minutes a month are free, then $0.001 per vCPU-minute. Tool arguments, such as repository names and run IDs, go to zipline.fast, and job logs come back to the connected model. Reruns, cancels and deleting caches or disks are allowed from the start; every other change is off until you turn it on in the Zipline app. Not enabled by default. Docs: https://zipline.fast/docs/mcp"
+    },
     "cloudflare-docs": {
       "type": "http",
       "url": "https://docs.mcp.cloudflare.com/mcp",
