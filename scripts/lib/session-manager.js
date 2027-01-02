@@ -425,10 +425,7 @@ function isSessionHeading(line, heading) {
  * Extract the raw body of a level-3 session section (`### <heading>`),
  * preserving original line endings and ignoring headings inside closed fences.
  */
-function extractSessionSection(content, heading) {
-  const lines = content.split(/(\r?\n)/);
-  const lineCount = Math.ceil(lines.length / 2);
-  const closedFenceLines = collectClosedFenceLines(lineCount, idx => lines[idx * 2]);
+function extractSessionSection({ lines, lineCount, closedFenceLines }, heading) {
   const boundaryPattern = /^ {0,3}#{1,3}[ \t]+/;
   let capturing = false;
   let body = '';
@@ -554,22 +551,27 @@ function parseSessionMetadata(content) {
     metadata.worktree = worktreeMatch[1].trim();
   }
 
+  const lines = content.split(/(\r?\n)/);
+  const lineCount = Math.ceil(lines.length / 2);
+  const closedFenceLines = collectClosedFenceLines(lineCount, idx => lines[idx * 2]);
+  const sections = { lines, lineCount, closedFenceLines };
+
   metadata.completed = extractChecklistItems(
-    extractSessionSection(content, 'Completed'),
+    extractSessionSection(sections, 'Completed'),
     true
   );
   metadata.inProgress = extractChecklistItems(
-    extractSessionSection(content, 'In Progress'),
+    extractSessionSection(sections, 'In Progress'),
     false
   );
 
-  const notesSection = extractSessionSection(content, 'Notes for Next Session');
+  const notesSection = extractSessionSection(sections, 'Notes for Next Session');
   if (notesSection !== null) {
     metadata.notes = notesSection.trim();
   }
 
   metadata.context = extractContextCodeBlock(
-    extractSessionSection(content, 'Context to Load')
+    extractSessionSection(sections, 'Context to Load')
   );
 
   return metadata;
