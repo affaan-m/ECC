@@ -645,6 +645,7 @@ load-bearing destructive-Bash checks keep running:
 | Variable | Default | Effect |
 |---|---|---|
 | `GATEGUARD_BASH_ROUTINE_DISABLED` | unset (gate on) | Disables the **routine-Bash** gate only. The destructive-Bash gate (`rm -rf`, `git reset --hard`, `drop table`, `dd if=`, …) is unaffected. |
+| `GATEGUARD_BASH_WRITES_DISABLED` | unset (gate on) | Stops treating a file that a Bash redirect (`>`, `>>`, `&>`, …) or `tee` writes inside the project as a first touch of that file. With the variable unset, such a file draws the same first-touch facts as Write or Edit (see `docs/gateguard/design-notes.md#shell-writes`). The destructive-Bash gate is unaffected. |
 | `GATEGUARD_EXEMPT_GLOBS` | unset (no exemptions) | Comma-separated globs; a matching Edit/Write/MultiEdit/NotebookEdit target skips first-touch fact-forcing, even when it is sensitive or hard-linked. Intended for low-import-value trees (tests, generated artifacts, scratch dirs) where "who imports this / what schema" carries no signal. |
 | `GATEGUARD_FACT_FORCE_FULL_DENIALS` | `3` | How many denials emit the full fact block before later ones condense to a single line. `0` condenses from the very first denial. |
 | `GATEGUARD_FACT_FORCE_MAX_DENIALS` | unset (no cap) | A **denial budget**: caps how many first-touch Edit/Write/MultiEdit/NotebookEdit denials a session draws. Once that many denials have been issued, further new paths pass through instead of being denied (counted in `cap_allows`, not as denials); `0` passes from the first. Prior-search credit and sibling collapse run first and never use it up, and [sensitive](#sensitive-targets) and [hard-linked](#hard-linked-targets) targets are always denied. Destructive and routine Bash stay gated. The cap is best effort when hooks run concurrently: a lost count update can add a denial, but never lets a new path through early. Opt-in: unset, or any value that is not a whole non-negative integer (surrounding spaces allowed), keeps the deny-every-new-path behaviour; a malformed value is reported once on stderr (`ignoring malformed GATEGUARD_FACT_FORCE_MAX_DENIALS=…; the denial cap is not active.`). Unlike `GATEGUARD_FACT_FORCE_FULL_DENIALS`, a **message budget** that only changes how much text a denial carries, this changes whether the operation is blocked. Condensed denials name this variable. |
@@ -654,10 +655,11 @@ load-bearing destructive-Bash checks keep running:
 | `GATEGUARD_METRICS` | unset (off) | Records one line per Edit/Write/MultiEdit/NotebookEdit/Bash/PowerShell decision in `<GATEGUARD_STATE_DIR>/metrics.jsonl` (see [Decision metrics](#decision-metrics)). Never changes a decision. |
 | `GATEGUARD_EXTERNAL_CONTRACT_QUESTION` | unset (off) | Adds a code question after the data-schema question: name what outside the repository decides the format, units, timezone or protocol semantics. Experimental: in hidden-intent trials it did not change outcomes (`docs/gateguard/question-effectiveness.md`). Never changes a decision. |
 
-`GATEGUARD_BASH_ROUTINE_DISABLED`, `GATEGUARD_METRICS` and
-`GATEGUARD_EXTERNAL_CONTRACT_QUESTION` accept `1`, `true`, `on`, `enabled`,
-`enable`, or `yes` (case- and whitespace-insensitive); any other value leaves
-the routine gate on, metrics off, and the question unasked.
+`GATEGUARD_BASH_ROUTINE_DISABLED`, `GATEGUARD_BASH_WRITES_DISABLED`,
+`GATEGUARD_METRICS` and `GATEGUARD_EXTERNAL_CONTRACT_QUESTION` accept `1`,
+`true`, `on`, `enabled`, `enable`, or `yes` (case- and whitespace-insensitive);
+any other value leaves the routine and write gates on, metrics off, and the
+question unasked.
 
 #### Decision metrics
 

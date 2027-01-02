@@ -40,6 +40,7 @@ and trivial edits) is in [change-profile.md](change-profile.md).
   [Sibling collapse](#sibling-collapse), [Same-batch siblings](#same-batch-siblings),
   [Denial cap](#denial-cap),
   [Read-only first shell command](#read-only-first-shell-command),
+  [Shell writes](#shell-writes),
   [Idle window](#idle-window), [Subagents](#subagents).
 - State and measurement: [State file is untrusted](#state-file-is-untrusted),
   [Metrics](#metrics).
@@ -89,6 +90,10 @@ and trivial edits) is in [change-profile.md](change-profile.md).
   [Read-only first shell command](#read-only-first-shell-command)). Built by
   `createReadOnlyShell()` from the hook's `quoteAwareSegments`, like the
   search evidence.
+- `scripts/lib/gateguard-shell-writes.js`: the files a Bash command writes
+  through redirects and `tee`, read statically (see
+  [Shell writes](#shell-writes)). Pure; built on `shell-split.js` and
+  `shell-substitution.js`.
 - `scripts/lib/gateguard-metrics.js`: builds, validates and appends the opt-in
   decision metrics lines (see [Metrics](#metrics)). `scripts/gateguard-report.js`
   reads them back.
@@ -626,6 +631,36 @@ question still comes before the first command that can change something.
 
 The earlier read-only git allowlist, which runs before destructive detection,
 is unchanged.
+
+## Shell writes
+
+A Bash command that writes a file through a redirect or `tee` is a first touch
+of that file, gated like Write (#4688). Without this, once the routine gate had
+passed, `cat > app/Foo.php <<'EOF'` created a source file that Write would have
+asked about, so the shortcut was open while the honest path was held back.
+
+- Targets come from `shellWriteTargets()` in `gateguard-shell-writes.js`:
+  `>`, `>>`, `>|`, `&>`, `&>>`, `<>`, `>&` to a file (not `>&2` or `>&-`), each
+  with an optional descriptor, and `tee`'s operands. Commands in `$(...)`,
+  backquotes and process substitutions count; here-document bodies do not.
+- Only targets whose text is known are gated. A word with a parameter,
+  substitution, glob, leading `~` or `$'...'` quoting is skipped, as are
+  `/dev/*` paths and, after `cd`, `pushd` or `popd`, relative paths. Other
+  writers (`cp`, `sed -i`, a script) are not recognized.
+- A target is gated only inside the project root (`CLAUDE_PROJECT_DIR`, else
+  the call's `cwd`) and outside the OS temp folder, and not when it matches
+  `GATEGUARD_EXEMPT_GLOBS`.
+- Each remaining target that is not checked goes through the same first-touch
+  flow as a Write of a missing file or an Edit of an existing one: prior-search
+  credit, sibling collapse, the denial cap and the same questions. The content
+  is not known, so no [change profile](change-profile.md#change-profile) is
+  built. A denial names the Bash hook in its recovery hint.
+- Order: destructive detection, then the routine gate (so a session's first
+  command that writes a file can draw the routine denial and then this one),
+  then the writes. The check runs when `GATEGUARD_BASH_ROUTINE_DISABLED` is set,
+  and `GATEGUARD_BASH_WRITES_DISABLED` turns it off. Subagents get only the
+  sensitive and hard-linked target denials, as for Write. PowerShell is not
+  covered.
 
 ## Idle window
 
