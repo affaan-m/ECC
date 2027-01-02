@@ -69,6 +69,10 @@ try {
   fs.rmSync(homeDir, { recursive: true, force: true });
 }
 
-if (failed) process.exit(1);
+if (failed) {
+  console.log('\nResults: Passed: 0, Failed: 1');
+  process.exit(1);
+}
 
+console.log('\nResults: Passed: 1, Failed: 0');
 console.log('\u2713 skill-run ledger follows CLAUDE_CONFIG_DIR; default and overrides unchanged');
