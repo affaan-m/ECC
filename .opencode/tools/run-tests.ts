@@ -66,7 +66,7 @@ const runTestsTool: ToolDefinition = tool({
 
     if (pattern) {
       if (testFramework === "jest") {
-        testArgs.push("--testPathPattern", pattern)
+        testArgs.push(jestPatternOption(cwd), pattern)
       } else {
         testArgs.push(pattern)
       }
@@ -138,4 +138,19 @@ async function detectTestFramework(cwd: string): Promise<string> {
   }
 
   return "unknown"
+}
+
+// Jest 30 replaced --testPathPattern with --testPathPatterns and rejects the old name.
+function jestPatternOption(cwd: string): string {
+  const packageJsonPath = path.join(cwd, "node_modules", "jest", "package.json")
+  const parent = path.dirname(cwd)
+  if (!fs.existsSync(packageJsonPath) && parent !== cwd) return jestPatternOption(parent)
+
+  try {
+    const { version } = JSON.parse(fs.readFileSync(packageJsonPath, "utf-8"))
+    return Number.parseInt(version, 10) >= 30 ? "--testPathPatterns" : "--testPathPattern"
+  } catch {
+    // No installed Jest, or its package.json cannot be read: keep the older option
+    return "--testPathPattern"
+  }
 }
