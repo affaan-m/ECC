@@ -81,9 +81,9 @@ CONFIG_DIR="$(_clv2_resolve_homunculus_dir)"
 
 # Close storage that an older version left open, including its logs and archives.
 # This runs before the early exits so that it also covers disabled observation.
-# Skipped on Windows, where chmod has no effect but a process launch is slow.
+# Skipped in Git Bash, where chmod has no effect but a process launch is slow.
 case "${OSTYPE:-}" in
-  msys*|cygwin*|win32*) ;;
+  msys*|win32*) ;;
   *) [ ! -d "$CONFIG_DIR" ] || chmod 700 "$CONFIG_DIR" || true ;;
 esac
 
