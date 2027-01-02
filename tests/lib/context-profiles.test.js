@@ -131,6 +131,41 @@ test('exact 8000 estimate passes and 8001 blocks while provider totals remain un
   });
 }));
 
+test('validation reads each skill once across profiles and targets, then reloads on the next call', context => withFixture(root => {
+  const { validate } = require('../../scripts/ci/validate-context-profiles');
+  const skill = fs.realpathSync(path.join(root, 'skills/feature/SKILL.md'));
+  const open = fs.openSync;
+  let reads = 0;
+  context.mock.method(fs, 'openSync', (file, ...args) => {
+    if (file === skill) reads++;
+    return open(file, ...args);
+  });
+
+  const first = validate(root);
+  assert.equal(reads, 1);
+  fs.appendFileSync(skill, '\nUpdated instructions.\n');
+  reads = 0;
+  assert.notEqual(validate(root).registryDigest, first.registryDigest);
+  assert.equal(reads, 1);
+}));
+
+test('validation uses the registry size when the trigger manifest omits coverage', () => withFixture(root => {
+  const { validate } = require('../../scripts/ci/validate-context-profiles');
+  write(root, 'manifests/context-packs/skill-triggers@1.json', {
+    schemaVersion: 1, triggers: { 'skill:feature': ['feature work'] },
+  });
+  const result = validate(root);
+  assert.deepEqual(result.triggerCoverage, { skills: result.skillCount, withTriggers: 1 });
+}));
+
+test('validation still compiles the full profile after the lean profile', () => withFixture(root => {
+  const { validate } = require('../../scripts/ci/validate-context-profiles');
+  update(root, 'manifests/context-profiles/full@1.json', profile => ({
+    ...profile, selection: { ...profile.selection, eager: [] },
+  }));
+  assert.throws(() => validate(root), /Profile selection and budget mode/);
+}));
+
 test('every target projects the same explicit profile selection with unobserved native support', () => withFixture(root => {
   const { loadContextRegistry } = require('../../scripts/lib/context-pack-registry');
   for (const target of loadContextRegistry({ repoRoot: root }).targets) {
