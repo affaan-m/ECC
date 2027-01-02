@@ -1,6 +1,6 @@
 'use strict';
 
-const { loadContextRegistry, projectionFor, explainContextEntry } = require('./context-pack-registry');
+const { loadContextRegistry, loadSkillTriggers, projectionFor, explainContextEntry } = require('./context-pack-registry');
 const {
   DEFAULT_REPO_ROOT, compilerDigest, createSourceReader, digestObject,
   normalizeMetadataText, stableStringify, validateSchema, validateTarget,
@@ -103,6 +103,41 @@ function compileContextProfileWithRegistry({ repoRoot = DEFAULT_REPO_ROOT, ...op
   return { registry, plan: compileContextPlan(registry, { repoRoot, ...options }) };
 }
 
+function validateContextProfiles(repoRoot = DEFAULT_REPO_ROOT) {
+  const registry = loadContextRegistry({ repoRoot });
+  const { triggers, manifest } = loadSkillTriggers({ repoRoot });
+  const known = new Set(registry.entries.map(entry => entry.id));
+  const unknown = Object.keys(triggers).filter(id => !known.has(id));
+  if (unknown.length) throw new Error(`Skill triggers reference unknown skills: ${unknown.slice(0, 3).join(', ')}`);
+  if (manifest && manifest.registryDigest && manifest.registryDigest !== registry.registryDigest) {
+    throw new Error('Skill triggers manifest is stale: regenerate with scripts/dev/generate-skill-triggers.js');
+  }
+  if (manifest && manifest.triggersDigest && digestObject(triggers) !== manifest.triggersDigest) {
+    throw new Error('Skill triggers digest mismatch: manifest was edited without updating triggersDigest');
+  }
+  for (const list of Object.values(triggers)) {
+    for (const phrase of list) {
+      if (phrase.length > 80) throw new Error(`Skill trigger exceeds 80 characters: ${phrase.slice(0, 40)}`);
+    }
+  }
+  const profiles = ['lean@1', 'full@1'];
+  for (const profileId of profiles) {
+    for (const target of registry.targets) {
+      compileContextPlan(registry, { repoRoot, profileId, target });
+    }
+  }
+  return {
+    status: 'success', skillCount: registry.entries.length,
+    profileCount: profiles.length, targetCount: registry.targets.length,
+    projectionCount: profiles.length * registry.targets.length,
+    registryDigest: registry.registryDigest, nativeCertification: 'unobserved',
+    triggerCoverage: {
+      skills: manifest ? (manifest.coverage?.skills ?? registry.entries.length) : 0,
+      withTriggers: Object.keys(triggers).length,
+    },
+  };
+}
+
 function compileContextPlan(registry, {
   repoRoot = DEFAULT_REPO_ROOT, profileId = 'lean@1', selectionMode = 'manual',
   target = 'codex', include = [], exclude = [],
@@ -145,4 +180,4 @@ function compileContextPlan(registry, {
   return plan;
 }
 
-module.exports = { compileContextProfile, compileContextProfileWithRegistry, explainContextEntry, loadContextProfile };
+module.exports = { compileContextProfile, compileContextProfileWithRegistry, explainContextEntry, loadContextProfile, validateContextProfiles };
