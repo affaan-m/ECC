@@ -3518,6 +3518,36 @@ require(script).checkHealth(JSON.stringify({tool_name:'mcp__graceClear__ping'}))
     } finally { cleanupTempDir(dir); }
   })) passed++; else failed++;
 
+  if (test('truncates .backup snapshot when serialized health state shrinks', () => {
+    const dir = createTempDir();
+    const statePath = path.join(dir, 'state.json');
+    const backupPath = `${statePath}.backup`;
+    try {
+      const env = {
+        CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure',
+        ECC_MCP_HEALTH_STATE_PATH: statePath,
+        ECC_MCP_HEALTH_BACKOFF_MS: '0'
+      };
+      const longFailure = runHook({
+        tool_name: 'mcp__shrink__ping',
+        tool_response: `503 Service Unavailable: ${'x'.repeat(240)}`
+      }, env);
+      assert.strictEqual(longFailure.code, 0, longFailure.stderr);
+      const largerSize = fs.statSync(backupPath).size;
+
+      const shortFailure = runHook({
+        tool_name: 'mcp__shrink__ping',
+        tool_response: '503'
+      }, env);
+      assert.strictEqual(shortFailure.code, 0, shortFailure.stderr);
+      const smallerSize = fs.statSync(backupPath).size;
+
+      assert.ok(smallerSize < largerSize, `expected backup snapshot to shrink (${smallerSize} < ${largerSize})`);
+      const parsed = JSON.parse(fs.readFileSync(backupPath, 'utf8'));
+      assert.strictEqual(parsed.servers.shrink.lastError, '503');
+    } finally { cleanupTempDir(dir); }
+  })) passed++; else failed++;
+
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}, Skipped: ${skipped}`);
   process.exit(failed > 0 ? 1 : 0);
 }
