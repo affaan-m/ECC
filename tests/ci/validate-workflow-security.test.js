@@ -272,6 +272,21 @@ function run() {
     assert.strictEqual(result.status, 0, result.stderr || result.stdout);
   })) passed++; else failed++;
 
+  if (test('detects installs after ANSI-C-quoted heredoc delimiters', () => {
+    const result = runValidator({
+      'ansi-c-heredoc-unsafe.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cat <<$'EOF'\n          hello\n          EOF\n          npm ci\n      - run: |\n          cat <<$'\\x45OF'\n          hello\n          EOF\n          npm ci\n`,
+    });
+    assert.notStrictEqual(result.status, 0, 'Expected validator to detect npm ci after ANSI-C-quoted heredocs');
+    assert.strictEqual((result.stderr.match(/npm ci must include --ignore-scripts/g) || []).length, 2);
+  })) passed++; else failed++;
+
+  if (test('treats ANSI-C-quoted heredoc delimiters as quoted', () => {
+    const result = runValidator({
+      'ansi-c-heredoc-body.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          cat <<$'EOF'\n          $(npm ci)\n          EOF\n`,
+    });
+    assert.strictEqual(result.status, 0, result.stderr || result.stdout);
+  })) passed++; else failed++;
+
   if (test('allows package-manager installs with lifecycle scripts disabled', () => {
     const result = runValidator({
       'safe-install.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          npm ci --ignore-scripts\n          pnpm install --ignore-scripts --no-frozen-lockfile\n          yarn install --mode=skip-build\n          bun install --ignore-scripts\n`,
@@ -470,6 +485,58 @@ function run() {
     });
     assert.notStrictEqual(result.status, 0, 'Expected both nested and then-prefixed installs to be rejected');
     assert.strictEqual((result.stderr.match(/npm ci must include --ignore-scripts/g) || []).length, 2);
+  })) passed++; else failed++;
+
+  if (test('checks installs after if and env option wrappers', () => {
+    const unsafe = runValidator({
+      'wrapped-installs.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: if npm ci; then echo done; fi\n      - run: env -i npm ci\n`,
+    });
+    assert.notStrictEqual(unsafe.status, 0, 'Expected wrapped npm installs to be rejected');
+    assert.strictEqual((unsafe.stderr.match(/npm ci must include --ignore-scripts/g) || []).length, 2);
+
+    const safe = runValidator({
+      'safe-wrapped-installs.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: if npm ci --ignore-scripts; then echo done; fi\n      - run: env -i npm ci --ignore-scripts\n`,
+    });
+    assert.strictEqual(safe.status, 0, safe.stderr || safe.stdout);
+  })) passed++; else failed++;
+
+  if (test('checks negated conditionals and env split-string installs', () => {
+    const unsafe = runValidator({
+      'negated-and-split-installs.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: if ! npm ci; then echo failed; fi\n      - run: env -S 'npm ci'\n      - run: env -S "npm ci"\n`,
+    });
+    assert.notStrictEqual(unsafe.status, 0, 'Expected negated and split-string installs to be rejected');
+    assert.strictEqual((unsafe.stderr.match(/npm ci must include --ignore-scripts/g) || []).length, 3);
+
+    const safe = runValidator({
+      'safe-negated-and-split-installs.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: if ! npm ci --ignore-scripts; then echo failed; fi\n      - run: env -S 'npm ci --ignore-scripts'\n      - run: env -S "npm ci --ignore-scripts"\n`,
+    });
+    assert.strictEqual(safe.status, 0, safe.stderr || safe.stdout);
+  })) passed++; else failed++;
+
+  if (test('checks attached and long-form env split-string installs', () => {
+    const unsafe = runValidator({
+      'attached-env-split-installs.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: env -Snpm ci\n      - run: env --split-string='npm ci'\n`,
+    });
+    assert.notStrictEqual(unsafe.status, 0, 'Expected attached env split-string installs to be rejected');
+    assert.strictEqual((unsafe.stderr.match(/npm ci must include --ignore-scripts/g) || []).length, 2);
+
+    const safe = runValidator({
+      'safe-attached-env-split-installs.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: env -Snpm ci --ignore-scripts\n      - run: env --split-string='npm ci --ignore-scripts'\n`,
+    });
+    assert.strictEqual(safe.status, 0, safe.stderr || safe.stdout);
+  })) passed++; else failed++;
+
+  if (test('uses the effective npm ignore-scripts option', () => {
+    const unsafe = runValidator({
+      'overridden-ignore-scripts.yml': `name: Unsafe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci --ignore-scripts --ignore-scripts=false\n`,
+    });
+    assert.notStrictEqual(unsafe.status, 0, 'Expected a later false npm option to override the safe flag');
+    assert.match(unsafe.stderr, /npm ci must include --ignore-scripts/);
+
+    const safe = runValidator({
+      'explicit-ignore-scripts.yml': `name: Safe\non:\n  pull_request:\njobs:\n  audit:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci --ignore-scripts=false --ignore-scripts=true\n`,
+    });
+    assert.strictEqual(safe.status, 0, safe.stderr || safe.stdout);
   })) passed++; else failed++;
 
   if (test('allows command substitutions whose install disables lifecycle scripts', () => {

@@ -76,6 +76,40 @@ const UNSAFE_INSTALL_PATTERNS = [
   },
 ];
 
+function hasSafeInstallOption(args, safeOption) {
+  const [optionName, safeValue] = safeOption.split('=');
+  let effectiveValue;
+
+  for (let index = 0; index < args.length; index++) {
+    const argument = args[index];
+    if (argument === '--') break;
+
+    if (argument === optionName) {
+      if (safeValue === undefined) {
+        effectiveValue = true;
+      } else {
+        const nextValue = args[index + 1];
+        if (nextValue !== undefined && !nextValue.startsWith('-')) {
+          effectiveValue = nextValue === safeValue;
+          index++;
+        }
+      }
+      continue;
+    }
+
+    if (argument.startsWith(`${optionName}=`)) {
+      effectiveValue = argument.slice(optionName.length + 1) === (safeValue ?? 'true');
+      continue;
+    }
+
+    if (safeValue === undefined && argument === `--no-${optionName.slice(2)}`) {
+      effectiveValue = false;
+    }
+  }
+
+  return effectiveValue === true;
+}
+
 function stripComments(source) {
   const lines = source.split(/(\r?\n)/);
   const strippedLines = lines.map(line => {
@@ -208,6 +242,98 @@ function splitShellCommandsDeep(script) {
   const commands = scan.commands.map(command => command.words.map(word => word.value));
   for (const nested of scan.nested) commands.push(...splitShellCommandsDeep(nested));
   return commands;
+}
+
+/** Split the literal argument language used by GNU env's -S option. */
+function splitEnvString(value) {
+  const words = [];
+  let word = '';
+  let quote = null;
+  let escaped = false;
+  let began = false;
+
+  const pushWord = () => {
+    if (began) words.push(word);
+    word = '';
+    began = false;
+  };
+
+  for (const char of value) {
+    if (escaped) {
+      word += char;
+      began = true;
+      escaped = false;
+      continue;
+    }
+    if (char === '\\' && quote !== "'") {
+      escaped = true;
+      began = true;
+      continue;
+    }
+    if (quote) {
+      if (char === quote) quote = null;
+      else word += char;
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+      began = true;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      pushWord();
+      continue;
+    }
+    word += char;
+    began = true;
+  }
+  if (escaped) word += '\\';
+  pushWord();
+  return words;
+}
+
+/** Include commands passed through GNU env's split-string option. */
+function splitEnvCommand(words) {
+  let commandOffset = 0;
+  while (
+    commandOffset < words.length
+    && (
+      /^[A-Za-z_][A-Za-z0-9_]*=.*/.test(words[commandOffset] || '')
+      || ['if', 'elif', 'else', 'then', 'while', 'until', 'do', '{', '!'].includes(words[commandOffset]?.toLowerCase())
+    )
+  ) commandOffset++;
+  if (words[commandOffset]?.toLowerCase() !== 'env') return [];
+
+  for (let optionOffset = commandOffset + 1; optionOffset < words.length; optionOffset++) {
+    const option = words[optionOffset];
+    if (/^[A-Za-z_][A-Za-z0-9_]*=.*/.test(option || '')) continue;
+    if (['-i', '--ignore-environment', '-0', '--null', '-v', '--debug'].includes(option)) continue;
+    if (['-u', '--unset', '-C', '--chdir'].includes(option)) {
+      optionOffset++;
+      continue;
+    }
+    if (/^--(?:unset|chdir)=/.test(option || '')) continue;
+    let splitString;
+    let trailingArgsOffset;
+    if (option === '-S' || option === '--split-string') {
+      splitString = words[optionOffset + 1] || '';
+      trailingArgsOffset = optionOffset + 2;
+    } else if (option.startsWith('--split-string=')) {
+      splitString = option.slice('--split-string='.length);
+      trailingArgsOffset = optionOffset + 1;
+    } else if (option.startsWith('-S') && option.length > 2) {
+      splitString = option.slice(2);
+      trailingArgsOffset = optionOffset + 1;
+    }
+    if (splitString !== undefined) {
+      const command = splitEnvString(splitString);
+      if (command.length) command.push(...words.slice(trailingArgsOffset));
+      return command.length ? [command] : [];
+    }
+    if (option === '--') break;
+    if (!option.startsWith('-')) break;
+  }
+  return [];
 }
 
 /** Collect job steps from a parsed GitHub Actions workflow. */
@@ -381,41 +507,68 @@ function findViolations(filePath, source) {
     if (firstLineIndex >= 0) scriptSearchOffset = firstLineIndex + firstLine.length;
     let commandSearchOffset = firstLineIndex >= 0 ? firstLineIndex : scriptSearchOffset;
     for (const words of splitShellCommandsDeep(script)) {
-      for (const installRule of UNSAFE_INSTALL_PATTERNS) {
-        let commandOffset = 0;
-        while (commandOffset < words.length) {
-          const prefix = words[commandOffset]?.toLowerCase();
-          if (
-            /^[A-Za-z_][A-Za-z0-9_]*=.*/.test(words[commandOffset] || '')
-            || ['then', 'do', '{', 'command', 'exec', 'builtin', 'nohup', 'time'].includes(prefix)
-            || /^[^\s()]+\)$/.test(words[commandOffset] || '')
-          ) {
-            commandOffset++;
-            continue;
+      const commandCandidates = [words, ...splitEnvCommand(words)];
+      for (const candidateWords of commandCandidates) {
+        for (const installRule of UNSAFE_INSTALL_PATTERNS) {
+          let commandOffset = 0;
+          while (commandOffset < candidateWords.length) {
+            const prefix = candidateWords[commandOffset]?.toLowerCase();
+            if (
+              /^[A-Za-z_][A-Za-z0-9_]*=.*/.test(candidateWords[commandOffset] || '')
+              || [
+                'if', 'elif', 'else', 'then', 'while', 'until', 'do', '{', '!',
+                'command', 'exec', 'builtin', 'nohup', 'time',
+              ].includes(prefix)
+              || /^[^\s()]+\)$/.test(candidateWords[commandOffset] || '')
+            ) {
+              commandOffset++;
+              continue;
+            }
+            if (prefix === 'env') {
+              commandOffset++;
+              while (commandOffset < candidateWords.length) {
+                const envOption = candidateWords[commandOffset];
+                if (/^[A-Za-z_][A-Za-z0-9_]*=.*/.test(candidateWords[commandOffset] || '')) {
+                  commandOffset++;
+                  continue;
+                }
+                if (['-i', '--ignore-environment', '-0', '--null', '-v', '--debug'].includes(envOption)) {
+                  commandOffset++;
+                  continue;
+                }
+                if (['-u', '--unset', '-C', '--chdir'].includes(envOption)) {
+                  commandOffset += 2;
+                  continue;
+                }
+                if (/^--(?:unset|chdir)=/.test(envOption || '')) {
+                  commandOffset++;
+                  continue;
+                }
+                if (envOption === '--') commandOffset++;
+                break;
+              }
+              continue;
+            }
+            break;
           }
-          if (prefix === 'env') {
-            commandOffset++;
-            while (/^[A-Za-z_][A-Za-z0-9_]*=.*/.test(words[commandOffset] || '')) commandOffset++;
-            continue;
-          }
-          break;
-        }
-        const commandWords = words.slice(commandOffset);
-        const matchesCommand = installRule.command.every((part, index) => {
-          const actual = commandWords[index]?.toLowerCase();
-          return Array.isArray(part) ? part.includes(actual) : part === actual;
-        });
-        if (matchesCommand && !commandWords.slice(installRule.command.length).includes(installRule.safeOption)) {
-          const expression = commandWords.slice(0, installRule.command.length).join(' ');
-          const commandIndex = cleanSource.indexOf(expression, commandSearchOffset);
-          if (commandIndex >= 0) commandSearchOffset = commandIndex + expression.length;
-          violations.push({
-            filePath,
-            event: 'dependency install scripts',
-            description: `workflow dependency installs must not run lifecycle scripts: ${installRule.description}`,
-            expression,
-            line: commandIndex >= 0 ? getLineNumber(cleanSource, commandIndex) : scriptLine,
+          const commandWords = candidateWords.slice(commandOffset);
+          const matchesCommand = installRule.command.every((part, index) => {
+            const actual = commandWords[index]?.toLowerCase();
+            return Array.isArray(part) ? part.includes(actual) : part === actual;
           });
+          const installArgs = commandWords.slice(installRule.command.length);
+          if (matchesCommand && !hasSafeInstallOption(installArgs, installRule.safeOption)) {
+            const expression = commandWords.slice(0, installRule.command.length).join(' ');
+            const commandIndex = cleanSource.indexOf(expression, commandSearchOffset);
+            if (commandIndex >= 0) commandSearchOffset = commandIndex + expression.length;
+            violations.push({
+              filePath,
+              event: 'dependency install scripts',
+              description: `workflow dependency installs must not run lifecycle scripts: ${installRule.description}`,
+              expression,
+              line: commandIndex >= 0 ? getLineNumber(cleanSource, commandIndex) : scriptLine,
+            });
+          }
         }
       }
     }
