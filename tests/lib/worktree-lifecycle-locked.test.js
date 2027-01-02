@@ -1,15 +1,13 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { test } = require('node:test');
+const { test, summary } = require('./helpers/mini-test-runner');
 
-test('cleanup keeps locked worktrees until unlocked, with and without a lock reason', t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-wl-locked-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+function checkCleanupPlan(root) {
   const repo = path.join(root, 'main');
   fs.mkdirSync(repo);
   const env = {
@@ -21,12 +19,7 @@ test('cleanup keeps locked worktrees until unlocked, with and without a lock rea
     GIT_COMMITTER_DATE: '2020-01-01T00:00:00Z'
   };
   const git = (...args) => execFileSync('git', args, { cwd: repo, env });
-  try {
-    git('init', '-q', '-b', 'main');
-  } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'EACCES') return t.skip('git unavailable');
-    throw error;
-  }
+  git('init', '-q', '-b', 'main');
   const commit = (cwd, message) => git('-C', cwd, '-c', 'user.name=Test',
     '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
     'commit', '-q', '--allow-empty', '-m', message);
@@ -52,4 +45,20 @@ test('cleanup keeps locked worktrees until unlocked, with and without a lock rea
   const unlocked = plan();
   assert.match(unlocked, /Safe to remove \(1\):\s+merged\s+-/);
   assert.match(unlocked, /Salvage first, then remove \(1\):\s+stale\s+-/);
-});
+}
+
+const { error } = spawnSync('git', ['--version'], { stdio: 'ignore' });
+if (error && (error.code === 'ENOENT' || error.code === 'EACCES')) {
+  console.log('Skipped: git unavailable');
+  summary(0, 0);
+} else {
+  const passed = test('cleanup keeps locked worktrees until unlocked, with and without a lock reason', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-wl-locked-'));
+    try {
+      checkCleanupPlan(root);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  summary(passed ? 1 : 0, passed ? 0 : 1);
+}
