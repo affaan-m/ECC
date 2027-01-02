@@ -129,8 +129,8 @@ function findFileIssues(filePath) {
         });
       }
       
-      // Check for debugger statements
-      if (/\bdebugger\b/.test(line) && !line.trim().startsWith('//') && !line.trim().startsWith('#')) {
+      // Check for debugger statements, which only JavaScript and TypeScript have
+      if (/\.[jt]sx?$/.test(filePath) && /\bdebugger\b/.test(line) && !line.trim().startsWith('//') && !line.trim().startsWith('#')) {
         issues.push({
           type: 'debugger',
           message: `debugger statement at line ${lineNum}`,
