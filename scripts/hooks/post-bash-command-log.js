@@ -92,18 +92,23 @@ function redactJwtsInChain(chain) {
 }
 
 // A name that carries a credential word anywhere (`AWS_SECRET_ACCESS_KEY`,
-// `NPM_TOKEN`, `ACCESS_TOKENS`, `--access-token`). `tokenizer` is not one.
-const CREDENTIAL_WORD = /secret|token(?!iz)|api[_-]?key|authorization|credentials?|auth\b|auth[_-]?config/i;
+// `NPM_TOKEN`, `ACCESS_TOKENS`, `--access-token`, `DB_PASSWD`, `--private_key`).
+// `tokenizer` is not one.
+const CREDENTIAL_WORD = /secret|token(?!iz)|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credentials?|auth\b|auth[_-]?config/i;
 // A plain number after a limit such as `max_tokens` or `MAX_THINKING_TOKENS`
 // is a token count, not a credential. Only names that matched CREDENTIAL_WORD
 // get here, so once secret, API key and a single token are ruled out, as in
 // `MAX_TOKENS_BOT_TOKEN`, the name has a plural `tokens`.
 function isTokenCount(name, value) {
-  return /^\d+$/.test(value) && /max/i.test(name) && !/secret|api[_-]?key|token(?!s)/i.test(name);
+  return /^\d+$/.test(value) && /max/i.test(name) && /tokens/i.test(name)
+    && !/secret|api[_-]?key|access[_-]?key|private[_-]?key|token(?!s)|passw(?:or)?d|authorization|credentials?|auth\b|auth[_-]?config/i.test(name);
 }
 // A whole name and its separator. A name starts only where a run of name
 // characters starts, so each run is scanned once and long commands stay linear.
-const ASSIGNMENT_KEY = /(?<![\w.-])([\w.-]+)(?:\s*[:=]\s*|\s+)/g;
+// Shell word-splitting whitespace (POSIX blank + newline). Nonbreaking spaces
+// (`\u00a0`) are NOT shell separators in bash, so using `[ \t\r\n]` prevents
+// password tails after `\u00a0` from escaping redaction.
+const ASSIGNMENT_KEY = /(?<![\w.-])([\w.-]+)(?:[ \t\r\n]*[:=][ \t\r\n]*|[ \t\r\n]+)/g;
 
 function isQuoteStart(text, i) {
   return text[i] === '"' || text[i] === "'" || (text[i] === '$' && text[i + 1] === "'");
@@ -135,10 +140,165 @@ function wordEnd(text, start) {
     else if (text[i] === '(') { delimiters.push(')'); i++; }
     else if (text[i] === '{' && text[i - 1] === '$') { delimiters.push('}'); i++; }
     else if (delimiters.length > 0 && text[i] === delimiters[delimiters.length - 1]) { delimiters.pop(); i++; }
-    else if (delimiters.length === 0 && (/\s/.test(text[i]) || /[;|&]/.test(text[i]))) break;
+    else if (delimiters.length === 0 && (/[ \t\r\n]/.test(text[i]) || /[;|&]/.test(text[i]))) break;
     else i++;
   }
   return Math.min(i, text.length);
+}
+
+// End of a literal data value inside a confirmed heredoc body: consumes an
+// unquoted value through the line boundary (preserving shell operators and
+// spaces inside data like `password=correct horse battery staple`), while
+// keeping quoted-value scanning clamped to the same body line.
+function dataValueEnd(text, start, bodyEnd = text.length) {
+  const limit = Math.min(bodyEnd, text.length);
+  let i = start;
+  let quote = null;
+  let escapes = false;
+  while (i < limit) {
+    if (quote === null) {
+      if (text[i] === '\n' || text[i] === '\r') break;
+      if (isQuoteStart(text, i)) {
+        const ansi = text[i] === '$';
+        quote = ansi ? "'" : text[i];
+        escapes = ansi || quote === '"';
+        i += ansi ? 2 : 1;
+        continue;
+      }
+      i++;
+    } else if (escapes && text[i] === '\\' && i + 1 < limit) {
+      i += 2;
+    } else {
+      if (text[i] === quote) quote = null;
+      i++;
+    }
+  }
+  while (i > start && (text[i - 1] === '\n' || text[i - 1] === '\r')) i--;
+  return Math.min(i, limit);
+}
+
+// Unquote a bash heredoc delimiter, preserving literal backslashes inside
+// single quotes and only unescaping bash-special characters inside double quotes.
+function unquoteHeredocDelim(raw) {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "'") {
+      const end = raw.indexOf("'", i + 1);
+      if (end < 0) {
+        out += raw.slice(i + 1);
+        break;
+      }
+      out += raw.slice(i + 1, end);
+      i = end;
+    } else if (ch === '"') {
+      i++;
+      while (i < raw.length && raw[i] !== '"') {
+        if (raw[i] === '\\' && i + 1 < raw.length && /[$`"\\]/.test(raw[i + 1])) i++;
+        out += raw[i++];
+      }
+    } else if (ch === '\\' && i + 1 < raw.length) {
+      out += raw[++i];
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function isShellWordBreak(ch) {
+  return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n'
+    || ch === ';' || ch === '|' || ch === '&' || ch === '<'
+    || ch === '>' || ch === '(' || ch === ')';
+}
+
+function advanceHeredocRange(ranges, idx, pos) {
+  while (idx < ranges.length && ranges[idx][1] <= pos) idx++;
+  const inRange = idx < ranges.length && pos >= ranges[idx][0] && pos < ranges[idx][1];
+  return { idx, range: inRange ? ranges[idx] : null };
+}
+
+function skipHeredocDelim(line, start) {
+  let i = start;
+  while (i < line.length && !isShellWordBreak(line[i])) {
+    if (isQuoteStart(line, i)) i = skipQuoted(line, i);
+    else i += line[i] === '\\' && i + 1 < line.length ? 2 : 1;
+  }
+  return i;
+}
+
+function scanHeredocHeaderLine(line, quote, pending) {
+  let i = 0;
+  let lineContinued = false;
+  let wordStart = true;
+  while (i < line.length) {
+    const ch = line[i];
+    if (quote !== null) {
+      if (quote !== "'" && ch === '\\') {
+        if (i + 1 >= line.length) { lineContinued = true; break; }
+        i += 2;
+      } else {
+        if (ch === (quote === '"' ? '"' : "'")) quote = null;
+        i++;
+      }
+    } else if (ch === '\\') {
+      if (i + 1 >= line.length) { lineContinued = true; break; }
+      wordStart = false;
+      i += 2;
+    } else if (ch === '#' && wordStart) {
+      break;
+    } else if (isQuoteStart(line, i)) {
+      quote = line[i] === '$' ? "$'" : line[i];
+      wordStart = false;
+      i += quote.length;
+    } else if (ch === '<' && line[i + 1] === '<') {
+      if (line[i + 2] === '<') { wordStart = true; i += 3; continue; }
+      i += 2;
+      const stripTabs = line[i] === '-';
+      if (stripTabs) i++;
+      while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i++;
+      const delimEnd = skipHeredocDelim(line, i);
+      if (delimEnd > i) pending.push({ stripTabs, delim: unquoteHeredocDelim(line.slice(i, delimEnd)) });
+      wordStart = delimEnd < line.length ? isShellWordBreak(line[delimEnd]) : false;
+      i = delimEnd;
+    } else {
+      wordStart = isShellWordBreak(ch);
+      i++;
+    }
+  }
+  return { quote, lineContinued };
+}
+
+function findHeredocRanges(text) {
+  const ranges = [];
+  const pending = [];
+  let pos = 0;
+  let active = null;
+  let bodyStart = -1;
+  let quote = null;
+  while (pos <= text.length) {
+    const nl = text.indexOf('\n', pos);
+    const line = text.slice(pos, nl < 0 ? text.length : nl).replace(/\r$/, '');
+    if (active) {
+      const candidate = active.stripTabs ? line.replace(/^\t+/, '') : line;
+      if (candidate === active.delim) {
+        ranges.push([bodyStart, pos]);
+        active = pending.shift() || null;
+        bodyStart = active ? (nl < 0 ? text.length : nl + 1) : -1;
+      }
+    } else {
+      const scanned = scanHeredocHeaderLine(line, quote, pending);
+      quote = scanned.quote;
+      if (pending.length > 0 && nl >= 0 && quote === null && !scanned.lineContinued) {
+        active = pending.shift();
+        bodyStart = nl + 1;
+      }
+    }
+    if (nl < 0) break;
+    pos = nl + 1;
+  }
+  if (active && bodyStart >= 0 && bodyStart < text.length) ranges.push([bodyStart, text.length]);
+  return ranges;
 }
 
 // End of a value that sits inside an enclosing quoted string, e.g.
@@ -151,7 +311,7 @@ function enclosedEnd(text, start, open) {
     // follows the quote instead, the quote state was misread; fall back to
     // redacting the whole word so nothing leaks.
     const next = text[start + 1];
-    return next === undefined || /\s/.test(next) ? start : wordEnd(text, start);
+    return next === undefined || /[ \t\r\n]/.test(next) ? start : wordEnd(text, start);
   }
   let i = start;
   while (i < text.length && text[i] !== close) i += escapes && text[i] === '\\' ? 2 : 1;
@@ -164,42 +324,162 @@ function enclosedEnd(text, start, open) {
   return joined > i + 1 ? joined : i;
 }
 
+// An empty shell assignment can occur at the start of a command, after prior
+// NAME=value assignments, or after command wrappers like `env` (never `export`).
+const SHELL_WRAPPERS = new Set(['env', 'sudo', 'command', 'exec', 'nohup']);
+const ASSIGN_PREFIX_RE = /[A-Za-z_]\w*=/y;
+const CMD_WORD_RE = /[^ \t\r\n;|&()`\\]+/y;
+
+function stepTrackerQuote(text, s) {
+  if (s.quote !== "'" && text[s.pos] === '\\') s.pos += 2;
+  else {
+    if (text[s.pos] === (s.quote === '"' ? '"' : "'")) s.quote = null;
+    s.pos++;
+  }
+}
+
+function stepTrackerSub(text, s, ch) {
+  if (ch === '`') {
+    if (s.stack.length > 0 && s.stack[s.stack.length - 1].kind === 'backtick') {
+      const frame = s.stack.pop();
+      s.prefixOk = frame.outerPrefixOk;
+      s.inAssignValue = frame.outerAssignValue;
+    } else {
+      s.stack.push({ kind: 'backtick', outerPrefixOk: s.inAssignValue, outerAssignValue: s.inAssignValue });
+      s.prefixOk = true;
+      s.inAssignValue = false;
+    }
+    s.pos++;
+  } else if (ch === '$' && text[s.pos + 1] === '(') {
+    s.stack.push({ kind: 'paren', outerPrefixOk: s.inAssignValue, outerAssignValue: s.inAssignValue });
+    s.prefixOk = true; s.inAssignValue = false; s.pos += 2;
+  } else if (ch === '(') {
+    s.stack.push({ kind: 'paren', outerPrefixOk: false, outerAssignValue: false });
+    s.prefixOk = true; s.inAssignValue = false; s.pos++;
+  } else {
+    const frame = s.stack.length > 0 && s.stack[s.stack.length - 1].kind === 'paren' ? s.stack.pop() : null;
+    s.prefixOk = frame ? frame.outerPrefixOk : false;
+    s.inAssignValue = frame ? frame.outerAssignValue : false;
+    s.pos++;
+  }
+  s.wordStart = true;
+}
+
+function stepTrackerPlain(text, s, index, ch) {
+  if (ch === ' ' || ch === '\t' || ch === '\r') { s.inAssignValue = false; s.wordStart = true; s.pos++; return; }
+  if (ch === '\n' || ch === ';' || ch === '|' || ch === '&') {
+    s.inAssignValue = false; s.prefixOk = true; s.wordStart = true; s.pos++; return;
+  }
+  if (isQuoteStart(text, s.pos)) {
+    if (!s.inAssignValue) s.prefixOk = false;
+    s.quote = text[s.pos] === '$' ? "$'" : text[s.pos];
+    s.wordStart = false; s.pos += s.quote.length; return;
+  }
+  if (s.inAssignValue || !s.prefixOk) { s.wordStart = isShellWordBreak(ch); s.pos++; return; }
+  ASSIGN_PREFIX_RE.lastIndex = s.pos;
+  const eq = ASSIGN_PREFIX_RE.exec(text);
+  if (eq && s.pos + eq[0].length <= index) { s.pos += eq[0].length; s.inAssignValue = true; s.wordStart = false; return; }
+  CMD_WORD_RE.lastIndex = s.pos;
+  const word = CMD_WORD_RE.exec(text);
+  if (word && s.pos + word[0].length <= index && SHELL_WRAPPERS.has(word[0])) {
+    s.pos += word[0].length; s.wordStart = false; return;
+  }
+  s.prefixOk = false; s.wordStart = false;
+  s.pos += word && s.pos + word[0].length <= index ? word[0].length : 1;
+}
+
+function createCommandStartTracker(text, heredocRanges = []) {
+  const s = { pos: 0, hIdx: 0, prefixOk: true, inAssignValue: false, quote: null, wordStart: true, stack: [] };
+  return function startsShellCommandAt(index) {
+    while (s.pos < index) {
+      const adv = advanceHeredocRange(heredocRanges, s.hIdx, s.pos);
+      s.hIdx = adv.idx;
+      if (adv.range) {
+        s.pos = adv.range[1]; s.hIdx++;
+        if (s.quote === null) { s.prefixOk = true; s.inAssignValue = false; s.wordStart = true; }
+        continue;
+      }
+      if (s.quote !== null) { stepTrackerQuote(text, s); continue; }
+      const ch = text[s.pos];
+      if (ch === '#' && s.wordStart) {
+        const nl = text.indexOf('\n', s.pos);
+        s.pos = nl < 0 || nl >= index ? index : nl + 1;
+        if (nl >= 0 && nl < index) { s.prefixOk = true; s.inAssignValue = false; s.wordStart = true; }
+      } else if (ch === '\\') {
+        if (text[s.pos + 1] === '\n') { s.wordStart = true; }
+        else { if (!s.inAssignValue) s.prefixOk = false; s.wordStart = false; }
+        s.pos += 2;
+      } else if (ch === '`' || ch === '(' || ch === ')' || (ch === '$' && text[s.pos + 1] === '(')) {
+        stepTrackerSub(text, s, ch);
+      } else {
+        stepTrackerPlain(text, s, index, ch);
+      }
+    }
+    return s.prefixOk && !s.inAssignValue;
+  };
+}
+
+function advanceShellQuote(text, heredocRanges, s, target) {
+  while (s.scan < target) {
+    const adv = advanceHeredocRange(heredocRanges, s.hIdx, s.scan);
+    s.hIdx = adv.idx;
+    if (adv.range) { s.scan = adv.range[1]; s.hIdx++; s.wordStart = true; s.inComment = false; s.commentOpen = null; continue; }
+    const ch = text[s.scan];
+    if (s.inComment) {
+      if (ch === '\n') { s.inComment = false; s.commentOpen = null; s.wordStart = true; s.scan++; continue; }
+      if (s.commentOpen === null) {
+        if (isQuoteStart(text, s.scan)) { s.commentOpen = ch === '$' ? "$'" : ch; s.scan += s.commentOpen.length; }
+        else s.scan += ch === '\\' && text[s.scan + 1] !== '\n' ? 2 : 1;
+      } else if (s.commentOpen !== "'" && ch === '\\') s.scan += text[s.scan + 1] !== '\n' ? 2 : 1;
+      else { if (ch === (s.commentOpen === '"' ? '"' : "'")) s.commentOpen = null; s.scan++; }
+    } else if (s.open === null) {
+      if (ch === '#' && s.wordStart) { s.inComment = true; s.commentOpen = null; s.scan++; continue; }
+      if (isQuoteStart(text, s.scan)) { s.open = ch === '$' ? "$'" : ch; s.wordStart = false; s.scan += s.open.length; }
+      else if (ch === '\\') { s.wordStart = text[s.scan + 1] === '\n'; s.scan += 2; }
+      else { s.wordStart = isShellWordBreak(ch); s.scan++; }
+    } else if (s.open !== "'" && ch === '\\') s.scan += 2;
+    else { if (ch === (s.open === '"' ? '"' : "'")) s.open = null; s.scan++; }
+  }
+}
+
 // Redact credential values in one pass, tracking the enclosing quote.
 function redactAssignments(text) {
   let out = '';
   let copied = 0;
-  let scan = 0;
-  let open = null; // '"', "'", "$'" or null
+  let matchHeredocIdx = 0;
+  const quoteState = { scan: 0, hIdx: 0, open: null, wordStart: true, inComment: false, commentOpen: null };
+  const heredocRanges = text.includes('<<') ? findHeredocRanges(text) : [];
+  const startsShellCommandAt = createCommandStartTracker(text, heredocRanges);
   ASSIGNMENT_KEY.lastIndex = 0;
   let match;
   while ((match = ASSIGNMENT_KEY.exec(text))) {
     if (!CREDENTIAL_WORD.test(match[1])) continue;
     if (match[1].toLowerCase() === 'auth' && !match[0].includes('=') && !match[0].includes(':')) continue;
-    if (!match[0].includes('=') && !match[0].includes(':') && !/password|token|authorization/i.test(match[1])) continue;
-    const authScheme = match[1].toLowerCase() === 'authorization'
+    if (!match[0].includes('=') && !match[0].includes(':') && !/passw(?:or)?d|token|authorization/i.test(match[1])) continue;
+    const password = /passw(?:or)?d/i.test(match[1]);
+    const authScheme = password ? null : match[1].toLowerCase() === 'authorization'
       ? /^\S+\s+/.exec(text.slice(match.index + match[0].length))
       : /^(?:bearer|basic|token|bot)(?:\s+|[-_](?=<REDACTED>))/i.exec(text.slice(match.index + match[0].length));
     const valueStart = match.index + match[0].length + (authScheme ? authScheme[0].length : 0);
-    while (scan < valueStart) {
-      if (open === null) {
-        if (isQuoteStart(text, scan)) {
-          open = text[scan] === '$' ? "$'" : text[scan];
-          scan += open.length;
-        } else scan += text[scan] === '\\' ? 2 : 1;
-      } else if (open !== "'" && text[scan] === '\\') scan += 2;
-      else {
-        if (text[scan] === (open === '"' ? '"' : "'")) open = null;
-        scan++;
-      }
-    }
-    const end = open === null ? wordEnd(text, valueStart) : enclosedEnd(text, valueStart, open);
+    const adv = advanceHeredocRange(heredocRanges, matchHeredocIdx, match.index);
+    matchHeredocIdx = adv.idx;
+    const heredocRange = adv.range;
+    advanceShellQuote(text, heredocRanges, quoteState, heredocRange ? heredocRange[0] : valueStart);
+    const effectiveOpen = heredocRange ? null : (quoteState.inComment ? quoteState.commentOpen : quoteState.open);
+    if (effectiveOpen === null && !heredocRange
+      && /^[A-Za-z_]\w*$/.test(match[1])
+      && match[0].slice(match[1].length).startsWith('=')
+      && /=[ \t\r\n]+$/.test(match[0]) && startsShellCommandAt(match.index)) continue;
+    const end = effectiveOpen === null
+      ? (heredocRange ? dataValueEnd(text, valueStart, heredocRange[1]) : wordEnd(text, valueStart))
+      : enclosedEnd(text, valueStart, effectiveOpen);
     if (end > valueStart && !isTokenCount(match[1], text.slice(valueStart, end))) {
       const prefix = match[1].toLowerCase() === 'authorization'
         ? `${text.slice(copied, match.index)}Authorization:`
         : match[1].toLowerCase() === '--token'
           ? `${text.slice(copied, match.index)}--token=`
-        : /password/i.test(match[1])
-          ? `${text.slice(copied, match.index)}${match[1].replace(/password/i, 'password')}${match[0].slice(match[1].length)}`
+        : password
+          ? `${text.slice(copied, match.index)}${match[1].replace(/passw(?:or)?d/i, 'password')}=`
           : text.slice(copied, valueStart);
       out += `${prefix}<REDACTED>`;
       copied = end;
@@ -211,18 +491,15 @@ function redactAssignments(text) {
 
 function sanitizeCommand(command) {
   const masked = String(command || '')
-    .replace(/\n/g, ' ')
-    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g, '<REDACTED>')
+    .replace(/-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)/g, '<REDACTED>')
     .replace(/\bsk-[A-Za-z0-9_-]{20,}/g, '<REDACTED>')
     .replace(/[A-Za-z0-9_.-]+/g, redactJwtsInChain);
   return redactAssignments(masked)
     .replace(/\bAKIA[A-Z0-9]{16}\b/g, '<REDACTED>')
     .replace(/\bASIA[A-Z0-9]{16}\b/g, '<REDACTED>')
-    .replace(/password[= ][^ ]*/gi, 'password=<REDACTED>')
-    .replace(/\bghp_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bgho_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bghs_[A-Za-z0-9_]+\b/g, '<REDACTED>')
-    .replace(/\bgithub_pat_[A-Za-z0-9_]+\b/g, '<REDACTED>');
+    .replace(/gh[pousr]_[A-Za-z0-9_]+/g, '<REDACTED>')
+    .replace(/github_pat_[A-Za-z0-9_]+/g, '<REDACTED>')
+    .replace(/\n/g, ' ');
 }
 
 // The logs hold every Bash command, so they are owner-only and size-capped:
