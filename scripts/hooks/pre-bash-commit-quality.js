@@ -42,9 +42,9 @@ function spawnWithHookDeadline(command, args, options = {}) {
   });
 }
 
-function throwIfDeadlineExceeded(result) {
+function throwIfDeadlineExceeded(result, lintResults) {
   if (result.error?.code === 'ETIMEDOUT') {
-    throw Object.assign(new Error('Hook child deadline expired'), { code: 'ETIMEDOUT' });
+    throw Object.assign(new Error('Hook child deadline expired'), { code: 'ETIMEDOUT', lintResults });
   }
 }
 
@@ -520,24 +520,31 @@ function golintSucceeded(result) {
 /**
  * Run linter on staged files
  * @param {string[]} files 
- * @param {object} [results] Completed results retained if a later linter times out
  * @returns {object} Lint results
  */
-function runLinter(files, results = { eslint: null, pylint: null, golint: null }) {
+function runLinter(files) {
   const jsFiles = files.filter(f => /\.(js|jsx|ts|tsx)$/.test(f));
   const pyFiles = files.filter(f => f.endsWith('.py'));
   const goFiles = files.filter(f => f.endsWith('.go'));
   
+  let results = {
+    eslint: null,
+    pylint: null,
+    golint: null
+  };
   // Run ESLint if available
   if (jsFiles.length > 0) {
     const eslintBin = process.platform === 'win32' ? 'eslint.cmd' : 'eslint';
     const eslintPath = path.join(process.cwd(), 'node_modules', '.bin', eslintBin);
     if (fs.existsSync(eslintPath)) {
       const result = runLinterCommand(eslintPath, jsFiles);
-      throwIfDeadlineExceeded(result);
-      results.eslint = {
-        success: result.status === 0,
-        output: commandOutput(result)
+      throwIfDeadlineExceeded(result, results);
+      results = {
+        ...results,
+        eslint: {
+          success: result.status === 0,
+          output: commandOutput(result)
+        }
       };
     }
   }
@@ -546,14 +553,15 @@ function runLinter(files, results = { eslint: null, pylint: null, golint: null }
   if (pyFiles.length > 0) {
     try {
       const pylintPath = resolveCommand('pylint');
-      if (!pylintPath) {
-        results.pylint = null;
-      } else {
+      if (pylintPath) {
         const result = runLinterCommand(pylintPath, ['--output-format=text', ...pyFiles]);
-        throwIfDeadlineExceeded(result);
-        results.pylint = {
-          success: result.status === 0,
-          output: commandOutput(result)
+        throwIfDeadlineExceeded(result, results);
+        results = {
+          ...results,
+          pylint: {
+            success: result.status === 0,
+            output: commandOutput(result)
+          }
         };
       }
     } catch (error) {
@@ -566,14 +574,15 @@ function runLinter(files, results = { eslint: null, pylint: null, golint: null }
   if (goFiles.length > 0) {
     try {
       const golintPath = resolveCommand('golint');
-      if (!golintPath) {
-        results.golint = null;
-      } else {
+      if (golintPath) {
         const result = runLinterCommand(golintPath, goFiles);
-        throwIfDeadlineExceeded(result);
-        results.golint = {
-          success: golintSucceeded(result),
-          output: commandOutput(result)
+        throwIfDeadlineExceeded(result, results);
+        results = {
+          ...results,
+          golint: {
+            success: golintSucceeded(result),
+            output: commandOutput(result)
+          }
         };
       }
     } catch (error) {
@@ -662,13 +671,14 @@ function evaluate(rawInput) {
     }
     
     // Run linter
-    const lintResults = { eslint: null, pylint: null, golint: null };
+    let lintResults = { eslint: null, pylint: null, golint: null };
     let lintError = null;
     try {
-      runLinter(toLintPaths(filesToCheck), lintResults);
+      lintResults = runLinter(toLintPaths(filesToCheck));
     } catch (error) {
       if (error.code !== 'ETIMEDOUT') throw error;
       lintError = error;
+      lintResults = error.lintResults || lintResults;
       console.error(`[Hook] Error: ${error.message}`);
     }
     
