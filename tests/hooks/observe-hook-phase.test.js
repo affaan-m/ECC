@@ -79,6 +79,7 @@ function runObserve(homeDir, { event, args = [], extraEnv = {} }) {
     env: { ...env, ...extraEnv },
   });
   assert.strictEqual(result.status, 0, result.stderr);
+  return result;
 }
 
 function findObservationFiles(dir) {
@@ -150,6 +151,24 @@ test('other users cannot reach a new observation log or one left open by an olde
   } finally {
     process.umask(previousUmask);
   }
+});
+
+test('a failed permission repair is visible without blocking the hook', homeDir => {
+  const storage = path.join(homeDir, 'homunculus');
+  const fakeBin = path.join(homeDir, 'bin');
+  fs.mkdirSync(storage, { recursive: true });
+  fs.mkdirSync(fakeBin);
+  fs.chmodSync(storage, 0o755);
+  fs.writeFileSync(path.join(storage, 'disabled'), '');
+  const fakeChmod = path.join(fakeBin, 'chmod');
+  fs.writeFileSync(fakeChmod, '#!/usr/bin/env bash\nexit 1\n', { mode: 0o755 });
+
+  const result = runObserve(homeDir, {
+    event: 'PreToolUse',
+    extraEnv: { PATH: `${fakeBin}:${process.env.PATH}` },
+  });
+  assert.match(result.stderr, /could not restrict observation storage/i);
+  assert.strictEqual(fs.statSync(storage).mode & 0o777, 0o755);
 });
 
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);

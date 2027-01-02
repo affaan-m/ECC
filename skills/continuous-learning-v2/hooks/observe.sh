@@ -84,7 +84,11 @@ CONFIG_DIR="$(_clv2_resolve_homunculus_dir)"
 # Skipped in Git Bash, where chmod has no effect but a process launch is slow.
 case "${OSTYPE:-}" in
   msys*|win32*) ;;
-  *) [ ! -d "$CONFIG_DIR" ] || chmod 700 "$CONFIG_DIR" || true ;;
+  *)
+    if [ -d "$CONFIG_DIR" ] && ! chmod 700 "$CONFIG_DIR"; then
+      printf '%s\n' '[observe] Could not restrict observation storage to owner-only permissions; existing logs may remain readable.' >&2
+    fi
+    ;;
 esac
 
 # Skip if disabled (check both default and CLV2_CONFIG-derived locations)
