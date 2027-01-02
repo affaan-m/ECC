@@ -130,6 +130,15 @@ def test_malformed_tool_arguments_are_kept() -> None:
     assert output.tool_calls == [ToolCall(id="call_1", name="search", arguments={"raw": "{not-json"})]
 
 
+
+@pytest.mark.parametrize("raw", ['{"score": NaN}', '{"score": Infinity}', '{"score": 1e400}'])
+def test_non_finite_tool_arguments_are_kept_raw(raw: str) -> None:
+    provider, _ = _provider(_response(content=None, tool_calls=[_call(raw)]))
+
+    output = provider.generate(LLMInput(messages=[Message(role=Role.USER, content="hi")]))
+
+    assert output.tool_calls == [ToolCall(id="call_1", name="search", arguments={"raw": raw})]
+
 async def test_agent_returns_reasoning_with_the_tool_result() -> None:
     provider, requests = _provider(
         _response(content=None, reasoning_content="look it up", tool_calls=[_call('{"query": "ecc"}')]),
