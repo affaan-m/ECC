@@ -845,7 +845,13 @@ function invokesContainerResult(prefix, options = {}) {
   const isForeachLoopHeader = Boolean(options.groupingExpression) &&
     pipelineStart === -1 &&
     /^foreach$/i.test(pipelineCommand);
-  return /(?:^|\s)(?:&|\.)\s*$/.test(clause) ||
+  const compactDotAssignment = clause.match(/^(.+?)(?:\+=|-=|\*=|\/=|%=|=)\.\s*$/);
+  const assignmentInvokesDot = compactDotAssignment && isAssignmentTarget(compactDotAssignment[1].trim());
+  const lastParameter = pipelineCommand.match(/(?:^|\s)-([a-z][a-z-]*)(?::\s*)?$/i)?.[1].toLowerCase();
+  const dataArgument = lastParameter && ('argumentlist'.startsWith(lastParameter) || lastParameter === 'args');
+  const consumesLiteralBlock = !options.groupingExpression && !dataArgument &&
+    /^start-threadjob(?:\s|$)/i.test(pipelineCommand);
+  return consumesLiteralBlock || assignmentInvokesDot || /(?:^|\s)(?:&|\.)\s*$/.test(clause) ||
     /\.\s*(?:foreach|where)\s*$/i.test(clause) ||
     /-(?:action|begin|command|end|expression|filter|initializationscript|parallel|process|scriptblock)(?:\s*:\s*)?$/i.test(clause) ||
     (!isForeachLoopHeader &&
@@ -1389,13 +1395,26 @@ function recordContainer(scan, container, group, index) {
   const invokedAfter = isInvokedAfterContainer(scan.input, group.end);
   queueContainerBody(scan, container, group, { prefix, invokesContainer, invokedAfter });
   maskRange(scan.masked, index, group.end);
-
   const resolvedCommand = resolveContainerCommand(scan, container, group, { prefix, invokesContainer });
+  // The block was already queued. Its arguments must stay data in the outer
+  // pass, so replace the invocation with an inert, nonempty quoted value.
+  const dotInvokesCallback = /\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/i.test(group.body);
+  const dotInvokedBlock = (container.isScriptBlock || (container.isGroupingExpression && !resolvedCommand)) &&
+    !dotInvokesCallback && /(?:^|[\s=])\.\s*$/.test(currentClause(prefix));
+  if (dotInvokedBlock) {
+    let operator = index - 1;
+    while (operator >= 0 && /[\s`]/.test(scan.input[operator])) operator -= 1;
+    if (scan.input[operator] === '.') {
+      scan.masked[operator] = ' ';
+      scan.masked[index] = "'script-block'";
+    }
+  }
+
   if (resolvedCommand) {
     scan.masked[index] = resolvedCommand;
     if (!withinDoubleQuote) appendContainerContext(scan, resolvedCommand);
   } else if (container.isScriptBlock) {
-    if (invokesContainer) {
+    if (invokesContainer && !dotInvokedBlock) {
       scan.context = prefix;
     } else {
       resetContainerContext(scan);
@@ -1657,16 +1676,23 @@ function parseStatements(input) {
   return parser.statements;
 }
 
-function maskQuotedStrings(input) {
+// An unquoted escape leaves one character for two, so the result can be
+// shorter than its source. `offsets`, when given, receives the source index
+// of every character written.
+function maskQuotedStrings(input, offsets = null) {
   let output = '';
   let quote = null;
+  const write = (text, index) => {
+    output += text;
+    if (offsets) for (let count = 0; count < text.length; count += 1) offsets.push(index);
+  };
 
   for (let index = 0; index < input.length; index += 1) {
     const char = input[index];
     if (quote === "'") {
-      output += ' ';
+      write(' ', index);
       if (char === "'" && input[index + 1] === "'") {
-        output += ' ';
+        write(' ', index);
         index += 1;
       } else if (char === "'") {
         quote = null;
@@ -1675,27 +1701,38 @@ function maskQuotedStrings(input) {
     }
     if (char === '`') {
       if (index + 1 < input.length) {
-        output += quote ? '  ' : input[index + 1];
+        write(quote ? '  ' : input[index + 1], index);
         index += 1;
       } else {
-        output += quote ? ' ' : '`';
+        write(quote ? ' ' : '`', index);
       }
       continue;
     }
     if (quote === '"') {
-      output += ' ';
+      write(' ', index);
       if (char === '"') quote = null;
       continue;
     }
     if (char === "'" || char === '"') {
       quote = char;
-      output += ' ';
+      write(' ', index);
       continue;
     }
-    output += char;
+    write(char, index);
   }
 
   return output;
+}
+
+/**
+ * Dequoted text for pattern scans, with the source offset of each of its
+ * characters so a match can be related to container offsets in the source.
+ */
+function maskQuotedSource(input) {
+  const offsets = [];
+  const text = maskQuotedStrings(input, offsets);
+  offsets.push(input.length);
+  return { text, offsets };
 }
 
 function decodeUtf16LeBase64(value) {
@@ -1799,12 +1836,20 @@ function registerDeferredFunction(state, definition) {
   }
 }
 
-function registerDeferredBindings(state, definitions, outer) {
+function registerDeferredBindings(state, definitions, unquoted, source) {
   const events = definitions.map(definition => ({ type: 'definition', index: definition.index, definition }));
   const rootAssignment = /(?:^|[;\r\n])\s*(\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*)\s*=/g;
   let match;
-  while ((match = rootAssignment.exec(outer)) !== null) {
-    events.push({ type: 'assignment', index: match.index, name: match[1].toLowerCase() });
+  while ((match = rootAssignment.exec(unquoted.text)) !== null) {
+    // A decoded escaped separator belongs to an argument, not a new binding.
+    let hasSourceSeparator = !/^[;\r\n]/.test(match[0]);
+    for (let index = 0; index < match[0].length && !hasSourceSeparator; index += 1) {
+      if (/[;\r\n]/.test(match[0][index]) && /[;\r\n]/.test(source[unquoted.offsets[match.index + index]])) {
+        hasSourceSeparator = true;
+      }
+    }
+    if (!hasSourceSeparator) continue;
+    events.push({ type: 'assignment', index: unquoted.offsets[match.index], name: match[1].toLowerCase() });
   }
   events.sort((left, right) => left.index - right.index);
   for (const event of events) {
@@ -1820,6 +1865,24 @@ function registerDeferredBindings(state, definitions, outer) {
         state.deferredFunctions.delete(binding);
       }
     }
+  }
+  recordDeferredFunctionInvocations(state, definitions, unquoted);
+}
+
+function recordDeferredFunctionInvocations(state, definitions, unquoted) {
+  const counts = new Map();
+  for (const definition of definitions) {
+    if (!definition.functionName.startsWith('__class__:')) {
+      counts.set(definition.functionName, (counts.get(definition.functionName) || 0) + 1);
+    }
+  }
+  const names = [...counts].filter(([, count]) => count > 1).map(([name]) => name)
+    .sort((left, right) => right.length - left.length);
+  if (names.length === 0) return;
+  const invocation = new RegExp(`(?:^|[;\\r\\n|])\\s*(?:[&\\.]\\s*)?(${names.join('|')})(?=\\s|[;\\r\\n|]|$)`, 'gi');
+  let match;
+  while ((match = invocation.exec(unquoted.text)) !== null) {
+    recordInvocation(state, match[1].toLowerCase(), unquoted.offsets[match.index]);
   }
 }
 
@@ -2304,24 +2367,26 @@ function executableSegment(tokens) {
   const first = String(tokens[0] || '');
   const inlineAssignment = first.match(/^(.+?)(\+=|-=|\*=|\/=|%=|=)(.+)$/);
   if (inlineAssignment && isAssignmentTarget(inlineAssignment[1])) {
+    const commandTokens = sliceCommandTokens(tokens, 0);
+    commandTokens[0] = inlineAssignment[3];
     return {
       firstTokenQuoted: false,
       quotedTokens: [false, ...(tokens.quotedTokens || []).slice(1)],
-      tokens: [inlineAssignment[3], ...tokens.slice(1)],
+      tokens: commandTokens,
     };
   }
   if (tokens.length >= 2 && isAssignmentTarget(first) && /^(?:=|\+=|-=|\*=|\/=|%=)$/.test(tokens[1])) {
     return {
       firstTokenQuoted: tokens.quotedTokens?.[2] === true,
       quotedTokens: (tokens.quotedTokens || []).slice(2),
-      tokens: tokens.slice(2),
+      tokens: sliceCommandTokens(tokens, 2),
     };
   }
   if (/^(?:return)$/i.test(first) && tokens.length > 1) {
     return {
       firstTokenQuoted: tokens.quotedTokens?.[1] === true,
       quotedTokens: (tokens.quotedTokens || []).slice(1),
-      tokens: tokens.slice(1),
+      tokens: sliceCommandTokens(tokens, 1),
     };
   }
   return {
@@ -2329,6 +2394,27 @@ function executableSegment(tokens) {
     quotedTokens: tokens.quotedTokens || [],
     tokens,
   };
+}
+
+// `. command arguments` runs the command as the call operator does, in the
+// current scope. A lone dot or a path such as `.\build.ps1` is left alone.
+function dotSourcedSegment(executable) {
+  const { tokens, quotedTokens } = executable;
+  if (tokens.length < 2 || tokens[0] !== '.' || executable.firstTokenQuoted) return executable;
+  return {
+    dotSourced: true,
+    firstTokenQuoted: quotedTokens[1] === true,
+    quotedTokens: quotedTokens.slice(1),
+    tokens: sliceCommandTokens(tokens, 1),
+  };
+}
+
+function sliceCommandTokens(tokens, start) {
+  const sliced = tokens.slice(start);
+  for (const key of ['quotedTokens', 'quoteKinds', 'tokenSources', 'inlineValueQuoteKinds']) {
+    if (tokens[key]) Object.defineProperty(sliced, key, { value: tokens[key].slice(start) });
+  }
+  return sliced;
 }
 
 function newObjectClassName(tokens, quotedTokens = []) {
@@ -2488,8 +2574,8 @@ function staticAliasDefinitions(tokens, quotedTokens, state) {
 
 function scanInvokeScriptCalls(source, unquoted, depth, findings, analysis, state) {
   const pattern = /(?:\$\{executioncontext\}|\$executioncontext)\.invokecommand\.invokescript\s*\(/gi;
-  while (pattern.exec(unquoted) !== null) {
-    const argumentSource = source.slice(pattern.lastIndex);
+  while (pattern.exec(unquoted.text) !== null) {
+    const argumentSource = source.slice(unquoted.offsets[pattern.lastIndex]);
     const payload = leadingStaticStringResult(argumentSource);
     if (payload === null) {
       findings.add(RULE_IDS.DYNAMIC_EXECUTION);
@@ -2530,12 +2616,12 @@ function scanStaticDotNetCalls(unquoted, findings, state) {
 function recordInvokedBlockVariables(unquoted, state) {
   const invokedBlockVariable = /(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.(?!getnewclosure\b)[A-Za-z_][\w-]*)*)(?:\.getnewclosure\s*\(\s*\))+\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/gi;
   let invokedBlockMatch;
-  while ((invokedBlockMatch = invokedBlockVariable.exec(unquoted)) !== null) {
-    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), invokedBlockMatch.index);
+  while ((invokedBlockMatch = invokedBlockVariable.exec(unquoted.text)) !== null) {
+    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), unquoted.offsets[invokedBlockMatch.index]);
   }
   const invokedMember = /(\$\{[^}]+\}|\$(?:[A-Za-z_][\w-]*:)?[A-Za-z_][\w-]*(?:\[[^\]]+\]|\.[A-Za-z_][\w-]*)+)\.\s*(?:invoke|invokereturnasis|invokewithcontext)\s*\(/gi;
-  while ((invokedBlockMatch = invokedMember.exec(unquoted)) !== null) {
-    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), invokedBlockMatch.index);
+  while ((invokedBlockMatch = invokedMember.exec(unquoted.text)) !== null) {
+    recordInvocation(state, invokedBlockMatch[1].toLowerCase(), unquoted.offsets[invokedBlockMatch.index]);
   }
 }
 
@@ -2590,9 +2676,6 @@ function recordClassInvocations(commandName, tokens, executable, scan) {
     state.invokedVariables.add(invokedVariable[1].toLowerCase());
     recordInvocation(state, invokedVariable[1].toLowerCase());
   }
-  if (commandName === '.' && tokens[1]) {
-    recordInvocation(state, commandBasename(tokens[1]));
-  }
 }
 
 // `& $variable ...` where the variable holds a static command string.
@@ -2604,8 +2687,10 @@ function scanCallOperatorReference(tokens, upstreamTokens, scan) {
   if (commandValue === undefined) {
     findings.add(RULE_IDS.DYNAMIC_EXECUTION);
   } else if (POWERSHELL_COMMANDS.has(commandBasename(commandValue))) {
+    const commandTokens = sliceCommandTokens(tokens, 0);
+    commandTokens[0] = commandValue;
     scanNestedPowerShell(
-      [commandValue, ...tokens.slice(1)],
+      commandTokens,
       scan.depth,
       findings,
       scan.analysis,
@@ -2668,10 +2753,11 @@ function scanCommandFamily(commandName, tokens, upstreamTokens, scan) {
 function scanStatementSegment(statement, index, scan) {
   const { findings, state } = scan;
   const segmentTokens = statement[index];
-  const executable = executableSegment(segmentTokens);
+  const executable = dotSourcedSegment(executableSegment(segmentTokens));
   const tokens = executable.tokens;
   if (tokens.length === 0) return null;
-  if (executable.firstTokenQuoted && !segmentTokens.invokedByCallOperator) return null;
+  const invokedByOperator = segmentTokens.invokedByCallOperator || executable.dotSourced === true;
+  if (executable.firstTokenQuoted && !invokedByOperator) return null;
 
   const commandName = commandBasename(tokens[0]);
   recordInvocation(state, commandName);
@@ -2683,7 +2769,7 @@ function scanStatementSegment(statement, index, scan) {
   if (tokens.some(token => commandBasename(token) === DYNAMIC_EXECUTION_MARKER)) {
     findings.add(RULE_IDS.DYNAMIC_EXECUTION);
   }
-  if (segmentTokens.invokedByCallOperator) {
+  if (invokedByOperator) {
     scanCallOperatorReference(tokens, statement[index - 1], scan);
   }
   scanCommandFamily(commandName, tokens, statement[index - 1], scan);
@@ -2734,9 +2820,9 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   if (collectStaticScalarAssignments(withoutComments, state) && pastSharedBudget) {
     findings.add(RULE_IDS.SCAN_DEPTH_EXCEEDED);
   }
-  const unquoted = maskQuotedStrings(withoutComments);
+  const unquoted = maskQuotedSource(withoutComments);
   scanInvokeScriptCalls(withoutComments, unquoted, depth, findings, analysis, state);
-  scanStaticDotNetCalls(unquoted, findings, state);
+  scanStaticDotNetCalls(unquoted.text, findings, state);
   for (const payload of hereStringExpressions) {
     addNestedScan(payload, depth, findings, analysis, { executeBareScriptBlocks: true }, state);
   }
@@ -2748,7 +2834,7 @@ function scanPowerShell(command, depth, findings, analysis = null, options = {},
   });
   registerDeferredBindings(state, deferredFunctions.map(definition => ({
     ...definition, depth, blockDepth: blockDepth + 1
-  })), unquoted);
+  })), unquoted, withoutComments);
   recordInvokedBlockVariables(unquoted, state);
   for (const entry of bodies) {
     if (entry.isScriptBlock) {

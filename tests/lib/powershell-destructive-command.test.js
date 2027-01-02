@@ -566,6 +566,14 @@ test('classifies invoked functions and filters across executable containers', ()
   for (const command of commands) expectRules(command, [RULES.REMOVE_FORCE]);
 });
 
+test('uses the function definition active at each call site', () => {
+  expectRules(
+    'function wipe { Remove-Item -Recurse -Force C:/tmp/demo }; wipe; function wipe { Get-Content C:/tmp/demo }',
+    [RULES.REMOVE_RECURSE, RULES.REMOVE_FORCE]
+  );
+  expectSafe('function wipe { Remove-Item -Recurse -Force C:/tmp/demo }; function wipe { Get-Content C:/tmp/demo }; wipe');
+});
+
 test('distinguishes foreach statements from the pipeline alias', () => {
   for (const command of [
     "foreach ($r in 'aaaaaaaaaaaaa') { $r }",
@@ -653,11 +661,73 @@ test('classifies invoked static script-block variables but leaves assignments in
   }
 });
 
+test('scans the command that the dot operator runs', () => {
+  for (const command of [
+    '. Remove-Item -Force C:/tmp/demo',
+    ". 'Remove-Item' -Force C:/tmp/demo",
+    "$command = 'Remove-Item'\n. $command -Force C:/tmp/demo",
+    '$result = . Remove-Item -Force C:/tmp/demo',
+    '. pwsh -Command "Remove-Item -Force C:/tmp/demo"',
+    'function Clear-Demo { Remove-Item -Force C:/tmp/demo }\n. Clear-Demo',
+    '$block = { Remove-Item -Force C:/tmp/demo }\n. $block',
+  ]) expectRules(command, [RULES.REMOVE_FORCE]);
+  expectRules('. cmd /c rd /s /q C:\\tmp\\demo', [RULES.CMD_RECURSIVE_DELETE]);
+  for (const command of ['. $unknown', '. $unknown 1', '$result = . $unknown']) {
+    expectRules(command, [RULES.DYNAMIC_EXECUTION]);
+  }
+  for (const command of [
+    '. ./setup.ps1 -Verbose',
+    '. .\\profile.ps1',
+    '.\\build.ps1 -Clean',
+    '$block = { Get-Date }\n. $block',
+    'function Show-Date { Get-Date }\n. Show-Date',
+  ]) expectSafe(command);
+});
+
 test('classifies static command results reached through the call operator', () => {
   expectRules("& ('Remove-Item') -Force C:/tmp/demo", [RULES.REMOVE_FORCE]);
   expectRules("& $('Remove-Item') -Force C:/tmp/demo", [RULES.REMOVE_FORCE]);
   expectRules("& (('Remove-Item')) -Force C:/tmp/demo", [RULES.REMOVE_FORCE]);
   expectRules("& $(( 'Remove-Item')) -Force C:/tmp/demo", [RULES.REMOVE_FORCE]);
+});
+
+test('escaped statement separators do not invalidate live script-block bindings', () => {
+  for (const escape of ['`; ', '`\n']) {
+    const prefix = `Write-Host ${'`a'.repeat(60)}; $b = { Remove-Item -Force C:/tmp/demo }; `;
+    expectRules(`${prefix}Write-Host ${escape}$b = 0; [void]$b.GetNewClosure().Invoke()`, [RULES.REMOVE_FORCE]);
+  }
+  expectRules('$b = { Remove-Item -Force C:/tmp/demo }; Write-Host `;\n$b = 0; & $b', [RULES.DYNAMIC_EXECUTION]);
+  expectSafe('$b = { Remove-Item -Force C:/tmp/demo }; $b = { Get-Date }; [void]$b.GetNewClosure().Invoke()');
+});
+
+test('dot invocation preserves child quoting and literal-block arguments', () => {
+  expectSafe(". pwsh -Command 'Write-Output $PSVersionTable.PSVersion'");
+  expectSafe("$shell='pwsh'; . $shell -Command 'Write-Output $PSVersionTable.PSVersion'");
+  expectRules('. { param($cb); [void]$cb.Invoke() } { Remove-Item -Force C:/tmp/demo }', [RULES.REMOVE_FORCE]);
+  expectSafe('. ({ Get-Date }) Clear-Disk');
+  expectSafe(". pwsh -Command:'Write-Output $env:PATH'");
+  expectSafe("$result = . pwsh -Command 'Write-Output $env:PATH'");
+  expectSafe("$result=. pwsh -Command 'Write-Output $env:PATH'");
+  expectSafe('. { Get-Date } $value');
+  expectSafe('. { Get-Date } $(Get-Date)');
+  expectSafe('. { Get-Date } Clear-Disk');
+  expectSafe('. { } Clear-Disk');
+  expectSafe('$result = . { Get-Date } $value');
+  expectSafe('$result=. { Get-Date } Clear-Disk');
+  expectSafe('Write-Host name=. { Remove-Item -Force C:/tmp/demo }');
+  expectRules('. { Remove-Item -Force C:/tmp/demo } $value', [RULES.REMOVE_FORCE]);
+  expectRules('$result=. { Remove-Item -Force C:/tmp/demo }', [RULES.REMOVE_FORCE]);
+  expectRules('$result=. ($unknown)', [RULES.DYNAMIC_EXECUTION]);
+  expectRules("$result=. ('Remove-Item') -Force C:/tmp/demo", [RULES.REMOVE_FORCE]);
+  expectRules('. { Get-Date } $(Remove-Item -Force C:/tmp/demo)', [RULES.REMOVE_FORCE]);
+  expectRules('. { Get-Date } Clear-Disk; Remove-Item -Force C:/tmp/demo', [RULES.REMOVE_FORCE]);
+});
+
+test('distinguishes Start-ThreadJob script blocks from argument data', () => {
+  expectRules('Start-ThreadJob -ArgumentList 1 { Clear-Content C:/tmp/log.txt }', [RULES.CLEAR_CONTENT]);
+  expectRules('Start-ThreadJob { Remove-Item -Force C:/tmp/demo }', [RULES.REMOVE_FORCE]);
+  expectSafe('Start-ThreadJob -ScriptBlock { Get-Date } -ArgumentList { Remove-Item -Force C:/tmp/demo }');
+  expectSafe('Start-ThreadJob -ArgumentList { Remove-Item -Force C:/tmp/demo } -ScriptBlock { Get-Date }');
 });
 
 test('classifies assignments, hashtables, and multiline executable blocks', () => {
@@ -1422,6 +1492,39 @@ test('scans many sibling executable containers within the hook time budget', () 
   const started = Date.now();
   expectRules(command, [RULES.REMOVE_FORCE]);
   assert.ok(Date.now() - started < 4000, 'sibling containers should remain bounded');
+});
+
+test('keeps offsets aligned after characters outside the Basic Multilingual Plane', () => {
+  for (const count of [1, 2, 5, 8, 40]) {
+    const greeting = `Write-Host '${'\u{1F600}'.repeat(count)}'`;
+    for (const command of [
+      `${greeting}\n@(1)\nRemove-Item -Force C:/tmp/demo`,
+      `${greeting}; $(Get-Date); Remove-Item -Force C:/tmp/demo`,
+      `${greeting}; if ($true) { Remove-Item -Force C:/tmp/demo }`,
+      `${greeting} # note\nRemove-Item -Force C:/tmp/demo`,
+      `${greeting}\n$text = @'\nnote\n'@\nRemove-Item -Force C:/tmp/demo`,
+    ]) expectRules(command, [RULES.REMOVE_FORCE]);
+    expectSafe(`${greeting}\n@(1)\nGet-Date # Remove-Item -Force C:/tmp/demo`);
+  }
+});
+
+test('keeps offsets aligned after unquoted backtick escapes', () => {
+  for (const count of [1, 4, 60]) {
+    const escapes = `Write-Host ${'`a'.repeat(count)}`;
+    expectRules(
+      `${escapes}; $b = { Remove-Item -Force C:/tmp/demo }; [void]$b.GetNewClosure().Invoke()`,
+      [RULES.REMOVE_FORCE]
+    );
+    expectRules(
+      `${escapes}; $ExecutionContext.InvokeCommand.InvokeScript('Remove-Item -Force C:/tmp/demo')`,
+      [RULES.REMOVE_FORCE]
+    );
+    expectRules(
+      `${escapes}; $b = { Get-Date }; $b = { Remove-Item -Force C:/tmp/demo }; [void]$b.GetNewClosure().Invoke()`,
+      [RULES.REMOVE_FORCE]
+    );
+    expectSafe(`${escapes}; $b = { Get-Date }; [void]$b.GetNewClosure().Invoke()`);
+  }
 });
 
 console.log('\nBenign controls:');
