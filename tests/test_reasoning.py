@@ -12,6 +12,7 @@ from llm.providers.aiapi_network import AIAPINetworkProvider
 from llm.providers.anubis_router import AnubisRouterProvider
 from llm.providers.astraflow import AstraflowProvider
 from llm.providers.atlas import AtlasProvider
+from llm.providers.martllm import MartLLMProvider
 from llm.providers.ollama import OllamaProvider
 from llm.providers.openai import OpenAIProvider
 from llm.providers.reasoning import strip_reasoning
@@ -244,7 +245,7 @@ def test_balanced_leading_reasoning_requires_explicit_format(
     assert _ask(OllamaProvider(leading_reasoning=False)).content == content
 
 
-@pytest.mark.parametrize("provider_type", [AnubisRouterProvider, AtlasProvider, AstraflowProvider, AIAPINetworkProvider])
+@pytest.mark.parametrize("provider_type", [AnubisRouterProvider, AtlasProvider, AstraflowProvider, AIAPINetworkProvider, MartLLMProvider])
 @pytest.mark.parametrize(
     "content",
     ["<think>literal XML</think>", "<think>literal XML</think><answer>whole</answer>"],

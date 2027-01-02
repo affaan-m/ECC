@@ -19,6 +19,7 @@ from llm.providers.anubis_router import AnubisRouterProvider
 from llm.providers.astraflow import AstraflowCNProvider, AstraflowProvider
 from llm.providers.atlas import AtlasProvider
 from llm.providers.claude import ClaudeProvider
+from llm.providers.martllm import MartLLMProvider
 from llm.providers.openai import OpenAIProvider
 
 pytestmark = pytest.mark.unit
@@ -31,6 +32,7 @@ PROVIDERS = [
     AstraflowCNProvider,
     AtlasProvider,
     AIAPINetworkProvider,
+    MartLLMProvider,
 ]
 ProviderT = TypeVar("ProviderT", bound=LLMProvider)
 
