@@ -6,6 +6,7 @@ const path = require('path');
 
 const { ensureDir, log } = require('../utils');
 const { acquireSettingsLock } = require('../install/claude-settings-lock');
+const { getDefaultClaudeAgentDataHome } = require('../agent-data-home');
 
 const VALID_OUTCOMES = new Set(['success', 'failure', 'partial']);
 const VALID_FEEDBACK = new Set(['accepted', 'corrected', 'rejected']);
@@ -27,7 +28,14 @@ function getRunsFilePath(options = {}) {
     return path.resolve(options.runsFilePath);
   }
 
-  return path.join(resolveHomeDir(options.homeDir), '.claude', 'state', 'skill-runs.jsonl');
+  if (options.homeDir) {
+    return path.join(resolveHomeDir(options.homeDir), '.claude', 'state', 'skill-runs.jsonl');
+  }
+
+  // #4691: the ledger has to follow Claude Code's trusted root, otherwise a
+  // custom CLAUDE_CONFIG_DIR leaves it behind in ~/.claude/state. The default
+  // path is unchanged (CLAUDE_CONFIG_DIR unset -> ~/.claude).
+  return path.join(getDefaultClaudeAgentDataHome(), 'state', 'skill-runs.jsonl');
 }
 
 function toNullableNumber(value, fieldName) {
