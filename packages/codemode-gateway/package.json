@@ -1,0 +1,39 @@
+{
+  "name": "@ecc/codemode-gateway",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Opt-in, offline Code Mode MCP prototype for ECC",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "import": "./dist/src/index.js"
+    }
+  },
+  "engines": {
+    "node": ">=22.14"
+  },
+  "packageManager": "npm@10.9.8",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "biome lint --error-on-warnings src test bench",
+    "start": "node dist/src/stdio.js",
+    "test": "npm run build && node --test \"dist/test/*.test.js\"",
+    "test:coverage": "npm run build && node --experimental-test-coverage --test-coverage-include=\"dist/src/*.js\" --test-coverage-lines=80 --test-coverage-functions=80 --test-coverage-branches=80 --test \"dist/test/*.test.js\"",
+    "benchmark": "npm run --silent build && node dist/bench/run.js"
+  },
+  "dependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "quickjs-emscripten-core": "0.32.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@types/node": "22.20.8",
+    "gpt-tokenizer": "4.1.2",
+    "typescript": "6.0.3"
+  }
+}
