@@ -35,6 +35,7 @@ const LARGE_WINDOW_MODEL_MARKER = '[1m]';
 // releases; the env override remains the escape hatch for unlisted models.
 const KNOWN_MODEL_WINDOW_TOKENS = [
   ['claude-opus-5', LARGE_CONTEXT_WINDOW_TOKENS],
+  ['claude-sonnet-5', LARGE_CONTEXT_WINDOW_TOKENS],
   ['claude-fable-5', LARGE_CONTEXT_WINDOW_TOKENS],
   ['claude-mythos-5', LARGE_CONTEXT_WINDOW_TOKENS]
 ];
@@ -58,6 +59,14 @@ function isKnownModelFamilyMatch(model, familyId) {
  * Read the trailing `tailBytes` of a file as UTF-8.
  * Returns null when the file is missing or unreadable.
  */
+
+/**
+ * Whether a transcript record marks a compaction of the main session. A
+ * subagent (sidechain) compaction leaves the main context as it was.
+ */
+function isMainCompactBoundary(record) {
+  return Boolean(record) && record.type === 'system' && record.subtype === 'compact_boundary' && record.isSidechain !== true;
+}
 
 /**
  * Extract the context token total from a transcript record's usage block.
@@ -87,7 +96,8 @@ function extractUsageTokens(record) {
  * @param {boolean} [options.ignoreSidechain] - Ignore sidechain usage for a main-session signal.
  * @param {boolean} [options.includePreviousUsage] - Include the previous distinct usage total, if visible.
  * @returns {{ tokens: number, model: string, previousTokens?: number | null } | null} Latest context size, or
- *   null when the transcript is missing, unreadable, or has no usage records.
+ *   null when the transcript is missing, unreadable, or has no usage records
+ *   since the last compaction.
  */
 function readLatestContextTokens(transcriptPath, options = {}) {
   if (typeof transcriptPath !== 'string' || !transcriptPath) {
@@ -120,6 +130,9 @@ function readLatestContextTokens(transcriptPath, options = {}) {
     }
 
     if (options.ignoreSidechain && record && record.isSidechain === true) continue;
+    // Usage recorded before a compaction no longer describes the context, so
+    // there is no current reading until the next assistant turn reports one.
+    if (!latest && isMainCompactBoundary(record)) return null;
     const tokens = extractUsageTokens(record);
     if (tokens > 0) {
       const model = record.message && typeof record.message.model === 'string' ? record.message.model : '';
