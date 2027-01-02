@@ -23,12 +23,12 @@ const LANGUAGE_RULES = [
   {
     type: 'typescript',
     markers: ['tsconfig.json', 'tsconfig.build.json'],
-    extensions: ['.ts', '.tsx']
+    extensions: ['.ts', '.tsx', '.mts', '.cts']
   },
   {
     type: 'javascript',
     markers: ['package.json', 'jsconfig.json'],
-    extensions: ['.js', '.jsx', '.mjs']
+    extensions: ['.js', '.jsx', '.mjs', '.cjs']
   },
   {
     type: 'golang',
