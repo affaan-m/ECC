@@ -226,6 +226,23 @@ src/main.ts
     assert.strictEqual(meta.context, 'src/main.ts');
   })) passed++; else failed++;
 
+  if (test('keeps blank session fields from consuming the next line', () => {
+    for (const eol of ['\n', '\r\n']) {
+      const meta = sessionManager.parseSessionMetadata([
+        '**Project:**',
+        '**Branch:** \t',
+        '**Worktree:** /tmp/my project',
+        '### Completed'
+      ].join(eol));
+      assert.strictEqual(meta.project, null);
+      assert.strictEqual(meta.branch, null);
+      assert.strictEqual(meta.worktree, '/tmp/my project');
+
+      const empty = sessionManager.parseSessionMetadata(`**Worktree:**${eol}${eol}### Completed`);
+      assert.strictEqual(empty.worktree, null);
+    }
+  })) passed++; else failed++;
+
   if (test('handles null/undefined/empty content', () => {
     const meta1 = sessionManager.parseSessionMetadata(null);
     assert.strictEqual(meta1.title, null);
