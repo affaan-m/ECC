@@ -143,6 +143,77 @@ function writeRollout(dir, name, lines) {
   return fp;
 }
 
+test('rollout snapshot keeps first metadata and objective across large records and a final unterminated line', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-large-'));
+  try {
+    const rolloutPath = path.join(dir, 'rollout-large.jsonl');
+    const meta = JSON.stringify({ type: 'session_meta', payload: { id: 'first' } });
+    const prefix = meta + '\r\n{"payload":{"type":"message","role":"user","content":"';
+    // Split the first UTF-8 code point of the objective across a 64 KiB boundary.
+    fs.writeFileSync(rolloutPath, prefix + ' '.repeat(65535 - prefix.length) + '한글"}}\r\n' + [
+      '{"type":"session_meta","payload":{"id":"later"}}',
+      JSON.stringify({ type: 'response_item', payload: { output: 'x'.repeat(200000) } }),
+      '{"incomplete":',
+      'null',
+      '{"type":"turn_context","payload":{"model":"latest"}}'
+    ].join('\n'));
+
+    const session = parseCodexRollout(rolloutPath);
+    assert.strictEqual(session.sessionId, 'first');
+    assert.strictEqual(session.objective, '한글');
+    assert.strictEqual(session.model, 'latest');
+    assert.strictEqual(session.recordCount, 6);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rollout snapshot defers records appended during a read until the next snapshot', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-append-'));
+  const read = fs.readSync;
+  try {
+    const file = path.join(dir, 'rollout.jsonl');
+    fs.writeFileSync(file, JSON.stringify({ output: 'x'.repeat(70000) }) + '\n');
+    fs.utimesSync(file, 1, 1);
+    fs.readSync = (...args) => {
+      fs.readSync = read;
+      fs.appendFileSync(file, '{"type":"turn_context","payload":{"model":"later"}}\n');
+      return read(...args);
+    };
+
+    const first = parseCodexRollout(file);
+    assert.strictEqual(first.recordCount, 1);
+    assert.strictEqual(first.active, false);
+    const next = parseCodexRollout(file);
+    assert.strictEqual(next.recordCount, 2);
+    assert.strictEqual(next.model, 'later');
+    assert.strictEqual(next.active, true);
+  } finally {
+    fs.readSync = read;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('rollout snapshot closes the file when a read fails', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-error-'));
+  const read = fs.readSync;
+  let descriptor;
+  try {
+    const file = path.join(dir, 'rollout.jsonl');
+    fs.writeFileSync(file, '{}\n');
+    fs.readSync = fd => {
+      descriptor = fd;
+      throw new Error('forced rollout read failure');
+    };
+
+    assert.throws(() => parseCodexRollout(file), /forced rollout read failure/);
+    assert.throws(() => fs.fstatSync(descriptor), { code: 'EBADF' });
+  } finally {
+    fs.readSync = read;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('parseCodexTarget handles non-string and unprefixed input', () => {
   assert.strictEqual(parseCodexTarget(null), null);
   assert.strictEqual(parseCodexTarget(42), null);
@@ -180,6 +251,8 @@ test('findRolloutById + direct file target + isCodexRolloutFileTarget', () => {
 for (const objective of [
   '## Fix the parser',
   '# Update AGENTS.md instructions',
+  '# AGENTS.md instructions\n\nExplain the build steps',
+  '# AGENTS.md instructions\n\n<INSTRUCTIONS>\nExplain this incomplete example.',
   '## Document the <cwd> element',
   '<cwd> should be shown in the help text'
 ]) {
@@ -189,6 +262,8 @@ for (const objective of [
       const fp = path.join(dir, 'rollout-heading.jsonl');
       const messages = [
         '# AGENTS.md instructions for /repo',
+        '# AGENTS.md instructions\n\n<INSTRUCTIONS>\nUse the project style\n</INSTRUCTIONS>',
+        '# AGENTS.md instructions\r\n\r\n<INSTRUCTIONS>\r\nRun the tests\r\n</INSTRUCTIONS>',
         '<environment_context>\n<cwd>/repo</cwd>\n</environment_context>',
         '<user_instructions>Use the project style</user_instructions>',
         '<cwd>/repo</cwd>',
@@ -205,6 +280,41 @@ for (const objective of [
     }
   });
 }
+
+test('parseCodexRollout: objective truncation keeps surrogate pairs intact', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-objective-'));
+  try {
+    for (const [content, expected] of [
+      ['x'.repeat(276) + '\u{1F600}hello', 'x'.repeat(276) + '...'],
+      ['x'.repeat(275) + '\u{1F600}hello', 'x'.repeat(275) + '\u{1F600}...'],
+      ['x'.repeat(278) + '\u{1F600}', 'x'.repeat(278) + '\u{1F600}']
+    ]) {
+      const fp = writeRollout(dir, 'rollout.jsonl', [
+        { type: 'response_item', payload: { type: 'message', role: 'user', content } }
+      ]);
+      assert.strictEqual(parseCodexRollout(fp).objective, expected);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('parseCodexRollout keeps the task in the same message as provider instructions', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-provider-'));
+  try {
+    const content = [
+      { type: 'input_text', text: '# AGENTS.md instructions\n\n<INSTRUCTIONS>\nRun tests\n</INSTRUCTIONS>' },
+      { type: 'input_text', text: '\n\nUpdate the build scripts.' }
+    ];
+    const fp = writeRollout(dir, 'rollout-provider.jsonl', [
+      { type: 'response_item', payload: { type: 'message', role: 'user', content } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: 'continue' } }
+    ]);
+    assert.strictEqual(parseCodexRollout(fp).objective, 'Update the build scripts.');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('parseCodexRollout: model fallbacks, objective truncation, corrupt-line skip, mtime fallback', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-parse-'));
