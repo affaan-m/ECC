@@ -16,6 +16,7 @@ from llm.providers.minimax import MiniMaxProvider
 from llm.providers.model_config import read_model_env
 from llm.providers.ollama import OllamaProvider
 from llm.providers.openai import OpenAIProvider
+from llm.providers.quicksilverpro import QuickSilverProProvider
 
 _PROVIDER_MAP: dict[ProviderType, type[LLMProvider]] = {
     ProviderType.AIAPI_NETWORK: AIAPINetworkProvider,
@@ -27,6 +28,7 @@ _PROVIDER_MAP: dict[ProviderType, type[LLMProvider]] = {
     ProviderType.MINIMAX: MiniMaxProvider,
     ProviderType.OPENAI: OpenAIProvider,
     ProviderType.OLLAMA: OllamaProvider,
+    ProviderType.QUICKSILVERPRO: QuickSilverProProvider,
 }
 
 # Only built-in adapters have a known default_model constructor contract.
@@ -40,6 +42,7 @@ _MODEL_ENV_VARS: dict[type[LLMProvider], tuple[str, ...]] = {
     AstraflowCNProvider: (AstraflowCNProvider.model_env, AstraflowProvider.model_env),
     MiniMaxProvider: (MiniMaxProvider.model_env,),
     AIAPINetworkProvider: (AIAPINetworkProvider.model_env,),
+    QuickSilverProProvider: (QuickSilverProProvider.model_env,),
 }
 
 LLM_ENV_FILE = ".llm.env"

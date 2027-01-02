@@ -18,6 +18,7 @@ from llm.providers.claude import ClaudeProvider
 from llm.providers.constants import EMPTY_FILTERED_RESPONSE_ERROR
 from llm.providers.ollama import OllamaProvider
 from llm.providers.openai import OpenAIProvider
+from llm.providers.quicksilverpro import QuickSilverProProvider
 from llm.tools import ReActAgent, ToolExecutor, ToolRegistry
 
 
@@ -170,7 +171,7 @@ def test_openai_provider_rejects_structured_text_only_roles(role: Role) -> None:
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "provider_type",
-    [OpenAIProvider, AnubisRouterProvider, AstraflowProvider, AtlasProvider, AIAPINetworkProvider],
+    [OpenAIProvider, AnubisRouterProvider, AstraflowProvider, AtlasProvider, AIAPINetworkProvider, QuickSilverProProvider],
 )
 def test_openai_compatible_provider_serializes_assistant_tool_calls(
     provider_type: Callable[..., LLMProvider],

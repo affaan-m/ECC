@@ -78,7 +78,7 @@ def operator(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Operat
     }
     monkeypatch.chdir(project)
     for name in tuple(os.environ):
-        if name.startswith(("LLM_", "OLLAMA_", "ANUBIS_ROUTER_", "ATLAS_", "ASTRAFLOW_", "MINIMAX_", "AIAPI_NETWORK_")):
+        if name.startswith(("LLM_", "OLLAMA_", "ANUBIS_ROUTER_", "ATLAS_", "ASTRAFLOW_", "MINIMAX_", "AIAPI_NETWORK_", "QUICKSILVERPRO_")):
             monkeypatch.delenv(name)
     # Record absent values too: persist=True writes directly to os.environ.
     for name in ("LLM_PROVIDER", "LLM_MODEL"):
@@ -146,6 +146,7 @@ def test_real_cli_creates_loads_and_replaces_project_selection(
         (4, "ollama", "mistral", "Mistral - Fast & efficient"),
         (5, "anubis_router", "openai/gpt-6.1-sol", "GPT-6.1 Sol - OpenAI"),
         (6, "aiapi_network", "glm-5.3-flash", "GLM 5.3 Flash"),
+        (7, "quicksilverpro", "glm-5.4", "GLM 5.4"),
     ],
 )
 def test_default_catalog_selection_is_saved_without_changing_current_environment(

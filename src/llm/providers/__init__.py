@@ -8,6 +8,7 @@ from llm.providers.claude import ClaudeProvider
 from llm.providers.minimax import MiniMaxProvider
 from llm.providers.ollama import OllamaProvider
 from llm.providers.openai import OpenAIProvider
+from llm.providers.quicksilverpro import QuickSilverProProvider
 from llm.providers.resolver import get_provider, register_provider
 
 __all__ = (
@@ -20,6 +21,7 @@ __all__ = (
     "MiniMaxProvider",
     "OpenAIProvider",
     "OllamaProvider",
+    "QuickSilverProProvider",
     "get_provider",
     "register_provider",
 )

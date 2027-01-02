@@ -24,6 +24,7 @@ class ProviderType(str, Enum):
     ATLAS = "atlas"
     MINIMAX = "minimax"
     AIAPI_NETWORK = "aiapi_network"
+    QUICKSILVERPRO = "quicksilverpro"
 
 
 @dataclass(frozen=True)

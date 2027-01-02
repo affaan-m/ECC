@@ -20,6 +20,7 @@ from llm.providers.astraflow import AstraflowCNProvider, AstraflowProvider
 from llm.providers.atlas import AtlasProvider
 from llm.providers.claude import ClaudeProvider
 from llm.providers.openai import OpenAIProvider
+from llm.providers.quicksilverpro import QuickSilverProProvider
 
 pytestmark = pytest.mark.unit
 
@@ -31,6 +32,7 @@ PROVIDERS = [
     AstraflowCNProvider,
     AtlasProvider,
     AIAPINetworkProvider,
+    QuickSilverProProvider,
 ]
 ProviderT = TypeVar("ProviderT", bound=LLMProvider)
 

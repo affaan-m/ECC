@@ -17,6 +17,7 @@ from llm.providers import (
     MiniMaxProvider,
     OllamaProvider,
     OpenAIProvider,
+    QuickSilverProProvider,
     get_provider,
     resolver,
 )
@@ -68,6 +69,11 @@ class TestGetProvider:
         provider = get_provider("aiapi_network")
         assert isinstance(provider, AIAPINetworkProvider)
         assert provider.provider_type == ProviderType.AIAPI_NETWORK
+
+    def test_get_quicksilverpro_provider(self):
+        provider = get_provider("quicksilverpro")
+        assert isinstance(provider, QuickSilverProProvider)
+        assert provider.provider_type == ProviderType.QUICKSILVERPRO
 
     def test_get_provider_by_enum(self):
         provider = get_provider(ProviderType.CLAUDE)
@@ -145,6 +151,7 @@ class TestSelectedModel:
         for name in (
             "LLM_PROVIDER", "LLM_MODEL", "OLLAMA_MODEL", "ATLAS_MODEL",
             "ANUBIS_ROUTER_MODEL", "ASTRAFLOW_MODEL", "ASTRAFLOW_CN_MODEL", "AIAPI_NETWORK_MODEL",
+            "QUICKSILVERPRO_MODEL",
         ):
             # save_config(persist=True) writes os.environ directly; restore it after each test.
             monkeypatch.setenv(name, "")
@@ -192,6 +199,7 @@ class TestSelectedModel:
         ("anubis_router", "ANUBIS_ROUTER_MODEL"),
         ("atlas", "ATLAS_MODEL"),
         ("aiapi_network", "AIAPI_NETWORK_MODEL"),
+        ("quicksilverpro", "QUICKSILVERPRO_MODEL"),
         ("astraflow", "ASTRAFLOW_MODEL"),
         ("astraflow_cn", "ASTRAFLOW_CN_MODEL"),
         ("astraflow_cn", "ASTRAFLOW_MODEL"),
