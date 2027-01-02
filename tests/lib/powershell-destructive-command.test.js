@@ -606,6 +606,558 @@ test('foreach headers and nested bodies retain destructive scanning', () => {
   ]) expectSafe(command);
 });
 
+test('a foreach statement ends with its loop body', () => {
+  for (const command of [
+    'foreach ($x in 1..3) { $x }\nforeach ($y in 4..6) { $y }',
+    'foreach ($x in 1..3) { $x }\nif ($any) { $x }',
+    'foreach ($x in 1..3) { $x }\n$d = (Get-Date)',
+    'foreach ($x in 1..3)\n{ $x }\n$d = (Get-Date)',
+    'foreach ($x in 1..3) `\n{ $x }\n$d = (Get-Date)',
+    'foreach ($x in 1..3) { foreach ($y in 4..6) { $y } }\n$d = (Get-Date)',
+    'foreach (${x} in 1..3) { $x }\nwhile ($x -lt (Get-Limit)) { $x++ }',
+    'foreach ($x in 1..3) { $x }\nGet-ChildItem | Select-Object -First (2)',
+  ]) expectSafe(command);
+});
+
+test('what follows a foreach statement is still scanned', () => {
+  for (const tail of [
+    'Remove-Item -Force C:/tmp/demo',
+    '$d = (Remove-Item -Force C:/tmp/demo)',
+    '& { Remove-Item -Force C:/tmp/demo }',
+    'if ($any) { Remove-Item -Force C:/tmp/demo }',
+    'foreach ($y in 4..6) { Remove-Item -Force C:/tmp/demo }',
+    '1..3 | ForEach-Object { Remove-Item -Force C:/tmp/demo }',
+  ]) expectRules(`foreach ($x in 1..3) { $x }\n${tail}`, [RULES.REMOVE_FORCE]);
+  for (const tail of ['& $y', '& ($y)', 'iex ($y)', '1..3 | ForEach-Object ($y)']) {
+    expectRules(`foreach ($x in 1..3) { $x }\n${tail}`, [RULES.DYNAMIC_EXECUTION]);
+  }
+});
+
+test('a command on the same line as a foreach body is its own statement', () => {
+  const loop = 'foreach ($x in 1..3) { $x }';
+  for (const tail of [
+    'Remove-Item -Force C:/tmp/demo',
+    'Remove-Item -Force ($p)',
+    '& { Remove-Item -Force C:/tmp/demo }',
+    'if ($any) { Remove-Item -Force C:/tmp/demo }',
+  ]) expectRules(`${loop} ${tail}`, [RULES.REMOVE_FORCE]);
+  for (const tail of ['iex ($y)', '& $y', 'pwsh -c $y ($z)']) {
+    expectRules(`${loop} ${tail}`, [RULES.DYNAMIC_EXECUTION]);
+  }
+  for (const tail of ['$d = (Get-Date)', 'Get-ChildItem | Select-Object -First (2)']) {
+    expectSafe(`${loop} ${tail}`);
+  }
+});
+
+test('the foreach pipeline alias keeps every block it is given', () => {
+  for (const command of [
+    '1..3 | foreach { $a = 1 } { Remove-Item -Force C:/tmp/demo }',
+    '1..3 |\n  foreach { $a = 1 } { Remove-Item -Force C:/tmp/demo }',
+    '1..3 | foreach -Begin { $a = 1 } -Process { Remove-Item -Force C:/tmp/demo }',
+  ]) expectRules(command, [RULES.REMOVE_FORCE]);
+});
+
+test('a foreach statement hides no block that a command after it takes', () => {
+  const block = '{ Remove-Item -Force C:/tmp/demo }';
+  for (const statement of [
+    `icm ${block}`,
+    `icm -ScriptBlock ${block}`,
+    `icm -NoNewScope ${block}`,
+    `icm (${block})`,
+    `icm -ArgumentList 1 ${block}`,
+    `icm -ArgumentList 1, 2 ${block}`,
+    `icm -ArgumentList (1) ${block}`,
+    `icm -ArgumentList 'a b' ${block}`,
+    `icm -ArgumentList { 1 } ${block}`,
+    `icm -ArgumentList 1, { 1 } ${block}`,
+    `icm { 1 } ${block}`,
+    `icm '-ArgumentList' ${block}`,
+    `icm -- -ArgumentList ${block}`,
+    `icm x\` -ArgumentList ${block}`,
+    `$result = icm ${block}`,
+    `Start-ThreadJob ${block}`,
+    `Start-ThreadJob -Name demo ${block}`,
+    `Start-ThreadJob -ArgumentList 1 ${block}`,
+    `Start-ThreadJob -InitializationScript ${block} { 1 }`,
+    `New-Module ${block}`,
+    `New-Module demo ${block}`,
+    `New-Module -ArgumentList 1 ${block}`,
+    `nmo ${block}`,
+    `1 | Sort-Object ${block}`,
+    `1 | Sort-Object -Property Length, ${block}`,
+    `1 | Sort-Object -InputObject ${block}`,
+    `1 | sort -Descending ${block}`,
+    `1 | Select-Object ${block}`,
+    `1 | Group-Object ${block}`,
+    `1 | Measure-Object -Property ${block}`,
+  ]) {
+    for (const separator of ['\n', ' ']) {
+      const command = `foreach ($x in 1) { $x }${separator}${statement}`;
+      assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+    }
+  }
+});
+
+test('a foreach statement hides nothing that follows it', () => {
+  const block = '{ Remove-Item -Force C:/tmp/demo }';
+  for (const statement of [
+    `$job = Start-Job ${block}`,
+    `$job = Start-Job -Name demo ${block}`,
+    `$jobs += Start-Job ${block}`,
+    `return Start-Job ${block}`,
+    `& Start-Job ${block}`,
+    `$result += icm ${block}`,
+    `$a, $b = icm ${block}`,
+    `[string] $result = icm ${block}`,
+    `$table['a b'] = icm ${block}`,
+    `& 'icm' -ArgumentList 1 ${block}`,
+    `icm -ArgumentList a\`|b ${block}`,
+    `1, 2 | sort Length,\n  ${block}`,
+    `1 | Select-Object Name,\n  ${block}`,
+    `icm -ArgumentList 1,\n  2 ${block}`,
+    `Invoke-Command -ArgumentList 1,\n  2 ${block}`,
+    `icm -ArgumentList @{ a = 1 } ${block}`,
+    `icm -ArgumentList a, -ar ${block}`,
+    `New-Module -Function a, -args ${block}`,
+    `New-Module -Name: -ar ${block}`,
+    `icm 2> -ar ${block}`,
+    `New-Module demo\`\n-ArgumentList ${block}`,
+    `$block = ${block}\nStart-ThreadJob $block`,
+    `$block = ${block}\n1 | sort $block`,
+    `$block = ${block}\nNew-Module $block`,
+    `$result = if (1) ${block}`,
+    `$result = try ${block} catch { 1 }`,
+    `$result = foreach ($y in 1) ${block}`,
+    `$result = switch (1) { default ${block} }`,
+    `:outer while (1) ${block}`,
+    `Use-Block ${block}`,
+    "pwsh -c ('Remove-Item -Force C:/tmp/demo')",
+    `$block = ${block}\n1 | select @{ n = 'a'; e = $block }`,
+    `$block = ${block}\n$splat = @{ ScriptBlock = $block }\nicm @splat`,
+    `$block = ${block}\n(gv block).Value.Invoke()`,
+    `\${a b} = ${block}\nicm \${a b}`,
+    `$function:g = ${block}\ng`,
+    `$result = ${block} | iex`,
+    `function f ${block}\n$x, $y = f`,
+    `function f ${block}\n[string] $x = f`,
+    `function f.x ${block}\nf.x`,
+    `Write-Output ${block} | Use-Block`,
+    `echo ${block} \`\n | iex`,
+    `echo ${block}\n| iex`,
+    `echo ${block} '1;2' | iex`,
+    `Write-Output ${block} -OutVariable s\n$s | iex`,
+    `icm -ArgumentList ${block} { icm \${ar\`gs}[0] }`,
+  ]) {
+    const findings = classify(`foreach ($x in 1) { $x }\n${statement}`);
+    assert.ok(findings.includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(statement)}`);
+  }
+  for (const statement of ['1 | Sort-Object $property', '1 | Select-Object $names', 'Measure-Object -Property $name']) {
+    expectSafe(`foreach ($x in 1) { $x }\n${statement}`);
+  }
+  // The cases of an assigned switch are scanned only after a loop, and only one
+  // level deep. So the finding there was after a loop stays.
+  for (const separator of ['\n', ' ']) {
+    for (const body of ['Remove-Item -Force C:/tmp/demo', 'iex $env:PAYLOAD']) {
+      expectRules(`foreach ($x in 1) { $x }${separator}$result = switch (1) { 1 { ${body} } }`, [RULES.DYNAMIC_EXECUTION]);
+    }
+  }
+});
+
+test('a foreach statement does not hide a block given as an argument', () => {
+  const block = '{ Remove-Item -Force C:/tmp/demo }';
+  for (const statement of [
+    `icm -ArgumentList ${block} { & $args[0] }`,
+    `icm -ArgumentList ${block} { . $args[0] }`,
+    `icm -ArgumentList ${block} { & @args }`,
+    `icm -ArgumentList ${block} { param($b) $b.Invoke() }`,
+    `icm -ArgumentList ${block} {\n  param($b)\n  icm $b\n}`,
+    `icm -ArgumentList ${block} { (Get-Variable a*).Value | icm }`,
+    `icm { $MyInvocation.UnboundArguments[0].Invoke() } -ArgumentList ${block}`,
+    `icm $run -ArgumentList ${block}`,
+    `icm $run \`\n  -ArgumentList ${block}`,
+    `icm -ArgumentList ${block} $run`,
+    `icm -ArgumentList ${block} { 1 } $run`,
+    `icm (Get-Block) -ArgumentList ${block}`,
+    `icm @options -ArgumentList ${block}`,
+    `icm -FilePath run.ps1 -ArgumentList ${block}`,
+    `icm server run.ps1 -ArgumentList ${block}`,
+    `icm -ArgumentList ${block} -FilePath run.ps1`,
+    `& './run.ps1' icm -ArgumentList ${block} { 1 }`,
+    `icm -ArgumentList ${block} { f }`,
+  ]) {
+    const command = `foreach ($x in 1) { $x }\n${statement}`;
+    assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+  }
+});
+
+test('a block handed to Sort-Object or Select-Object does not hide a stored deletion', () => {
+  for (const alias of ['sort', 'select']) {
+    const command = `$b = { Remove-Item -Force C:/tmp/demo }\n$f = { $b = { 1 } }\n1 | ${alias} $f\n& $b`;
+    assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the deletion in ${JSON.stringify(command)}`);
+  }
+});
+
+test('a call in a body finds the values of the scopes that invoke the body', () => {
+  const outer = '$b = { Get-Date }\n';
+  const callee = 'function g { & $b }\n';
+  for (const rest of [
+    'function f { $b = $env:P; g }\nfunction g { & $b }\nf',
+    `${callee}function f { $b = $env:P; g }\nf`,
+    `${callee}function f { $b = $env:P; h }\nfunction h { g }\nf`,
+    `${callee}& { $b = $env:P; g }`,
+    `${callee}& { $b = $env:P; & { g } }`,
+    '$g = { & $b }\n& { $b = $env:P; & $g }',
+  ]) {
+    for (const loop of ['', 'foreach ($x in 1) { $x }\n']) {
+      expectRules(`${loop}${outer}${rest}`, [RULES.DYNAMIC_EXECUTION]);
+    }
+  }
+  for (const caller of ['function f { $b = { Remove-Item -Force C:/tmp/demo }; g }\nf', '& { $b = { Remove-Item -Force C:/tmp/demo }; g }']) {
+    expectRules(`${outer}${callee}${caller}`, [RULES.REMOVE_FORCE]);
+  }
+  for (const rest of [
+    `${callee}g`,
+    `${callee}function f { $b = { Get-Item x }; g }\nf`,
+    `${callee}function f { $c = $env:P; g }\nf`,
+    `${callee}& { g; $b = $env:P }`,
+    `${callee}function f { $b = $env:P }\nf; g`,
+    'function g { $b = { Get-Date }; & $b }\nfunction f { $b = $env:P; g }\nf',
+  ]) expectSafe(`${outer}${rest}`);
+});
+
+test('a call in a body finds what each scope that invokes the body holds at that time', () => {
+  const callee = 'function g { & $b }\n';
+  const benign = '{ Get-Date }';
+  const destructive = '{ Remove-Item -Force C:/tmp/demo }';
+  // A finding holds with a loop in front too, where the reading from before
+  // the loop ended can add `dynamic-execution`.
+  const expectFound = (command, rule) => {
+    expectRules(command, [rule]);
+    const afterLoop = `foreach ($x in 1) { $x }\n${command}`;
+    assert.ok(classify(afterLoop).includes(rule), `missed ${rule} in ${JSON.stringify(afterLoop)}`);
+  };
+
+  // A caller that is certain to bind the variable decides the call, whatever
+  // it replaced and whatever the scopes around it hold.
+  for (const outer of ['', '$b = $env:P\n', `$b = ${destructive}\n`, `$b = ${benign}\n`]) {
+    const start = `${outer}${callee}`;
+    expectSafe(`${start}function f { $b = ${benign}; g }\nf`);
+    expectSafe(`${start}function f { $b = $env:P; $b = ${benign}; g }\nf`);
+    expectSafe(`${start}function f { g }\nfunction h { $b = ${destructive}; $b = ${benign}; f }\nh`);
+    expectFound(`${start}function f { $b = $env:P; $b = ${destructive}; g }\nf`, RULES.REMOVE_FORCE);
+    expectFound(`${start}function f { $b = ${benign}; $b = $env:P; g }\nf`, RULES.DYNAMIC_EXECUTION);
+  }
+
+  // A caller that may leave the variable alone passes the question on, and
+  // every caller is read.
+  for (const callers of [
+    'function f { $b = $env:P; if ($x) { $b = { Get-Date } }; g }\nf',
+    'function f { if ($x) { $b = { Get-Date } }; g }\nf',
+    'function f { g }\nfunction h { $b = { Get-Date }; g }\nf; h',
+    'function f { $b = { Get-Date }; g }\nf; g',
+  ]) expectFound(`${callee}${callers}`, RULES.DYNAMIC_EXECUTION);
+  expectSafe(`$b = ${benign}\n${callee}function f { if ($x) { $b = { Get-Item x } }; g }\nf`);
+  expectFound(`$b = ${destructive}\n${callee}function f { if ($x) { $b = ${benign} }; g }\nf`, RULES.REMOVE_FORCE);
+  expectFound(`$b = ${benign}\n${callee}function f { g }\nfunction h { $b = $env:P; g }\nf; h`, RULES.DYNAMIC_EXECUTION);
+});
+
+test('leaves the blocks that commands take as data inert', () => {
+  const block = '{ Remove-Item -Force C:/tmp/demo }';
+  for (const statement of [
+    `icm -ArgumentList ${block} { Get-Date }`,
+    `icm -ArgumentList:${block} { Get-Date }`,
+    `icm -Args ${block} -ScriptBlock { Get-Date }`,
+    `icm { Get-Date } -ArgumentList ${block}`,
+    `icm { Get-Date } -ArgumentList 1, ${block}`,
+    `icm { Get-Date } -ArgumentList { 1 }, ${block}`,
+    `icm { Get-Date } \`\n  -ArgumentList ${block}`,
+    `Start-ThreadJob -ArgumentList ${block} { Get-Date }`,
+    `New-Module -ArgumentList ${block} { Get-Date }`,
+  ]) expectSafe(statement);
+  expectSafe(`Write-Output ${block}`);
+  expectSafe(`$block = ${block}`);
+  for (const statement of [
+    '1 | Select-Object -First ($count)',
+    '1 | Sort-Object ($property)',
+    "1 | Select-Object Name, @{ n = 'Size'; e = { $_.Length } }",
+    'Get-ChildItem -Path (Join-Path $root logs)',
+    'Write-Host "at $(Get-Date)"',
+    '$b = { Get-Date }\n& $b',
+  ]) expectSafe(`foreach ($x in 1) { $x }\n${statement}`);
+  for (const command of [
+    '$b = { Remove-Item -Force C:/tmp/demo }; Start-ThreadJob -ArgumentList $b { Get-Date }',
+    'Select-Object -InputObject { Remove-Item -Force C:/tmp/demo }',
+    "$b = { Remove-Item -Force C:/tmp/demo }; New-Module -Name '$b' -ScriptBlock { Get-Date }",
+    '$b = { Remove-Item -Force C:/tmp/demo }\nNew-Module -ArgumentList $b -ScriptBlock { Get-Date }',
+    `icm -ArgumentList ${Array.from({ length: 300 }, () => '1').join(', ')}, { Remove-Item -Force C:/tmp/demo } { Get-Date }`,
+  ]) expectSafe(command);
+});
+
+test('dynamic execution after a foreach statement stays reported', () => {
+  const loop = 'foreach ($x in 1) { $x }';
+  for (const tail of [
+    'sajb { iex $env:PAYLOAD }',
+    'Use-Block { iex $env:PAYLOAD }',
+    '$v = (1, { iex $env:PAYLOAD })',
+    'sajb { foreach ($a in 1) { $a }\n& ($y) }',
+    '$d = (Get-Date)\nsajb { iex $env:PAYLOAD }',
+    'icm { Get-Date } -ArgumentList ($value)',
+  ]) {
+    expectRules(`${loop}\n${tail}`, [RULES.DYNAMIC_EXECUTION]);
+    expectRules(`${loop} ${tail}`, [RULES.DYNAMIC_EXECUTION]);
+  }
+  // A value that a branch may have replaced is not known, loop or no loop.
+  const assigned = "$p = 'Remove-Item -Force C:/tmp/demo'\n$r = switch (1) { 2 { $p = 'Write-Output ok' } }";
+  for (const rest of ['iex $p', `${loop}\niex $p`, `${loop}\n$d = (Get-Date)\niex $p`, `${loop} iex $p`]) {
+    expectRules(`${assigned}\n${rest}`, [RULES.DYNAMIC_EXECUTION]);
+  }
+});
+
+test('a block that only the loop ran leaves nothing behind for the rest of the command', () => {
+  const loop = 'foreach ($x in 1) { 1 }';
+  for (const rest of [
+    "function f { $p = 'x' }\n$d = (Get-Date)\niex $p",
+    "function f { $p = 'x' }\n$d = (Get-Date)\n& $p",
+    "function f { $p = 'x' }\n$d = (Get-Date)\npwsh -c $p",
+    "function f { $b = { 1 } }\n$d = (Get-Date)\n$b.Invoke()",
+    "$b = { $p = 'x' }\n$d = (Get-Date)\niex $p",
+    "function f { $p = 'x' }\niex $p",
+    "Use-Block { $p = 'x' }\niex $p",
+  ]) {
+    const command = `${loop}\n${rest}`;
+    assert.ok(classify(command).includes(RULES.DYNAMIC_EXECUTION), `nothing dynamic reported for ${JSON.stringify(command)}`);
+  }
+  for (const before of ['$p = $env:P', "$p = 'Remove-Item -Force C:/tmp/demo'"]) {
+    for (const rest of ["$h = @({ $p = 'x' })\niex $p", "$r = ({ $p = 'x' })\niex $p"]) {
+      const command = `${before}\n${loop}\n${rest}`;
+      assert.ok(classify(command).length > 0, `nothing reported for ${JSON.stringify(command)}`);
+    }
+  }
+  // An assignment on the line of the loop body replaces the block as any other.
+  for (const call of ['& $b', '$b.Invoke()']) {
+    expectRules(`$b = { 1 }\n${loop} $b = $env:P\n$d = (Get-Date)\n${call}`, [RULES.DYNAMIC_EXECUTION]);
+    expectRules(`$b = { 1 }\n${loop} $b = $env:P\n${call}`, [RULES.DYNAMIC_EXECUTION]);
+    expectSafe(`$b = { 1 }\n${loop} $c = $env:P\n$d = (Get-Date)\n${call}`);
+  }
+  expectRules(`${loop} $p = 'Remove-Item -Force C:/tmp/demo'\niex $p`, [RULES.REMOVE_FORCE]);
+  expectRules(`$p = 'Get-Date'\n${loop} $p = 'Remove-Item -Force C:/tmp/demo'\niex $p`, [RULES.DYNAMIC_EXECUTION]);
+  expectRules(`${loop} $p = $env:P\niex $p`, [RULES.DYNAMIC_EXECUTION]);
+  // Backticks before the loop shorten the text that assignments are read from.
+  for (const before of ['Write-Output q`q`q`q`q', 'Write-Output `a`b', "Write-Output 'q`q' `q"]) {
+    for (const call of ['& $b', '$b.Invoke()']) {
+      expectRules(`${before}\n$b = { Get-Date }\n${loop} 1\n$b = $env:P\n${call}`, [RULES.DYNAMIC_EXECUTION]);
+      expectRules(`${before}\n$b = { Get-Date }\n${loop} $b = $env:P\n${call}`, [RULES.DYNAMIC_EXECUTION]);
+    }
+  }
+  // More backticks than there are characters between a block and what replaces it.
+  const remove = 'Remove-Item -Force C:/tmp/demo';
+  const many = `Write-Output ${'`a'.repeat(16)}`;
+  for (const call of ['& $b', '$b.Invoke()']) {
+    expectRules(`${many}\n${loop}\n$b = { Get-Date }\n$b = $env:P\n${call}`, [RULES.DYNAMIC_EXECUTION]);
+    expectRules(`${many}\n${loop} $b = { Get-Date }\n$b = $env:P\n${call}`, [RULES.DYNAMIC_EXECUTION]);
+    expectRules(`${many}\n$b = { Get-Date }\n${loop}\n$b = $env:P\n${call}`, [RULES.DYNAMIC_EXECUTION]);
+  }
+  for (const call of ['& $b', '$b.Invoke()']) {
+    const replaced = `$b = { ${remove} }\n${loop}\n$b = { Get-Date }\n${many}\n${call}`;
+    assert.deepStrictEqual(classify(replaced), [], `reported a block that was replaced in ${JSON.stringify(replaced)}`);
+    expectRules(`$b = { Get-Date }\n${loop}\n$b = { ${remove} }\n${many}\n${call}`, [RULES.REMOVE_FORCE]);
+  }
+  // A call through a member, an index or a closure is ordered by its offset too.
+  // With more backticks than the block is long it still comes after the block.
+  const more = `Write-Output ${'`a'.repeat(80)}`;
+  for (const [define, call] of [
+    [`$h = @{}; $h.a = { ${remove} }`, '$h.a.Invoke()'],
+    [`$h = @{}; $h[0] = { ${remove} }`, '$h[0].Invoke()'],
+    [`$b = { ${remove} }`, '$b.GetNewClosure().Invoke()'],
+  ]) {
+    for (const command of [`${more}; ${loop}; ${define}; ${call}`, `${more}; ${define}; ${loop}; ${call}`]) {
+      assert.ok(classify(command).includes(RULES.REMOVE_FORCE), `missed the block that ${call} runs in ${JSON.stringify(command)}`);
+    }
+  }
+});
+
+test('a foreach statement may use any loop variable name', () => {
+  for (const name of ['$x', '${x}', '${file-name}', '${file name}', '${a`}b}', '$script:x', '${script:file-name}', '$\u00e9t\u00e9']) {
+    const loop = `foreach (${name} in 1) { $null }`;
+    expectSafe(`${loop}\n$d = (Get-Date)`);
+    expectSafe(`${loop} $d = (Get-Date)`);
+    expectRules(`${loop} Remove-Item -Force C:/tmp/demo`, [RULES.REMOVE_FORCE]);
+    expectRules(`${loop} Remove-Item -Force ($path)`, [RULES.REMOVE_FORCE]);
+  }
+  expectSafe('foreach (${file-name}in 1) { $null }\n$d = (Get-Date)');
+});
+
+// What a call runs is the value the variable holds when the call happens. The
+// classifier only reads these strings; nothing here is executed.
+const DEMO_DELETE = 'Remove-Item -Force C:/tmp/demo';
+const DEMO_BLOCK = `$b = { ${DEMO_DELETE} }`;
+const AFTER = Object.freeze(['', 'foreach ($x in 1) { $x }']);
+const lines = (...parts) => parts.filter(Boolean).join('\n');
+const oneLine = (...parts) => parts.filter(Boolean).join('; ');
+
+test('a later script block does not authorize an earlier call', () => {
+  for (const call of [
+    '& $b -Force C:/tmp/demo',
+    '$v = & $b',
+    'ForEach-Object $b',
+    'Invoke-Command -ScriptBlock $b',
+    'icm $b',
+    '$b.Invoke()',
+    '$b.GetNewClosure().Invoke()',
+    "iex '& $b'",
+    'if ($true) { & $b }',
+    '$(& $b)',
+  ]) {
+    for (const loop of AFTER) {
+      for (const join of [lines, oneLine]) {
+        for (const before of ['$b = $env:P', '']) {
+          expectRules(join(before, call, loop, '$b = { Get-Date }'), [RULES.DYNAMIC_EXECUTION]);
+        }
+      }
+    }
+  }
+  expectRules(lines('$h = @{}', '$h.a = $env:P', '& $h.a', '$h.a = { Get-Date }'), [RULES.DYNAMIC_EXECUTION]);
+});
+
+test('a call inside a function or a stored block is read where it is invoked', () => {
+  for (const [define, run] of [['function f { & $b }', 'f'], ['$c = { & $b }', '& $c']]) {
+    for (const loop of AFTER) {
+      expectRules(lines('$b = $env:P', define, run, loop, '$b = { Get-Date }'), [RULES.DYNAMIC_EXECUTION]);
+      expectRules(lines(define, run, loop, '$b = { Get-Date }'), [RULES.DYNAMIC_EXECUTION]);
+      expectSafe(lines(define, '$b = { Get-Date }', loop, run));
+      expectSafe(lines('$b = { Get-Date }', define, loop, run));
+    }
+    expectRules(
+      lines('$b = { Get-Date }', define, run, '$b = $env:P', run, '$b = { Get-Date }'),
+      [RULES.DYNAMIC_EXECUTION]
+    );
+  }
+  expectRules(
+    lines('$b = $env:P', 'function f { & $b }', 'function g { f }', 'g', '$b = { Get-Date }'),
+    [RULES.DYNAMIC_EXECUTION]
+  );
+});
+
+test('a block stays reported where it was invoked, whatever replaces it later', () => {
+  for (const call of ['& $b', '. $b', '$b.Invoke()', 'icm $b', 'Invoke-Command -ScriptBlock $b']) {
+    for (const loop of AFTER) {
+      expectRules(lines(DEMO_BLOCK, call, loop, '$b = { Get-Date }'), [RULES.REMOVE_FORCE]);
+    }
+  }
+});
+
+test('a call that follows its script block stays quiet', () => {
+  for (const call of ['& $b', '. $b', '$b.Invoke()', 'icm $b', 'Invoke-Command -ScriptBlock $b', "iex '& $b'"]) {
+    for (const loop of AFTER) {
+      for (const join of [lines, oneLine]) {
+        expectSafe(join('$b = { Get-Date }', loop, call));
+        expectSafe(join('$b = { Get-Date }', call, loop, '$b = { Get-Date }'));
+      }
+    }
+  }
+  expectSafe(lines('$b = { Get-Date }', 'if ($true) { & $b }'));
+  expectSafe(lines('if ($true) { $b = { Get-Date }; & $b }'));
+  expectSafe(lines('if ($x) { $b = { Get-Date } }', '& $b'));
+  expectSafe(lines('$b = { Get-Date }', 'icm -ArgumentList $later { Get-Date }', '$later = { Get-Date }'));
+});
+
+test('orders an assignment after escaped characters against its block', () => {
+  const escaped = '`a'.repeat(4);
+  for (const prefix of [`${escaped};`, `Write-Output ${'`a'.repeat(40)}\n`, `Write-Output "${escaped}" ${escaped}\n`]) {
+    for (const call of ['& $b', '$b.Invoke()']) {
+      expectRules(`${prefix}$b={1};$b=$env:P;${call}`, [RULES.DYNAMIC_EXECUTION]);
+      expectRules(`${prefix}if ($true) { $b={1};$b=$env:P;${call} }`, [RULES.DYNAMIC_EXECUTION]);
+    }
+  }
+});
+
+test('a child scope assignment leaves the parent binding in place', () => {
+  for (const child of [
+    '& { $b = { Get-Date } }',
+    '& { $b = 1 }',
+    `& { ${' '.repeat(120)}$b = { Get-Date } }`,
+    '& {\n$b = $env:P\n}',
+    '& { & { $b = $env:P } }',
+    '{ $b = $env:P }.Invoke()',
+    'function f { $b = { Get-Date } }\nf',
+  ]) {
+    for (const loop of AFTER) {
+      expectRules(lines(DEMO_BLOCK, child, loop, '& $b'), [RULES.REMOVE_FORCE]);
+    }
+  }
+  expectSafe(lines('$b = { Get-Date }', '& { $b = $env:P }', '& $b'));
+  expectSafe(lines('$b = { Get-Date }', '& {\n$b = $env:P\n}', '& $b'));
+  // A function body keeps its own binding away from the caller too, but the
+  // block it may have changed by a dot-source stays gated.
+  assert.ok(classify(lines(DEMO_BLOCK, 'function f {\n$b = $env:P\n}', '& $b')).includes(RULES.REMOVE_FORCE));
+});
+
+test('a child scope never authorizes a parent call', () => {
+  for (const child of [
+    '& { $b = { Get-Date } }',
+    '{ $b = { Get-Date } }.Invoke()',
+    'function f { $b = { Get-Date } }\nf',
+    "pwsh -Command '$b = { Get-Date }'",
+  ]) {
+    for (const before of ['$b = $env:P', '']) {
+      expectRules(lines(before, child, '& $b'), [RULES.DYNAMIC_EXECUTION]);
+    }
+  }
+});
+
+test('a binding in the same scope or in a branch is followed conservatively', () => {
+  expectSafe(lines(DEMO_BLOCK, '. { $b = { Get-Date } }', '& $b'));
+  expectRules(lines('$b = { Get-Date }', `. { $b = { ${DEMO_DELETE} } }`, '& $b'), [RULES.REMOVE_FORCE]);
+  expectRules(lines('$b = { Get-Date }', '. { $b = $env:P }', '& $b'), [RULES.DYNAMIC_EXECUTION]);
+  expectRules(lines(DEMO_BLOCK, 'if ($x) { $b = { Get-Date } }', '& $b'), [RULES.REMOVE_FORCE]);
+  expectRules(lines('$b = $env:P', 'if ($x) { $b = { Get-Date } }', '& $b'), [RULES.DYNAMIC_EXECUTION]);
+  expectRules(lines('$b = { Get-Date }', 'if ($x) { $b = $env:P }', '& $b'), [RULES.DYNAMIC_EXECUTION]);
+});
+
+test('a script or global assignment in a child scope reaches the parent', () => {
+  for (const scope of ['script', 'global']) {
+    const name = `$${scope}:b`;
+    for (const child of [`& { ${name} = $env:P }`, `& { & { ${name} = $env:P } }`, `& {\n${name} = $env:P\n}`]) {
+      expectRules(lines(`${name} = { Get-Date }`, child, `& ${name}`), [RULES.DYNAMIC_EXECUTION]);
+    }
+    expectRules(lines(`${name} = { Get-Date }`, `& { ${name} = { ${DEMO_DELETE} } }`, `& ${name}`),
+      [RULES.REMOVE_FORCE]);
+    // Another process has its own, so its block answers for nothing here.
+    expectRules(lines(`${name} = $env:P`, `pwsh -Command '${name} = { Get-Date }'`, `& ${name}`),
+      [RULES.DYNAMIC_EXECUTION]);
+  }
+  expectSafe(lines('$local:b = { Get-Date }', '& { $local:b = $env:P }', '& $local:b'));
+});
+
+test('a consumer runs the block in place at its call, whatever the variable holds later', () => {
+  for (const call of ['icm $b -ArgumentList 1', 'Invoke-Command $b -ArgumentList 1']) {
+    for (const later of ['$b = $env:P', '. { $b = $env:P }', 'foreach ($i in 1) { $b = $env:P }',
+      'if ($x) { $b = $env:P }']) {
+      expectRules(lines(DEMO_BLOCK, call, later), [RULES.REMOVE_FORCE]);
+      expectRules(lines(`. { ${DEMO_BLOCK} }`, call, later), [RULES.REMOVE_FORCE]);
+    }
+  }
+});
+
+test('a member call already marked as dynamic still finds the block in place', () => {
+  expectRules(lines('ForEach-Object $b', `. { ${DEMO_BLOCK} }`, '$b.Invoke()', 'if ($x) { $b = $env:P }'),
+    [RULES.DYNAMIC_EXECUTION, RULES.REMOVE_FORCE]);
+});
+
+test('orders many calls and bindings within the hook time budget', () => {
+  const count = 4000;
+  const command = lines(
+    ...Array.from({ length: count }, (_, index) => `$b${index} = { Get-Date }`),
+    ...Array.from({ length: count }, (_, index) => `& $b${index}`),
+    ...Array.from({ length: 500 }, () => '$s = { Get-Date }\n& $s'),
+    DEMO_BLOCK,
+    '& $b'
+  );
+  const started = Date.now();
+  expectRules(command, [RULES.REMOVE_FORCE]);
+  assert.ok(Date.now() - started < 4000, 'binding order should remain bounded');
+});
+
 test('short dynamic groups preserve following command boundaries', () => {
   for (const command of [
     'iex ($a)\nRemove-Item -Force C:/tmp/demo',
@@ -1412,6 +1964,21 @@ test('resolves long invoked-function chains within the hook time budget', () => 
   assert.ok(Date.now() - started < 4000, 'function resolution should remain below hook timeout');
 });
 
+test('reads long chains of callers for a variable call within the hook time budget', () => {
+  const chain = (length, body) => Array.from({ length }, (_, index) => `function f${index} { ${body(index)} }`).join('\n');
+  const last = 2999;
+  const calledLast = chain(last + 1, index => (index === last ? '& $b' : `f${index + 1}`));
+  const calledInEach = chain(last + 1, index => (index === last ? '& $b' : `& $b; f${index + 1}`));
+  const started = Date.now();
+  for (const functions of [calledLast, calledInEach]) {
+    expectSafe(`${functions}\nfunction s { $b = { Get-Date }; f0 }\ns`);
+    expectRules(`${functions}\nfunction s { $b = { Remove-Item -Force C:/tmp/demo }; f0 }\ns`, [RULES.REMOVE_FORCE]);
+    expectRules(`${functions}\nfunction s { $b = $env:P; f0 }\ns`, [RULES.DYNAMIC_EXECUTION]);
+    expectRules(`${functions}\nfunction s { $b = { Get-Date }; f0 }\ns; f${last}`, [RULES.DYNAMIC_EXECUTION]);
+  }
+  assert.ok(Date.now() - started < 8000, 'caller chains should remain bounded');
+});
+
 test('scans many sibling executable containers within the hook time budget', () => {
   const command = Array.from(
     { length: 40000 },
@@ -1527,6 +2094,28 @@ test('clears bounded Get-Command probes under GATEGUARD_ALLOW_COMMAND_PROBES (#4
   assert.deepStrictEqual(
     classifyProbes('$p = (Get-Command python).Source; & $p --help'),
     [],
+  );
+});
+
+test('the probe allowance does not clear a call that a later value would explain', () => {
+  const env = { GATEGUARD_ALLOW_COMMAND_PROBES: '1' };
+  const probe = '$p = (Get-Command python).Source; & $p --version';
+  assert.deepStrictEqual(classify(probe, { env }), []);
+
+  for (const command of [
+    lines('$p = $env:P', '& $p --version', AFTER[1], '$p = (Get-Command python).Source'),
+    lines('$p = $env:P', '& $p --version', '$p = { Get-Date }'),
+    lines('& $p --version', probe),
+    lines(probe, '$p = { Get-Date }'),
+    lines(probe, AFTER[1], '$p = { Get-Date }'),
+    lines(AFTER[1], probe),
+    `& { ${probe} }`,
+  ]) {
+    assert.deepStrictEqual(classify(command, { env }), [RULES.DYNAMIC_EXECUTION], command);
+  }
+  assert.deepStrictEqual(
+    classify(lines(DEMO_BLOCK, '& { $b = { Get-Date } }', '& $b'), { env }),
+    [RULES.REMOVE_FORCE],
   );
 });
 

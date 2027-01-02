@@ -4,6 +4,7 @@
 
 const assert = require('assert');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const hook = require('../../scripts/hooks/block-destructive-ops');
@@ -293,6 +294,74 @@ if (test('configured PowerShell route hard-blocks on retry when opted in', () =>
   delete env.ECC_BLOCK_DESTRUCTIVE;
   const off = spawnSync(entry.command, { cwd: root, env, input, encoding: 'utf8', shell: true, timeout: 15000 });
   assert.strictEqual(off.status, 0, `expected exit 0 when not opted in, got ${off.status}: ${off.stderr}`);
+})) passed++; else failed++;
+
+// Both PowerShell protection hooks, run as hooks.json registers them, against a
+// private state and home directory. The commands are only classified.
+if (test('configured PowerShell hooks deny an early or replaced script block call', () => {
+  const hooks = JSON.parse(fs.readFileSync(path.join(root, 'hooks', 'hooks.json'), 'utf8'));
+  const route = hooks.hooks.PreToolUse.find(entry => entry.matcher === 'PowerShell');
+  const entryFor = id => route.hooks.find(h => h.command.includes(id));
+  const gateguard = entryFor('pre:powershell:gateguard-fact-force');
+  const blocker = entryFor('pre:powershell:block-destructive-ops');
+  assert.ok(gateguard && blocker, 'PowerShell route should run both protection hooks');
+
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-ps-hooks-'));
+  try {
+    const env = childEnv({
+      CLAUDE_PLUGIN_ROOT: root, ECC_HOOK_PROFILE: 'standard', ECC_BLOCK_DESTRUCTIVE: '1',
+      GATEGUARD_STATE_DIR: path.join(scratch, 'state'), HOME: scratch, USERPROFILE: scratch,
+      CLAUDE_SESSION_ID: 'powershell-binding-order', ECC_SESSION_ID: 'powershell-binding-order'
+    }, ['ECC_DISABLED_HOOKS', 'ECC_GATEGUARD', 'GATEGUARD_DISABLED', 'CLAUDE_TRANSCRIPT_PATH', 'GATEGUARD_ALLOW_COMMAND_PROBES']);
+    const spawn = (entry, command, extraEnv = {}) => spawnSync(entry.command, {
+      cwd: root, env: { ...env, ...extraEnv }, shell: true, encoding: 'utf8', timeout: 15000,
+      input: JSON.stringify({ tool_name: 'PowerShell', tool_input: { command }, session_id: 'powershell-binding-order' })
+    });
+    const decision = result => {
+      assert.strictEqual(result.status, 0, result.stderr);
+      // An allow writes nothing.
+      return result.stdout.trim() ? JSON.parse(result.stdout).hookSpecificOutput?.permissionDecision : 'allow';
+    };
+    const unsafe = [
+      '$b = $env:P\n& $b -Force C:/tmp/demo\nforeach ($x in 1) { $x }\n$b = { Get-Date }',
+      '`a`a`a`a;$b={1};$b=$env:P;& $b',
+      '$b = { Remove-Item -Force C:/tmp/demo }\n& { $b = { Get-Date } }\n& $b',
+      '$b = { Get-Date }\nfunction f { $b = $env:P; g }\nfunction g { & $b }\nf',
+      // What a function finds in the scopes that invoke it: a replacement that
+      // deletes, a caller that may bind nothing, and a second caller that does not.
+      'function g { & $b }\nfunction f { $b = $env:P; $b = { Remove-Item -Force C:/tmp/demo }; g }\nf',
+      'function g { & $b }\nfunction f { if ($x) { $b = { Get-Date } }; g }\nf',
+      'function g { & $b }\nfunction f { g }\nfunction h { $b = { Get-Date }; g }\nf; h',
+      `${Array.from({ length: 3000 }, (_, i) => `function f${i} { ${i === 2999 ? '& $b' : `f${i + 1}`} }`).join('\n')}\nfunction s { $b = $env:P; f0 }\ns`
+    ];
+    const benignCommands = [
+      '$b = { Get-Date }\nforeach ($x in 1) { $x }\n& $b',
+      // The caller's current block decides, whatever it replaced or is around it.
+      '$b = $env:P\nfunction g { & $b }\nfunction f { $b = $env:P; $b = { Get-Date }; g }\nf'
+    ];
+
+    for (const command of unsafe) {
+      assert.strictEqual(spawn(blocker, command).status, 2, `block-destructive-ops should deny ${command}`);
+      assert.strictEqual(decision(spawn(gateguard, command)), 'deny', `GateGuard should deny ${command}`);
+    }
+    // The opt-in for version probes clears a probe, not an earlier unsafe call.
+    const probes = { GATEGUARD_ALLOW_COMMAND_PROBES: '1' };
+    const probe = '$p = (Get-Command python).Source; & $p --version';
+    assert.strictEqual(spawn(blocker, probe).status, 2, 'a probe should be denied without the opt-in');
+    assert.strictEqual(spawn(blocker, probe, probes).status, 0, 'a probe should pass with the opt-in');
+    const early = `$p = $env:P\n& $p --version\n${probe}`;
+    assert.strictEqual(spawn(blocker, early, probes).status, 2, 'block-destructive-ops should deny the early call');
+    assert.strictEqual(decision(spawn(gateguard, early, probes)), 'deny', 'GateGuard should deny the early call');
+    // The routine shell gate asks once; a benign command then goes through.
+    for (const benign of benignCommands) {
+      spawn(gateguard, benign);
+      assert.notStrictEqual(decision(spawn(gateguard, benign)), 'deny', `GateGuard should allow ${benign}`);
+      const allowed = spawn(blocker, benign);
+      assert.strictEqual(allowed.status, 0, `block-destructive-ops should allow ${benign}: ${allowed.stderr}`);
+    }
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
 })) passed++; else failed++;
 
 // Input over the cap is cut mid-JSON; the hook cannot parse it, so the
