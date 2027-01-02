@@ -15,14 +15,10 @@ const { spawnSync } = require('child_process');
 const { diagnosticMatchesFile } = require('../../scripts/hooks/post-edit-typecheck');
 
 const SCRIPT = path.resolve(__dirname, '../../scripts/hooks/post-edit-typecheck.js');
-const SKIPPED = Symbol('skipped');
 
 function test(name, fn) {
   try {
-    if (fn() === SKIPPED) {
-      console.log(`  SKIP ${name}`);
-      return 'skipped';
-    }
+    fn();
     console.log(`  PASS ${name}`);
     return 'passed';
   } catch (error) {
@@ -76,13 +72,32 @@ results.push(
   })
 );
 
+function withPrependedPath(binDir) {
+  const env = { ...process.env };
+  const pathKey = process.platform === 'win32'
+    ? (Object.keys(env).find(key => key.toLowerCase() === 'path') || 'PATH')
+    : 'PATH';
+  env[pathKey] = `${binDir}${path.delimiter}${env[pathKey] || ''}`;
+  return env;
+}
+
+function writeNpxStub(binDir, jsFile) {
+  if (process.platform === 'win32') {
+    // Use %~dp0 just like npm's real npx.cmd so the test fails if cmd.exe
+    // resolves %~dp0 to cwd instead of the shim's directory.
+    fs.writeFileSync(
+      path.join(binDir, 'npx.cmd'),
+      `@echo off\r\n"${process.execPath}" "%~dp0${path.basename(jsFile)}" %*\r\n`
+    );
+    return;
+  }
+  const npxPath = path.join(binDir, 'npx');
+  fs.writeFileSync(npxPath, `#!/usr/bin/env node\nrequire(${JSON.stringify(jsFile)});\n`);
+  fs.chmodSync(npxPath, 0o755);
+}
+
 results.push(
   test('hook reports a tsc diagnostic only under the file it names', () => {
-    // On Windows the hook runs npx.cmd through execFileSync without a shell,
-    // and Node cannot launch a .cmd file that way, so a stubbed npx never
-    // runs there. The matcher cases above cover Windows paths.
-    if (process.platform === 'win32') return SKIPPED;
-
     const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-post-edit-typecheck-'));
     try {
       const binDir = path.join(projectDir, 'bin');
@@ -94,13 +109,12 @@ results.push(
       const diagnostic = "src/index.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.";
       const fakeTsc = path.join(binDir, 'fake-tsc.js');
       fs.writeFileSync(fakeTsc, `process.stdout.write(${JSON.stringify(`${diagnostic}\n`)});\nprocess.exitCode = 2;\n`);
-      fs.writeFileSync(path.join(binDir, 'npx'), `#!/usr/bin/env node\nrequire(${JSON.stringify(fakeTsc)});\n`);
-      fs.chmodSync(path.join(binDir, 'npx'), 0o755);
+      writeNpxStub(binDir, fakeTsc);
 
       const runHook = editedFile =>
         spawnSync(process.execPath, [SCRIPT], {
           input: JSON.stringify({ tool_input: { file_path: editedFile } }),
-          env: { ...process.env, PATH: `${binDir}${path.delimiter}${process.env.PATH || ''}` },
+          env: withPrependedPath(binDir),
           encoding: 'utf8',
           timeout: 10000
         });
@@ -121,24 +135,29 @@ results.push(
 
 results.push(
   test('hook does not let npx download `tsc` when TypeScript is missing, and says so', () => {
-    if (process.platform === 'win32') return SKIPPED; // see the previous test
-
     const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-post-edit-typecheck-'));
     try {
+      const binDir = path.join(projectDir, 'bin');
+      fs.mkdirSync(binDir);
       const downloaded = path.join(projectDir, 'npx-downloaded-tsc');
       const editedFile = path.join(projectDir, 'index.ts');
       fs.writeFileSync(path.join(projectDir, 'tsconfig.json'), '{}');
       fs.writeFileSync(editedFile, 'export const bad: number = "x";\n');
       // What the real npx does without TypeScript: with --no-install it gives up,
       // otherwise it downloads and runs the deprecated npm package named `tsc`.
+      const fakeNpx = path.join(binDir, 'fake-npx.js');
       fs.writeFileSync(
-        path.join(projectDir, 'npx'),
-        `#!/bin/sh\n[ "$1" = --no-install ] || touch ${JSON.stringify(downloaded)}\nexit 1\n`,
-        { mode: 0o755 }
+        fakeNpx,
+        [
+          'const fs = require("fs");',
+          `if (process.argv[2] !== "--no-install") fs.writeFileSync(${JSON.stringify(downloaded)}, "");`,
+          'process.exitCode = 1;'
+        ].join('\n')
       );
+      writeNpxStub(binDir, fakeNpx);
       const result = spawnSync(process.execPath, [SCRIPT], {
         input: JSON.stringify({ tool_input: { file_path: editedFile } }),
-        env: { ...process.env, PATH: `${projectDir}${path.delimiter}${process.env.PATH || ''}` },
+        env: withPrependedPath(binDir),
         encoding: 'utf8',
         timeout: 10000
       });
@@ -154,6 +173,5 @@ results.push(
 
 const passed = results.filter(result => result === 'passed').length;
 const failed = results.filter(result => result === 'failed').length;
-const skipped = results.filter(result => result === 'skipped').length;
-console.log(`\nResults: Passed: ${passed}, Failed: ${failed}, Skipped: ${skipped}`);
+console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
 process.exitCode = failed > 0 ? 1 : 0;

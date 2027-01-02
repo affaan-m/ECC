@@ -428,9 +428,45 @@ if (process.platform === 'win32') {
       fs.rmSync(repoDir, { recursive: true, force: true });
     }
   })) passed++; else failed++;
+
+  if (test('resolves bare Windows batch shims on PATH so %~dp0 points to the shim directory', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc cmd path '));
+    const pathKey = Object.keys(process.env).find(key => key.toLowerCase() === 'path') || 'PATH';
+    const originalPath = process.env[pathKey];
+    try {
+      const binDir = path.join(root, 'bin & (tools)');
+      const workDir = path.join(root, 'work');
+      fs.mkdirSync(binDir, { recursive: true });
+      fs.mkdirSync(workDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(binDir, 'ecc-dp0-probe.cmd'),
+        `@echo off\r\nsetlocal DisableDelayedExpansion\r\nset "SHIM_DIR=%~dp0"\r\n"${process.execPath}" -e "process.stdout.write(process.env.SHIM_DIR)"\r\n`,
+        'utf8'
+      );
+      process.env[pathKey] = `"${binDir}"${path.delimiter}${originalPath || ''}`;
+
+      const invocation = hook.getLinterInvocation('ecc-dp0-probe.cmd', [], 'win32');
+      assert.strictEqual(invocation.options.env.ECC_LINTER_TOKEN_0, path.join(binDir, 'ecc-dp0-probe.cmd'));
+      const result = spawnSync(invocation.command, invocation.args, {
+        ...invocation.options,
+        cwd: workDir,
+        timeout: 15000
+      });
+      assert.strictEqual(result.status, 0, result.stderr || result.error?.message);
+      assert.strictEqual(
+        path.win32.resolve(result.stdout.trim()).toLowerCase(),
+        path.win32.resolve(binDir).toLowerCase()
+      );
+    } finally {
+      if (originalPath === undefined) delete process.env[pathKey];
+      else process.env[pathKey] = originalPath;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
 } else {
   console.log('  - passes percent and exclamation filenames literally to a Windows batch linter (skipped: Windows only)');
-  skipped++;
+  console.log('  - resolves bare Windows batch shims on PATH so %~dp0 points to the shim directory (skipped: Windows only)');
+  skipped += 2;
 }
 
 if (test('rejects characters that can break Windows cmd token boundaries', () => {
