@@ -123,6 +123,31 @@ ECC_PLUGIN_CACHE="/absolute/path/to/active/ecc/cache"
 )
 ```
 
+For PowerShell, use the same confirmed cache root. Check the exit code after
+each native command so a failed install cannot be mistaken for a passing
+dependency check:
+
+```powershell
+& {
+    $eccPluginCache = 'C:\absolute\path\to\active\ecc\cache'
+    Push-Location -LiteralPath $eccPluginCache -ErrorAction Stop
+    try {
+        if (!(Test-Path -LiteralPath package.json -PathType Leaf) -or
+            !(Test-Path -LiteralPath package-lock.json -PathType Leaf)) {
+            throw 'Expected ECC package.json and package-lock.json in the cache root.'
+        }
+
+        npm.cmd ci --omit=dev --ignore-scripts --no-audit --no-fund --no-bin-links
+        if ($LASTEXITCODE -ne 0) { throw 'ECC cache dependency installation failed.' }
+
+        node -e "require('js-yaml'); require('@iarna/toml'); require('ajv'); require('sql.js'); require('zod')"
+        if ($LASTEXITCODE -ne 0) { throw 'ECC cache dependency check failed.' }
+    } finally {
+        Pop-Location
+    }
+}
+```
+
 The cache root must contain ECC's `package.json` and `package-lock.json`. The
 subshell stops on a failed directory change, missing manifest, or failed install
 before running any later command, and leaves the caller's directory unchanged.
