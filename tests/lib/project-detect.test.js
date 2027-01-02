@@ -474,6 +474,74 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('reads only runtime requirements from setup.cfg', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'setup.cfg', [
+        '[metadata]',
+        'description = Django',
+        '[options]',
+        'install_requires =',
+        '    FastAPI[standard]>=0.110',
+        '    # Flask',
+        '',
+        '    requests; python_version >= "3.9"',
+        'packages = find:',
+        '[options.extras_require]',
+        'web =',
+        '    django',
+      ].join('\r\n'));
+      assert.deepStrictEqual(getPythonDeps(dir), ['fastapi', 'requests']);
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, ['fastapi']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('ignores install_requires text inside a different multiline option', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'setup.cfg', [
+        '[metadata]',
+        'long_description =',
+        '    [options]',
+        '    install_requires = django',
+        '[options]',
+        'install_requires = flask',
+      ].join('\n'));
+      assert.deepStrictEqual(getPythonDeps(dir), ['flask']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('keeps an environment marker on a single indented requirement', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'setup.cfg', [
+        '[options]',
+        'install_requires =',
+        '    requests; python_version >= "3.9"',
+      ].join('\n'));
+      assert.deepStrictEqual(getPythonDeps(dir), ['requests']);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('reads inline setup.cfg requirements without following file directives', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'setup.cfg', '[options]\ninstall_requires = Flask>=3; requests');
+      assert.deepStrictEqual(getPythonDeps(dir), ['flask', 'requests']);
+      writeTestFile(dir, 'setup.cfg', '[options]\ninstall_requires = file: runtime.txt');
+      writeTestFile(dir, 'runtime.txt', 'django');
+      assert.deepStrictEqual(getPythonDeps(dir), []);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   if (test('getPythonDeps reads requirements.txt', () => {
     const dir = createTempDir();
     try {

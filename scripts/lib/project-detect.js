@@ -374,8 +374,43 @@ function readTomlDependencyArray(content) {
   return [];
 }
 
+/** Read literal [options] install_requires entries without loading referenced files. */
+function readSetupCfgRequirements(content) {
+  let inOptions = false;
+  let optionIndent = null;
+  let value = null;
+  for (const line of content.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || /^[#;]/.test(trimmed)) continue;
+    const depth = line.length - line.trimStart().length;
+    if (optionIndent !== null && depth > optionIndent) {
+      if (value !== null) value += `\n${trimmed}`;
+      continue;
+    }
+    if (value !== null) break;
+    if (trimmed.startsWith('[')) {
+      inOptions = /^\[options\]/.test(trimmed);
+      optionIndent = null;
+      continue;
+    }
+    optionIndent = depth;
+    if (!inOptions) continue;
+    const option = trimmed.match(/^install_requires\s*[:=]\s*(.*)$/i);
+    if (!option) continue;
+    value = option[1];
+  }
+
+  if (!value || value.trimStart().startsWith('file:')) return [];
+  // Setuptools uses semicolons as separators only for single-line lists.
+  const entries = value.split(value.includes('\n') ? '\n' : ';');
+  return entries.flatMap(entry => {
+    const match = entry.trim().match(/^([\w.-]+)(?=$|[\s[(@;=<>!~])/);
+    return match ? [match[1].toLowerCase()] : [];
+  });
+}
+
 /**
- * Read requirements.txt or pyproject.toml for Python package names
+ * Read requirements.txt, setup.cfg or pyproject.toml for Python package names
  * @param {string} projectDir - Project root directory
  * @returns {string[]} Array of dependency names (lowercase)
  */
@@ -405,6 +440,17 @@ function getPythonDeps(projectDir) {
     /* ignore */
   }
 
+  let cfgDeps = [];
+  try {
+    const cfgPath = path.join(projectDir, 'setup.cfg');
+    if (fs.existsSync(cfgPath)) {
+      cfgDeps = readSetupCfgRequirements(fs.readFileSync(cfgPath, 'utf8'));
+    }
+  } catch (error) {
+    // Keep detection best-effort without writing diagnostics to normal hook output.
+    require('node:util').debuglog('ecc-project-detect')('Cannot read setup.cfg: %s', error.code);
+  }
+
   // pyproject.toml — simple extraction of dependency names
   try {
     const tomlPath = path.join(projectDir, 'pyproject.toml');
@@ -422,7 +468,7 @@ function getPythonDeps(projectDir) {
     /* ignore */
   }
 
-  return deps;
+  return [...deps, ...cfgDeps];
 }
 
 /**
