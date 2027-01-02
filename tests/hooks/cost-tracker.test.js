@@ -444,6 +444,42 @@ function runTests() {
     }
   }) ? passed++ : failed++);
 
+  // 1,000 Sonnet 4 input tokens cost $0.003 when the cache has no usable cost.
+  const fresh = Math.floor(Date.now() / 1000);
+  const estimate = 0.003;
+  for (const [entry, expected] of [
+    [{ ts: fresh, cost_usd: null }, estimate],
+    [{ ts: fresh, cost_usd: false }, estimate],
+    [{ ts: fresh, cost_usd: '' }, estimate],
+    [{ ts: fresh, cost_usd: '  ' }, estimate],
+    [{ ts: fresh, cost_usd: [] }, estimate],
+    [{ ts: fresh, cost_usd: [1] }, estimate],
+    [{ ts: [fresh], cost_usd: 2 }, estimate],
+    [{ ts: fresh, cost_usd: 0 }, 0],
+    [{ ts: String(fresh), cost_usd: '1.25' }, 1.25],
+  ]) {
+    (test(`uses the correct cost for harness cache ${JSON.stringify(entry)}`, () => {
+      const home = makeTempDir();
+      const sessionId = path.basename(home);
+      const transcriptPath = path.join(home, 'session.jsonl');
+      const cache = path.join(cacheRoot, `harness-cost-${sessionId}.json`);
+      try {
+        writeTranscript(transcriptPath, [{
+          type: 'assistant',
+          message: { model: 'claude-sonnet-4-20250514', usage: { input_tokens: 1000 } },
+        }]);
+        fs.writeFileSync(cache, JSON.stringify(entry));
+        const result = runScript({ session_id: sessionId, transcript_path: transcriptPath }, withTempHome(home));
+        assert.strictEqual(result.code, 0, result.stderr);
+        const metrics = path.join(home, '.claude', 'metrics', 'costs.jsonl');
+        assert.strictEqual(JSON.parse(fs.readFileSync(metrics, 'utf8')).estimated_cost_usd, expected);
+      } finally {
+        removeHarnessCostCache(sessionId);
+        fs.rmSync(home, { recursive: true, force: true });
+      }
+    }) ? passed++ : failed++);
+  }
+
   // 9. Prices Sonnet 5 at the documented $2/$10 rate.
   (test('prices Sonnet 5 at $12 per 1M input + 1M output tokens', () => {
     const tmpHome = makeTempDir();
