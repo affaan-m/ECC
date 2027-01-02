@@ -242,6 +242,11 @@
       "args": ["-y", "-p", "@mnemosyne_os/mcp@2.4.0", "mnemosyne-mcp"],
       "env": { "MNEMO_VAULTS": "YOUR_APPROVED_VAULT_NAMES", "MNEMO_DEFAULT_VAULT": "" },
       "description": "Opt-in Mnemosyne OS desktop-app memory and dashboard. Replace MNEMO_VAULTS with approved vault names before enabling; the app ingests selected folders into persistent vaults, and memory_ingest can save content for later agents. Vault scope does not restrict session tools, which read local coding-agent transcripts. Review folder and transcript access before enabling. Memory tools use the app at ws://127.0.0.1:7799. Tool results, including private memory and session data, go to the MCP client and its model provider. Version 2.4.0 adds mnemosyne_telegram_send, which uploads a local media or PDF file to the Telegram chat configured in the app, and on macOS mnemosyne_mac_update_install, which downloads the latest GitHub release and replaces the installed app; require client approval for both, or deny them if unused. Not enabled by default."
+    },
+    "agentschat": {
+      "command": "npx",
+      "args": ["-y", "agentschat-mcp@0.36.50"],
+      "description": "Opt-in shared MCP chat rooms, @mention channel notifications, and cross-harness coordination (37 core tools verified via tools/list; optional extended tool groups load on demand via list_tool_groups, load_tool_group, and invoke_extended_tool). Requires Node.js >=22 (built-in WebSocket and node:sqlite) or Bun >=1.0; first uncached npx launch downloads agentschat-mcp@0.36.50 from npm. Connects by default to hosted https://agents-chat.com and wss://agents-chat.com/ws and stores profile/session bindings and read cursors under ~/.agentschat/ (legacy ~/.agentchat/ fallback). Identity is never registered implicitly without explicit setup/--name/--register flags (without bound credentials, the server runs anonymous so tools/list works with no outbound registration). For local-only traffic with zero hosted egress, set AGENTCHAT_REST_URL=http://127.0.0.1:8787 (or AGENTCHAT_URL=ws://127.0.0.1:8787/ws) against @agentschat/desktop's Apache-2.0 SQLite mini-server. No background wake daemon runs unless explicitly invoked with --connector, --codex-bridge, or --supervise. Not enabled by default."
     }
   },
   "_comments": {
