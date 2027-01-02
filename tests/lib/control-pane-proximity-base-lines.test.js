@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
-const { buildProximitySnapshot, parseDiffRanges } = require('../../scripts/lib/control-pane/proximity');
+const { buildProximitySnapshot, defaultChangedFilesFor, parseDiffRanges } = require('../../scripts/lib/control-pane/proximity');
 const { overlapRisk } = require('../../scripts/lib/agent-proximity/distance');
 
 const original = Array.from({ length: 60 }, (_, index) => `const value${index + 1} = ${index + 1};`);
@@ -112,6 +112,24 @@ test('concurrent insertions at the same base position retain overlap', () => {
   fixture({ prefix: 20 }, { prefix: 2 }, ({ snapshot, mergeStatus }) => {
     assert.strictEqual(mergeStatus(), 1);
     assert.strictEqual(snapshot().links[0].channels.overlap, 1);
+  });
+});
+
+test('renaming one file to different destinations still overlaps on the source', () => {
+  fixture({}, {}, ({ sessions, snapshot, file }) => {
+    git(sessions[0].worktree.path, 'config', 'diff.renames', 'true');
+    for (const { id, worktree } of sessions) {
+      git(worktree.path, 'mv', '--', file, `${id} moved.js`);
+    }
+    const result = snapshot();
+    assert.strictEqual(result.links[0].channels.overlap, 1);
+    assert.strictEqual(result.links[0].level, 'resolution');
+    for (const session of sessions) {
+      const expected = [file, `${session.id} moved.js`].sort();
+      const agent = result.agents.find(entry => entry.agentId === session.id);
+      assert.deepStrictEqual(agent.files.slice().sort(), expected);
+      assert.deepStrictEqual(defaultChangedFilesFor(session).sort(), expected);
+    }
   });
 });
 

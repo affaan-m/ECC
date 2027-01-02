@@ -121,6 +121,13 @@ function runGitDiff(worktreePath, base, extraArgs, knownMergeBase) {
     '--inter-hunk-context=0', ...extraArgs, mergeBase, '--']);
 }
 
+function trackedFiles(worktreePath, base, knownMergeBase) {
+  // A detected rename lists only its destination in --name-only. Keep both
+  // paths for overlap checks without expanding moves into full patches.
+  return runGitDiff(worktreePath, base, ['--no-renames', '--name-only', '-z'], knownMergeBase)
+    .split('\0').filter(Boolean);
+}
+
 function untrackedFiles(worktreePath) {
   try {
     return runGit(worktreePath, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean);
@@ -144,7 +151,7 @@ function defaultWorkingSetSnapshotFor(session) {
     const ranges = parseDiffRanges(runGitDiff(wt.path, base, ['--unified=0'], baseRevision), { side: 'base' });
     // Binary changes and other paths without usable hunks remain whole-file.
     try {
-      for (const file of runGitDiff(wt.path, base, ['--name-only', '-z'], baseRevision).split('\0').filter(Boolean)) {
+      for (const file of trackedFiles(wt.path, base, baseRevision)) {
         if (!ranges.has(file)) ranges.set(file, []);
       }
     } catch {
@@ -173,7 +180,7 @@ function defaultChangedFilesFor(session) {
   if (!wt || !wt.path) return [];
   const base = wt.base || 'HEAD';
   try {
-    return [...new Set([...runGitDiff(wt.path, base, ['--name-only', '-z']).split('\0').filter(Boolean), ...untrackedFiles(wt.path)])];
+    return [...new Set([...trackedFiles(wt.path, base), ...untrackedFiles(wt.path)])];
   } catch {
     return [];
   }
