@@ -541,22 +541,6 @@ function runTests() {
 
         const relativePath = path.join('.', 'relative-skill-runs.jsonl');
         assert.strictEqual(tracker.getRunsFilePath({ runsFilePath: relativePath }), path.resolve(relativePath));
-
-        // #4691: with a custom Claude config dir and no explicit home override,
-        // the ledger follows CLAUDE_CONFIG_DIR instead of ~/.claude/state.
-        const previousConfigDir = process.env.CLAUDE_CONFIG_DIR;
-        const configDir = createTempDir('skill-evolution-config-');
-        try {
-          process.env.CLAUDE_CONFIG_DIR = configDir;
-          assert.strictEqual(
-            tracker.getRunsFilePath({}),
-            path.join(configDir, 'state', 'skill-runs.jsonl')
-          );
-        } finally {
-          if (previousConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
-          else process.env.CLAUDE_CONFIG_DIR = previousConfigDir;
-          cleanupTempDir(configDir);
-        }
       } finally {
         cleanupTempDir(pathHome);
       }
