@@ -2406,6 +2406,29 @@ if (test('printf format reuse is charged to the work budget before it expands', 
   assert.ok(Date.now() - started < 2000, 'expected the budget to stop the expansion early');
 })) passed++; else failed++;
 
+const combinedRedirectAndPipeCases = [
+  ['&> redirect before --no-verify stays in the same git command', 'git push &>/dev/null --no-verify', 2],
+  ['&> redirect before -n on git commit is blocked', 'git commit &>/dev/null -n -m "msg"', 2],
+  ['&>> append redirect before --no-verify is blocked', 'git commit &>>out.log --no-verify -m "msg"', 2],
+  ['&> redirect between git and subcommand is blocked', 'git &>/dev/null push --no-verify', 2],
+  ['|& pipes stdout into sh without breaking the pipeline', "echo 'git push --no-verify' |& sh", 2],
+  ['|& pipes group stderr into sh like 2>&1 |', "{ echo 'git push --no-verify' >&2; } |& sh", 2],
+  ['|& applies implicit 2>&1 after group 2>/dev/null redirect', "{ echo 'git push --no-verify' >&2; } 2>/dev/null |& sh", 2],
+  ['|& applies implicit 2>&1 after >&2 so nothing reaches sh in bash', "echo 'git push --no-verify' >&2 |& sh", 0],
+  ['&>/dev/null silences stdout and stderr before a pipe', "echo 'git push --no-verify' &>/dev/null | sh", 0],
+  ['&>/dev/null silences both streams before |&', "echo 'git push --no-verify' &>/dev/null |& sh", 0],
+  ['failed &> redirect on export preserves prior hooksPath state', 'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null; export GIT_CONFIG_COUNT=0 &>/dev/null/review-invalid; git push', 2],
+  ['failed &>> redirect on unset preserves prior hooksPath state', 'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null; unset GIT_CONFIG_COUNT &>>/dev/null/review-invalid; git push', 2],
+  ['successful &>/dev/null on export clears prior hooksPath state', 'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null; export GIT_CONFIG_COUNT=0 &>/dev/null; git push', 0],
+];
+for (const [name, command, expected] of combinedRedirectAndPipeCases) {
+  if (test(`combined redirect/pipe: ${name}`, () => {
+    const result = runHook({ tool_input: { command } });
+    assert.strictEqual(result.code, expected, `expected exit ${expected}, got ${result.code}: ${result.stderr}`);
+    if (expected === 2) assert.match(result.stderr, /BLOCKED/);
+  })) passed++; else failed++;
+}
+
 console.log('─'.repeat(50));
 console.log(`Passed: ${passed}  Failed: ${failed}`);
 

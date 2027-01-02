@@ -911,10 +911,10 @@ function fileTarget(path, fds) {
 // stdout away. `N>&M` and `N<&M` both make N a copy of M, and `N>&M-` moves M
 // to N and closes M.
 function redirectedFds(fds, redirects, budget) {
-  const result = new Map(fds);
+  let result = new Map(fds);
   for (const redirect of redirects) {
     budget.spend();
-    applyRedirect(result, redirect);
+    result = applyRedirect(result, redirect);
   }
   return result;
 }
@@ -922,32 +922,40 @@ function redirectedFds(fds, redirects, budget) {
 // A descriptor that was never opened fails the command, so nothing is written.
 function copyDescriptor(fds, fd, source, move) {
   const target = fds.get(source) ?? 'away';
-  if (move && source !== fd) fds.set(source, 'away');
-  fds.set(fd, target);
+  const next = new Map(fds);
+  if (move && source !== fd) next.set(source, 'away');
+  next.set(fd, target);
+  return next;
 }
 
 function applyRedirect(fds, redirect) {
   const { operator, word } = redirect;
+  const bothStreams = operator === '&>' || operator === '&>>';
   const copies = operator === '>&' || (operator === '<&' && redirect.fd !== null);
-  if (operator !== '>' && operator !== '>>' && !copies) return;
+  if (operator !== '>' && operator !== '>>' && !bothStreams && !copies) return fds;
   const fd = redirect.fd ?? '1';
   const target = word?.value ?? '';
   const copied = copies ? /^(\d+)(-?)$/.exec(target) : null;
   if (!word || word.dynamic) {
-    fds.set(fd, 'unknown');
-  } else if (copies && target === '-') {
-    fds.set(fd, 'away');
-  } else if (copied) {
-    copyDescriptor(fds, fd, copied[1], copied[2] === '-');
-  } else if (operator === '<&') {
-    // Not a descriptor: the scan does not model what this reads into an output.
-    fds.set(fd, 'unknown');
-  } else {
-    const file = fileTarget(target, fds);
-    fds.set(fd, file);
-    // `>&file` sends stdout and stderr there, like `&>file`.
-    if (operator === '>&' && redirect.fd === null) fds.set('2', file);
+    return bothStreams
+      ? new Map([...fds, [fd, 'unknown'], ['2', 'unknown']])
+      : new Map([...fds, [fd, 'unknown']]);
   }
+  if (copies && target === '-') {
+    return new Map([...fds, [fd, 'away']]);
+  }
+  if (copied) {
+    return copyDescriptor(fds, fd, copied[1], copied[2] === '-');
+  }
+  if (operator === '<&') {
+    // Not a descriptor: the scan does not model what this reads into an output.
+    return new Map([...fds, [fd, 'unknown']]);
+  }
+  const file = fileTarget(target, fds);
+  // `>&file` sends stdout and stderr there, like `&>file` and `&>>file`.
+  return (bothStreams || (operator === '>&' && redirect.fd === null))
+    ? new Map([...fds, [fd, file], ['2', file]])
+    : new Map([...fds, [fd, file]]);
 }
 
 // Commands that print without reading their stdin, so what is piped into them
@@ -1100,7 +1108,12 @@ function pipelineSources(command, budget, fds = TO_READER) {
   // Whether what is written into the current stage's stdin gets to the shell.
   let downstream = true;
   for (let current = command; current; current = current.pipeFrom) {
-    const stageFds = redirectedFds(current === command ? fds : new Map([...fds, ['1', 'next']]), current.redirects, budget);
+    const baseFds = current === command ? fds : new Map([...fds, ['1', 'next']]);
+    const redirected = redirectedFds(baseFds, current.redirects, budget);
+    // Bash applies |&'s implicit 2>&1 after the command's explicit redirects.
+    const stageFds = current.pipeStderr
+      ? new Map([...redirected, ['2', redirected.get('1') ?? 'away']])
+      : redirected;
     const stage = stageSources(current, budget, stageFds, downstream);
     sources.push(...stage.sources);
     downstream = stage.downstream;
@@ -1354,7 +1367,11 @@ function checkCommand(input) {
     }
     budget.spend(mutation.states.length + 1);
     frame.alternatives.push(...mutation.states);
-    if (mutation.changed && (conditional || mutation.uncertain)) frame.alternatives.push(state);
+    const combinedRedirectMayFail = command.redirects.some(
+      redirect => (redirect.operator === '&>' || redirect.operator === '&>>')
+        && (!redirect.word || redirect.word.dynamic || redirect.word.value !== '/dev/null')
+    );
+    if (mutation.changed && (conditional || mutation.uncertain || combinedRedirectMayFail)) frame.alternatives.push(state);
     frame.changed ||= mutation.changed;
     if (mutation.handled && !evalPrefix) return null;
     const role = commandRole(words, budget);
