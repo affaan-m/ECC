@@ -190,7 +190,10 @@ function deriveObjective(records) {
       continue;
     }
 
-    const text = stripLeadingMessageId(extractText(payload.content).trim());
+    // A provider-only instruction block and the user's task can share one message.
+    const text = stripLeadingMessageId(extractText(payload.content).trim())
+      .replace(/^# AGENTS\.md instructions\r?\n\r?\n<INSTRUCTIONS>\r?\n[\s\S]*?\r?\n<\/INSTRUCTIONS>/, '')
+      .trimStart();
     if (text.length === 0 || isPreambleText(text)) {
       continue;
     }

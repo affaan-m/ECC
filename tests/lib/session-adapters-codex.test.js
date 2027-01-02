@@ -180,6 +180,8 @@ test('findRolloutById + direct file target + isCodexRolloutFileTarget', () => {
 for (const objective of [
   '## Fix the parser',
   '# Update AGENTS.md instructions',
+  '# AGENTS.md instructions\n\nExplain the build steps',
+  '# AGENTS.md instructions\n\n<INSTRUCTIONS>\nExplain this incomplete example.',
   '## Document the <cwd> element',
   '<cwd> should be shown in the help text'
 ]) {
@@ -189,6 +191,8 @@ for (const objective of [
       const fp = path.join(dir, 'rollout-heading.jsonl');
       const messages = [
         '# AGENTS.md instructions for /repo',
+        '# AGENTS.md instructions\n\n<INSTRUCTIONS>\nUse the project style\n</INSTRUCTIONS>',
+        '# AGENTS.md instructions\r\n\r\n<INSTRUCTIONS>\r\nRun the tests\r\n</INSTRUCTIONS>',
         '<environment_context>\n<cwd>/repo</cwd>\n</environment_context>',
         '<user_instructions>Use the project style</user_instructions>',
         '<cwd>/repo</cwd>',
@@ -205,6 +209,23 @@ for (const objective of [
     }
   });
 }
+
+test('parseCodexRollout keeps the task in the same message as provider instructions', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-provider-'));
+  try {
+    const content = [
+      { type: 'input_text', text: '# AGENTS.md instructions\n\n<INSTRUCTIONS>\nRun tests\n</INSTRUCTIONS>' },
+      { type: 'input_text', text: '\n\nUpdate the build scripts.' }
+    ];
+    const fp = writeRollout(dir, 'rollout-provider.jsonl', [
+      { type: 'response_item', payload: { type: 'message', role: 'user', content } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: 'continue' } }
+    ]);
+    assert.strictEqual(parseCodexRollout(fp).objective, 'Update the build scripts.');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test('parseCodexRollout: model fallbacks, objective truncation, corrupt-line skip, mtime fallback', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-codex-parse-'));
