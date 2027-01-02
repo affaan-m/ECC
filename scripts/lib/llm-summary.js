@@ -152,7 +152,9 @@ function extractConversationText(transcriptPath) {
               resolvedExpandedBodyKeys.add(key);
               const pending = expandedBodies.get(key) || [];
               const bodySet = new Set(pending);
-              turns = turns.filter(turn => !bodySet.has(turn));
+              const isResolvedBody = turn => resolvedExpandedBodyKeys.has(expandedBodyTurnKeys.get(turn));
+              turns = turns.filter(turn => !bodySet.has(turn) && !isResolvedBody(turn));
+              deferredTurns = deferredTurns.filter(turn => !isResolvedBody(turn));
               expandedBodies.delete(key);
               for (const pendingKey of expandedBodies.keys()) {
                 if (pendingKey.endsWith(entry.uuid)) expandedBodies.delete(pendingKey);
@@ -196,7 +198,8 @@ function extractConversationText(transcriptPath) {
       if (expandedBodies.size === 0 && deferredTurns.length > 0) {
         const restored = deferredTurns.filter(turn => !resolvedExpandedBodyKeys.has(expandedBodyTurnKeys.get(turn)));
         deferredTurns = [];
-        turns = [...turns.slice(0, entryTurns.length), ...restored, ...turns.slice(entryTurns.length)].slice(-MAX_TURNS);
+        const retainedEntryTurns = entryTurns.filter(turn => turns.includes(turn)).length;
+        turns = [...turns.slice(0, retainedEntryTurns), ...restored, ...turns.slice(retainedEntryTurns)].slice(-MAX_TURNS);
       }
       if (turns.length >= MAX_TURNS && expandedBodies.size === 0) break;
     }

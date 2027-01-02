@@ -48,6 +48,7 @@ const DRIVER = [
   'm.check_disk = lambda: int(sys.argv[2])',
   'm.main()',
 ].join('\n');
+const COUNT_DRIVER = DRIVER.replace('m.main()', 'print(m.count_edits(open(sys.argv[3], encoding="utf-8").read()))');
 
 function test(name, fn) {
   try {
@@ -87,6 +88,15 @@ function runHook(ctx, payload, diskFreeGb = 100) {
     timeout: 30000,
     env: { ...process.env, HOME: ctx.home, USERPROFILE: ctx.home, CLAUDE_PROJECT_DIR: ctx.project },
   });
+}
+
+function countEdits(transcript) {
+  const result = spawnSync(PYTHON.command, [...PYTHON.args, '-c', COUNT_DRIVER, SCRIPT, '100', transcript], {
+    encoding: 'utf8',
+    timeout: 30000,
+  });
+  assert.strictEqual(result.status, 0, result.stderr);
+  return Number(result.stdout.trim());
 }
 
 function runTests() {
@@ -175,8 +185,28 @@ function runTests() {
       ];
       const copied = path.join(ctx.root, 'adjacent-truncated-records.jsonl');
       fs.writeFileSync(copied, lines.join('\n'), 'utf8');
+      assert.strictEqual(countEdits(copied), 3, 'nested braces must not create another genuine edit');
       const result = runHook(ctx, { transcript_path: copied });
       assert.strictEqual(result.status, 2, `three genuine edits must block, got ${result.status}: ${result.stderr}`);
+    })) passed++; else failed++;
+
+    if (test('excludes a truncated multiline API copy with nested objects', () => {
+      const entries = [1, 2].map(i => ({
+        type: 'assistant',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: `toolu_${i}`, name: 'Edit', input: { file_path: `f${i}.js` } }] },
+      }));
+      const apiCopy = {
+        type: 'api-request-blob',
+        message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_copy', name: 'Edit', input: { file_path: 'copy.js' } }] },
+      };
+      const truncated = JSON.stringify(apiCopy, null, 2)
+        .replace('"name": "Edit"', '"name"\n: "Edit"')
+        .split('\n').slice(0, 10).join('\n');
+      const copied = path.join(ctx.root, 'truncated-api-copy.jsonl');
+      fs.writeFileSync(copied, [...entries.map(entry => JSON.stringify(entry)), truncated].join('\n'), 'utf8');
+      assert.strictEqual(countEdits(copied), 2, 'the API copy must not count as a genuine edit');
+      const result = runHook(ctx, { transcript_path: copied });
+      assert.strictEqual(result.status, 0, `two genuine edits must not block, got ${result.status}: ${result.stderr}`);
     })) passed++; else failed++;
 
     if (test('blocks on critical disk space when stop_hook_active is absent', () => {

@@ -11,8 +11,7 @@
     "source": "manual-curation-pending-regeneration"
   },
 
-  "registryDigest": "bb7bace988574da8ccdceb992ecfd5b2ea3d03e9147d56d48e400e6c787610c3",
-  "registryDigest": "bb7bace988574da8ccdceb992ecfd5b2ea3d03e9147d56d48e400e6c787610c3",
+  "registryDigest": "be93129324a50df461e3f6f61abf248827565ed506ac6a2b3fa8a6d73d228e4b",
   "schemaVersion": 1,
   "triggers": {
     "skill:agent-runtime-gateway-smoke-test": [

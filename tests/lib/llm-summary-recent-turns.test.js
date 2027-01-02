@@ -132,6 +132,44 @@ try {
       `**User:** later ${index}`)].join('\n\n'));
   });
 
+  test('excludes deferred expanded bodies after their typed commands arrive', () => {
+    const command = (id, name) => JSON.stringify({ type: 'user', uuid: `u-${id}`, promptId: id, message: { role: 'user', content: [
+      `<command-message>${name}</command-message>`,
+      `<command-name>/${name}</command-name>`,
+      `<command-args>${id}</command-args>`,
+    ].join('\n') } });
+    const body = (id, uuid, text) => JSON.stringify({ type: 'user', isMeta: true, uuid, parentUuid: `u-${id}`, promptId: id, message: {
+      role: 'user', content: [{ type: 'text', text }],
+    } });
+    const lines = [
+      command('a', 'alpha'),
+      command('b', 'beta'),
+      body('a', 'body-a', '# /alpha\n\nfirst expanded body'),
+      body('b', 'body-b-1', '# /beta\n\nfirst expanded body'),
+      body('b', 'body-b-2', '# /beta\n\nsecond expanded body'),
+      body('b', 'body-b-3', '# /beta\n\nthird expanded body'),
+      ...Array.from({ length: 22 }, (_, index) => user(`ordinary ${index}`)),
+    ];
+    const { result } = extractWithParseCount(transcript(lines));
+    assert.strictEqual(result, ['**User:** /alpha a', '**User:** /beta b', ...Array.from({ length: 22 }, (_, index) =>
+      `**User:** ordinary ${index}`)].join('\n\n'));
+  });
+
+  test('restores deferred turns after entry turns that actually survived overflow', () => {
+    const command = JSON.stringify({ type: 'user', uuid: 'u-a', promptId: 'a', message: { role: 'user', content: [
+      '<command-message>alpha</command-message>',
+      '<command-name>/alpha</command-name>',
+      '<command-args>a</command-args>',
+    ].join('\n') } });
+    const channel = JSON.stringify({ type: 'user', isMeta: true, uuid: 'channel', parentUuid: 'u-a', promptId: 'p2', message: {
+      role: 'user', content: [{ type: 'text', text: 'Channel prompt' }],
+    } });
+    const lines = [command, user('request X'), channel, ...Array.from({ length: 24 }, (_, index) => user(`ordinary ${index}`))];
+    const { result } = extractWithParseCount(transcript(lines));
+    assert.strictEqual(result, ['**User:** Channel prompt', ...Array.from({ length: 24 }, (_, index) =>
+      `**User:** ordinary ${index}`)].join('\n\n'));
+  });
+
   test('bounds history when unmatched metadata falls outside the recent window', () => {
     const wrapper = JSON.stringify({ type: 'user', uuid: 'u1', promptId: 'p1', message: { role: 'user', content: [
       '<command-message>plan</command-message>',
