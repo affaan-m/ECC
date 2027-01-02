@@ -644,6 +644,8 @@ test('hook bridge routes batch edits through GateGuard profiling and fails close
       ...process.env,
       ECC_HOOKS_ENABLED: 'true',
       ECC_HOOK_PROFILE: 'standard',
+      ECC_GATEGUARD: 'on',
+      GATEGUARD_FACT_FORCE_MAX_DENIALS: '',
       GATEGUARD_STATE_DIR: stateDir,
       CLAUDE_PROJECT_DIR: tempDir,
     };
