@@ -44,6 +44,7 @@ const {
 const { cleanupLegacyAntigravityInstall } = require('./antigravity-legacy-migration');
 const {
   assertNoNewUserOwnedFile,
+  omitUserMcpServers,
   prepareUserOwnedFileGuard,
   preserveUnwrittenFiles,
 } = require('./ownership-guard');
@@ -293,6 +294,59 @@ function withMcpMergeExclusions(plan, disabledServers) {
       ...plan.statePreview,
       operations: plan.statePreview.operations.map(filterOperation),
     },
+  };
+}
+
+// Drop MCP servers the user already configured from the payload. As with
+// ECC_DISABLED_MCPS, the write and the ownership ledger must agree.
+function withUserMcpServersPreserved(plan) {
+  const mergesMcpServers = operation => operation.kind === 'merge-json'
+    && isMcpConfigPath(operation.destinationPath)
+    && isPlainObject(operation.mergePayload?.mcpServers);
+  if (!plan.operations.some(mergesMcpServers)) {
+    return plan;
+  }
+  const previousOperations = readPreviousInstallState(plan)?.operations || [];
+  const warnings = new Set();
+  // Both lists must see the same config, even if it changes in between.
+  const configs = new Map();
+  const readConfig = operation => {
+    const key = comparablePath(operation.destinationPath);
+    if (!configs.has(key)) {
+      let config = null;
+      try {
+        config = JSON.parse(readInstalledFileNoFollow(plan, operation));
+      } catch {
+        // The write path reports an unsafe, unreadable or malformed config.
+      }
+      configs.set(key, config);
+    }
+    return configs.get(key);
+  };
+  const preserveServers = operation => {
+    if (!mergesMcpServers(operation)) {
+      return operation;
+    }
+    const recordedPayloads = previousOperations
+      .filter(previous => previous.kind === 'merge-json'
+        && comparablePath(previous.destinationPath) === comparablePath(operation.destinationPath))
+      .map(previous => previous.mergePayload);
+    const { payload, preserved } = omitUserMcpServers(
+      operation.mergePayload, readConfig(operation), recordedPayloads
+    );
+    for (const name of preserved) {
+      warnings.add(`Kept your existing MCP server "${name}" in ${operation.destinationPath}; ECC does not manage it.`);
+    }
+    return preserved.length > 0 ? { ...operation, mergePayload: payload } : operation;
+  };
+  return {
+    ...plan,
+    operations: plan.operations.map(preserveServers),
+    statePreview: {
+      ...plan.statePreview,
+      operations: plan.statePreview.operations.map(preserveServers),
+    },
+    warnings: [...(Array.isArray(plan.warnings) ? plan.warnings : []), ...warnings],
   };
 }
 
@@ -867,7 +921,9 @@ function preflightQwenAgentOperations(plan) {
 }
 
 function previewInstallPlan(rawPlan) {
-  const plan = withMcpMergeExclusions(rawPlan, parseDisabledMcpServers(process.env.ECC_DISABLED_MCPS));
+  const plan = withUserMcpServersPreserved(
+    withMcpMergeExclusions(rawPlan, parseDisabledMcpServers(process.env.ECC_DISABLED_MCPS))
+  );
   preflightQwenAgentOperations(plan);
   assertOpenCodeScriptBoundary(plan);
   assertOpenCodeHookDeactivationReady(plan);
@@ -932,15 +988,16 @@ function applyInstallPlan(plan, dependencies = {}) {
 
 function applyInstallPlanLocked(rawPlan, dependencies = {}, settingsLockHeld = false) {
   const disabledServers = parseDisabledMcpServers(process.env.ECC_DISABLED_MCPS);
-  const plan = withMcpMergeExclusions(rawPlan, disabledServers);
-  preflightQwenAgentOperations(plan);
+  const requestedPlan = withMcpMergeExclusions(rawPlan, disabledServers);
+  preflightQwenAgentOperations(requestedPlan);
   const persistInstallState = dependencies.writeInstallState || writeInstallState;
   const beforeInstallStateRead = dependencies.beforeInstallStateRead;
   const beforeOperationWrite = dependencies.beforeOperationWrite;
   const beforeInstallStateWrite = dependencies.beforeInstallStateWrite;
   if (typeof beforeInstallStateRead === 'function') {
-    beforeInstallStateRead({ plan });
+    beforeInstallStateRead({ plan: requestedPlan });
   }
+  const plan = withUserMcpServersPreserved(requestedPlan);
   assertOpenCodeScriptBoundary(plan);
   assertOpenCodeLeaseCoverage(plan, dependencies.opencodeLease);
   const legacyActivation = inspectLegacyOpenCodeDeactivation(plan);

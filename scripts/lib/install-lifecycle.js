@@ -10,7 +10,11 @@ const { readInstallState, validateInstallState } = require('./install-state');
 const { assertWithinTrustedRoot, isWithinRoot } = require('./path-safety');
 const { isPackageSourcePath, resolvePackageSourcePath } = require('./install/package-source');
 const { createInstallPlanFromRequest } = require('./install/runtime');
-const { assertNoNewUserOwnedFile, prepareUserOwnedFileGuard } = require('./install/ownership-guard');
+const {
+  assertNoNewUserOwnedFile,
+  omitUserMcpServers,
+  prepareUserOwnedFileGuard,
+} = require('./install/ownership-guard');
 const { withOpenCodeInstallLocks } = require('./install/opencode-install-lock');
 const { isCodexUserConfig } = require('./install/codex-user-config');
 const {
@@ -554,7 +558,10 @@ function uninstallMergeJson(operation, trustedRoot) {
   const currentValue = readJsonNoFollow(
     getManagedDestination(existingDestination, trustedRoot, 'uninstall').managedPath
   );
-  const nextValue = deepRemoveJsonSubset(currentValue, payload);
+  // A server the user changed after install is theirs; removing only the keys
+  // that still match would leave it without a command.
+  const removable = omitUserMcpServers(payload, currentValue, [payload]).payload;
+  const nextValue = deepRemoveJsonSubset(currentValue, removable);
   if (nextValue === JSON_REMOVE_SENTINEL) {
     const removedPath = removeContainedPath(
       operation.destinationPath,
