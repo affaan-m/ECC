@@ -177,7 +177,7 @@ function getPackageJsonDeps(projectDir) {
   try {
     const pkgPath = path.join(projectDir, 'package.json');
     if (!fs.existsSync(pkgPath)) return [];
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8').replace(/^\uFEFF/, ''));
     const asMap = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
     // npm lets optionalDependencies override dependencies under the same key.
     const runtime = { ...asMap(pkg.dependencies), ...asMap(pkg.optionalDependencies) };
@@ -535,7 +535,7 @@ function getComposerDeps(projectDir) {
   try {
     const composerPath = path.join(projectDir, 'composer.json');
     if (!fs.existsSync(composerPath)) return [];
-    const composer = JSON.parse(fs.readFileSync(composerPath, 'utf8'));
+    const composer = JSON.parse(fs.readFileSync(composerPath, 'utf8').replace(/^\uFEFF/, ''));
     return [...Object.keys(composer.require || {}), ...Object.keys(composer['require-dev'] || {})];
   } catch {
     return [];

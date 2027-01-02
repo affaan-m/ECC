@@ -60,6 +60,21 @@ function runTests() {
   let passed = 0;
   let failed = 0;
 
+  if (test('detects frameworks in JSON manifests saved with a UTF-8 BOM', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'package.json', '\uFEFF{"dependencies":{"react":"^19"}}');
+      writeTestFile(dir, 'composer.json', '\uFEFF{"require":{"laravel/framework":"^11"}}');
+      const { frameworks } = detectProjectType(dir);
+      assert.ok(frameworks.includes('react'));
+      assert.ok(frameworks.includes('laravel'));
+      writeTestFile(dir, 'package.json', '\uFEFF{invalid');
+      assert.deepStrictEqual(getPackageJsonDeps(dir), []);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   // Rule definitions tests
   console.log('Rule Definitions:');
 
