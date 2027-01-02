@@ -505,6 +505,230 @@ test('rejects symlink-decoy realpath escapes pointing into untrusted directory',
   }
 });
 
+test('normalizes edit_file Target/Replacement and batch Edits to Edit / MultiEdit', () => {
+  const single = normalizeAntigravityToClaude({
+    conversationId: 'conv-edit-single',
+    toolCall: {
+      name: 'edit_file',
+      args: {
+        Path: '/workspace/app/src/util.js',
+        Target: '// old comment',
+        Replacement: '// new comment',
+      },
+    },
+  });
+  assert.strictEqual(single.tool_name, 'Edit');
+  assert.strictEqual(single.tool_input.old_string, '// old comment');
+  assert.strictEqual(single.tool_input.new_string, '// new comment');
+  assert.strictEqual('Target' in single.tool_input, false);
+  assert.strictEqual('Replacement' in single.tool_input, false);
+
+  const batch = normalizeAntigravityToClaude({
+    conversationId: 'conv-edit-batch',
+    toolCall: {
+      name: 'edit_file',
+      args: {
+        Path: '/workspace/app/src/util.js',
+        Edits: [
+          { Target: 'const a = 1;', Replacement: 'const a = 2;' },
+          { Target: 'const b = 3;', Replacement: 'const b = 4;' },
+        ],
+      },
+    },
+  });
+  assert.strictEqual(batch.tool_name, 'MultiEdit');
+  assert.deepStrictEqual(batch.tool_input.edits, [
+    { old_string: 'const a = 1;', new_string: 'const a = 2;' },
+    { old_string: 'const b = 3;', new_string: 'const b = 4;' },
+  ]);
+  assert.strictEqual('Edits' in batch.tool_input, false);
+
+  const partialBatch = normalizeAntigravityToClaude({
+    conversationId: 'conv-edit-partial',
+    toolCall: {
+      name: 'edit_file',
+      args: {
+        Path: '/workspace/app/src/util.js',
+        Edits: [
+          { Target: '// old comment', Replacement: '// new comment' },
+          { Target: 'const x = 1;' },
+        ],
+      },
+    },
+  });
+  assert.strictEqual(partialBatch.tool_name, 'Edit');
+  assert.strictEqual('edits' in partialBatch.tool_input, false);
+  assert.strictEqual(Array.isArray(partialBatch.tool_input.Edits), true);
+  assert.strictEqual(partialBatch.tool_input.Edits.length, 2);
+});
+
+test('normalizes legacy replace_file_content, multi_replace_file_content, write_to_file CodeContent, and create_file', () => {
+  const rep = normalizeAntigravityToClaude({
+    toolCall: {
+      name: 'replace_file_content',
+      args: {
+        TargetFile: '/workspace/app/index.js',
+        TargetContent: 'foo()',
+        ReplacementContent: 'bar()',
+      },
+    },
+  });
+  assert.strictEqual(rep.tool_name, 'Edit');
+  assert.strictEqual(rep.tool_input.old_string, 'foo()');
+  assert.strictEqual(rep.tool_input.new_string, 'bar()');
+  assert.strictEqual('TargetContent' in rep.tool_input, false);
+  assert.strictEqual('ReplacementContent' in rep.tool_input, false);
+
+  const multi = normalizeAntigravityToClaude({
+    toolCall: {
+      name: 'multi_replace_file_content',
+      args: {
+        TargetFile: '/workspace/app/index.js',
+        ReplacementChunks: [
+          { TargetContent: 'alpha', ReplacementContent: 'beta' },
+        ],
+      },
+    },
+  });
+  assert.strictEqual(multi.tool_name, 'MultiEdit');
+  assert.deepStrictEqual(multi.tool_input.edits, [{ old_string: 'alpha', new_string: 'beta' }]);
+  assert.strictEqual('ReplacementChunks' in multi.tool_input, false);
+
+  const legacyWrite = normalizeAntigravityToClaude({
+    toolCall: {
+      name: 'write_to_file',
+      args: {
+        TargetFile: '/workspace/app/new.js',
+        CodeContent: 'export const ok = true;',
+      },
+    },
+  });
+  assert.strictEqual(legacyWrite.tool_name, 'Write');
+  assert.strictEqual(legacyWrite.tool_input.content, 'export const ok = true;');
+  assert.strictEqual('CodeContent' in legacyWrite.tool_input, false);
+
+  const created = normalizeAntigravityToClaude({
+    toolCall: {
+      name: 'create_file',
+      args: {
+        Path: '/workspace/app/created.js',
+        Content: 'console.log(1);',
+      },
+    },
+  });
+  assert.strictEqual(created.tool_name, 'Write');
+  assert.strictEqual(created.tool_input.file_path, '/workspace/app/created.js');
+  assert.strictEqual(created.tool_input.content, 'console.log(1);');
+  assert.strictEqual('Content' in created.tool_input, false);
+});
+
+test('hook bridge routes batch edits through GateGuard profiling and fails closed on unmappable entries', () => {
+  const fs = require('fs');
+  const os = require('os');
+  const bridgeScript = path.join(REPO_ROOT, 'scripts', 'antigravity', 'hook-bridge.js');
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-gg-batch-'));
+  try {
+    const srcDir = path.join(tempDir, 'src');
+    const stateDir = path.join(tempDir, 'state');
+    fs.mkdirSync(srcDir, { recursive: true });
+    fs.mkdirSync(stateDir, { recursive: true });
+
+    const commentFile = path.join(srcDir, 'comments.js');
+    fs.writeFileSync(commentFile, '// old header\nconst keep = 1;\n// old footer\n');
+    const codeFile = path.join(srcDir, 'logic.js');
+    fs.writeFileSync(codeFile, 'const value = 1;\nexport default value;\n');
+    const mixedFile = path.join(srcDir, 'mixed.js');
+    fs.writeFileSync(mixedFile, '// old note\nconst secret = 1;\n');
+
+    const baseEnv = {
+      ...process.env,
+      ECC_HOOKS_ENABLED: 'true',
+      ECC_HOOK_PROFILE: 'standard',
+      ECC_GATEGUARD: 'on',
+      GATEGUARD_FACT_FORCE_MAX_DENIALS: '',
+      GATEGUARD_STATE_DIR: stateDir,
+      CLAUDE_PROJECT_DIR: tempDir,
+    };
+    delete baseEnv.ECC_DRY_RUN;
+    delete baseEnv.ECC_DISABLED_HOOKS;
+    delete baseEnv.GATEGUARD_DISABLED;
+    delete baseEnv.GATEGUARD_EXEMPT_GLOBS;
+
+    // 1) Comment-only batch edit should be recognized as trivial by GateGuard.
+    const trivialRes = spawnSync(process.execPath, [bridgeScript, '--hook', 'gateguard-fact-force'], {
+      input: JSON.stringify({
+        conversationId: 'gg-batch-trivial',
+        toolCall: {
+          name: 'edit_file',
+          args: {
+            Path: commentFile,
+            Edits: [
+              { Target: '// old header', Replacement: '// new header' },
+              { Target: '// old footer', Replacement: '// new footer' },
+            ],
+          },
+        },
+        workspacePaths: [tempDir],
+      }),
+      encoding: 'utf8',
+      cwd: tempDir,
+      env: baseEnv,
+    });
+    assert.strictEqual(trivialRes.status, 0);
+    const trivialDecision = JSON.parse(trivialRes.stdout.trim());
+    assert.strictEqual(trivialDecision.decision, 'allow', `Expected trivial comment batch to pass, got: ${trivialRes.stdout}`);
+
+    // 2) Non-trivial ReplacementChunks batch must still trigger first-touch denial.
+    const codeRes = spawnSync(process.execPath, [bridgeScript, '--hook', 'gateguard-fact-force'], {
+      input: JSON.stringify({
+        conversationId: 'gg-batch-code',
+        toolCall: {
+          name: 'multi_replace_file_content',
+          args: {
+            TargetFile: codeFile,
+            ReplacementChunks: [
+              { TargetContent: 'const value = 1;', ReplacementContent: 'const value = 2;' },
+            ],
+          },
+        },
+        workspacePaths: [tempDir],
+      }),
+      encoding: 'utf8',
+      cwd: tempDir,
+      env: baseEnv,
+    });
+    assert.strictEqual(codeRes.status, 0);
+    const codeDecision = JSON.parse(codeRes.stdout.trim());
+    assert.strictEqual(codeDecision.decision, 'deny', `Expected code batch to deny on first touch, got: ${codeRes.stdout}`);
+
+    // 3) Batch with a trivial entry plus an unmappable entry must NOT downgrade to trivial allow.
+    const mixedRes = spawnSync(process.execPath, [bridgeScript, '--hook', 'gateguard-fact-force'], {
+      input: JSON.stringify({
+        conversationId: 'gg-batch-unmappable',
+        toolCall: {
+          name: 'edit_file',
+          args: {
+            Path: mixedFile,
+            Edits: [
+              { Target: '// old note', Replacement: '// new note' },
+              { Target: 'const secret = 1;' },
+            ],
+          },
+        },
+        workspacePaths: [tempDir],
+      }),
+      encoding: 'utf8',
+      cwd: tempDir,
+      env: baseEnv,
+    });
+    assert.strictEqual(mixedRes.status, 0);
+    const mixedDecision = JSON.parse(mixedRes.stdout.trim());
+    assert.strictEqual(mixedDecision.decision, 'deny', `Expected batch with unmappable entry to fail closed, got: ${mixedRes.stdout}`);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
 if (failed > 0) {
   process.exit(1);

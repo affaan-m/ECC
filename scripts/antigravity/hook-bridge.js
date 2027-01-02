@@ -27,40 +27,109 @@ function parseArgs(argv) {
 function resolveHookScript(hookTarget) {
   return Object.hasOwn(KNOWN_HOOKS, hookTarget || '') ? KNOWN_HOOKS[hookTarget] : null;
 }
+const EDIT_TOOLS = new Set(['edit_file', 'replace_file_content', 'multi_replace_file_content']);
+const WRITE_TOOLS = new Set(['write_file', 'write_to_file', 'create_file']);
+const READ_TOOLS = new Set(['read_file', 'view_file']);
+const ALLOWED_CLAUDE_TOOLS = new Set(['Edit', 'MultiEdit', 'Write', 'Read', 'Bash']);
+
+function firstString(obj, keys) {
+  for (const key of keys) {
+    if (typeof obj[key] === 'string') return obj[key];
+  }
+  return undefined;
+}
+
+function extractFilePath(args) {
+  return firstString(args, ['TargetFile', 'targetFile', 'Path', 'path', 'filePath']) || '';
+}
+
+function normalizeEditEntry(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const oldString = firstString(entry, ['old_string', 'TargetContent', 'Target']);
+  const newString = firstString(entry, ['new_string', 'ReplacementContent', 'Replacement']);
+  if (typeof oldString !== 'string' || typeof newString !== 'string') return null;
+  const normalized = { old_string: oldString, new_string: newString };
+  if (entry.replace_all === true) normalized.replace_all = true;
+  const entryPath = firstString(entry, ['file_path', 'TargetFile', 'targetFile', 'Path', 'path']);
+  if (entryPath) normalized.file_path = entryPath;
+  return normalized;
+}
+
+function normalizeEditBatch(args) {
+  const rawBatch = Array.isArray(args.edits)
+    ? args.edits
+    : (Array.isArray(args.Edits) ? args.Edits : (Array.isArray(args.ReplacementChunks) ? args.ReplacementChunks : null));
+  if (!rawBatch) return { hasBatch: false, edits: null };
+  if (rawBatch.length === 0) return { hasBatch: true, edits: null };
+  const mapped = [];
+  for (const entry of rawBatch) {
+    const normalized = normalizeEditEntry(entry);
+    if (!normalized) return { hasBatch: true, edits: null };
+    mapped.push(normalized);
+  }
+  return { hasBatch: true, edits: mapped };
+}
+
+function normalizeEditCall(args, claudeToolInput) {
+  const filePath = extractFilePath(args);
+  claudeToolInput.file_path = filePath;
+  claudeToolInput.path = filePath;
+  claudeToolInput.file = filePath;
+
+  const batch = normalizeEditBatch(args);
+  if (batch.hasBatch) {
+    if (!batch.edits) return 'Edit';
+    claudeToolInput.edits = batch.edits;
+    delete claudeToolInput.Edits;
+    delete claudeToolInput.ReplacementChunks;
+    return 'MultiEdit';
+  }
+
+  const single = normalizeEditEntry(args);
+  if (single) {
+    claudeToolInput.old_string = single.old_string;
+    claudeToolInput.new_string = single.new_string;
+    delete claudeToolInput.Target;
+    delete claudeToolInput.TargetContent;
+    delete claudeToolInput.Replacement;
+    delete claudeToolInput.ReplacementContent;
+  }
+  return 'Edit';
+}
+
+function normalizeWriteCall(args, claudeToolInput) {
+  const filePath = extractFilePath(args);
+  claudeToolInput.file_path = filePath;
+  claudeToolInput.path = filePath;
+  claudeToolInput.file = filePath;
+  claudeToolInput.content = firstString(args, ['content', 'Content', 'CodeContent']) || '';
+  delete claudeToolInput.Content;
+  delete claudeToolInput.CodeContent;
+  return 'Write';
+}
+
+function normalizeToolCall(rawToolName, args, claudeToolInput) {
+  if (EDIT_TOOLS.has(rawToolName)) return normalizeEditCall(args, claudeToolInput);
+  if (WRITE_TOOLS.has(rawToolName)) return normalizeWriteCall(args, claudeToolInput);
+  if (rawToolName === 'run_command') {
+    claudeToolInput.command = args.CommandLine || args.command || '';
+    return 'Bash';
+  }
+  if (READ_TOOLS.has(rawToolName)) {
+    const filePath = extractFilePath(args);
+    claudeToolInput.file_path = filePath;
+    claudeToolInput.path = filePath;
+    return 'Read';
+  }
+  return rawToolName;
+}
+
 function normalizeAntigravityToClaude(payload) {
   const toolCall = payload.toolCall || {};
   const rawToolName = String(toolCall.name || '');
   const args = toolCall.args || {};
-
-  let claudeToolName = rawToolName;
   const claudeToolInput = { ...args };
-
-  if (
-    rawToolName === 'edit_file'
-    || rawToolName === 'replace_file_content'
-    || rawToolName === 'multi_replace_file_content'
-  ) {
-    claudeToolName = 'Edit';
-    const filePath = args.TargetFile || args.targetFile || args.Path || args.path || args.filePath || '';
-    claudeToolInput.file_path = filePath;
-    claudeToolInput.path = filePath;
-    claudeToolInput.file = filePath;
-  } else if (rawToolName === 'write_file' || rawToolName === 'write_to_file') {
-    claudeToolName = 'Write';
-    const filePath = args.TargetFile || args.targetFile || args.Path || args.path || args.filePath || '';
-    claudeToolInput.file_path = filePath;
-    claudeToolInput.path = filePath;
-    claudeToolInput.file = filePath;
-    claudeToolInput.content = args.Content || args.content || '';
-  } else if (rawToolName === 'run_command') {
-    claudeToolName = 'Bash';
-    claudeToolInput.command = args.CommandLine || args.command || '';
-  } else if (rawToolName === 'read_file' || rawToolName === 'view_file') {
-    claudeToolName = 'Read';
-    const filePath = args.TargetFile || args.targetFile || args.Path || args.path || args.filePath || '';
-    claudeToolInput.file_path = filePath;
-    claudeToolInput.path = filePath;
-  }
+  const claudeToolName = normalizeToolCall(rawToolName, args, claudeToolInput);
 
   return {
     hook_event_name: 'pre_tool_call',
@@ -77,6 +146,22 @@ function normalizeAntigravityToClaude(payload) {
 function emitAntigravityDecision(decision, reason) {
   process.stdout.write(JSON.stringify({ decision, ...(reason ? { reason } : {}) }) + '\n');
 }
+
+function invokeCanonicalBridge(hookTarget, normalized) {
+  const result = spawnSync(process.execPath, [
+    path.join(REPO_ROOT, 'scripts', 'hooks', 'antigravity-hook-bridge.js'),
+    '--mode', 'pre-tool-use', '--hook', CANONICAL_HOOK_IDS[hookTarget],
+  ], {
+    input: JSON.stringify(normalized),
+    encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024,
+    cwd: process.cwd(),
+  });
+  if (result.error || result.status !== 0) throw new Error('Canonical hook did not complete');
+  const decision = JSON.parse(result.stdout);
+  if (!decision || !['allow', 'deny', 'ask'].includes(decision.decision)) throw new Error('Unknown hook outcome');
+  return decision;
+}
+
 async function main(providedRaw) {
   try {
     const { hookTarget } = parseArgs(process.argv);
@@ -103,20 +188,10 @@ async function main(providedRaw) {
     const payload = JSON.parse(input.raw);
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Invalid hook input');
     const normalized = normalizeAntigravityToClaude(payload);
-    if (!['Edit', 'Write', 'Read', 'Bash'].includes(normalized.tool_name)) throw new Error('Unknown native tool');
+    if (!ALLOWED_CLAUDE_TOOLS.has(normalized.tool_name)) throw new Error('Unknown native tool');
     const target = normalized.tool_name === 'Bash' ? normalized.tool_input.command : normalized.tool_input.file_path;
     if (typeof target !== 'string' || !target.trim()) throw new Error('Missing native tool arguments');
-    const result = spawnSync(process.execPath, [
-      path.join(REPO_ROOT, 'scripts', 'hooks', 'antigravity-hook-bridge.js'),
-      '--mode', 'pre-tool-use', '--hook', CANONICAL_HOOK_IDS[hookTarget],
-    ], {
-      input: JSON.stringify(normalized),
-      encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024,
-      cwd: process.cwd(),
-    });
-    if (result.error || result.status !== 0) throw new Error('Canonical hook did not complete');
-    const decision = JSON.parse(result.stdout);
-    if (!decision || !['allow', 'deny', 'ask'].includes(decision.decision)) throw new Error('Unknown hook outcome');
+    const decision = invokeCanonicalBridge(hookTarget, normalized);
     emitAntigravityDecision(decision.decision, typeof decision.reason === 'string' ? decision.reason : undefined);
   } catch {
     emitAntigravityDecision('deny', 'ECC safety hook could not complete with verified input');
