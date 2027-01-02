@@ -173,7 +173,15 @@ function jaccard(setA, setB) {
 function overlapRisk(a, b) {
   const filesA = a.files || [];
   const filesB = b.files || [];
-  const byPathB = new Map(filesB.map(f => [normalizePath(f.path), f]));
+  // Keep every edit for a path so a later disjoint range cannot hide an overlap.
+  const byPathB = new Map();
+  for (const file of filesB) {
+    // Group equivalent path spellings using the same key as the lookup below.
+    const key = normalizePath(file.path);
+    // Allocate one bucket per path and preserve each edit's weight.
+    if (!byPathB.has(key)) byPathB.set(key, []);
+    byPathB.get(key).push(file);
+  }
   // Legacy callers provide already-comparable ranges without a reference.
   // Live worktrees identify the base revision: different bases cannot prove
   // disjointness from line numbers, so keep shared files conservative.
@@ -186,8 +194,8 @@ function overlapRisk(a, b) {
   // floor (it would max out for any shared file and mask line-level disjointness).
   let r = 0;
   for (const fa of filesA) {
-    const fb = byPathB.get(normalizePath(fa.path));
-    if (fb) {
+    // Apply the same maximum across matching edits in either argument order.
+    for (const fb of byPathB.get(normalizePath(fa.path)) || []) {
       const w = (fa.weight ?? 1) * (fb.weight ?? 1);
       r = Math.max(r, w * (comparableLines ? lineRangeOverlap(fa.lines, fb.lines) : 1));
     }
