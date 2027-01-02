@@ -118,6 +118,26 @@ Use the correct opener for the current OS:
 - Linux: `xdg-open file.html`
 - Windows: `start "" file.html`
 
+## PDF Export
+
+The bundled `scripts/export-pdf.sh` exports each `.slide` to a PDF; add `--compact` for 1280x720 instead of 1920x1080.
+
+```bash
+bash scripts/export-pdf.sh ./presentation.html
+bash scripts/export-pdf.sh ./presentation.html ./presentation.pdf --compact
+bash scripts/export-pdf.sh ./presentation.html --browser /path/to/browser
+```
+
+`--browser <path>` must point to an executable compatible with Playwright's Chromium launch interface; it is used for both Playwright launches and skips the Playwright Chromium download. Playwright itself is still installed, and without the flag the script uses Playwright Chromium.
+
+Tested with [Blood Browser](https://github.com/context-dot-dev/blood-browser) 0.1.14 on Linux x64:
+
+```bash
+bash scripts/export-pdf.sh ./presentation.html --browser /path/to/blood-browser
+```
+
+Blood Browser is optional and is not installed or pinned by ECC. Rendering is close to Chromium but not pixel-identical, and other Blood versions and operating systems are untested.
+
 ## PPT / PPTX Conversion
 
 For PowerPoint conversion:
