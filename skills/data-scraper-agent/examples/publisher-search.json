@@ -1,0 +1,55 @@
+{
+  "results": [
+    {
+      "url": "https://news.example.org/grid-storage-pilot",
+      "title": "Grid storage pilot announced",
+      "description": "A publisher's article about a fictional pilot.",
+      "published_at": "2026-03-31T23:59:59Z",
+      "entities": []
+    },
+    {
+      "url": "https://news.example.org/grid-storage-pilot",
+      "title": "Duplicate pilot result",
+      "description": "",
+      "published_at": "2026-03-31T23:59:59Z",
+      "entities": []
+    },
+    {
+      "url": "https://example.org.invalid/out-of-domain",
+      "title": "Other publisher",
+      "description": "",
+      "published_at": "2026-03-02T00:00:00Z",
+      "entities": []
+    },
+    {
+      "url": "https://example.org@other.invalid/not-the-publisher",
+      "title": "Misleading link",
+      "description": "",
+      "published_at": "2026-03-02T00:00:00Z",
+      "entities": []
+    },
+    {
+      "url": "https://example.com/undated",
+      "title": "Undated result",
+      "description": "",
+      "published_at": null,
+      "entities": []
+    },
+    {
+      "url": "https://example.com/too-early",
+      "title": "Outside the UTC date window",
+      "description": "",
+      "published_at": "2026-03-01T00:00:00+01:00",
+      "entities": []
+    },
+    {
+      "url": "https://example.com/storage-capacity",
+      "title": "Storage capacity report",
+      "description": "A publisher's report about fictional storage capacity.",
+      "published_at": "2026-03-01T01:00:00+01:00",
+      "entities": []
+    }
+  ],
+  "next_cursor": null,
+  "request_id": "00000000-0000-4000-8000-000000000001"
+}
