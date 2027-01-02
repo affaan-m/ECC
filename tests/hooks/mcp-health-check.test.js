@@ -1291,6 +1291,33 @@ async function runTests() {
     });
   })) passed++; else failed++;
 
+  if (test('starts a new backoff streak when a configless server fails again after a quiet period', () => {
+    withCacheFixture(({ run, configPath, statePath }) => {
+      assert.ok(!fs.existsSync(configPath), 'Without a config, no probe can mark the server healthy');
+      const fail = () => {
+        const failure = run({ CLAUDE_HOOK_EVENT_NAME: 'PostToolUseFailure' });
+        assert.strictEqual(failure.code, 0, failure.stderr);
+        const { failureCount, checkedAt, nextRetryAt } = readState(statePath).servers.shared;
+        return { failureCount, blockedMs: nextRetryAt - checkedAt };
+      };
+      // Pretend that the last backoff ended `quietMs` ago and a call went through.
+      const failAfterQuiet = quietMs => {
+        const state = readState(statePath);
+        const shared = { ...state.servers.shared, nextRetryAt: Date.now() - quietMs };
+        fs.writeFileSync(statePath, JSON.stringify({ ...state, servers: { ...state.servers, shared } }));
+        const allowed = run();
+        assert.strictEqual(allowed.code, 0, allowed.stderr);
+        return fail();
+      };
+      assert.deepStrictEqual(fail(), { failureCount: 1, blockedMs: 30000 });
+      const minuteMs = 60 * 1000;
+      assert.deepStrictEqual(failAfterQuiet(1000), { failureCount: 2, blockedMs: 60000 }, 'A retry that fails again keeps backing off');
+      assert.deepStrictEqual(failAfterQuiet(minuteMs), { failureCount: 3, blockedMs: 120000 }, 'A minute is not a quiet period');
+      assert.deepStrictEqual(failAfterQuiet(3 * minuteMs), { failureCount: 1, blockedMs: 30000 }, 'Three minutes are');
+      assert.deepStrictEqual(failAfterQuiet(24 * 60 * minuteMs), { failureCount: 1, blockedMs: 30000 }, 'An unrelated failure a day later starts over');
+    });
+  })) passed++; else failed++;
+
   for (const healthyCache of [true, false]) {
     if (test(`rechecks legacy ${healthyCache ? 'healthy' : 'unhealthy'} entries without an identity`, () => {
       withCacheFixture(({ run, configPath, statePath, healthyConfig, failingConfig }) => {

@@ -26,6 +26,8 @@ const DEFAULT_TTL_MS = 2 * 60 * 1000;
 const DEFAULT_TIMEOUT_MS = 5000;
 const DEFAULT_BACKOFF_MS = 30 * 1000;
 const MAX_BACKOFF_MS = 10 * 60 * 1000;
+// A failure this long after the last backoff ended starts a new streak.
+const STREAK_RESET_MS = 2 * 60 * 1000;
 // The preflight HTTP probe only checks reachability; it does not have access to
 // Claude Code's stored OAuth bearer token. Treat auth-gated responses as
 // reachable so the real MCP client can attempt the authenticated call. A
@@ -649,7 +651,12 @@ function markHealthy(state, serverName, now, details = {}) {
 
 function markUnhealthy(state, serverName, now, failureCode, errorMessage, cacheIdentity) {
   const previous = matchingServerState(state, serverName, cacheIdentity);
-  const failureCount = Number(previous.failureCount || 0) + 1;
+  // A successful probe resets failureCount, but a server whose config this hook
+  // does not read (claude.ai connectors, plugin servers, project and local scope)
+  // is never probed. Without STREAK_RESET_MS, unrelated errors from earlier days
+  // would add up until a single one blocks the server for MAX_BACKOFF_MS.
+  const isNewStreak = now - Number(previous.nextRetryAt || 0) > STREAK_RESET_MS;
+  const failureCount = (isNewStreak ? 0 : Number(previous.failureCount || 0)) + 1;
   const backoffBase = envNumber('ECC_MCP_HEALTH_BACKOFF_MS', DEFAULT_BACKOFF_MS);
   const nextRetryDelay = Math.min(backoffBase * (2 ** Math.max(failureCount - 1, 0)), MAX_BACKOFF_MS);
 
