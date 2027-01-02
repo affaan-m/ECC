@@ -269,6 +269,7 @@ const tests = [
       ECC_GATEGUARD: 'off',
       GATEGUARD_DISABLED: '1',
       GATEGUARD_BASH_ROUTINE_DISABLED: '1',
+      GATEGUARD_BASH_WRITES_DISABLED: '1',
       ECC_HOOKS_ENABLED: 'false',
       CLAUDE_PLUGIN_OPTION_HOOKS_ENABLED: 'false',
       ECC_HOOK_PROFILE: 'minimal',

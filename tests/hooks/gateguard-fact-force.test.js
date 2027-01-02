@@ -2329,7 +2329,9 @@ function runTests() {
     clearState();
     writeState({ checked: ['__bash_session__'], last_active: Date.now() });
     const input = { tool_name: 'Bash', tool_input: { command } };
-    const result = runBashHook(input);
+    // These cases are about the destructive and routine gates. A file their command writes would
+    // also draw the first-touch check for shell writes (tests/hooks/gateguard-shell-writes.test.js).
+    const result = runBashHook(input, { GATEGUARD_BASH_WRITES_DISABLED: '1' });
     assert.strictEqual(result.code, 0, `${label}: exit code should be 0`);
     const output = parseOutput(result.stdout);
     assert.ok(output, `${label}: should produce JSON output`);

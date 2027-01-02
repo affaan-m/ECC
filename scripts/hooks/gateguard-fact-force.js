@@ -24,6 +24,7 @@
 
 const crypto = require('crypto');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { showRecoveryHints } = require('../lib/hooks/recovery-hints');
 const { extractCommandSubstitutions, extractSubshellGroups, extractBraceGroups } = require('../lib/shell-substitution');
@@ -42,6 +43,7 @@ const targetClass = lazily(() => require('../lib/gateguard-target-class'));
 const turnScan = lazily(() => require('../lib/gateguard-turn-scan'));
 const changeProfile = lazily(() => require('../lib/gateguard-change-profile'));
 const metricsLib = lazily(() => require('../lib/gateguard-metrics'));
+const shellWrites = lazily(() => require('../lib/gateguard-shell-writes'));
 const readOnlyShell = lazily(() => require('../lib/gateguard-readonly-shell').createReadOnlyShell({ quoteAwareSegments }));
 const searchEvidence = lazily(() =>
   require('../lib/gateguard-search-evidence').createSearchEvidence({ quoteAwareSegments, commandBasename, SHELL_SEGMENT_SEPARATORS })
@@ -115,6 +117,8 @@ const EDIT_WRITE_NARROW_RECOVERY_HINT =
   'Narrow recovery: add a matching path glob to `GATEGUARD_EXEMPT_GLOBS` to skip first-touch Edit/Write checks without disabling destructive Bash checks.';
 const ROUTINE_BASH_NARROW_RECOVERY_HINT =
   'Narrow recovery: set `GATEGUARD_BASH_ROUTINE_DISABLED=1`; destructive Bash checks remain active.';
+const SHELL_WRITE_NARROW_RECOVERY_HINT =
+  'Narrow recovery: add a matching path glob to `GATEGUARD_EXEMPT_GLOBS`, or set `GATEGUARD_BASH_WRITES_DISABLED=1` to skip first-touch checks on Bash redirect and tee targets; destructive Bash checks remain active.';
 const ROUTINE_POWERSHELL_NARROW_RECOVERY_HINT =
   'Narrow recovery: set `GATEGUARD_BASH_ROUTINE_DISABLED=1`; destructive Bash and PowerShell checks remain active.';
 const ECC_DISABLE_VALUES = new Set(['0', 'false', 'off', 'disabled', 'disable']);
@@ -279,6 +283,10 @@ function isExemptPath(filePath, data) {
 
 function isRoutineBashGateDisabled() {
   return ECC_ENABLE_VALUES.has(normalizeEnvValue(process.env.GATEGUARD_BASH_ROUTINE_DISABLED));
+}
+
+function isShellWriteGateDisabled() {
+  return ECC_ENABLE_VALUES.has(normalizeEnvValue(process.env.GATEGUARD_BASH_WRITES_DISABLED));
 }
 
 /**
@@ -2440,7 +2448,7 @@ function denialReason(sensitive, linked, missNote, miss) {
   return missNote ? `near-miss:${miss.reason}` : 'first-touch';
 }
 
-function firstTouchDenial(filePath, { isWrite, denials, cls, sensitive, linked = false, profile, miss, reason, locked = false }) {
+function firstTouchDenial(filePath, { isWrite, denials, cls, sensitive, linked = false, profile, miss, reason, locked = false, recovery = null }) {
   const targetNote = restrictedTargetNote(sensitive, linked);
   const missNote = targetNote ? '' : closestMissNote(miss);
   recordDecision('deny', reason || denialReason(sensitive, linked, missNote, miss), {
@@ -2456,7 +2464,8 @@ function firstTouchDenial(filePath, { isWrite, denials, cls, sensitive, linked =
   }
   const message = withNoteBeforeRetry(firstTouchGateMsg(filePath, isWrite, cls, profile, locked), missNote);
   return denyResult(targetNote ? withNoteBeforeRetry(message, targetNote) : message, {
-    narrowRecoveryHint: EDIT_WRITE_NARROW_RECOVERY_HINT
+    hookIds: recovery ? recovery.hookIds : undefined,
+    narrowRecoveryHint: recovery ? recovery.narrowRecoveryHint : EDIT_WRITE_NARROW_RECOVERY_HINT
   });
 }
 
@@ -2893,7 +2902,8 @@ function sameBatchDenial(ctx, filePath, fileKey) {
 
 function singleEditProfile(ctx, filePath, cls, restricted) {
   const { toolName, toolInput, data } = ctx;
-  if (restricted || toolName === 'NotebookEdit' || !needsProfile(toolName, cls)) return null;
+  // A shell write's content is not known, so no change profile is built from it to choose its questions.
+  if (restricted || ctx.shellWrite || toolName === 'NotebookEdit' || !needsProfile(toolName, cls)) return null;
   return changeProfileFor(toolName, filePath, [toolInput], toolInput.content, data);
 }
 
@@ -2958,7 +2968,8 @@ function firstTouchSingleEdit(ctx, filePath, fileKey) {
     return rawInput;
   }
   const miss = restricted ? null : findClosestMiss(getTurnScan(), filePath, isNewFile, data);
-  return firstTouchDenial(filePath, { isWrite: toolName === 'Write', denials, cls, sensitive, linked, profile, miss, locked: denied !== null });
+  const recovery = ctx.shellWrite ? { hookIds: [BASH_HOOK_ID], narrowRecoveryHint: SHELL_WRITE_NARROW_RECOVERY_HINT } : null;
+  return firstTouchDenial(filePath, { isWrite: toolName === 'Write', denials, cls, sensitive, linked, profile, miss, locked: denied !== null, recovery });
 }
 
 // --- MultiEdit ---
@@ -3064,15 +3075,66 @@ function gateShell(ctx) {
   // gate above still fires. This is the documented escape hatch for hosts
   // (Cursor, OpenCode, etc.) where the once-per-session routine gate is
   // friction without signal.
-  if (isRoutineBashGateDisabled()) {
+  const routineDisabled = isRoutineBashGateDisabled();
+  if (!routineDisabled && !isChecked(ROUTINE_BASH_SESSION_KEY)) return gateRoutineShell(toolName, command, rawInput);
+
+  // A file a Bash redirect or tee creates or changes gets the same first-touch facts as Write (#4688).
+  const writeResult = toolName === 'Bash' && !isShellWriteGateDisabled() ? gateShellWrites(ctx, command) : null;
+  if (writeResult) return writeResult;
+
+  if (routineDisabled) {
     recordDecision('pass-exempt', 'routine-disabled');
     return rawInput; // routine gate opted out via env
   }
-
-  if (!isChecked(ROUTINE_BASH_SESSION_KEY)) return gateRoutineShell(toolName, command, rawInput);
-
   recordDecision('pass-checked', 'routine-checked');
   return rawInput; // allow
+}
+
+// --- Bash writes ---
+// see docs/gateguard/design-notes.md#shell-writes
+
+/** A shell write target inside the project and outside the OS temp folder. */
+function isProjectShellTarget(target, data) {
+  const resolved = resolveTargetPath(target, data);
+  const root = process.env.CLAUDE_PROJECT_DIR || data.cwd || process.cwd();
+  if (!resolved || typeof root !== 'string') return false;
+  const paths = resolved.isWin ? path.win32 : path.posix;
+  if (!paths.isAbsolute(root)) return false;
+  const inside = dir => {
+    const relative = paths.relative(paths.resolve(dir), resolved.resolved);
+    return relative === '' || (relative !== '..' && !relative.startsWith(`..${paths.sep}`) && !paths.isAbsolute(relative));
+  };
+  return inside(root) && !inside(os.tmpdir());
+}
+
+/** The first-touch gate for one file a Bash command writes, as a Write (new file) or Edit. Null to allow. */
+function gateShellWriteTarget(ctx, target) {
+  const { data, rawInput } = ctx;
+  if (!isProjectShellTarget(target, data) || exemptReason(target, data)) return null;
+  const isNewFile = isNewFileTarget(target, data);
+  if (ctx.inSubagent) return subagentRestrictedDenial(target, data, isNewFile);
+  const fileKey = canonicalPathKey(target, data);
+  if (isChecked([fileKey, target])) return null;
+  const writeCtx = { ...ctx, toolName: isNewFile ? 'Write' : 'Edit', toolInput: { file_path: target }, shellWrite: true };
+  const result = firstTouchSingleEdit(writeCtx, target, fileKey);
+  return result === rawInput ? null : result;
+}
+
+/**
+ * Gate the files a Bash command writes through redirects and tee: the first denial, or the
+ * notes of the targets that passed with one (prior-search credit, sibling collapse). Null to allow.
+ */
+function gateShellWrites(ctx, command) {
+  // Without `>` or `tee` nothing is written, and the reader is not loaded (see #lazy-loading).
+  if (!/>|\btee\b/.test(command)) return null;
+  const notes = [];
+  for (const target of shellWrites().shellWriteTargets(command)) {
+    const result = gateShellWriteTarget(ctx, target);
+    if (!result) continue;
+    if (!result.additionalContext) return result;
+    notes.push(result.additionalContext);
+  }
+  return notes.length > 0 ? { additionalContext: notes.join('\n\n'), exitCode: 0 } : null;
 }
 
 // Gate destructive commands on first attempt; allow retry after facts presented
