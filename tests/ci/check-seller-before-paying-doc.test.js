@@ -52,6 +52,8 @@ const tests = {
     for (const bad of [
       { amount: '50001' }, { amount: '-1' }, { amount: '0' }, { amount: '1e3' }, { amount: '0x10' }, { amount: undefined },
       { amount: '9'.repeat(40) }, { asset: OTHER }, { network: 'eip155:1' }, { scheme: 'upto' },
+      { payTo: 'not a wallet' }, { payTo: `${SELLER}0` }, { maxTimeoutSeconds: 3601 }, { maxTimeoutSeconds: 0 }, { maxTimeoutSeconds: undefined },
+      { amount: '1', maxAmountRequired: '900000' },
     ]) {
       const result = await check(bill(option(bad)), async () => { asked++; return good(); });
       assert.equal(result.action, 'avoid', JSON.stringify(bad));
@@ -70,6 +72,14 @@ const tests = {
     const result = await check(response);
     assert.equal(result.action, 'pay');
     assert.equal(result.terms.network, 'eip155:8453');
+  },
+  'a bill naming two amounts is refused in both versions': async () => {
+    const two = { ...option({ network: 'base', amount: '1' }), maxAmountRequired: '900000' };
+    const v1 = new Response(JSON.stringify({ x402Version: 1, accepts: [two] }), { status: 402 });
+    assert.equal((await check(v1)).action, 'avoid');
+    const { terms } = await check(bill(option()));
+    assert.equal(load().onlyTheseTerms(terms)(1, [{ ...option(), maxAmountRequired: '900000' }]).length, 0);
+    assert.equal(load().onlyTheseTerms(terms)(1, [{ ...option(), maxAmountRequired: '10000' }]).length, 1);
   },
   'answers that are not a readable bill throw': async () => {
     await assert.rejects(check(new Response('{}', { status: 200 })), /Expected a 402/);
@@ -106,7 +116,7 @@ const tests = {
   },
   'private addresses are never sent': async () => {
     const { publicLink } = load();
-    for (const url of ['https://localhost/x', 'https://10.0.0.5/x', 'https://[::1]/x', 'https://pay.internal/x', 'https://nas.local/x', 'http://api.example.com/x']) {
+    for (const url of ['https://localhost/x', 'https://10.0.0.5/x', 'https://[::1]/x', 'https://pay.internal/x', 'https://localhost./x', 'https://10.0.0.5./x', 'https://nas.local./x', undefined, 'https://nas.local/x', 'http://api.example.com/x']) {
       assert.equal(publicLink(url), undefined, url);
     }
   },
@@ -127,7 +137,7 @@ const tests = {
     const signed = await pay(option({ payTo: SELLER.toLowerCase() }));
     assert.equal(signed.payload.authorization.to.toLowerCase(), SELLER.toLowerCase());
     assert.equal(String(signed.payload.authorization.value), '10000');
-    for (const changed of [{ payTo: OTHER }, { amount: '10001' }, { asset: OTHER }, { network: 'eip155:1' }]) {
+    for (const changed of [{ payTo: OTHER }, { amount: '10001' }, { asset: OTHER }, { network: 'eip155:1' }, { maxTimeoutSeconds: 3000 }]) {
       await assert.rejects(pay(option(changed)), undefined, JSON.stringify(changed));
     }
   },

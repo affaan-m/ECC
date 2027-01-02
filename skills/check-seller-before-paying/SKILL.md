@@ -59,19 +59,27 @@ const V1_NETWORKS = { base: "eip155:8453", solana: "solana:5eykt4UsFv8P8NJdTREpY
 const sameAddress = (a, b) =>
   a === b || (/^0x/i.test(a) && /^0x/i.test(b) && a.toLowerCase() === b.toLowerCase());
 
-// x402 v1 and v2 name the same things differently.
+// x402 v1 calls the price maxAmountRequired, v2 calls it amount, and a client
+// signs the one its version uses. A bill naming two different prices is refused.
+function readAmount({ amount, maxAmountRequired }) {
+  const named = [amount, maxAmountRequired].filter(a => a !== undefined).map(String);
+  return named.every(a => a === named[0]) ? String(named[0]) : "two different amounts";
+}
+
 function readTerms(option) {
   return {
     scheme: String(option.scheme),
     network: V1_NETWORKS[option.network] ?? String(option.network),
     asset: String(option.asset),
-    amount: String(option.amount ?? option.maxAmountRequired),
+    amount: readAmount(option),
     payTo: String(option.payTo),
+    maxTimeoutSeconds: option.maxTimeoutSeconds, // how long the signature stays usable
   };
 }
 
 const sameTerms = (a, b) =>
   a.scheme === b.scheme && a.network === b.network && a.amount === b.amount &&
+  a.maxTimeoutSeconds === b.maxTimeoutSeconds &&
   sameAddress(a.asset, b.asset) && sameAddress(a.payTo, b.payTo);
 
 // The bill is in the PAYMENT-REQUIRED header (v2) or in the JSON body (v1).
@@ -87,20 +95,33 @@ async function readBill(response) {
   return bill.accepts.map(readTerms);
 }
 
+const isWallet = ({ network, payTo }) => network.startsWith("eip155:")
+  ? /^0x[0-9a-f]{40}$/i.test(payTo)
+  : /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(payTo);
+
+const MAX_LIFETIME_SECONDS = 3600; // a signature that lives longer is not worth it
+
 // Step 1. Needs nobody's help.
 function withinLimits(terms, maxUsd) {
   const coin = USDC.get(terms.network);
   if (terms.scheme !== "exact" || !coin || !sameAddress(coin, terms.asset)) return false;
+  if (!isWallet(terms)) return false;
+  const seconds = terms.maxTimeoutSeconds;
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > MAX_LIFETIME_SECONDS) return false;
   if (!/^[1-9]\d{0,30}$/.test(terms.amount)) return false;
   return BigInt(terms.amount) <= BigInt(Math.floor(maxUsd * 1e6 + 1e-6));
 }
 
 // Keys and personal data often sit in the query, so only the host and path
-// leave this machine, and nothing at all for an address on a private network.
+// leave this machine, and no link at all for the private addresses this can
+// recognize. It cannot tell that an ordinary name such as pay.corp.example.com
+// is internal: for those, pass no url.
 function publicLink(url) {
-  const { protocol, hostname, origin, pathname } = new URL(url);
+  if (!url) return undefined;
+  const { protocol, hostname: host, origin, pathname } = new URL(url);
+  const hostname = host.replace(/\.+$/, "");
   const isPrivate = !hostname.includes(".") || /^[\d.]+$/.test(hostname) ||
-    /\.(local|localhost|internal|lan|home\.arpa)\.?$/i.test(hostname);
+    /\.(local|localhost|internal|lan|home\.arpa)$/i.test(hostname);
   return protocol === "https:" && !isPrivate ? origin + pathname : undefined;
 }
 
@@ -211,7 +232,12 @@ A timeout after signing does not mean the payment failed.
 1. Write down the terms, the time and the request before signing.
 2. If the answer is lost, look for a transfer of that amount to that wallet before doing anything else.
 3. If the transfer is there, ask the seller for the result with the same payment proof. Do not sign a new one.
-4. If it is not there, wait until the signed authorization expires (`validBefore`) before signing again.
+4. If it is not there, wait until the signed payment can no longer be used:
+   - `authorization.validBefore` has passed, for the usual USDC payment on Base
+   - `permit2Authorization.deadline` has passed, for a Permit2 payment
+   - the transaction's recent blockhash is no longer valid, for Solana
+5. Then look for the transfer again. It can have gone through during the wait.
+6. Sign again only if it is still not there. If the expiry or the transfer cannot be established, ask the user.
 
 ## Check What Arrived
 
@@ -233,7 +259,7 @@ A timeout after signing does not mean the payment failed.
 
 ## What Leaves the Machine
 
-Step 2 sends the seller's host and path, the network, the coin, the amount and the seller's wallet to keptvow.com. It does not send the query, the request, the agent's wallet or any key. Assume the lookup service keeps what it receives. If a path itself holds something private, pass a different `lookUp` or leave the link out.
+Step 2 sends the seller's host and path, the payment terms (scheme, network, coin, amount, time limit) and the seller's wallet to keptvow.com. It does not send the query, the request, the agent's wallet or any key. Assume the lookup service keeps what it receives. If the host or path is private, leave the link out with `lookUp: (_url, terms) => lookUpSeller(undefined, terms)`, or use a different lookup.
 
 ## Related Skills
 
