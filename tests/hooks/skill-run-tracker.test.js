@@ -26,12 +26,21 @@ const {
   readSkillExecutionRecords,
 } = require('../../scripts/lib/skill-evolution/tracker');
 
-// The tests below move only the home folder. These would send their runs to the
-// developer's real log, or to Cursor's folder, instead.
+// The tests below move the home folder and working directory. These would send
+// their runs to the developer's real log, or to Cursor's folder, instead.
 delete process.env.CLAUDE_CONFIG_DIR;
 delete process.env.ECC_AGENT_DATA_HOME;
 delete process.env.CURSOR_VERSION;
 delete process.env.CURSOR_PROJECT_DIR;
+delete process.env.CLAUDE_PROJECT_DIR;
+
+const originalCwd = process.cwd();
+const isolatedCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-skill-runs-cwd-'));
+process.chdir(isolatedCwd);
+process.on('exit', () => {
+  process.chdir(originalCwd);
+  fs.rmSync(isolatedCwd, { recursive: true, force: true });
+});
 
 let passed = 0;
 let failed = 0;
