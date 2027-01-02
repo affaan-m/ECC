@@ -12,6 +12,10 @@
 
 set -e
 
+# Observations hold tool inputs and outputs: keep everything written here owner-only.
+CALLER_UMASK=$(umask)
+umask 077
+
 # Hook phase from CLI argument: "pre" (PreToolUse) or "post" (PostToolUse).
 # Manual settings.json installs call this script without the plugin wrapper's
 # positional phase argument. Claude Code sends the event as hook_event_name in
@@ -74,6 +78,18 @@ SKILL_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck disable=SC1091
 . "${SCRIPT_DIR}/../scripts/lib/homunculus-dir.sh"
 CONFIG_DIR="$(_clv2_resolve_homunculus_dir)"
+
+# Close storage that an older version left open, including its logs and archives.
+# This runs before the early exits so that it also covers disabled observation.
+# Skipped in Git Bash, where chmod has no effect but a process launch is slow.
+case "${OSTYPE:-}" in
+  msys*|win32*) ;;
+  *)
+    if [ -d "$CONFIG_DIR" ] && ! chmod 700 "$CONFIG_DIR"; then
+      printf '%s\n' '[observe] Could not restrict observation storage to owner-only permissions; existing logs may remain readable.' >&2
+    fi
+    ;;
+esac
 
 # Skip if disabled (check both default and CLV2_CONFIG-derived locations)
 if [ -f "$CONFIG_DIR/disabled" ]; then
@@ -691,7 +707,7 @@ _START_OBSERVER_LOGGED() {
   if [ "${OBSERVER_DIED:-false}" = "true" ]; then
     _NOTE_OBSERVER_NOSURVIVE
   fi
-  "${SKILL_ROOT}/agents/start-observer.sh" start >> "$bootstrap_log" 2>&1 || true
+  (umask "$CALLER_UMASK" && exec "${SKILL_ROOT}/agents/start-observer.sh" start) >> "$bootstrap_log" 2>&1 || true
 }
 
 _CHECK_OBSERVER_RUNNING() {
