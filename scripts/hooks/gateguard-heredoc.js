@@ -22,6 +22,16 @@ function isProvenPassiveHeredocLine(line) {
   );
 }
 
+const HARMLESS_COMMAND = '(?:cd|echo|ls|mkdir|pwd|test|touch|true)';
+const PLAIN_VARIABLE = '\\$(?=\\w)|\\$\\{\\w+\\}';
+const PLAIN_WORD = `(?:[\\w./,:=@%+~{}*?-]|${PLAIN_VARIABLE}|'[^']*'|"(?:[^"\`$\\\\]|${PLAIN_VARIABLE})*")+`;
+const HARMLESS_PRELUDE = new RegExp(`^(?:[ \\t]*${HARMLESS_COMMAND}(?:[ \\t]+${PLAIN_WORD})*[ \\t]*(?:&&|\\|\\||;))+`);
+
+function heredocCommandSegment(line, precedingLines) {
+  const mayRedefineCommands = precedingLines.some(preceding => preceding.trim());
+  return mayRedefineCommands ? line : line.replace(HARMLESS_PRELUDE, '');
+}
+
 /**
  * Parse a heredoc delimiter after a verified `<<` operator.
  *
@@ -246,7 +256,7 @@ function stripHeredocBodies(input) {
     const line = lines[lineIndex];
     const heredocs = findHeredocs(line);
     if (heredocs === null) return raw;
-    if (heredocs.length > 0 && !isProvenPassiveHeredocLine(line)) return raw;
+    if (heredocs.length > 0 && !isProvenPassiveHeredocLine(heredocCommandSegment(line, lines.slice(0, lineIndex)))) return raw;
     if (heredocs.length > 0) {
       pending = heredocs;
       headerIndex = lineIndex;
