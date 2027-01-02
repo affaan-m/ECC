@@ -2,11 +2,12 @@
 # export-pdf.sh - Export an HTML presentation to PDF
 #
 # Usage:
-#   bash scripts/export-pdf.sh <path-to-html> [output.pdf]
+#   bash scripts/export-pdf.sh <path-to-html> [output.pdf] [--compact] [--browser <path>]
 #
 # Examples:
 #   bash scripts/export-pdf.sh ./my-deck/index.html
 #   bash scripts/export-pdf.sh ./presentation.html ./presentation.pdf
+#   bash scripts/export-pdf.sh ./presentation.html --browser /path/to/browser
 #
 # What this does:
 #   1. Starts a local server to serve the HTML (fonts and assets need HTTP)
@@ -40,15 +41,36 @@ VIEWPORT_H=1080
 COMPACT=false
 
 POSITIONAL=()
-for arg in "$@"; do
-    case $arg in
+BROWSER_PATH=""
+while [[ $# -gt 0 ]]; do
+    case $1 in
         --compact)
             COMPACT=true
             VIEWPORT_W=1280
             VIEWPORT_H=720
+            shift
+            ;;
+        --browser)
+            if [[ $# -lt 2 || -z "$2" ]]; then
+                err "Missing value for --browser."
+                err "Usage: bash scripts/export-pdf.sh <path-to-html> [output.pdf] [--compact] [--browser <path>]"
+                exit 1
+            fi
+            BROWSER_PATH="$2"
+            shift 2
+            ;;
+        --browser=*)
+            BROWSER_PATH="${1#*=}"
+            if [[ -z "$BROWSER_PATH" ]]; then
+                err "Missing value for --browser."
+                err "Usage: bash scripts/export-pdf.sh <path-to-html> [output.pdf] [--compact] [--browser <path>]"
+                exit 1
+            fi
+            shift
             ;;
         *)
-            POSITIONAL+=("$arg")
+            POSITIONAL+=("$1")
+            shift
             ;;
     esac
 done
@@ -57,12 +79,13 @@ set -- ${POSITIONAL[@]+"${POSITIONAL[@]}"}
 # --- Input validation ---
 
 if [[ $# -lt 1 ]]; then
-    err "Usage: bash scripts/export-pdf.sh <path-to-html> [output.pdf] [--compact]"
+    err "Usage: bash scripts/export-pdf.sh <path-to-html> [output.pdf] [--compact] [--browser <path>]"
     err ""
     err "Examples:"
     err "  bash scripts/export-pdf.sh ./my-deck/index.html"
     err "  bash scripts/export-pdf.sh ./presentation.html ./slides.pdf"
     err "  bash scripts/export-pdf.sh ./presentation.html --compact   # smaller file size"
+    err "  bash scripts/export-pdf.sh ./presentation.html --browser /path/to/browser"
     exit 1
 fi
 
@@ -80,6 +103,23 @@ if [[ $# -ge 2 ]]; then
     OUTPUT_PDF="$2"
 else
     OUTPUT_PDF="$(dirname "$INPUT_HTML")/$(basename "$INPUT_HTML" .html).pdf"
+fi
+
+# Validate and resolve an optional custom browser executable before creating the output directory or installing anything.
+if [[ -n "$BROWSER_PATH" ]]; then
+    if [[ ! -e "$BROWSER_PATH" ]]; then
+        err "Browser executable not found: $BROWSER_PATH"
+        exit 1
+    fi
+    if [[ ! -f "$BROWSER_PATH" ]]; then
+        err "Browser path is not a regular file: $BROWSER_PATH"
+        exit 1
+    fi
+    if [[ ! -x "$BROWSER_PATH" ]]; then
+        err "Browser file is not executable: $BROWSER_PATH"
+        exit 1
+    fi
+    BROWSER_PATH="$(CDPATH='' cd -P -- "$(dirname -- "$BROWSER_PATH")" && pwd)/$(basename -- "$BROWSER_PATH")"
 fi
 
 # Resolve output to absolute path (the export later runs from a temp dir that is deleted)
@@ -145,6 +185,14 @@ const OUTPUT_PDF = process.argv[4];
 const SCREENSHOT_DIR = process.argv[5];
 const VP_WIDTH = parseInt(process.argv[6]) || 1920;
 const VP_HEIGHT = parseInt(process.argv[7]) || 1080;
+const BROWSER_PATH = process.argv[8] || '';
+
+async function launchBrowser() {
+  if (BROWSER_PATH) {
+    return chromium.launch({ executablePath: BROWSER_PATH });
+  }
+  return chromium.launch();
+}
 
 // --- Simple static file server ---
 // (We need HTTP so that Google Fonts and relative assets load correctly)
@@ -205,7 +253,7 @@ console.log(`  Local server on port ${port}`);
 
 // --- Screenshot each slide ---
 
-const browser = await chromium.launch();
+const browser = await launchBrowser();
 const page = await browser.newPage({
   viewport: { width: VP_WIDTH, height: VP_HEIGHT },
 });
@@ -306,7 +354,7 @@ server.close();
 
 console.log('  Assembling PDF...');
 
-const browser2 = await chromium.launch();
+const browser2 = await launchBrowser();
 const pdfPage = await browser2.newPage();
 
 // Build an HTML page with all screenshots, one per page
@@ -360,9 +408,15 @@ EXPORT_SCRIPT
 # We install Playwright locally in the temp dir so the Node script can import it.
 # This avoids polluting global packages and ensures the script is self-contained.
 
-info "Setting up Playwright (headless browser for screenshots)..."
-info "This may take a moment on first run..."
-echo ""
+if [[ -n "$BROWSER_PATH" ]]; then
+    info "Using custom browser: $BROWSER_PATH"
+    info "Skipping Playwright Chromium download."
+    echo ""
+else
+    info "Setting up Playwright (headless browser for screenshots)..."
+    info "This may take a moment on first run..."
+    echo ""
+fi
 
 cd "$TEMP_DIR"
 
@@ -380,12 +434,14 @@ npm install playwright &>/dev/null || {
 }
 
 # Ensure Chromium browser binary is downloaded
-npx playwright install chromium 2>/dev/null || {
-    err "Failed to install Chromium browser for Playwright."
-    err "Try running manually: npx playwright install chromium"
-    rm -rf "$TEMP_DIR"
-    exit 1
-}
+if [[ -z "$BROWSER_PATH" ]]; then
+    npx playwright install chromium 2>/dev/null || {
+        err "Failed to install Chromium browser for Playwright."
+        err "Try running manually: npx playwright install chromium"
+        rm -rf "$TEMP_DIR"
+        exit 1
+    }
+fi
 ok "Playwright ready"
 echo ""
 
@@ -401,7 +457,7 @@ if [[ "$COMPACT" == "true" ]]; then
     info "Using compact mode (1280x720) for smaller file size"
 fi
 
-node "$TEMP_SCRIPT" "$SERVE_DIR" "$HTML_FILENAME" "$OUTPUT_PDF" "$SCREENSHOT_DIR" "$VIEWPORT_W" "$VIEWPORT_H" || {
+node "$TEMP_SCRIPT" "$SERVE_DIR" "$HTML_FILENAME" "$OUTPUT_PDF" "$SCREENSHOT_DIR" "$VIEWPORT_W" "$VIEWPORT_H" "$BROWSER_PATH" || {
     err "PDF export failed."
     rm -rf "$TEMP_DIR"
     exit 1
