@@ -76,7 +76,7 @@ function writeInstinct(root, id, trigger, confidence = 0.8, domain = 'workflow')
 
 // CLV2_NO_PROJECT pins the run to global scope, so seeded instincts live in
 // <root>/instincts/personal and generated files land in <root>/evolved.
-function runCli(root, args) {
+function runCli(root, args, env = {}) {
   return spawnSync(PYTHON3, [cliPath, ...args], {
     cwd: repoRoot,
     encoding: 'utf8',
@@ -87,6 +87,7 @@ function runCli(root, args) {
       HOME: path.join(root, 'home'),
       USERPROFILE: path.join(root, 'home'),
       CLAUDE_PROJECT_DIR: '',
+      ...env,
     },
   });
 }
@@ -203,6 +204,104 @@ test('colliding slugs produce distinct files instead of overwriting', () => {
     assert.ok(names.includes('investigating.md'), `missing base name in ${names}`);
     assert.ok(names.includes('investigating-2.md'), `missing deduped name in ${names}`);
     assert.strictEqual(new Set(names).size, names.length);
+  } finally {
+    cleanupDir(root);
+  }
+});
+
+test('files of a trigger without Latin letters are named after the instinct', () => {
+  const root = createTempDir();
+  try {
+    writeInstinct(root, 'migration-review', 'при проверке скриптов миграции базы данных');
+    writeInstinct(root, 'migration-test', 'при тестировании скриптов миграции базы данных');
+    writeInstinct(root, 'migration-write', 'при написании скриптов миграции базы данных');
+    writeInstinct(root, 'docs-update', '更新文档时');
+    writeInstinct(root, 'docker-setup', 'при настройке Docker');
+
+    const result = runCli(root, ['evolve', '--generate']);
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout, /^ +\/$/m, 'the preview shows a command without a name');
+    assert.deepStrictEqual(generatedCommands(root), [
+      'docker.md',
+      'docs-update.md',
+      'migration-review.md',
+      'migration-test.md',
+      'migration-write.md',
+    ]);
+    // A skill of the same name would hide the command in Claude Code.
+    const evolved = path.join(root, 'evolved');
+    assert.deepStrictEqual(fs.readdirSync(path.join(evolved, 'skills')), ['migration-review-skill']);
+    assert.deepStrictEqual(fs.readdirSync(path.join(evolved, 'agents')), ['migration-review.md']);
+    const skill = fs.readFileSync(path.join(evolved, 'skills', 'migration-review-skill', 'SKILL.md'), 'utf8');
+    assert.match(skill, /^Trigger: базы данных миграции скриптов$/m);
+  } finally {
+    cleanupDir(root);
+  }
+});
+
+test('a skill named after a long instinct id does not hide its command', () => {
+  const root = createTempDir();
+  try {
+    writeInstinct(root, 'database-migration-verification', '审查数据库迁移脚本时');
+    writeInstinct(root, 'database-migration-authoring', '编写数据库迁移脚本时');
+    writeInstinct(root, 'run-tests', 'when running tests');
+
+    const result = runCli(root, ['evolve', '--generate']);
+    assert.strictEqual(result.status, 0, result.stderr);
+    const skills = fs.readdirSync(path.join(root, 'evolved', 'skills'));
+    assert.deepStrictEqual(skills, ['database-migration-skill']);
+    assert.ok(!generatedCommands(root).includes(`${skills[0]}.md`));
+  } finally {
+    cleanupDir(root);
+  }
+});
+
+test('an instinct id without Latin letters still gives its command a name', () => {
+  const root = createTempDir();
+  try {
+    writeInstinct(root, '审查迁移-1', '审查数据库迁移脚本时');
+    writeInstinct(root, '更新文档-1', '更新文档时');
+    writeInstinct(root, 'run-tests', 'when running tests');
+
+    const result = runCli(root, ['evolve', '--generate']);
+    assert.strictEqual(result.status, 0, result.stderr);
+    const names = generatedCommands(root).filter(name => /^instinct-[0-9a-f]{8}\.md$/.test(name));
+    assert.strictEqual(names.length, 2, generatedCommands(root).join(', '));
+    const preview = result.stdout.split(/\r?\n/).map(line => line.trim());
+    for (const name of names) {
+      assert.ok(preview.includes(`/${name.slice(0, -3)}`), `the preview does not show ${name}`);
+    }
+  } finally {
+    cleanupDir(root);
+  }
+});
+
+test('Latin triggers with decomposed accents keep their file names', () => {
+  const root = createTempDir();
+  try {
+    writeInstinct(root, 'menu-review', 'when reviewing cafe\u0301 menus');
+    writeInstinct(root, 'menu-write', 'when writing cafe\u0301 menus');
+    writeInstinct(root, 'run-tests', 'when running tests');
+
+    const result = runCli(root, ['evolve', '--generate']);
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.deepStrictEqual(fs.readdirSync(path.join(root, 'evolved', 'skills')), ['cafe-menus']);
+  } finally {
+    cleanupDir(root);
+  }
+});
+
+test('an output encoding without the letters does not stop the generation', () => {
+  const root = createTempDir();
+  try {
+    writeInstinct(root, 'migration-review', '审查数据库迁移脚本时');
+    writeInstinct(root, 'migration-write', '编写数据库迁移脚本时');
+    writeInstinct(root, '迁移-test', '测试数据库迁移脚本时', 0.8, 'тестирование');
+    writeInstinct(root, 'run-tests', 'when running tests');
+
+    const result = runCli(root, ['evolve', '--generate'], { PYTHONIOENCODING: 'ascii' });
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.deepStrictEqual(generatedCommands(root), ['migration-review.md', 'migration-write.md', 'running-tests.md']);
   } finally {
     cleanupDir(root);
   }

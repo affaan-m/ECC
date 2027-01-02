@@ -148,6 +148,56 @@ test('a single shared keyword is not enough to cluster', () => {
   }
 });
 
+test('triggers in other scripts cluster like English ones', () => {
+  const cases = [
+    ['базы данных миграции скриптов', 'при написании скриптов миграции базы данных', 'при проверке скриптов миграции базы данных'],
+    ['데이터베이스 마이그레이션 스크립트를', '데이터베이스 마이그레이션 스크립트를 작성할 때', '데이터베이스 마이그레이션 스크립트를 검토할 때'],
+    // No spaces between words, and readable again in the cluster name.
+    ['数据库迁移脚本', '编写数据库迁移脚本时', '审查数据库迁移脚本时'],
+    ['组件 单元测试', '为新组件编写单元测试时', '为修改过的组件运行单元测试时'],
+    ['データベース 移行スクリプト', 'データベースの移行スクリプトを書くとき', 'データベースの移行スクリプトをレビューするとき'],
+    ['ファイル 読み込む', 'ファイルを読み込むとき', '古いファイルを読み込むとき'],
+  ];
+  for (const [label, first, second] of cases) {
+    const root = createTempDir();
+    try {
+      writeInstinct(root, 'first', first);
+      writeInstinct(root, 'second', second);
+      writeInstinct(root, ...FILLER);
+
+      const result = runEvolve(root);
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.ok(result.stdout.includes(`1. Cluster: "${label}"`), `no cluster "${label}" in:\n${result.stdout}`);
+    } finally {
+      cleanupDir(root);
+    }
+  }
+});
+
+test('one shared word or a preposition does not cluster triggers in other scripts', () => {
+  const root = createTempDir();
+  try {
+    writeInstinct(root, 'ru-database', 'при работе с базой');
+    writeInstinct(root, 'ru-documents', 'при работе с документами');
+    writeInstinct(root, 'zh-review', '审查代码时');
+    writeInstinct(root, 'zh-commit', '提交代码时');
+    writeInstinct(root, 'zh-query-database', '查询数据库时');
+    writeInstinct(root, 'zh-backup-database', '当备份数据库的时候');
+    writeInstinct(root, 'ja-read', 'ファイルを読み込むとき');
+    writeInstinct(root, 'ja-write', 'ファイルを書き込むとき');
+    writeInstinct(root, 'ja-test', 'テストするとき');
+    writeInstinct(root, 'ja-deploy', 'デプロイするとき');
+    writeInstinct(root, 'ja-check-database', 'データベースを確認するとき');
+    writeInstinct(root, 'ja-delete-database', 'データベースを削除するとき');
+
+    const result = runEvolve(root);
+    assert.strictEqual(result.status, 0, result.stderr);
+    assert.strictEqual(clusterCount(result.stdout), 0, result.stdout);
+  } finally {
+    cleanupDir(root);
+  }
+});
+
 test('preview command name matches the file --generate writes', () => {
   const root = createTempDir();
   try {

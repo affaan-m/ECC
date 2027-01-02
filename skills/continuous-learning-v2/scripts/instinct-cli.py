@@ -32,10 +32,12 @@ import socket
 import urllib.parse
 import urllib.request
 import tempfile
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from collections import defaultdict
+from itertools import groupby
 from typing import Optional
 
 if sys.platform == "win32":
@@ -105,6 +107,12 @@ def _stream_can_encode(text: str, stream=None) -> bool:
     except (LookupError, UnicodeEncodeError):
         return False
     return True
+
+
+def _printable(text) -> str:
+    """The text, escaped if the output encoding lacks one of its letters."""
+    text = str(text)
+    return text if _stream_can_encode(text) else ascii(text)[1:-1]
 
 
 def _confidence_bar(confidence, stream=None) -> str:
@@ -1236,29 +1244,40 @@ def _truncate_slug(slug: str, max_length: int) -> str:
     return head.strip('-')
 
 
-def _evolved_skill_name(trigger: str) -> str:
+def _evolved_name(trigger: str, instinct_id: str, max_length: int, suffix: str = '') -> str:
+    """Slug of a trigger, or of an instinct id if the trigger has no letter a-z.
+
+    Agent Skills names may only hold a-z, 0-9 and hyphens, so a trigger in
+    Russian or Chinese cannot name a file. The id of its instinct can, and a
+    hash of the id if that has no letter a-z either.
+    """
+    slug = re.sub(r'[^a-z0-9]+', '-', str(trigger or '').lower()).strip('-')
+    if re.search(r'[a-z]', slug) or not (slug or instinct_id):
+        return _truncate_slug(slug, max_length)
+    id_slug = re.sub(r'[^a-z0-9]+', '-', str(instinct_id or '').lower()).strip('-')
+    if not re.search(r'[a-z]', id_slug):
+        # Digits alone are not enough: 数据-1 and 文件-1 would share a file.
+        id_slug = f"instinct-{_project_hash(str(instinct_id))[:8]}" if instinct_id else slug
+    # Shorten the id only, so that the suffix always stays.
+    return _truncate_slug(id_slug, max_length - len(suffix)) + suffix
+
+
+def _evolved_skill_name(trigger: str, instinct_id: str = '') -> str:
     """Slug used for a generated skill directory. Shared by preview and writer."""
-    return _truncate_slug(
-        re.sub(r'[^a-z0-9]+', '-', str(trigger or '').lower()).strip('-'),
-        EVOLVED_SKILL_SLUG_LENGTH,
-    )
+    # The command of the same instinct may be named after the id too, and
+    # Claude Code hides a command behind a skill of the same name.
+    return _evolved_name(trigger, instinct_id, EVOLVED_SKILL_SLUG_LENGTH, '-skill')
 
 
-def _evolved_command_name(trigger: str) -> str:
+def _evolved_command_name(trigger: str, instinct_id: str = '') -> str:
     """Slug used for a generated command file. Shared by preview and writer."""
     stripped = str(trigger or 'unknown').lower().replace('when ', '').replace('implementing ', '')
-    return _truncate_slug(
-        re.sub(r'[^a-z0-9]+', '-', stripped).strip('-'),
-        EVOLVED_COMMAND_SLUG_LENGTH,
-    )
+    return _evolved_name(stripped, instinct_id, EVOLVED_COMMAND_SLUG_LENGTH)
 
 
-def _evolved_agent_name(trigger: str) -> str:
+def _evolved_agent_name(trigger: str, instinct_id: str = '') -> str:
     """Slug used for a generated agent file. Shared by preview and writer."""
-    return _truncate_slug(
-        re.sub(r'[^a-z0-9]+', '-', str(trigger or '').lower()).strip('-'),
-        EVOLVED_AGENT_SLUG_LENGTH,
-    )
+    return _evolved_name(trigger, instinct_id, EVOLVED_AGENT_SLUG_LENGTH)
 
 
 # How many candidates of each kind the analysis prints before summarising the
@@ -1301,10 +1320,77 @@ def _assign_unique_slugs(items: list, slug_fn) -> list:
     return assigned
 
 
+# Kana and Chinese characters: no spaces between words.
+UNSPACED_RUN = re.compile('[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]+')
+HAN = '[\u3005\u3400-\u4dbf\u4e00-\u9fff]'
+HAN_RUN = re.compile(HAN + '{2,}')
+# A character with its ending, as in the verb 読む, but not with a particle: 本を.
+STEM = HAN + '(?:(?![をのにはがとでへも])[\u3041-\u3096])+'
+JAPANESE_WORD = re.compile(f'[\u30a1-\u30fa\u30fc-\u30fe]{{2,}}|(?<!{HAN})(?:{STEM})+')
+# "When", "before" and "after" around such a run, as in 审查代码时.
+UNSPACED_STOP = re.compile('^(?:每?[当當]|在)|(?:的?[时時]候?|[之以]?[前后後])$')
+
+
+def _is_other_script(char: str) -> bool:
+    """True for a letter or vowel sign of a script other than Latin."""
+    return (char > '\x7f' and unicodedata.category(char)[0] in 'LM'
+            and not unicodedata.name(char, '').startswith('LATIN'))
+
+
+def _other_script_keywords(run: str) -> set:
+    """Keywords of a run of letters that TRIGGER_STOP_WORDS does not cover."""
+    keywords = set()
+    for chars in UNSPACED_RUN.findall(run):
+        chars = UNSPACED_STOP.sub('', chars)
+        # Katakana words and verbs are whole words. Nothing shows where Chinese
+        # words end, so there every pair of neighbouring characters counts.
+        keywords.update(JAPANESE_WORD.findall(chars))
+        for han in HAN_RUN.findall(JAPANESE_WORD.sub(' ', chars)):
+            keywords.update(han[i:i + 2] for i in range(len(han) - 1))
+    # Up to three letters are mostly particles and prepositions. A Korean
+    # syllable counts as its two or three letters.
+    keywords |= {w for w in UNSPACED_RUN.split(run) if len(unicodedata.normalize('NFD', w)) > 3}
+    return keywords
+
+
 def _trigger_keywords(trigger: str) -> set:
     """Reduce a trigger sentence to the words that carry its topic."""
-    words = re.findall(r'[a-z0-9]+', str(trigger or '').lower())
-    return {w for w in words if len(w) > 2 and w not in TRIGGER_STOP_WORDS}
+    text = str(trigger or '').lower()
+    words = re.findall(r'[a-z0-9]+', text)
+    keywords = {w for w in words if len(w) > 2 and w not in TRIGGER_STOP_WORDS}
+    text = unicodedata.normalize('NFC', text)
+    for is_other_script, run in groupby(text, _is_other_script):
+        if is_other_script:
+            keywords.update(_other_script_keywords(''.join(run)))
+    return keywords
+
+
+def _count_words(keywords: set) -> int:
+    """How many words a set of keywords stands for.
+
+    Overlapping pairs of Chinese characters can be one word: 数据库 (database)
+    is two pairs. A chain of pairs counts as one word per two characters.
+    """
+    pairs = {k for k in keywords if len(k) == 2 and HAN_RUN.match(k)}
+    ends = {pair[1] for pair in pairs}
+    chains = sum(pair[0] not in ends for pair in pairs) or bool(pairs)
+    return len(keywords - pairs) + (len(pairs) + chains) // 2
+
+
+def _cluster_label(keywords: set, trigger: str) -> str:
+    """Name a cluster by up to four shared keywords, given one of its triggers.
+
+    Keywords of scripts without spaces stand the way they do in the trigger.
+    """
+    unspaced = {k for k in keywords if UNSPACED_RUN.match(k)}
+    label = sorted(keywords - unspaced)
+    if unspaced:
+        text = unicodedata.normalize('NFC', str(trigger or '').lower())
+        lengths = {len(k) for k in unspaced}
+        shown = {i + n for i in range(len(text)) for size in lengths
+                 if text[i:i + size] in unspaced for n in range(size)}
+        label += ''.join(c if i in shown else ' ' for i, c in enumerate(text)).split()
+    return ' '.join(label[:4])
 
 
 def _cluster_by_keyword_overlap(instincts: list) -> dict:
@@ -1324,8 +1410,8 @@ def _cluster_by_keyword_overlap(instincts: list) -> dict:
 
         best_index, best_score, best_shared = -1, 0.0, 0
         for index, (cluster_keywords, _members) in enumerate(clusters):
-            shared = len(keywords & cluster_keywords)
-            smaller = min(len(keywords), len(cluster_keywords))
+            shared = _count_words(keywords & cluster_keywords)
+            smaller = min(_count_words(keywords), _count_words(cluster_keywords))
             score = shared / smaller if smaller else 0.0
             if score > best_score:
                 best_index, best_score, best_shared = index, score, shared
@@ -1342,7 +1428,7 @@ def _cluster_by_keyword_overlap(instincts: list) -> dict:
 
     grouped = {}
     for cluster_keywords, members in clusters:
-        label = ' '.join(sorted(cluster_keywords)[:4]) or 'general'
+        label = _cluster_label(cluster_keywords, members[0].get('trigger')) or 'general'
         while label in grouped:
             label += ' +'
         grouped[label] = members
@@ -1364,7 +1450,7 @@ def cmd_evolve(args) -> int:
 
     print(f"\n{'='*60}")
     print(f"  EVOLVE ANALYSIS - {len(instincts)} instincts")
-    print(f"  Project: {project['name']} ({project['id']})")
+    print(f"  Project: {_printable(project['name'])} ({project['id']})")
     print(f"  Project-scoped: {len(project_instincts)} | Global: {len(global_instincts)}")
     print(f"{'='*60}\n")
 
@@ -1403,14 +1489,14 @@ def cmd_evolve(args) -> int:
         print(f"\n## SKILL CANDIDATES ({len(skill_candidates)})\n")
         for i, cand in enumerate(skill_candidates[:PREVIEW_LIMIT], 1):
             scope_info = ', '.join(cand['scopes'])
-            print(f"{i}. Cluster: \"{cand['trigger']}\"")
+            print(f"{i}. Cluster: \"{_printable(cand['trigger'])}\"")
             print(f"   Instincts: {len(cand['instincts'])}")
             print(f"   Avg confidence: {cand['avg_confidence']:.0%}")
-            print(f"   Domains: {', '.join(cand['domains'])}")
-            print(f"   Scopes: {scope_info}")
+            print(f"   Domains: {_printable(', '.join(cand['domains']))}")
+            print(f"   Scopes: {_printable(scope_info)}")
             print(f"   Instincts:")
             for inst in cand['instincts'][:3]:
-                print(f"     - {inst.get('id')} [{inst.get('scope', '?')}]")
+                print(f"     - {_printable(inst.get('id'))} [{_printable(inst.get('scope', '?'))}]")
             print()
         _print_preview_remainder(len(skill_candidates), PREVIEW_LIMIT, 'skill clusters')
 
@@ -1423,10 +1509,10 @@ def cmd_evolve(args) -> int:
         # --generate actually writes.
         for inst, cmd_name in _assign_unique_slugs(
             workflow_instincts,
-            lambda i: _evolved_command_name(i.get('trigger', 'unknown')),
+            lambda i: _evolved_command_name(i.get('trigger', 'unknown'), i.get('id')),
         )[:PREVIEW_LIMIT]:
             print(f"  /{cmd_name}")
-            print(f"    From: {inst.get('id')} [{inst.get('scope', '?')}]")
+            print(f"    From: {_printable(inst.get('id'))} [{_printable(inst.get('scope', '?'))}]")
             print(f"    Confidence: {inst.get('confidence', 0.5):.0%}")
             print()
         _print_preview_remainder(len(workflow_instincts), PREVIEW_LIMIT, 'command candidates')
@@ -1437,7 +1523,7 @@ def cmd_evolve(args) -> int:
         print(f"\n## AGENT CANDIDATES ({len(agent_candidates)})\n")
         for cand, agent_name in _assign_unique_slugs(
             agent_candidates,
-            lambda c: _evolved_agent_name(str(c.get('trigger', '')).strip()),
+            lambda c: _evolved_agent_name(str(c.get('trigger', '')).strip(), c['instincts'][0].get('id')),
         )[:PREVIEW_LIMIT]:
             print(f"  {agent_name}")
             print(f"    Covers {len(cand['instincts'])} instincts")
@@ -1460,7 +1546,7 @@ def cmd_evolve(args) -> int:
         if generated:
             print(f"\nGenerated {len(generated)} evolved structures:")
             for path in generated:
-                print(f"   {path}")
+                print(f"   {_printable(path)}")
         else:
             print("\nNo structures generated (need higher-confidence clusters).")
 
@@ -1529,8 +1615,8 @@ def _show_promotion_candidates(project: dict) -> None:
         print(f"  These instincts appear in {PROMOTE_MIN_PROJECTS}+ projects with high confidence:\n")
         for cand in candidates[:10]:
             proj_names = ', '.join(pname for _, pname in cand['projects'])
-            print(f"  * {cand['id']} (avg: {cand['avg_confidence']:.0%})")
-            print(f"    Found in: {proj_names}")
+            print(f"  * {_printable(cand['id'])} (avg: {cand['avg_confidence']:.0%})")
+            print(f"    Found in: {_printable(proj_names)}")
             print()
         print(f"  Run `instinct-cli.py promote` to promote these to global scope.\n")
 
@@ -2080,7 +2166,7 @@ def _generate_evolved(skill_candidates: list, workflow_instincts: list, agent_ca
     for cand, name in bounded(
         _assign_unique_slugs(
             skill_candidates,
-            lambda c: _evolved_skill_name(str(c.get('trigger', '')).strip()),
+            lambda c: _evolved_skill_name(str(c.get('trigger', '')).strip(), c['instincts'][0].get('id')),
         ),
         'skill',
     ):
@@ -2114,7 +2200,7 @@ def _generate_evolved(skill_candidates: list, workflow_instincts: list, agent_ca
     for inst, cmd_name in bounded(
         _assign_unique_slugs(
             workflow_instincts,
-            lambda i: _evolved_command_name(i.get('trigger', 'unknown')),
+            lambda i: _evolved_command_name(i.get('trigger', 'unknown'), i.get('id')),
         ),
         'command',
     ):
@@ -2137,7 +2223,7 @@ def _generate_evolved(skill_candidates: list, workflow_instincts: list, agent_ca
     for cand, agent_name in bounded(
         _assign_unique_slugs(
             agent_candidates,
-            lambda c: _evolved_agent_name(str(c.get('trigger', '')).strip()),
+            lambda c: _evolved_agent_name(str(c.get('trigger', '')).strip(), c['instincts'][0].get('id')),
         ),
         'agent',
     ):
