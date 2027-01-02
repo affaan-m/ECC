@@ -44,9 +44,11 @@ if (test('warns for frontend file path', () => {
     const input = JSON.stringify({ tool_input: { file_path: tmpFile } });
     const result = hook.run(input);
     assert.strictEqual(result.exitCode, 0);
-    assert.strictEqual(result.stdout, input);
-    assert.match(result.stderr, /DESIGN CHECK/);
-    assert.match(result.stderr, /Get Started/);
+    const context = JSON.parse(result.stdout).hookSpecificOutput;
+    assert.strictEqual(context.hookEventName, 'PostToolUse');
+    assert.match(context.additionalContext, /DESIGN CHECK/);
+    assert.match(context.additionalContext, /Get Started/);
+    assert.strictEqual(result.stderr, undefined);
   } finally {
     fs.unlinkSync(tmpFile);
   }
@@ -63,9 +65,9 @@ if (test('handles MultiEdit edits[] payloads', () => {
     });
     const result = hook.run(input);
     assert.strictEqual(result.exitCode, 0);
-    assert.strictEqual(result.stdout, input);
-    assert.match(result.stderr, /frontend file\(s\) modified/);
-    assert.match(result.stderr, /\.css/);
+    const context = JSON.parse(result.stdout).hookSpecificOutput;
+    assert.match(context.additionalContext, /frontend file\(s\) modified/);
+    assert.match(context.additionalContext, /\.css/);
   } finally {
     fs.unlinkSync(tmpFile);
   }

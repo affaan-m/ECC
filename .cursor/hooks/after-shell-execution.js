@@ -16,10 +16,6 @@ readStdin().then(raw => {
         console.error('[ECC] To review: gh pr review ' + pr + ' --repo ' + repo);
       }
     }
-
-    if (hookEnabled('post:bash:build-complete', ['standard', 'strict']) && /(npm run build|pnpm build|yarn build)/.test(cmd)) {
-      console.error('[ECC] Build completed');
-    }
   } catch {
     // noop
   }
