@@ -425,10 +425,7 @@ function isSessionHeading(line, heading) {
  * Extract the raw body of a level-3 session section (`### <heading>`),
  * preserving original line endings and ignoring headings inside closed fences.
  */
-function extractSessionSection(content, heading) {
-  const lines = content.split(/(\r?\n)/);
-  const lineCount = Math.ceil(lines.length / 2);
-  const closedFenceLines = collectClosedFenceLines(lineCount, idx => lines[idx * 2]);
+function extractSessionSection({ lines, lineCount, closedFenceLines }, heading) {
   const boundaryPattern = /^ {0,3}#{1,3}[ \t]+/;
   let capturing = false;
   let body = '';
@@ -526,17 +523,24 @@ function parseSessionMetadata(content) {
     metadata.date = dateMatch[1];
   }
 
-  // Extract started time
-  const startedMatch = content.match(/\*\*Started:\*\*\s*([\d:]+)/);
-  if (startedMatch) {
-    metadata.started = startedMatch[1];
+  // A leading YAML block may precede the session header in hand-edited files.
+  const session = content.replace(/^\uFEFF?---[ \t]*\r?\n(?:[^\r\n]*\r?\n)*?---[ \t]*(?:\r?\n|$)/, '');
+  // Session times precede the separator, body sections and fenced examples.
+  const headerLines = [];
+  for (const [line] of session.matchAll(/[^\r\n\u2028\u2029]+/g)) {
+    const text = line.trimStart().replace(/^(?:[-+*]|\d{1,9}[.)])[ \t]+/, '');
+    if (/^(?:---[ \t]*$|#{2,6}(?:[ \t]|$))/.test(text) || updateFenceState(null, text)) break;
+    headerLines.push(text);
   }
-
-  // Extract last updated
-  const updatedMatch = content.match(/\*\*Last Updated:\*\*\s*([\d:]+)/);
-  if (updatedMatch) {
-    metadata.lastUpdated = updatedMatch[1];
+  function readTime(label) {
+    // Keep an empty first field empty even if the label occurs again.
+    const line = headerLines.find(text => text.startsWith(label));
+    if (!line) return null;
+    const value = line.slice(label.length).trimStart();
+    return value.match(/^(~?[\d:]+(?:[\t\p{Zs}]*[aApP][mM]\b)?)/u)?.[1] ?? null;
   }
+  metadata.started = readTime('**Started:**');
+  metadata.lastUpdated = readTime('**Last Updated:**');
 
   // Extract control-plane metadata
   const projectMatch = content.match(/\*\*Project:\*\*\s*(.+)$/m);
@@ -554,22 +558,27 @@ function parseSessionMetadata(content) {
     metadata.worktree = worktreeMatch[1].trim();
   }
 
+  const lines = content.split(/(\r?\n)/);
+  const lineCount = Math.ceil(lines.length / 2);
+  const closedFenceLines = collectClosedFenceLines(lineCount, idx => lines[idx * 2]);
+  const sections = { lines, lineCount, closedFenceLines };
+
   metadata.completed = extractChecklistItems(
-    extractSessionSection(content, 'Completed'),
+    extractSessionSection(sections, 'Completed'),
     true
   );
   metadata.inProgress = extractChecklistItems(
-    extractSessionSection(content, 'In Progress'),
+    extractSessionSection(sections, 'In Progress'),
     false
   );
 
-  const notesSection = extractSessionSection(content, 'Notes for Next Session');
+  const notesSection = extractSessionSection(sections, 'Notes for Next Session');
   if (notesSection !== null) {
     metadata.notes = notesSection.trim();
   }
 
   metadata.context = extractContextCodeBlock(
-    extractSessionSection(content, 'Context to Load')
+    extractSessionSection(sections, 'Context to Load')
   );
 
   return metadata;
