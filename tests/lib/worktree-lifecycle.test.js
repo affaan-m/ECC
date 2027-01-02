@@ -137,7 +137,7 @@ test('git.aheadBehind + lastCommitMs parse rev-list/log output', () => {
   assert.strictEqual(git.aheadBehind('ghost', 'main'), null);
 });
 
-function fullRepoGit() {
+function fullRepoGit(mergedHead = { stdout: 'd\n' }) {
   const recent = Math.floor((NOW - 1 * DAY) / 1000);
   const old = Math.floor((NOW - 30 * DAY) / 1000);
   return fakeGit('/repo', {
@@ -152,23 +152,24 @@ function fullRepoGit() {
       ].join('\0')
     },
     // ready: 2 ahead, clean merge
-    'rev-list --left-right --count main...ready': { stdout: '0\t2\n' },
-    'log -1 --format=%ct ready': { stdout: `${recent}\n` },
-    'merge-tree --write-tree --name-only -z main ready': { status: 0, stdout: 'tree\0' },
+    'rev-list --left-right --count main...b': { stdout: '0\t2\n' },
+    'log -1 --format=%ct b': { stdout: `${recent}\n` },
+    'merge-tree --write-tree --name-only -z main b': { status: 0, stdout: 'tree\0' },
     // conflict: 2 ahead, conflicts
-    'rev-list --left-right --count main...conflict': { stdout: '1\t2\n' },
-    'log -1 --format=%ct conflict': { stdout: `${recent}\n` },
-    'merge-tree --write-tree --name-only -z main conflict': { status: 1, stdout: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\0src/x.js\0' },
+    'rev-list --left-right --count main...c': { stdout: '1\t2\n' },
+    'log -1 --format=%ct c': { stdout: `${recent}\n` },
+    'merge-tree --write-tree --name-only -z main c': { status: 1, stdout: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\0src/x.js\0' },
     // merged: 0 ahead
-    'rev-list --left-right --count main...merged': { stdout: '4\t0\n' },
-    'log -1 --format=%ct merged': { stdout: `${recent}\n` },
+    'rev-parse --verify HEAD': mergedHead,
+    'rev-list --left-right --count main...d': { stdout: '4\t0\n' },
+    'log -1 --format=%ct d': { stdout: `${recent}\n` },
     // stale: unmerged (2 ahead), clean merge, but old/inactive => salvage candidate
-    'rev-list --left-right --count main...stale': { stdout: '0\t2\n' },
-    'log -1 --format=%ct stale': { stdout: `${old}\n` },
-    'merge-tree --write-tree --name-only -z main stale': { status: 0, stdout: 'tree\0' },
+    'rev-list --left-right --count main...e': { stdout: '0\t2\n' },
+    'log -1 --format=%ct e': { stdout: `${old}\n` },
+    'merge-tree --write-tree --name-only -z main e': { status: 0, stdout: 'tree\0' },
     // dirty: ahead but dirty (no merge-tree should run)
-    'rev-list --left-right --count main...dirty': { stdout: '0\t1\n' },
-    'log -1 --format=%ct dirty': { stdout: `${recent}\n` }
+    'rev-list --left-right --count main...f': { stdout: '0\t1\n' },
+    'log -1 --format=%ct f': { stdout: `${recent}\n` }
   }, { '/repo/.wt/dirty': true });
 }
 
@@ -203,6 +204,11 @@ test('planCleanup removes merged + stale-clean, preserves dirty + unmerged', () 
   assert.ok(keptBranches.includes('dirty'), 'dirty preserved');
   assert.ok(keptBranches.includes('ready'), 'unmerged merge-ready preserved');
   assert.ok(keptBranches.includes('conflict'), 'conflict preserved');
+});
+
+test('cleanup keeps a worktree when HEAD verification fails', () => {
+  const git = fullRepoGit({ status: 1, stdout: 'd\n' });
+  assert.deepStrictEqual(planCleanup(buildLifecycleReport('/repo', { nowMs: NOW }, { git })).remove, []);
 });
 
 test('CLI parseArgs handles flags and valued options', () => {
@@ -384,11 +390,11 @@ test('primary worktree stays main across non-base branches, Windows paths, and l
         'worktree C:/Users/dev/repo-wt', 'HEAD bbb', 'branch refs/heads/ready', ''
       ].join('\0')
     },
-    'rev-list --left-right --count main...topic-on-root': { stdout: '0\t0\n' },
-    'log -1 --format=%ct topic-on-root': { stdout: `${recent}\n` },
-    'rev-list --left-right --count main...ready': { stdout: '0\t1\n' },
-    'log -1 --format=%ct ready': { stdout: `${recent}\n` },
-    'merge-tree --write-tree --name-only -z main ready': { status: 0, stdout: 'tree\0' }
+    'rev-list --left-right --count main...aaa': { stdout: '0\t0\n' },
+    'log -1 --format=%ct aaa': { stdout: `${recent}\n` },
+    'rev-list --left-right --count main...bbb': { stdout: '0\t1\n' },
+    'log -1 --format=%ct bbb': { stdout: `${recent}\n` },
+    'merge-tree --write-tree --name-only -z main bbb': { status: 0, stdout: 'tree\0' }
   });
   const report = buildLifecycleReport('C:\\Users\\dev\\repo-wt', { baseBranch: 'main', nowMs: NOW }, { git });
   assert.strictEqual(report.worktrees[0].state, STATES.MAIN);
@@ -590,9 +596,9 @@ test('direct analysis resolves the primary worktree when a record has no isMain 
         'worktree /repo/.wt/linked', 'HEAD bbb', 'branch refs/heads/ready', ''
       ].join('\0')
     },
-    'rev-list --left-right --count main...ready': { stdout: '0\t1\n' },
-    'log -1 --format=%ct ready': { stdout: `${recent}\n` },
-    'merge-tree --write-tree --name-only -z main ready': { status: 0, stdout: 'tree\0' }
+    'rev-list --left-right --count main...bbb': { stdout: '0\t1\n' },
+    'log -1 --format=%ct bbb': { stdout: `${recent}\n` },
+    'merge-tree --write-tree --name-only -z main bbb': { status: 0, stdout: 'tree\0' }
   };
   for (const caller of ['/repo/packages/app', '/repo/.wt/linked', '/repo']) {
     const git = fakeGit(caller, list);
