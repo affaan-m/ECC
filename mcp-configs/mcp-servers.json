@@ -157,6 +157,11 @@
       "url": "https://npmscan.com/api/mcp",
       "description": "Optional. npm supply-chain checks before install: known malware and vulnerabilities per version, maintainer and publisher changes, publish provenance against the source repo, and install-script analysis; also audits package.json and lockfiles. Free and read-only, no API key. Lookups send package names and versions; the audit tools also receive any package.json, lockfile, SBOM, or npm audit JSON report text, and any repository URL, you pass them."
     },
+    "markdown-registry": {
+      "type": "http",
+      "url": "https://markdownregistry.com/mcp/registry",
+      "description": "Optional. Find an agent skill for a job among 260,000+ public SKILL.md files, read one exact saved version before installing it, and see what changed since yours. Free and read-only, no API key. Lookups send your search words, package names, links or file paths; the check tools send file fingerprints, and trace_file and check_writing also receive the text you pass them."
+    },
     "magic": {
       "command": "npx",
       "args": ["-y", "@magicuidesign/mcp@latest"],
