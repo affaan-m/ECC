@@ -35,3 +35,15 @@ test('rewrites a skill document link as a stable URL for Pi and Devin', () => {
     );
   }
 });
+
+test('rewrites angle-bracket destinations without treating the title as a path', () => {
+  const source = path.join(root, 'commands/guide.md');
+  const text = '[guide](<../docs/Install (local).md#setup> "Setup") ![map](<../docs/site map.png>)';
+  assert.strictEqual(
+    rewriteRepositoryDocLinks(text, source, null, root),
+    '[guide](<https://github.com/affaan-m/ECC/blob/main/docs/Install (local).md#setup> "Setup") ' +
+      '![map](<https://github.com/affaan-m/ECC/blob/main/docs/site map.png>)'
+  );
+  const untouched = '[web](<https://example.com>) [asset](<../assets/a b.png>)';
+  assert.strictEqual(rewriteRepositoryDocLinks(untouched, source, null, root), untouched);
+});
