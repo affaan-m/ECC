@@ -1,10 +1,10 @@
 'use strict';
 
-const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { resolveOpencodeConfigRoot } = require('../../opencode-paths');
 const { resolveInvocationEnvironment } = require('../../invocation-environment');
+const { readConfigText } = require('../config-text');
 
 // OpenCode stores MCP servers under "mcp" in its resolved configuration root.
 // Shape differs from Claude/Codex:
@@ -52,14 +52,16 @@ function readOpencodeMcp(options = {}) {
       path.join(homeDir, '.opencode.json')
     ];
 
-  const configPath = candidatePaths.find(candidate => fs.existsSync(candidate) && fs.statSync(candidate).isFile());
-  if (!configPath) {
-    return [];
-  }
-
+  let configPath;
   let parsed;
   try {
-    parsed = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
+    let text = null;
+    for (configPath of candidatePaths) {
+      text = readConfigText(configPath);
+      if (text !== null) break;
+    }
+    if (text === null) return [];
+    parsed = JSON.parse(text);
   } catch {
     return [];
   }
