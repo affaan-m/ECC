@@ -911,7 +911,10 @@ else
   # Both fcntl and msvcrt release ownership even on SIGKILL/TerminateProcess.
   # If locking is unavailable or busy, skip the optional tick without an
   # unlocked update. Observation capture above has already completed.
-  should_signal=$("$PYTHON_CMD" - "$SIGNAL_COUNTER_LOCK" "$SIGNAL_COUNTER_FILE" "$SIGNAL_EVERY_N" <<'PY'
+  # Keep the paths out of the first argument: the python3 alias of the Python
+  # install manager on Windows opens that one itself and aborts with
+  # PermissionError while another process holds the msvcrt lock.
+  should_signal=$("$PYTHON_CMD" - "$SIGNAL_EVERY_N" "$SIGNAL_COUNTER_LOCK" "$SIGNAL_COUNTER_FILE" <<'PY'
 import os
 import re
 import sys
@@ -921,7 +924,7 @@ try:
     if os.name == "nt":
         import msvcrt
         # Git Bash passes /c/... paths to native Windows Python unchanged.
-        for index in (1, 2):
+        for index in (2, 3):
             sys.argv[index] = re.sub(r"^/([A-Za-z])/", r"\1:/", sys.argv[index])
         def acquire(handle):
             handle.seek(0)
@@ -931,7 +934,7 @@ try:
         def acquire(handle):
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-    with open(sys.argv[1], "a+b") as guard:
+    with open(sys.argv[2], "a+b") as guard:
         if os.name == "nt" and os.fstat(guard.fileno()).st_size == 0:
             guard.write(b"0")
             guard.flush()
@@ -946,16 +949,16 @@ try:
                     sys.exit(0)
                 time.sleep(0.02)
         try:
-            with open(sys.argv[2], encoding="ascii") as source:
+            with open(sys.argv[3], encoding="ascii") as source:
                 value = source.read(20).strip()
         except FileNotFoundError:
             value = ""
         counter = int(value) if 0 < len(value) <= 18 and value.isascii() and value.isdigit() else 0
         counter += 1
-        signal = int(counter >= int(sys.argv[3]))
+        signal = int(counter >= int(sys.argv[1]))
         if signal:
             counter = 0
-        with open(sys.argv[2], "w", encoding="ascii") as target:
+        with open(sys.argv[3], "w", encoding="ascii") as target:
             target.write(str(counter) + "\n")
         print(signal)
 except (ImportError, OSError, ValueError):
