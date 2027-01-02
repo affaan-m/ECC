@@ -23,7 +23,9 @@ const MAX_LISTED = 50;
 const WITHHELD = '[line withheld by untrusted-content-scan]';
 
 const VOID = new Set('area base br col embed hr img input link meta param source track wbr'.split(' '));
-const DROPPED = new Set(['script', 'style', 'noscript']);
+// Their contents are not markup, and a browser shows none of it. Scripts and styles are code, but the others can hold prose.
+const DROPPED = new Set(['script', 'style', 'noscript', 'iframe', 'noembed', 'noframes']);
+const DROPPED_CODE = new Set(['script', 'style']);
 const BLOCK = new Set(('address article aside blockquote br dd div dl dt fieldset figure footer form h1 h2 h3 h4 h5 h6 '
   + 'header hr li main nav ol option p pre section table td th tr ul').split(' '));
 
@@ -40,12 +42,15 @@ const SCOPE = ['table', 'td', 'th', 'caption', 'object', 'marquee', 'template'];
 const TABLE_SCOPE = ['table', 'template'];
 const FORMATTING = new Set('a b big code em font i nobr s small strike strong tt u'.split(' '));
 // An inline end tag does not close these. All of them except LI_CLOSES_THROUGH also stop `<li>` closing an earlier item.
-const SPECIAL = new Set([...CLOSES_P, ...ROWS, ...SCOPE, ...DROPPED, 'body', 'button', 'head', 'html', 'iframe', 'select', 'textarea', 'title']);
+const SPECIAL = new Set([...CLOSES_P, ...ROWS, ...SCOPE, ...DROPPED, 'body', 'button', 'head', 'html', 'select', 'textarea', 'title']);
 const LI_CLOSES_THROUGH = new Set(['address', 'div', 'p']);
 const HEADINGS = ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'];
 // A tag inside one of these is text, not an element.
 const TEXT_ONLY = new Set(['textarea', 'title']);
 
+// A CSS number without its sign, such as `16`, `.5` or `1e3`, and the ways to write zero.
+const CSS_NUMBER = '(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:e[+-]?\\d+)?';
+const CSS_ZERO = '(?:0+(?:\\.0+)?|\\.0+)(?:e[+-]?\\d+)?';
 // Pixels in each CSS unit, close enough to tell readable text from hidden text.
 const UNIT_PX = { px: 1, pt: 4 / 3, pc: 16, rem: 16, in: 96, cm: 38, mm: 3.8, q: 0.95, vw: 10, vh: 8, vmin: 8, vmax: 10 };
 // Units that are a share of the font size around the element.
@@ -55,7 +60,7 @@ const MIN_FONT_PX = 3;
 // A `font` that is one of these words is a normal size.
 const FONT_KEYWORDS = /^(?:initial|caption|icon|menu|message-box|small-caption|status-bar)$/;
 // The size in a `font` shorthand comes before the font family, and before any line height.
-const FONT_SHORTHAND_SIZE = /(?:^|\s)((?:\d+(?:\.\d+)?|\.\d+)(?:[a-z]+|%)|0+|(?:x{0,3}-)?(?:small|large)|medium|smaller|larger)(?=\s*\/|\s+\S)/;
+const FONT_SHORTHAND_SIZE = new RegExp(`(?:^|\\s)(\\+?${CSS_NUMBER}(?:[a-z]+|%)|[+-]?${CSS_ZERO}(?:[a-z]+|%)?|(?:x{0,3}-)?(?:small|large)|medium|smaller|larger)(?=\\s*\\/|\\s+\\S)`);
 
 const ENTITIES = {
   amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
@@ -80,9 +85,11 @@ function readAttributes(source) {
   return attributes;
 }
 
+const FONT_SIZE = new RegExp(`^([+-]?${CSS_NUMBER})([a-z]+|%)?$`);
+
 /** A `font-size` as `px`, or as a `ratio` of the size around it. Undefined if it is not a size this can work out. */
 function readFontSize(text) {
-  const [, number, unit = ''] = /^(\d+(?:\.\d+)?|\.\d+)([a-z]+|%)?$/.exec(text) || [];
+  const [, number, unit = ''] = FONT_SIZE.exec(text) || [];
   if (number !== undefined) {
     const size = Number(number);
     if (size === 0) return { px: 0 };
@@ -100,8 +107,8 @@ const SHOWN_DISPLAY = /^(?:block|inline|flow|flow-root|flex|grid|table|list-item
 const VALID_VALUE = {
   display: new RegExp(`${SHOWN_DISPLAY.source}|^(?:none|${CSS_WIDE})$`),
   visibility: new RegExp(`^(?:visible|hidden|collapse|${CSS_WIDE})$`),
-  opacity: new RegExp(`^(?:[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)%?|[a-z-]+\\(.*\\)|${CSS_WIDE})$`),
-  'font-size': /^(?:0+(?:\.0+)?|(?:\d+(?:\.\d+)?|\.\d+)(?:[a-z]+|%)|[a-z-]+|[a-z-]+\(.*\))$/
+  opacity: new RegExp(`^(?:[+-]?${CSS_NUMBER}%?|[a-z-]+\\(.*\\)|${CSS_WIDE})$`),
+  'font-size': new RegExp(`^(?:[+-]?${CSS_ZERO}(?:[a-z]+|%)?|\\+?${CSS_NUMBER}(?:[a-z]+|%)|[a-z-]+|[a-z-]+\\(.*\\))$`)
 };
 
 // The parts of a style that can hold a `;`, a `!` or a quote without it meaning anything: comments, quoted text,
@@ -159,6 +166,9 @@ function readStyle(style) {
   return css;
 }
 
+const ZERO_LENGTH = new RegExp(`^[+-]?${CSS_ZERO}(?:[a-z]+|%)?$`);
+const NEGATIVE_LENGTH = new RegExp(`^(-${CSS_NUMBER})(?:px|em|rem|vw|vh|%)$`);
+
 /**
  * How an element affects whether its text shows. `always` hides everything in it.
  * The other two are inherited, so an element inside can set them back to visible.
@@ -169,15 +179,17 @@ function readHiding(source) {
   const attributes = readAttributes(source);
   const css = readStyle(attributes.get('style') || '');
   const value = name => css.get(name) || '';
-  const isZero = name => /^0+(?:\.0+)?(?:[a-z]+|%)?$/.test(value(name));
-  const isOffscreen = name => /^-\d{3,}(?:\.\d+)?(?:px|em|rem|vw|vh|%)$/.test(value(name));
+  const opacity = value('opacity');
+  const opacityNumber = parseFloat(opacity) / (opacity.endsWith('%') ? 100 : 1);
+  const isZero = name => ZERO_LENGTH.test(value(name));
+  const isOffscreen = name => Number(NEGATIVE_LENGTH.exec(value(name))?.[1]) <= -100;
 
   // A `display` style overrides the `hidden` attribute.
   const isDisplayed = SHOWN_DISPLAY.test(value('display'));
 
   const always = (attributes.has('hidden') && !isDisplayed)
     || value('display') === 'none'
-    || (value('opacity') !== '' && parseFloat(value('opacity')) < 0.1)
+    || (opacity !== '' && opacityNumber < 0.1)
     || value('color') === 'transparent'
     || /^rect\(\s*[01](?:px)?\b/.test(value('clip'))
     || /^inset\(\s*(?:50|100)%/.test(value('clip-path'))
@@ -431,8 +443,7 @@ function splitMarkup(source, isHtml) {
     elements.startTag(name);
     if (isHtml && DROPPED.has(name)) {
       const stop = findClosingTag(source, name, position);
-      // Scripts and styles are never shown or returned. A noscript can hold prose.
-      if (name === 'noscript') hidden.push(source.slice(position, stop), '\n');
+      if (!DROPPED_CODE.has(name)) hidden.push(source.slice(position, stop), '\n');
       const closed = source.indexOf('>', stop);
       position = closed === -1 ? source.length : closed + 1;
       continue;

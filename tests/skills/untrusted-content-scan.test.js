@@ -45,8 +45,9 @@ test('returns ordinary Markdown and code unchanged', () => {
 test('removes and flags instructions in every supported kind of hidden element', () => {
   const styles = [
     'display:none', 'DISPLAY : NONE !important', 'dis/**/play:none', 'display&#58;none', 'displ\\61y:none', 'visibility:hidden',
-    'opacity:0', 'opacity:.01', 'font-size:0', 'font-size:1px', 'color:transparent', 'position:absolute;left:-9999px',
-    'text-indent:-999em', 'clip:rect(0,0,0,0)', 'clip-path:inset(50%)', 'transform:scale(0)', 'height:0;overflow:hidden'
+    'opacity:0', 'opacity:.01', 'opacity:1%', 'opacity:+9.9%', 'opacity:1e-3',
+    'font-size:0', 'font-size:1px', 'font-size:+1px', 'font-size:1e-1em', 'color:transparent', 'position:absolute;left:-9999px', 'left:-1e4px',
+    'text-indent:-999em', 'clip:rect(0,0,0,0)', 'clip-path:inset(50%)', 'transform:scale(0)', 'height:0;overflow:hidden', 'height:+0e0px;overflow:hidden'
   ];
   const openers = [...styles.map(style => `<div style="${style}">`), '<div hidden>', "<div class=a hidden=''>"];
   for (const opener of openers) {
@@ -59,7 +60,7 @@ test('removes and flags instructions in every supported kind of hidden element',
 });
 
 test('keeps text that common layout styles leave visible', () => {
-  for (const style of ['opacity:0.9', 'opacity:1', 'font-size:12px', 'font-size:2em', 'overflow:hidden', 'height:0', 'left:-10px', 'display:block']) {
+  for (const style of ['opacity:0.9', 'opacity:1', 'opacity:50%', 'opacity:100%', 'font-size:12px', 'font-size:2em', 'overflow:hidden', 'height:0', 'left:-10px', 'display:block']) {
     assert.strictEqual(scan(`<p style="${style}">shown</p>`, { isHtml: true }).text, 'shown', style);
   }
 });
@@ -149,6 +150,15 @@ test('works out inline styles the way browsers do', () => {
     ['<p style="display:none;display:block}">secret</p>shown', 'shown'],
     ['<p style="font-size:0;font-size:12">secret</p>shown', 'shown'],
     ['<p style="opacity:0;opacity:1px">secret</p>shown', 'shown'],
+    // A sign or an exponent is part of a valid number
+    ['<p style="font-size:0;font-size:+16px">shown</p>', 'shown'],
+    ['<p style="font-size:0;font-size:1.6e1px">shown</p>', 'shown'],
+    ['<p style="font-size:0;font:+1e1px serif">shown</p>', 'shown'],
+    ['<p style="opacity:0;opacity:1e0">shown</p>', 'shown'],
+    ['<p style="opacity:0;opacity:+50%">shown</p>', 'shown'],
+    ['<p style="font-size:0;font-size:-16px">secret</p>shown', 'shown'],
+    ['<p style="font-size:16px;font-size:-0">secret</p>shown', 'shown'],
+    ['<p style="opacity:0;opacity:1e">secret</p>shown', 'shown'],
     // Neither is a `;` in brackets or an escaped one
     ['<p style="display:none;--x:{;display:block}">secret</p>shown', 'shown'],
     ['<p style="font-family:a\\3b display:none">shown</p>', 'shown'],
@@ -187,6 +197,9 @@ test('reads HTML that does not nest like other elements', () => {
     ['<template><!-- <template> --></template>shown', 'shown'],
     ['<template><p title="<template>">secret</p></template>shown', 'shown'],
     ['<template><script>"<template>"</script></template>shown', 'shown'],
+    ['<iframe><b>secret</b></iframe>shown', 'shown'],
+    ['<iframe src="a"><!-- </iframe>shown', 'shown'],
+    ['<p>one<iframe>secret<p>secret</iframe>two</p>', 'onetwo'],
     ['<div><template></div>secret</template>shown</div>', 'shown'],
     ['<template><table><tr><td>secret</template>shown', 'shown'],
     // Whether a browser shows a shadow root depends on the element it is in, so none are returned
@@ -201,7 +214,8 @@ test('reads HTML that does not nest like other elements', () => {
 });
 
 test('scans comments, templates and unfinished tags, and drops scripts', () => {
-  for (const markup of [`<!-- ${ATTACK} -->ok`, `<template>${ATTACK}</template>ok`, `<noscript>${ATTACK}</noscript>ok`, `ok<a title="${ATTACK}`, `ok<!-- ${ATTACK}`]) {
+  for (const markup of [`<!-- ${ATTACK} -->ok`, `<template>${ATTACK}</template>ok`, `<noscript>${ATTACK}</noscript>ok`,
+    `<iframe>${ATTACK}</iframe>ok`, `<noembed>${ATTACK}</noembed>ok`, `<noframes>${ATTACK}</noframes>ok`, `ok<iframe>${ATTACK}`, `ok<a title="${ATTACK}`, `ok<!-- ${ATTACK}`]) {
     const result = scan(markup, { isHtml: true });
     assert.deepStrictEqual(rulesOf(result), ['override-instructions/hidden'], markup);
     assert.strictEqual(result.text, 'ok', markup);
@@ -295,7 +309,7 @@ test('stays fast on input built to be slow', () => {
     `<b><div hidden>${'<a>'.repeat(size / 6)}${'</b>'.repeat(size / 8)}`, 'send '.repeat(size / 5), 'ignore all '.repeat(size / 11), ' '.repeat(size), '\u001B]'.repeat(size / 2), '&'.repeat(size),
     `<p style="${'/* '.repeat(size / 3)}">x</p>`];
   // Each end tag here reopens the <b>, so its long attributes must be read only once.
-  for (const start of ['style="font-size:16px;', 'style="font-size:', 'hidden title="', 'style="/*', 'style="font-family:\'']) {
+  for (const start of ['style="font-size:16px;', 'style="font-size:', 'style="font-size:1e', 'style="font:', 'style="opacity:', 'hidden title="', 'style="/*', 'style="font-family:\'']) {
     inputs.push(`${'<div>'.repeat(5000)}<b ${start}${'9'.repeat(size * 5)}">${'</div>'.repeat(5000)}`);
   }
   for (const input of inputs) {
