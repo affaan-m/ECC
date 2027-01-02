@@ -121,11 +121,45 @@ def check_stale_libs(mem_dir: str) -> list[str]:
 
 
 def count_edits(text: str) -> int:
-    """Count Edit/Write tool invocations in the full transcript.
+    """Count Edit/Write tool invocations, excluding whole API request copies."""
+    decoder = json.JSONDecoder()
+    calls = []
+    malformed = []
 
-    Matches structured tool-call JSON patterns to avoid false-positives
-    from ordinary English prose. Scans entire transcript."""
-    return len(re.findall(r'"name":\s*"(?:Edit|Write)"', text))
+    def flush_malformed() -> None:
+        if malformed:
+            span = ''.join(malformed)
+            if not re.search(r'"type"\s*:\s*"api-request-blob"', span):
+                calls.append(span)
+            malformed.clear()
+
+    position = 0
+    while position < len(text):
+        while position < len(text) and text[position].isspace():
+            position += 1
+        if position >= len(text):
+            break
+        try:
+            record, end = decoder.raw_decode(text, position)
+        except json.JSONDecodeError:
+            record = None
+        if not isinstance(record, dict):
+            if text[position] == '{' and (position == 0 or text[position - 1] == '\n'):
+                flush_malformed()
+            newline = text.find('\n', position)
+            if newline < 0:
+                malformed.append(text[position:])
+                position = len(text)
+            else:
+                malformed.append(text[position:newline + 1])
+                position = newline + 1
+            continue
+        flush_malformed()
+        if record.get('type') != 'api-request-blob':
+            calls.append(json.dumps(record))
+        position = end
+    flush_malformed()
+    return len(re.findall(r'"name"\s*:\s*"(?:Edit|Write)"', '\n'.join(calls)))
 
 
 def main() -> None:

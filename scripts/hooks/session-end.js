@@ -12,7 +12,7 @@
 const path = require('path');
 const fs = require('fs');
 const { getSessionsDir, getDateString, getTimeString, getSessionIdShort, sanitizeSessionId, getProjectName, getRepoIdentity, ensureDir, readFile, writeFile, runCommand, stripAnsi, log } = require('../lib/utils');
-const { generateSessionSummary, getContextRemainingPct, getContextThreshold, isClassifierNotice } = require('../lib/llm-summary');
+const { generateSessionSummary, getContextRemainingPct, getContextThreshold, isApiRequestCopy, isClassifierNotice, slashCommandText } = require('../lib/llm-summary');
 
 const SUMMARY_START_MARKER = '<!-- ECC:SUMMARY:START -->';
 const SUMMARY_END_MARKER = '<!-- ECC:SUMMARY:END -->';
@@ -27,9 +27,25 @@ const SESSION_PLACEHOLDER = '[Session context goes here]';
 const EMPTY_SESSION_BODY = `## Current State\n\n${SESSION_PLACEHOLDER}\n\n### Completed\n- [ ]\n\n### In Progress\n- [ ]${NEXT_SESSION_FOOTER}`;
 
 /**
+ * Text to keep for an `isMeta` entry: nothing for an injected skill body, the
+ * typed command for a slash command's expanded body, the text itself otherwise.
+ */
+function metaEntryText(entry, cleaned, tally) {
+  // Injected in response to a tool call (e.g. a skill body), never a human prompt.
+  if (entry.sourceToolUseID) return '';
+  // The expanded body of a slash command is its child in the same prompt.
+  // Without both ids it cannot be told apart from a genuine prompt.
+  const command = tally.slashCommands.get(entry.parentUuid);
+  if (!command || command.promptId !== entry.promptId) return cleaned;
+  // Record the command once, even if its body spans entries.
+  tally.slashCommands.set(entry.parentUuid, { ...command, typed: '' });
+  return command.typed;
+}
+
+/**
  * Text of a user turn, or '' when the entry is not a user ask worth keeping.
  */
-function userMessageText(entry) {
+function userMessageText(entry, tally) {
   if (entry.type !== 'user' && entry.role !== 'user' && entry.message?.role !== 'user') return '';
   // After /compact or auto-compaction, Claude Code records its summary of the
   // earlier conversation as a user entry. It is not a user ask.
@@ -40,10 +56,13 @@ function userMessageText(entry) {
   if (Array.isArray(rawContent) && rawContent.some(c => c && c.type === 'tool_result')) return '';
   const text = typeof rawContent === 'string' ? rawContent : Array.isArray(rawContent) ? rawContent.map(c => (c && c.text) || '').join(' ') : '';
   const cleaned = stripAnsi(text).trim();
+  const typed = slashCommandText(cleaned);
+  if (typed && entry.uuid && entry.promptId) tally.slashCommands.set(entry.uuid, { typed, promptId: entry.promptId });
   // `isMeta` is also used for genuine channel- and plugin-originated
   // human prompts. Exclude known structured noise instead of
   // discarding every metadata-marked user turn.
-  return HARNESS_NOISE.test(cleaned) || isClassifierNotice(cleaned) ? '' : cleaned;
+  if (HARNESS_NOISE.test(cleaned) || isClassifierNotice(cleaned)) return '';
+  return entry.isMeta === true ? metaEntryText(entry, cleaned, tally) : cleaned;
 }
 
 /**
@@ -60,8 +79,10 @@ function recordToolUse(toolName, filePath, tally) {
  * Fold one transcript entry into the running tally.
  */
 function collectEntry(entry, tally) {
+  if (isApiRequestCopy(entry)) return;
+
   // Collect user messages (first 200 chars each)
-  const text = userMessageText(entry);
+  const text = userMessageText(entry, tally);
   if (text) tally.userMessages.push(text.slice(0, 200));
 
   // Collect tool names and modified files (direct tool_use entries)
@@ -90,7 +111,7 @@ function extractSessionSummary(transcriptPath) {
   if (!content) return null;
 
   const lines = content.split('\n').filter(Boolean);
-  const tally = { userMessages: [], toolsUsed: new Set(), filesModified: new Set() };
+  const tally = { userMessages: [], toolsUsed: new Set(), filesModified: new Set(), slashCommands: new Map() };
   let parseErrors = 0;
 
   for (const line of lines) {
