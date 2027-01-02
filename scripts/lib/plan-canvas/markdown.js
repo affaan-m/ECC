@@ -16,7 +16,7 @@ const TOKEN_CLOSE = '\uE001';
 const TOKEN_RE = new RegExp(TOKEN_OPEN + '(\\d+)' + TOKEN_CLOSE, 'g');
 const STRIP_RE = new RegExp('[' + TOKEN_OPEN + TOKEN_CLOSE + ']', 'g');
 
-const LIST_ITEM_RE = /^(\s*)([-*]|\d{1,9}\.)\s+(.*)$/;
+const LIST_ITEM_RE = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const FENCE_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
 
 function fenceOpening(line) {
@@ -268,8 +268,9 @@ function buildListBlock(items) {
   const closeList = () => parts.push('</li>\n</' + stack.pop().tag + '>\n');
   for (const { indent, marker, content } of items) {
     const tag = listTag(marker);
+    const delimiter = tag === 'ol' ? marker.at(-1) : '';
     while (stack.length && stack.at(-1).indent > indent) closeList();
-    if (stack.at(-1)?.indent === indent && stack.at(-1).tag !== tag) closeList();
+    if (stack.at(-1)?.indent === indent && stack.at(-1).delimiter !== delimiter) closeList();
     if (stack.at(-1)?.indent === indent) {
       parts.push('</li>\n');
     } else {
@@ -279,7 +280,7 @@ function buildListBlock(items) {
       const first = tag === 'ol' ? Number.parseInt(marker, 10) : 1;
       const start = first === 1 ? '' : ' start="' + first + '"';
       parts.push('<' + tag + start + '>\n');
-      stack.push({ indent, tag });
+      stack.push({ indent, tag, delimiter });
     }
     parts.push(openListItem(content));
   }
@@ -293,7 +294,18 @@ function startsBlock(line, nextLine) {
     HR_RE.test(line) ||
     /^ {0,3}>/.test(line) ||
     LIST_ITEM_RE.test(line) ||
-    (line.includes('|') && isAlignmentRow(nextLine || ''));
+    startsTable(line, nextLine);
+}
+
+function startsTable(line, nextLine) {
+  return line.includes('|') && isAlignmentRow(nextLine || '');
+}
+
+// A numbered line is only a list right after a paragraph when it starts at 1,
+// so a wrapped "in\n2026. More" stays text.
+function endsParagraph(line, nextLine) {
+  const number = Number.parseInt(line.match(LIST_ITEM_RE)?.[2], 10);
+  return number >= 0 && number !== 1 ? startsTable(line, nextLine) : startsBlock(line, nextLine);
 }
 
 // Read the run of list items that begins at `start`. A wrapped line has no
@@ -430,7 +442,7 @@ function renderBlocks(text, ids) {
     // Paragraph: run of plain lines up to a blank line or block start
     const para = [line];
     i += 1;
-    while (i < lines.length && lines[i].trim() && !startsBlock(lines[i], lines[i + 1])) {
+    while (i < lines.length && lines[i].trim() && !endsParagraph(lines[i], lines[i + 1])) {
       para.push(lines[i]);
       i += 1;
     }
