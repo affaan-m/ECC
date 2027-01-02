@@ -37,6 +37,36 @@ function frontmatter(filePath) {
   return fields;
 }
 
+function findMalformedFrontmatterLines(rawFrontmatter) {
+  const issues = [];
+  const lines = rawFrontmatter.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const lineNumber = i + 2;
+    if (!line.trim()) {
+      issues.push(`line ${lineNumber}: blank line inside frontmatter`);
+      continue;
+    }
+    if (/^\s*#/.test(line)) continue;
+    if (/^\s/.test(line)) {
+      issues.push(`line ${lineNumber}: indented continuation (expected single-line scalar)`);
+      continue;
+    }
+    const kv = /^([A-Za-z_][A-Za-z0-9_-]*):[ \t]*(.*)$/.exec(line);
+    if (!kv) {
+      issues.push(`line ${lineNumber}: not a plain 'key: value' entry`);
+      continue;
+    }
+    const valueWithoutProps = kv[2]
+      .trim()
+      .replace(/^(?:(?:&[^\s[\]{},]+|!(?:<[^>]*>|[^\s[\]{},]*))[ \t]+)+/, '');
+    if (/^[|>](?:[+-]\d*|\d*[+-]?)(?:[ \t]+#.*)?$/.test(valueWithoutProps)) {
+      issues.push(`line ${lineNumber}: block scalar indicator for '${kv[1]}' (expected single-line scalar)`);
+    }
+  }
+  return issues;
+}
+
 function toolSet(raw) {
   if (raw === undefined) return null;
   const inner = raw.trim().replace(/^\[/, '').replace(/\]$/, '');
@@ -142,6 +172,46 @@ function main() {
         }
       }
       assert.deepStrictEqual(bad, [], `malformed YAML frontmatter:\n  ${bad.join('\n  ')}`);
+    }],
+
+    ['a blank-line-split description is rejected by the strict frontmatter check', () => {
+      const broken = [
+        'name: go-reviewer',
+        'description: First part of description',
+        '',
+        'Second part after blank line.',
+        'tools: ["Read", "Grep"]',
+        'model: sonnet',
+      ].join('\n');
+      const issues = findMalformedFrontmatterLines(broken);
+      assert.ok(issues.some(msg => msg.includes('blank line')), `expected blank line error, got: ${issues}`);
+      assert.ok(issues.some(msg => msg.includes("not a plain 'key: value' entry")), `expected bare line error, got: ${issues}`);
+
+      for (const header of ['>', '|', '>-', '|2-', '|-2', '> # note', '|2- # note', '&desc >', '!!str |', '&desc !!str >-']) {
+        const blockIssues = findMalformedFrontmatterLines(`description: ${header}`);
+        assert.ok(
+          blockIssues.some(msg => msg.includes('block scalar indicator')),
+          `expected block scalar error for '${header}', got: ${blockIssues}`
+        );
+      }
+    }],
+
+    ['every canonical and locale agent frontmatter uses single-line key: value entries', () => {
+      const canonicalFiles = fs
+        .readdirSync(AGENTS_DIR)
+        .filter(file => file.endsWith('.md'))
+        .map(file => path.join(AGENTS_DIR, file));
+      const allFiles = [...canonicalFiles, ...localeFiles.map(({ filePath }) => filePath)];
+      const bad = [];
+      for (const filePath of allFiles) {
+        const text = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+        const match = FRONTMATTER_RE.exec(text);
+        if (!match) continue;
+        for (const issue of findMalformedFrontmatterLines(match[1])) {
+          bad.push(`${rel(filePath)}: ${issue}`);
+        }
+      }
+      assert.deepStrictEqual(bad, [], `non-single-line frontmatter entries:\n  ${bad.join('\n  ')}`);
     }],
 
     ['locale agent docs name the same agent as canonical', () => {
