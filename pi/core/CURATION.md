@@ -1,6 +1,6 @@
 # Curation
 
-pi/core includes 139 of 330 skills and 24 of 99 commands from the root of ECC.
+pi/core includes 139 of 331 skills and 24 of 99 commands from the root of ECC.
 Everything excluded is listed here with its reason.
 
 ## Rules
@@ -35,6 +35,7 @@ Exclude anything that:
 | `browser-qa` | requires a browser automation MCP server at runtime |
 | `canary-watch` | makes network calls to deployed URLs |
 | `carrier-relationship-management` | supply chain/logistics domain pack |
+| `check-seller-before-paying` | paid HTTP 402 requests; network lookup |
 | `cisco-ios-patterns` | network-device ops niche domain |
 | `ck` | Claude-Code-only persistent memory commands |
 | `devfleet` | multi-agent orchestration via external DevFleet product |

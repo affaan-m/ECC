@@ -1,7 +1,7 @@
 {
   "coverage": {
-    "skills": 330,
-    "withTriggers": 44
+    "skills": 331,
+    "withTriggers": 45
   },
   "generatedAt": "2026-12-21T12:11:19.440Z",
   "id": "skill-triggers@1",
@@ -10,7 +10,7 @@
     "id": "hand-seeded",
     "source": "manual-curation-pending-regeneration"
   },
-  "registryDigest": "10ddb0e2b688a7c2e38202aa8d68fc59d166128322f76d31745c5ae0039c75c9",
+  "registryDigest": "52294164536a99a335044f894a2aafe8c9c1966af8ca989c2f7274f670d06888",
   "schemaVersion": 1,
   "triggers": {
     "skill:agent-runtime-gateway-smoke-test": [
@@ -83,6 +83,15 @@
       "console errors production",
       "sse stream check",
       "after deploy verification"
+    ],
+    "skill:check-seller-before-paying": [
+      "is this x402 seller trustworthy",
+      "check a wallet before paying",
+      "402 payment required from unknown api",
+      "x402 price changed",
+      "seller wallet changed since last payment",
+      "paid api timed out should i pay again",
+      "verify paid api result arrived"
     ],
     "skill:code-tour": [
       "onboarding walkthrough",
@@ -398,5 +407,5 @@
       "yoruba accents not rendering"
     ]
   },
-  "triggersDigest": "ea92d50ae064578f5e939ff7e5f9bc6b8b932e9c94ca54617f3313d4f266e517"
+  "triggersDigest": "a8a368b79a9fa38cacab3f72045fa1b570793d2aa2a8bba4265b066a203cc758"
 }

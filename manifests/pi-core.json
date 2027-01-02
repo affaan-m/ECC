@@ -192,6 +192,7 @@
       "browser-qa": "requires a browser automation MCP server at runtime",
       "canary-watch": "makes network calls to deployed URLs",
       "carrier-relationship-management": "supply chain/logistics domain pack",
+      "check-seller-before-paying": "paid HTTP 402 requests; network lookup",
       "cisco-ios-patterns": "network-device ops niche domain",
       "ck": "Claude-Code-only persistent memory commands",
       "devfleet": "multi-agent orchestration via external DevFleet product",
