@@ -46,6 +46,20 @@ if (test('recognizes the same clone URL with an explicit default port', () => {
   }
 })) passed++; else failed++;
 
+if (test('recognizes GitHub SSH over HTTPS only on its dedicated host and port', () => {
+  assert.strictEqual(
+    normalizeGitHubGitOrigin('ssh://git@ssh.github.com:443/affaan-m/ECC.git'),
+    'affaan-m/ecc'
+  );
+  for (const url of [
+    'ssh://git@ssh.github.com/affaan-m/ECC.git',
+    'ssh://git@ssh.github.com:22/affaan-m/ECC.git',
+    'https://ssh.github.com:443/affaan-m/ECC.git',
+  ]) {
+    assert.strictEqual(normalizeGitHubGitOrigin(url), null, url);
+  }
+})) passed++; else failed++;
+
 if (test('normalizes a trailing slash after the Git suffix', () => {
   for (const url of [
     'https://github.com/affaan-m/ECC.git/',
