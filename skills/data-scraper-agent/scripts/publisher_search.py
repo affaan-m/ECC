@@ -6,8 +6,9 @@ import os
 import re
 import sys
 from datetime import UTC, date, datetime
-from http.client import HTTPException
+from http.client import HTTPException, HTTPMessage
 from pathlib import Path
+from typing import IO, cast
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -32,12 +33,20 @@ class SearchError(Exception):
 
 
 class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
+    def redirect_request(
+        self,
+        req: Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> None:
         # A redirect must not forward the API key or query to another URL.
         return None
 
 
-def parse_date(value):
+def parse_date(value: str) -> date:
     try:
         day = date.fromisoformat(value)
         if day.isoformat() == value:
@@ -47,7 +56,7 @@ def parse_date(value):
     raise argparse.ArgumentTypeError("expected a YYYY-MM-DD date")
 
 
-def parse_domain(value):
+def parse_domain(value: str) -> str:
     domain = value.strip().lower().removesuffix(".")
     if (
         len(domain) > 253
@@ -60,7 +69,7 @@ def parse_domain(value):
     return domain
 
 
-def parse_args():
+def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("query", help="Public search terms")
     parser.add_argument(
@@ -92,7 +101,7 @@ def parse_args():
     return args
 
 
-def http_error(error):
+def http_error(error: HTTPError) -> SearchError:
     hint = HTTP_HINTS.get(error.code)
     if 300 <= error.code < 400:
         hint = "unexpected redirect"
@@ -105,7 +114,7 @@ def http_error(error):
     )
 
 
-def request_search(args, domains):
+def request_search(args: argparse.Namespace, domains: list[str]) -> bytes:
     key = os.environ.get("CONTEXT_DEV_API_KEY", "").strip()
     if not key:
         raise SearchError("set CONTEXT_DEV_API_KEY to run a live search")
@@ -129,7 +138,7 @@ def request_search(args, domains):
     )
     try:
         with build_opener(NoRedirect()).open(request, timeout=15) as response:
-            return response.read(MAX_RESPONSE_BYTES + 1)
+            return cast(bytes, response.read(MAX_RESPONSE_BYTES + 1))
     except HTTPError as error:
         error.close()
         raise http_error(error) from None
@@ -141,7 +150,7 @@ def request_search(args, domains):
         raise SearchError("could not read the search response") from None
 
 
-def load_results(body):
+def load_results(body: bytes) -> list[object]:
     if len(body) > MAX_RESPONSE_BYTES:
         raise SearchError("search response too large")
     try:
@@ -150,10 +159,10 @@ def load_results(body):
         raise SearchError("search response contains invalid JSON") from None
     if not isinstance(response, dict) or not isinstance(response.get("results"), list):
         raise SearchError("search response is missing a results array")
-    return response["results"]
+    return cast(list[object], response["results"])
 
 
-def publisher_host(url, domains):
+def publisher_host(url: object, domains: list[str]) -> str | None:
     if not isinstance(url, str) or re.search(r"[\s\\\x00-\x1f\x7f]", url):
         return None
     try:
@@ -174,7 +183,9 @@ def publisher_host(url, domains):
     return None
 
 
-def matching_record(item, args, domains, found):
+def matching_record(
+    item: object, args: argparse.Namespace, domains: list[str], found: str
+) -> dict[str, str] | None:
     if not isinstance(item, dict):
         return None
     title, url, published = item.get("title"), item.get("url"), item.get("published_at")
@@ -196,7 +207,7 @@ def matching_record(item, args, domains, found):
     if args.from_date <= day <= args.to_date:
         return {
             "name": title.strip(),
-            "url": url,
+            "url": cast(str, url),
             "source": host,
             "date_found": found,
             "published_at": published,
@@ -204,7 +215,7 @@ def matching_record(item, args, domains, found):
     return None
 
 
-def main():
+def main() -> int:
     args = parse_args()
     domains = list(dict.fromkeys(args.domain))
     try:
@@ -224,7 +235,7 @@ def main():
         return 1
 
     found = datetime.now(UTC).date().isoformat()
-    records = {}
+    records: dict[str, dict[str, str]] = {}
     for item in results:
         record = matching_record(item, args, domains, found)
         if record and record["url"] not in records:

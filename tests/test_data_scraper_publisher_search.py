@@ -12,9 +12,19 @@ from datetime import UTC, datetime
 from email.message import Message
 from http.client import IncompleteRead
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from urllib.request import OpenerDirector
+
+try:
+    import pytest
+except ModuleNotFoundError as error:
+    # Direct unittest execution must not require pytest.
+    if error.name != "pytest":
+        raise
+else:
+    pytestmark = pytest.mark.unit
 
 SKILL = Path(__file__).resolve().parents[1] / "skills" / "data-scraper-agent"
 SCRIPT = SKILL / "scripts" / "publisher_search.py"
@@ -32,7 +42,11 @@ ARGS = [
 ]
 
 
-def run_cli(args, key="test-only", response=b'{"results":[]}'):
+def run_cli(
+    args: list[str],
+    key: str = "test-only",
+    response: bytes | Exception = b'{"results":[]}',
+) -> tuple[int | str | None, str, str, Any]:
     stdout, stderr = io.StringIO(), io.StringIO()
     with (
         patch.object(sys, "argv", [str(SCRIPT), *args]),
@@ -62,7 +76,9 @@ def run_cli(args, key="test-only", response=b'{"results":[]}'):
 
 
 class PublisherSearchTests(unittest.TestCase):
-    def test_fixture_command_prints_only_ranked_in_scope_collection_records(self):
+    def test_fixture_command_prints_only_ranked_in_scope_collection_records(
+        self,
+    ) -> None:
         env = {k: v for k, v in os.environ.items() if k != "CONTEXT_DEV_API_KEY"}
         start = datetime.now(UTC).date().isoformat()
         completed = subprocess.run(
@@ -98,7 +114,7 @@ class PublisherSearchTests(unittest.TestCase):
             ],
         )
 
-    def test_live_command_posts_documented_filters_to_one_fixed_endpoint(self):
+    def test_live_command_posts_documented_filters_to_one_fixed_endpoint(self) -> None:
         code, stdout, stderr, send = run_cli(
             [
                 *ARGS,
@@ -140,7 +156,7 @@ class PublisherSearchTests(unittest.TestCase):
         else:
             self.fail("no redirect handler registered")
 
-    def test_fixture_skips_transport_even_with_key_and_honors_limit(self):
+    def test_fixture_skips_transport_even_with_key_and_honors_limit(self) -> None:
         code, stdout, stderr, send = run_cli(
             [*ARGS, "--fixture", str(FIXTURE), "--limit", "1"]
         )
@@ -151,7 +167,7 @@ class PublisherSearchTests(unittest.TestCase):
             ["Grid storage pilot announced"],
         )
 
-    def test_invalid_args_and_missing_key_fail_before_transport(self):
+    def test_invalid_args_and_missing_key_fail_before_transport(self) -> None:
         cases = [
             (ARGS, "required"),
             ([*ARGS, "--live", "--fixture", str(FIXTURE)], "not allowed"),
@@ -182,7 +198,7 @@ class PublisherSearchTests(unittest.TestCase):
                 self.assertEqual(stdout, "")
                 self.assertIn(message, stderr)
 
-    def test_statuses_have_safe_diagnostics_and_are_not_retried(self):
+    def test_statuses_have_safe_diagnostics_and_are_not_retried(self) -> None:
         messages = {
             302: "redirect",
             400: "search filters",
@@ -207,8 +223,10 @@ class PublisherSearchTests(unittest.TestCase):
                 self.assertNotIn("untrusted upstream text", stderr)
                 self.assertNotIn("test-only", stderr)
 
-    def test_transport_and_invalid_envelopes_do_not_look_like_empty_searches(self):
-        cases = [
+    def test_transport_and_invalid_envelopes_do_not_look_like_empty_searches(
+        self,
+    ) -> None:
+        cases: list[tuple[bytes | Exception, str]] = [
             (URLError("untrusted network detail"), "could not reach"),
             (URLError(TimeoutError("untrusted network detail")), "timed out"),
             (TimeoutError("untrusted network detail"), "timed out"),
@@ -229,7 +247,7 @@ class PublisherSearchTests(unittest.TestCase):
                 self.assertIn(message, stderr)
                 self.assertNotIn("untrusted network detail", stderr)
 
-    def test_bad_rows_do_not_enter_the_collection(self):
+    def test_bad_rows_do_not_enter_the_collection(self) -> None:
         base = {
             "url": "https://example.org/article",
             "title": "Title",
@@ -256,7 +274,7 @@ class PublisherSearchTests(unittest.TestCase):
         self.assertEqual([row["url"] for row in json.loads(stdout)], [base["url"]])
         self.assertEqual(json.loads(stdout)[0]["name"], "Title")
 
-    def test_unavailable_fixture_cannot_fallback_to_live(self):
+    def test_unavailable_fixture_cannot_fallback_to_live(self) -> None:
         code, stdout, stderr, send = run_cli(
             [*ARGS, "--fixture", str(FIXTURE / "missing.json")],
         )
