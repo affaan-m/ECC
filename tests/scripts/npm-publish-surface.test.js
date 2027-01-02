@@ -230,6 +230,9 @@ function main() {
       const packagedPaths = new Set(packEntry?.files?.map((file) => file.path) ?? [])
 
       for (const requiredPath of [
+        "skills/data-scraper-agent/examples/publisher-search.json",
+        "skills/data-scraper-agent/examples/publisher-search.md",
+        "skills/data-scraper-agent/scripts/publisher_search.py",
         "skills/frontend-design-direction/scripts/check-evidence.js",
         "scripts/eval-harness.js",
         "scripts/lib/eval-harness/index.js",

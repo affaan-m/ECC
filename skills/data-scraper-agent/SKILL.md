@@ -147,7 +147,7 @@ my-agent/
 
 ### Step 3: Build the Source Connector
 
-Template for any data source:
+Template for any data source. If you have publishers but no article URLs, see [optional dated publisher search](examples/publisher-search.md).
 
 ```python
 # scraper/sources/my_source.py
