@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 
+const { buildPostToolUseAdditionalContext } = require('./pretooluse-visible-output');
+
 const MAX_STDIN = 1024 * 1024;
 const { getToolResultText } = require('./hook-input');
 let raw = '';
@@ -18,8 +20,7 @@ function run(rawInput) {
         const repo = prUrl.replace(/https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+/, '$1');
         const prNum = prUrl.replace(/.+\/pull\/(\d+)/, '$1');
         return {
-          stdout: typeof rawInput === 'string' ? rawInput : JSON.stringify(rawInput),
-          stderr: [
+          additionalContext: [
             `[Hook] PR created: ${prUrl}`,
             `[Hook] To review: gh pr review ${prNum} --repo ${repo}`,
           ].join('\n'),
@@ -49,7 +50,11 @@ if (require.main === module) {
       if (result.stderr) {
         process.stderr.write(`${result.stderr}\n`);
       }
-      process.stdout.write(String(result.stdout || ''));
+      process.stdout.write(
+        result.additionalContext
+          ? buildPostToolUseAdditionalContext(result.additionalContext)
+          : String(result.stdout || '')
+      );
       process.exit(Number.isInteger(result.exitCode) ? result.exitCode : 0);
       return;
     }

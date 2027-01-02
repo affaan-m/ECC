@@ -1,11 +1,11 @@
 /**
- * Surface test for #2573: every GATEGUARD_* environment variable the hook
+ * Surface test for #2573: every GATEGUARD_* environment variable the guard
  * reads must be documented in the GateGuard skill doc.
  *
  * `GATEGUARD_BASH_ROUTINE_DISABLED` shipped with no documentation at all and
  * `GATEGUARD_EXEMPT_GLOBS` was mentioned only in a release note, so operators
  * had no discoverable way to narrow the gate short of disabling it outright.
- * This pins the surface: adding a knob to the hook without documenting it
+ * This pins the surface: adding a knob to the guard without documenting it
  * fails here.
  *
  * The env reads are extracted from *code only* — comments, string literals,
@@ -31,6 +31,7 @@ const path = require('path');
 
 const repoRoot = path.join(__dirname, '..', '..');
 const hookPath = path.join(repoRoot, 'scripts', 'hooks', 'gateguard-fact-force.js');
+const classifierPath = path.join(repoRoot, 'scripts', 'lib', 'powershell-destructive-command.js');
 const skillPath = path.join(repoRoot, 'skills', 'gateguard', 'SKILL.md');
 
 let passed = 0;
@@ -226,20 +227,23 @@ function findUnsupportedAccess(source) {
 
 console.log('\nGateGuard env-var documentation surface\n');
 
-if (test('hook and skill doc both exist', () => {
+if (test('guard sources and skill doc all exist', () => {
   assert.ok(fs.existsSync(hookPath), `missing ${hookPath}`);
+  assert.ok(fs.existsSync(classifierPath), `missing ${classifierPath}`);
   assert.ok(fs.existsSync(skillPath), `missing ${skillPath}`);
 })) passed++; else failed++;
 
 const hookSource = fs.existsSync(hookPath) ? fs.readFileSync(hookPath, 'utf8') : '';
+const classifierSource = fs.existsSync(classifierPath) ? fs.readFileSync(classifierPath, 'utf8') : '';
+const guardSource = `${hookSource}\n${classifierSource}`;
 const skillDoc = fs.existsSync(skillPath) ? fs.readFileSync(skillPath, 'utf8') : '';
-const envNames = readGateguardEnvNames(hookSource);
+const envNames = readGateguardEnvNames(guardSource);
 
-if (test('hook reads at least one GATEGUARD_* variable', () => {
-  assert.ok(envNames.size > 0, 'no GATEGUARD_* env reads found - has the hook moved?');
+if (test('guard reads at least one GATEGUARD_* variable', () => {
+  assert.ok(envNames.size > 0, 'no GATEGUARD_* env reads found - have the guard sources moved?');
 })) passed++; else failed++;
 
-if (test('every GATEGUARD_* variable the hook reads is documented', () => {
+if (test('every GATEGUARD_* variable the guard reads is documented', () => {
   const undocumented = [...envNames].filter(name => !skillDoc.includes(name)).sort();
   assert.deepStrictEqual(
     undocumented,
@@ -248,21 +252,21 @@ if (test('every GATEGUARD_* variable the hook reads is documented', () => {
   );
 })) passed++; else failed++;
 
-if (test('the documented knobs are the ones the hook actually reads', () => {
-  // Guards the reverse drift: a doc naming a knob the hook no longer reads.
+if (test('the documented knobs are the ones the guard actually reads', () => {
+  // Guards the reverse drift: a doc naming a knob the guard no longer reads.
   // Compared against the parsed env reads, not raw source — a name surviving
   // only in a comment or error string must not satisfy this.
   const documented = [...new Set(skillDoc.match(/GATEGUARD_[A-Z0-9_]+/g) || [])];
   const stale = documented.filter(name => !envNames.has(name)).sort();
-  assert.deepStrictEqual(stale, [], `documented but unread by the hook: ${stale.join(', ')}`);
+  assert.deepStrictEqual(stale, [], `documented but unread by the guard: ${stale.join(', ')}`);
 })) passed++; else failed++;
 
-if (test('the hook reaches process.env only through the supported literal forms', () => {
-  const unsupported = findUnsupportedAccess(hookSource).sort();
+if (test('the guard reaches process.env only through the supported literal forms', () => {
+  const unsupported = findUnsupportedAccess(guardSource).sort();
   assert.deepStrictEqual(
     unsupported,
     [],
-    'the hook uses an env access form this test cannot follow, so an undocumented '
+    'the guard uses an env access form this test cannot follow, so an undocumented '
     + 'GATEGUARD_* knob could bypass the check. Either keep to '
     + "`process.env.GATEGUARD_X` / `process.env['GATEGUARD_X']`, or teach "
     + `readGateguardEnvNames the new form. Found: ${unsupported.join(', ')}`

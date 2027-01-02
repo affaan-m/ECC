@@ -11,6 +11,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { buildPostToolUseAdditionalContext } = require('./pretooluse-visible-output');
 
 const FRONTEND_EXTENSIONS = /\.(astro|css|html|jsx|scss|svelte|tsx|vue)$/i;
 const MAX_STDIN = 1024 * 1024;
@@ -104,10 +105,10 @@ function run(inputOrRaw) {
     findings.push(...detectSignals(content));
   }
 
+  // Claude never sees stderr from a hook that exits 0, so the warning goes in additionalContext.
   return {
     exitCode: 0,
-    stdout: typeof rawInput === 'string' ? rawInput : '',
-    stderr: buildWarning(frontendPaths, findings),
+    stdout: buildPostToolUseAdditionalContext(buildWarning(frontendPaths, findings)),
   };
 }
 

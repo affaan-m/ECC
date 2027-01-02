@@ -666,6 +666,40 @@ function runTests() {
     passed++;
   else failed++;
 
+  if (
+    test('console.log and design warnings reach Claude as one PostToolUse additionalContext', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-posttooluse-context-'));
+      try {
+        const filePath = path.join(dir, 'Hero.tsx');
+        fs.writeFileSync(filePath, 'export const Hero = () => { console.log(1); return <div>Get Started</div>; };\n');
+        const result = spawnSync(process.execPath, [dispatcherPath, 'sync'], {
+          cwd: repoRoot,
+          input: JSON.stringify({
+            hook_event_name: 'PostToolUse',
+            tool_name: 'Edit',
+            tool_input: { file_path: filePath },
+            tool_response: {}
+          }),
+          encoding: 'utf8',
+          env: { ...process.env, CLAUDE_PLUGIN_ROOT: repoRoot, ECC_PLUGIN_ROOT: repoRoot, ECC_HOOK_PROFILE: 'standard' },
+          timeout: 10000
+        });
+        assert.strictEqual(result.status, 0, result.stderr);
+        // Claude never sees stderr from a hook that exits 0.
+        assert.ok(!result.stderr.includes('console.log found'), result.stderr);
+        assert.ok(!result.stderr.includes('DESIGN CHECK'), result.stderr);
+        const output = JSON.parse(result.stdout).hookSpecificOutput;
+        assert.strictEqual(output.hookEventName, 'PostToolUse');
+        assert.ok(output.additionalContext.includes(`console.log found in ${filePath}`), output.additionalContext);
+        assert.ok(output.additionalContext.includes('DESIGN CHECK'), output.additionalContext);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    })
+  )
+    passed++;
+  else failed++;
+
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
   process.exit(failed > 0 ? 1 : 0);
 }

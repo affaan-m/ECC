@@ -4,6 +4,7 @@
 const { isHookEnabled } = require('../lib/hook-flags');
 const { readStdinRaw } = require('./hook-input');
 const {
+  buildPostToolUseAdditionalContext,
   buildPreToolUseAdditionalContext,
   combineAdditionalContext,
 } = require('./pretooluse-visible-output');
@@ -23,7 +24,6 @@ const { run: runGateGuard } = require('./gateguard-fact-force');
 const { run: runBlockDestructiveOps } = require('./block-destructive-ops');
 const { run: runCommandLog } = require('./post-bash-command-log');
 const { run: runPrCreated } = require('./post-bash-pr-created');
-const { run: runBuildComplete } = require('./post-bash-build-complete');
 
 const MAX_STDIN = 1024 * 1024;
 
@@ -94,11 +94,6 @@ const POST_BASH_HOOKS = [
     profiles: 'standard,strict',
     run: rawInput => runPrCreated(rawInput),
   },
-  {
-    id: 'post:bash:build-complete',
-    profiles: 'standard,strict',
-    run: rawInput => runBuildComplete(rawInput),
-  },
 ];
 
 function normalizeHookResult(previousRaw, output) {
@@ -155,7 +150,7 @@ function isPermissionDeny(raw) {
   }
 }
 
-function runHooks(rawInput, hooks) {
+function runHooks(rawInput, hooks, buildAdditionalContext = buildPreToolUseAdditionalContext) {
   let currentRaw = rawInput;
   // Track whether a sub-hook deliberately produced stdout (a string or
   // {stdout}) versus currentRaw still being the untouched input event.
@@ -208,7 +203,7 @@ function runHooks(rawInput, hooks) {
 
   return {
     output: additionalContext
-      ? buildPreToolUseAdditionalContext(additionalContext)
+      ? buildAdditionalContext(additionalContext)
       : rawModified
         ? currentRaw
         : '',
@@ -278,7 +273,7 @@ function runPreBash(rawInput) {
 }
 
 function runPostBash(rawInput) {
-  return runHooks(rawInput, POST_BASH_HOOKS);
+  return runHooks(rawInput, POST_BASH_HOOKS, buildPostToolUseAdditionalContext);
 }
 
 async function main() {
