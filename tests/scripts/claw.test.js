@@ -392,6 +392,41 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  if (test('compactSession keeps text after a horizontal rule in a reply', () => {
+    const tmpDir = makeTmpDir();
+    const filePath = path.join(tmpDir, 'rules.md');
+    const reply = 'Intro\n\n---\n\n## Step 1\nKeep this.\n\n---\n\nDone.';
+    try {
+      for (let i = 0; i < 3; i++) {
+        appendTurn(filePath, 'User', `question-${i}`);
+        appendTurn(filePath, 'Assistant', reply);
+      }
+      assert.strictEqual(compactSession(filePath, 2), true);
+      const content = fs.readFileSync(filePath, 'utf8');
+      assert.ok(content.includes(`Assistant\n${reply}\n---\n`), content);
+      assert.ok(content.includes('question-2') && !content.includes('question-1'));
+      assert.strictEqual(getSessionMetrics(filePath).turns, 2);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
+  if (test('compactSession keeps a reply that opens with a horizontal rule', () => {
+    const tmpDir = makeTmpDir();
+    const filePath = path.join(tmpDir, 'opening-rule.md');
+    const reply = '---\n### [Setup] Requirements\nRun setup.';
+    try {
+      appendTurn(filePath, 'User', 'question');
+      appendTurn(filePath, 'Assistant', reply);
+      assert.strictEqual(getSessionMetrics(filePath).assistantTurns, 1);
+      assert.strictEqual(compactSession(filePath, 1), true);
+      const content = fs.readFileSync(filePath, 'utf8');
+      assert.ok(content.includes(`Assistant\n${reply}\n---\n`), content);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  })) passed++; else failed++;
+
   // ── Summary ───────────────────────────────────────────────────────────
 
   console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);

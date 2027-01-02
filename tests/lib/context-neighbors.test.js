@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { withFixture, write, update } = require('./helpers/context-fixture');
+const { POSTGRES, QUERY, nearSkill, routingFixture, skill, userSkill, weakSkill, withFixture, write } = require('./helpers/context-fixture');
 const { resolveTaskContext, resolveDeclinedFallback } = require('../../scripts/lib/context-selection');
 const { launchTaskContext } = require('../../scripts/lib/context-profile-launch');
 const { buildRetrievalIndex, scoreExternal, searchRetrieval } = require('../../scripts/lib/context-retrieval');
@@ -13,31 +13,6 @@ const { discoverNeighborSkills, normalizeNeighbors, readNeighborSnapshot } = req
 
 const task = (query, values = {}) => ({ sessionId: 'neighbors', taskId: 'task', revision: 1, phase: 'implement', query, ...values });
 const resolve = (repoRoot, query, values = {}) => resolveTaskContext({ repoRoot, task: task(query), ...values });
-
-const POSTGRES = 'Tune slow postgres queries with index design, explain analyze plans and query rewrites.';
-const QUERY = 'tune these slow postgres queries with better index design and explain analyze plans';
-
-// Thirty unrelated fillers give the fixture realistic IDF so one skill can clear
-// the calibrated auto-admission bar on its own.
-function routingFixture(repoRoot) {
-  const skills = { 'postgres-indexing': POSTGRES,
-    'release-notes': 'Draft release notes and changelog entries from merged pull requests.' };
-  for (let index = 0; index < 30; index += 1) skills[`filler-${index}`] = `Covers topic${index} area${index} subject${index}.`;
-  for (const [id, description] of Object.entries(skills)) {
-    write(repoRoot, `skills/${id}/SKILL.md`, `---\nname: ${id}\ndescription: ${description}\n---\n\n# ${id}\n`);
-  }
-  update(repoRoot, 'manifests/install-modules.json', value => ({ ...value, modules: value.modules.map(module => ({
-    ...module, paths: [...module.paths, ...Object.keys(skills).map(id => `skills/${id}`)] })) }));
-}
-
-// Against QUERY with the fixture's statistics: ECC postgres-indexing ~33, the
-// user's own slow-postgres-queries ~39 and slow-query-tuner ~31 (both listed),
-// sql-style ~4 (below the bar, never listed).
-const userSkill = { source: 'plugin:dba-kit', name: 'slow-postgres-queries',
-  description: 'Tune slow postgres queries: better index design, explain analyze plans for slow postgres queries.' };
-const nearSkill = { source: 'plugin:dba-kit', name: 'slow-query-tuner',
-  description: 'Tune slow postgres queries: index design, explain analyze plans, slow query plans and postgres query rewrites.' };
-const weakSkill = { source: 'user', name: 'sql-style', description: 'Format postgres SQL files with a consistent style.' };
 
 // Everything the resolver returned before companions existed.
 function withoutCompanions(result) {
@@ -222,10 +197,6 @@ test('an isolated native launch rejects neighbors from the current provider home
   const launched = launchTaskContext({ repoRoot, task: task('help with feature'), dryRun: true, neighbors: [weakSkill] });
   assert.equal(launched.providerConfiguration, 'current-provider-home');
 }));
-
-function skill(root, relative, name, description) {
-  write(root, path.join(relative, 'SKILL.md'), `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\nBody\n`);
-}
 
 test('discovery reads enabled Claude plugins and user skills, and drops ECC copies', () => withFixture(repoRoot => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-neighbors-home-'));
@@ -738,3 +709,25 @@ test('a Claude project alias of the user skills directory is discovered once', t
   const projectOnly = discoverNeighborSkills({ ...options, projectDir, home: path.join(repoRoot, 'absent') });
   assert.deepEqual(projectOnly.neighbors.map(item => item.source), ['claude:project']);
 }));
+
+test('classifying one skill directory exposes its folder and declared name for every kind', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ecc-classify-'));
+  try {
+    const { classifySkillDirectory, eccCopyKeys } = require('../../scripts/lib/context-neighbors');
+    const eccCopies = eccCopyKeys({ entries: [{ name: 'feature', description: 'Help with feature.' }] });
+    const classify = (folder, content) => {
+      if (content === undefined) fs.mkdirSync(path.join(root, folder), { recursive: true });
+      else write(root, `${folder}/SKILL.md`, content);
+      return classifySkillDirectory(path.join(root, folder), eccCopies);
+    };
+    assert.deepEqual(classify('renamed', '---\nname: feature\ndescription: Help with   feature.\n---\n'),
+      { kind: 'ecc', folder: 'renamed', declaredName: 'feature' });
+    assert.deepEqual(classify('mine', '---\nname: other\ndescription: Mine.\n---\n'),
+      { kind: 'neighbor', folder: 'mine', declaredName: 'other', skill: { name: 'other', description: 'Mine.' } });
+    assert.deepEqual(classify('unnamed', '---\ndescription: Mine.\n---\n'),
+      { kind: 'neighbor', folder: 'unnamed', declaredName: null, skill: { name: 'unnamed', description: 'Mine.' } });
+    assert.deepEqual(classify('bare', '---\nname: feature\n---\n'), { kind: 'skipped', folder: 'bare', declaredName: 'feature' });
+    assert.deepEqual(classify('broken', '---\nname: [\n---\n'), { kind: 'skipped', folder: 'broken', declaredName: null });
+    assert.deepEqual(classify('empty'), { kind: 'missing', folder: 'empty', declaredName: null });
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});

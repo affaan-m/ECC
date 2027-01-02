@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const { createSourceReader } = require('./context-profile-support');
 
 const NATIVE_COMMANDS = ['prepare-native', 'native-status', 'native-rollback', 'native-recover'];
-const COMMANDS = ['start', 'resolve', 'run', 'set', 'mode', 'status', 'rollback', 'recover', 'routing-index', 'neighbors',
+const COMMANDS = ['start', 'resolve', 'run', 'set', 'mode', 'status', 'rollback', 'recover', 'routing-index', 'neighbors', 'listing',
   ...NATIVE_COMMANDS];
 const VALUE_FLAGS = ['--task-input', '--previous', '--expected-digest', '--state-root', '--expected-revision',
   '--target', '--selection', '--include', '--exclude', '--native-root', '--neighbors', '--project'];
@@ -19,6 +19,7 @@ function parse(argv) {
     const arg = args[index];
     if (arg === '--json') result.json = true;
     else if (arg === '--load' && result.command === 'resolve') result.load = true;
+    else if (arg === '--remove' && result.command === 'listing') result.remove = true;
     else if (VALUE_FLAGS.includes(arg)) {
       const value = args[++index];
       if (!value || (value.startsWith('-') && !(arg === '--task-input' && value === '-'))) throw new Error(`Missing value for ${arg}`);
@@ -33,6 +34,7 @@ function parse(argv) {
   const taskCommand = ['resolve', 'run'].includes(result.command);
   const allowed = result.command === 'start' ? ['--state-root', '--native-root'] : NATIVE_COMMANDS.includes(result.command)
     ? ['--state-root', '--native-root', '--expected-revision', '--expected-digest'] : result.command === 'neighbors' ? ['--target', '--project']
+    : result.command === 'listing' ? ['--state-root', '--project']
     : taskCommand
     ? ['--task-input', '--previous', '--expected-digest', '--state-root', '--target', '--selection', '--include', '--exclude',
       '--neighbors', ...(result.command === 'run' ? ['--native-root'] : [])]
@@ -40,12 +42,14 @@ function parse(argv) {
       ? ['--state-root', '--expected-revision', '--expected-digest', '--target', '--selection', '--include', '--exclude']
       : ['--state-root', ...(['rollback', 'mode'].includes(result.command) ? ['--expected-revision'] : [])];
   for (const flag of seen) if (!allowed.includes(flag)) throw new Error(`${flag} is unavailable for ${result.command}`);
-  if (result.project && result.target !== 'claude') throw new Error('--project applies to --target claude only');
+  // Listing is Claude only, so it takes a project without a --target.
+  if (result.project && result.command !== 'listing' && result.target !== 'claude') throw new Error('--project applies to --target claude only');
   if (result.neighbors && result['native-root']) {
     throw new Error('--neighbors cannot be used with --native-root; the listed skills do not exist in the isolated generation');
   }
   if (taskCommand && !result['task-input']) throw new Error(`${result.command} requires --task-input`);
   if (!taskCommand && result.command !== 'neighbors' && !result['state-root']) throw new Error(`${result.command} requires --state-root`);
+  if (result.command === 'listing' && !result.project) throw new Error('listing requires --project');
   if ((NATIVE_COMMANDS.includes(result.command) || result.command === 'start') && !result['native-root']) throw new Error(`${result.command} requires --native-root`);
   if (result['native-root'] && !result['state-root']) throw new Error('--native-root requires --state-root');
   if (result.command === 'mode' && !['auto', 'manual', 'suggest'].includes(result.profileId)) throw new Error('Choose mode auto, manual, or suggest');
@@ -155,6 +159,10 @@ function execute(options) {
     return { routing: options.dryRun ? routing.routingIndexStatus(options['state-root'])
       : routing.writeRoutingIndex({ stateRoot: options['state-root'] }) };
   }
+  if (options.command === 'listing') {
+    return { listing: require('./context-listing-projection').projectListing({ stateRoot: options['state-root'],
+      projectDir: path.resolve(options.project), remove: options.remove, dryRun: options.dryRun }) };
+  }
   const store = require('./context-profile-store');
   const common = { stateRoot: options['state-root'],
     ...(options['expected-revision'] === undefined ? {} : { expectedRevision: Number(options['expected-revision']) }) };
@@ -185,6 +193,7 @@ function run(argv) {
       : options.command === 'run' ? 'Task launch uses selected context and the provider configuration. Inspect the launch result.'
       : options.command === 'resolve' ? 'Task context resolved within the selected profile.'
       : options.command === 'routing-index' ? 'Routing index inspected. Prompt suggestions stay advisory; resolve verifies sources before loading.'
+      : options.command === 'listing' ? 'Claude skill listing overrides for ECC skill copies. Claude Code reads them when a new session starts.'
       : options.command === 'neighbors' ? 'Installed non-ECC skills listed by name and description; nothing was loaded or changed. Save the snapshot and pass it with --neighbors.'
       : 'Managed profile generation inspected. Native activation is a separate provider boundary.',
     activation: value.selection?.activation || 'unobserved', next_actions: [], artifacts: [], ...value };

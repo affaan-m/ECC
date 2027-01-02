@@ -7,6 +7,8 @@ from pathlib import Path
 
 from llm.core.interface import LLMProvider
 from llm.core.types import ProviderType
+from llm.providers.aiapi_network import AIAPINetworkProvider
+from llm.providers.anubis_router import AnubisRouterProvider
 from llm.providers.astraflow import AstraflowCNProvider, AstraflowProvider
 from llm.providers.atlas import AtlasProvider
 from llm.providers.claude import ClaudeProvider
@@ -16,6 +18,8 @@ from llm.providers.ollama import OllamaProvider
 from llm.providers.openai import OpenAIProvider
 
 _PROVIDER_MAP: dict[ProviderType, type[LLMProvider]] = {
+    ProviderType.AIAPI_NETWORK: AIAPINetworkProvider,
+    ProviderType.ANUBIS_ROUTER: AnubisRouterProvider,
     ProviderType.ASTRAFLOW: AstraflowProvider,
     ProviderType.ASTRAFLOW_CN: AstraflowCNProvider,
     ProviderType.ATLAS: AtlasProvider,
@@ -30,10 +34,12 @@ _MODEL_ENV_VARS: dict[type[LLMProvider], tuple[str, ...]] = {
     ClaudeProvider: (),
     OpenAIProvider: (),
     OllamaProvider: ("OLLAMA_MODEL",),
+    AnubisRouterProvider: (AnubisRouterProvider.model_env,),
     AtlasProvider: (AtlasProvider.model_env,),
     AstraflowProvider: (AstraflowProvider.model_env,),
     AstraflowCNProvider: (AstraflowCNProvider.model_env, AstraflowProvider.model_env),
     MiniMaxProvider: (MiniMaxProvider.model_env,),
+    AIAPINetworkProvider: (AIAPINetworkProvider.model_env,),
 }
 
 LLM_ENV_FILE = ".llm.env"

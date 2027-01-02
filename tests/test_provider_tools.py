@@ -10,6 +10,8 @@ import pytest
 
 from llm.core.interface import LLMProvider
 from llm.core.types import LLMInput, Message, Role, ToolCall, ToolDefinition
+from llm.providers.aiapi_network import AIAPINetworkProvider
+from llm.providers.anubis_router import AnubisRouterProvider
 from llm.providers.astraflow import AstraflowProvider
 from llm.providers.atlas import AtlasProvider
 from llm.providers.claude import ClaudeProvider
@@ -168,7 +170,7 @@ def test_openai_provider_rejects_structured_text_only_roles(role: Role) -> None:
 @pytest.mark.unit
 @pytest.mark.parametrize(
     "provider_type",
-    [OpenAIProvider, AstraflowProvider, AtlasProvider],
+    [OpenAIProvider, AnubisRouterProvider, AstraflowProvider, AtlasProvider, AIAPINetworkProvider],
 )
 def test_openai_compatible_provider_serializes_assistant_tool_calls(
     provider_type: Callable[..., LLMProvider],

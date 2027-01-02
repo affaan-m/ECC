@@ -105,6 +105,8 @@ if (args[0] === 'pr' && args[1] === 'list') {
       labels: [{ name: 'release' }]
     }
   ]);
+} else if (['pr', 'issue'].includes(args[0]) && args[1] === 'view') {
+  write({ state: mode === 'empty' ? 'CLOSED' : 'OPEN' });
 } else {
   process.stderr.write('unexpected gh args: ' + args.join(' '));
   process.exit(2);

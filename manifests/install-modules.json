@@ -901,6 +901,7 @@
       "kind": "skills",
       "description": "Media generation, technical explainers, and AI-assisted editing skills.",
       "paths": [
+        "skills/audio-plugin-state-recall",
         "skills/blender-motion-state-inspection",
         "skills/fal-ai-media",
         "skills/manim-video",
