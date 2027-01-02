@@ -42,6 +42,17 @@ function isDirectory(targetPath) {
   }
 }
 
+// Only a path that is confirmed gone counts as missing; one that cannot be
+// checked (a parent folder without access, for example) may still hold work.
+function isMissing(targetPath) {
+  try {
+    fs.lstatSync(targetPath);
+    return false;
+  } catch (error) {
+    return error.code === 'ENOENT' || error.code === 'ENOTDIR';
+  }
+}
+
 // `git merge-tree --write-tree --name-only -z` writes the tree OID, then each
 // conflicted path, then an empty record before its messages. Records are kept
 // verbatim: a path is a filename, not a pattern, so 40- and 64-character hex
@@ -104,6 +115,14 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
       return succeeds(['show-ref', '--verify', '--quiet', `refs/heads/${branch}`]);
     },
 
+    // Short revision names can resolve to tags before branches. Pin the base
+    // once per report, keeping explicit refs and other revision expressions usable.
+    resolveBase(base) {
+      if (base.startsWith('refs/')) return base;
+      return stdoutOf(['show-ref', '--verify', '--hash', `refs/heads/${base}`]) ||
+        stdoutOf(['show-ref', '--verify', '--hash', `refs/remotes/${base}`]) || base;
+    },
+
     // Git 2.36+ NUL-delimited porcelain preserves whitespace within paths.
     listWorktrees() {
       const result = run(['worktree', 'list', '--porcelain', '-z']);
@@ -126,6 +145,7 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
             head: null,
             detached: false,
             bare: false,
+            locked: false,
             isMain: worktrees.length === 0
           };
         } else if (current && line.startsWith('branch ')) {
@@ -136,6 +156,8 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
           current.detached = true;
         } else if (current && line === 'bare') {
           current.bare = true;
+        } else if (current && (line === 'locked' || line.startsWith('locked '))) {
+          current.locked = true;
         }
       }
 
@@ -147,9 +169,11 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
     },
 
     // Uncommitted changes in a worktree (status --porcelain over its own path).
+    // When git cannot read a worktree, count it as dirty unless it is gone: a
+    // cleanup plan must not call it safe to remove.
     isDirty(worktreePath) {
       const result = runImpl(['status', '--porcelain', '--untracked-files=normal'], { cwd: worktreePath });
-      return result.status === 0 ? (result.stdout || '').trim().length > 0 : false;
+      return result.status === 0 ? (result.stdout || '').trim().length > 0 : !isMissing(worktreePath);
     },
 
     // Commits a branch is ahead of / behind its base. Returns null if either
@@ -161,6 +185,14 @@ function createGitRunner(repoRoot, runImpl = defaultRunImpl) {
         return null;
       }
       return { behind: Number(match[1]), ahead: Number(match[2]) };
+    },
+
+    headMatches(worktreePath, expectedHead, branch) {
+      if (!expectedHead) return false;
+      const result = runImpl(['rev-parse', '--verify', 'HEAD'], { cwd: worktreePath });
+      if (result.status === 0) return (result.stdout || '').trim() === expectedHead;
+      if (!branch || !isMissing(worktreePath)) return false;
+      return stdoutOf(['rev-parse', '--verify', `refs/heads/${branch}`]) === expectedHead;
     },
 
     // Last commit time (epoch ms) on a branch.

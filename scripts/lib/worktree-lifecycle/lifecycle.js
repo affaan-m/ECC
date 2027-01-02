@@ -14,7 +14,7 @@ const DEFAULT_STALE_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 //   merge-ready   - ahead of base, clean, no predicted conflicts
 //   merged        - fully merged into base (ahead == 0), safe to clean
 //   stale         - clean + no recent activity past the stale threshold
-//   idle          - clean, behind/even with base, nothing to merge
+//   idle          - no cleanup recommendation, including an unverified HEAD
 const STATES = Object.freeze({
   MAIN: 'main',
   DETACHED: 'detached',
@@ -91,7 +91,8 @@ function primaryWorktreePath(git) {
 }
 
 function isMainWorktree(worktree, baseBranch, git) {
-  if (worktree.branch === baseBranch) {
+  const baseName = baseBranch?.replace(/^refs\/heads\//, '');
+  if (worktree.branch === baseName) {
     return true;
   }
   if (typeof worktree.isMain === 'boolean') {
@@ -107,20 +108,33 @@ function isMainWorktree(worktree, baseBranch, git) {
   return Boolean(primary) && normalizeWorktreePath(candidate) === normalizeWorktreePath(primary);
 }
 
+function verifyCleanupCandidate(git, worktree) {
+  if (worktree.state !== STATES.MERGED || git.headMatches?.(worktree.path, worktree.head, worktree.branch)) {
+    return worktree;
+  }
+
+  // A commit after worktree list can leave the tree clean but invalidate the counts.
+  return { ...worktree, state: STATES.IDLE, ahead: null, behind: null };
+}
+
 function analyzeWorktree(worktree, options, git) {
   const { baseBranch, staleThresholdMs, nowMs } = options;
   const isMain = isMainWorktree(worktree, baseBranch, git);
 
   const branch = worktree.branch;
+  // Use the commit from worktree list for Git queries. The display name can
+  // also name a tag or a path in the repository.
+  const revision = worktree.head || branch;
+  const baseRef = options.baseRef ?? git.resolveBase?.(baseBranch) ?? baseBranch;
   const dirty = git.isDirty(worktree.path);
-  const aheadBehind = (!isMain && branch) ? git.aheadBehind(branch, baseBranch) : null;
-  const lastCommitMs = branch ? git.lastCommitMs(branch) : null;
+  const aheadBehind = (!isMain && branch) ? git.aheadBehind(revision, baseRef) : null;
+  const lastCommitMs = branch ? git.lastCommitMs(revision) : null;
 
   // Only run conflict prediction when it matters: a clean, ahead branch.
   const ahead = aheadBehind ? aheadBehind.ahead : 0;
   let conflictResult = { conflicted: false, files: [], method: null };
   if (!isMain && !dirty && branch && ahead > 0) {
-    conflictResult = git.predictMergeConflicts(branch, baseBranch, worktree.path);
+    conflictResult = git.predictMergeConflicts(revision, baseRef, worktree.path);
   }
 
   const facts = {
@@ -136,11 +150,12 @@ function analyzeWorktree(worktree, options, git) {
   const state = classifyWorktree(facts, { staleThresholdMs, nowMs });
   const ageMs = lastCommitMs !== null ? Math.max(0, nowMs - lastCommitMs) : null;
 
-  return {
+  return verifyCleanupCandidate(git, {
     path: worktree.path,
     branch: branch || null,
     state,
     head: worktree.head || null,
+    locked: Boolean(worktree.locked),
     dirty,
     ahead: aheadBehind ? aheadBehind.ahead : null,
     behind: aheadBehind ? aheadBehind.behind : null,
@@ -148,7 +163,7 @@ function analyzeWorktree(worktree, options, git) {
     ageMs,
     conflictFiles: conflictResult.files,
     conflictMethod: conflictResult.method
-  };
+  });
 }
 
 function buildLifecycleReport(repoRoot, options = {}, deps = {}) {
@@ -159,8 +174,9 @@ function buildLifecycleReport(repoRoot, options = {}, deps = {}) {
     : DEFAULT_STALE_MS;
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
 
+  const baseRef = git.resolveBase?.(baseBranch);
   const worktrees = git.listWorktrees().map(worktree =>
-    analyzeWorktree(worktree, { baseBranch, staleThresholdMs, nowMs }, git)
+    analyzeWorktree(worktree, { baseBranch, baseRef, staleThresholdMs, nowMs }, git)
   );
 
   const conflictQueue = worktrees.filter(w => w.state === STATES.CONFLICT);
@@ -208,7 +224,9 @@ function planCleanup(report) {
 
     const unmergedWork = (w.ahead || 0) > 0;
 
-    if (w.state === 'merged') {
+    if (w.locked) {
+      keep.push({ path: w.path, branch: w.branch, reason: 'worktree is locked' });
+    } else if (w.state === 'merged') {
       // Safe to remove: nothing unique to lose.
       remove.push({ path: w.path, branch: w.branch, reason: 'fully merged into base' });
     } else if (w.dirty) {
