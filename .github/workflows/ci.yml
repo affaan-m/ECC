@@ -201,6 +201,7 @@ jobs:
           node tests/run-all.js
         env:
           CLAUDE_CODE_PACKAGE_MANAGER: ${{ matrix.pm }}
+          ECC_REQUIRE_ANTIGRAVITY_EFFECTS: '1'
           ECC_TEST_JOBS: ${{ runner.os == 'Windows' && (matrix.scope == 'full' && '2' || '1') || '4' }}
           ECC_TEST_REPORT: ${{ runner.temp }}/ecc-test-execution.json
 
