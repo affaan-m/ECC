@@ -520,18 +520,13 @@ function golintSucceeded(result) {
 /**
  * Run linter on staged files
  * @param {string[]} files 
+ * @param {object} [results] Completed results retained if a later linter times out
  * @returns {object} Lint results
  */
-function runLinter(files) {
+function runLinter(files, results = { eslint: null, pylint: null, golint: null }) {
   const jsFiles = files.filter(f => /\.(js|jsx|ts|tsx)$/.test(f));
   const pyFiles = files.filter(f => f.endsWith('.py'));
   const goFiles = files.filter(f => f.endsWith('.go'));
-  
-  const results = {
-    eslint: null,
-    pylint: null,
-    golint: null
-  };
   
   // Run ESLint if available
   if (jsFiles.length > 0) {
@@ -667,7 +662,15 @@ function evaluate(rawInput) {
     }
     
     // Run linter
-    const lintResults = runLinter(toLintPaths(filesToCheck));
+    const lintResults = { eslint: null, pylint: null, golint: null };
+    let lintError = null;
+    try {
+      runLinter(toLintPaths(filesToCheck), lintResults);
+    } catch (error) {
+      if (error.code !== 'ETIMEDOUT') throw error;
+      lintError = error;
+      console.error(`[Hook] Error: ${error.message}`);
+    }
     
     if (lintResults.eslint && !lintResults.eslint.success) {
       console.error('\nESLint Issues:');
@@ -701,6 +704,8 @@ function evaluate(rawInput) {
         console.error('\n[Hook] WARNING: Warnings found. Consider fixing them, but commit is allowed.');
         console.error('[Hook] To bypass these checks, use: git commit --no-verify');
       }
+    } else if (lintError) {
+      console.error('\n[Hook] Checks incomplete because a linter exceeded the deadline.');
     } else {
       console.error('\n[Hook] PASS: All checks passed!');
     }

@@ -183,5 +183,47 @@ if (test('pylint and golint timeouts report incomplete checking', () => {
   }
 })) passed++; else failed++;
 
+if (test('a later linter timeout preserves earlier linter failures', () => {
+  if (process.platform === 'win32') {
+    skipped++;
+    return;
+  }
+  for (const [label, fileNames, failingLinter, timedOutLinter] of [
+    ['ESLint', ['index.js', 'script.py'], 'eslint', 'pylint'],
+    ['Pylint', ['script.py', 'main.go'], 'pylint', 'golint'],
+  ]) {
+    inTempRepo(repoDir => {
+      for (const fileName of fileNames) {
+        writeAndStage(repoDir, fileName, fileName.endsWith('.py') ? '# clean\n' : 'const clean = true;\n');
+      }
+      const binDir = fs.mkdtempSync(path.join(os.tmpdir(), `commit-quality-${label.toLowerCase()}-`));
+      const failingPath = failingLinter === 'eslint'
+        ? path.join(repoDir, 'node_modules', '.bin', 'eslint')
+        : path.join(binDir, failingLinter);
+      fs.mkdirSync(path.dirname(failingPath), { recursive: true });
+      fs.writeFileSync(failingPath, '#!/bin/sh\nprintf "synthetic lint failure\\n"\nexit 1\n');
+      fs.chmodSync(failingPath, 0o755);
+      const timedOutPath = path.join(binDir, timedOutLinter);
+      fs.writeFileSync(timedOutPath, '#!/bin/sh\nsleep 5\n');
+      fs.chmodSync(timedOutPath, 0o755);
+      try {
+        withEnv({
+          [pathEnvKey()]: `${binDir}${path.delimiter}${process.env[pathEnvKey()]}`,
+          ECC_HOOK_DEADLINE_MS: String(Date.now() + 1000),
+        }, () => {
+          const input = JSON.stringify({ tool_input: { command: 'git commit -m "fix: preserve linter failures"' } });
+          const { result, stderr } = captureConsoleError(() => hook.evaluate(input));
+          assert.strictEqual(result.exitCode, 2, stderr);
+          assert.ok(stderr.includes(`${label} Issues`), stderr);
+          assert.ok(stderr.includes('synthetic lint failure'), stderr);
+          assert.ok(stderr.includes('Hook child deadline expired'), stderr);
+        });
+      } finally {
+        fs.rmSync(binDir, { recursive: true, force: true });
+      }
+    });
+  }
+})) passed++; else failed++;
+
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}, Skipped: ${skipped}`);
 process.exit(failed > 0 ? 1 : 0);
