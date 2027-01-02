@@ -139,6 +139,22 @@ function run() {
     });
   })) passed++; else failed++;
 
+  if (test('matches the node-ipc /nt- temp path after a directory name', () => {
+    for (const line of [
+      'const archive = "/tmp/nt-stage.tar.gz";',
+      'const stage = `${os.tmpdir()}/nt-1a2b3c`;',
+      'mkdir -p ~/.cache/nt-payload',
+    ]) {
+      withFixture({
+        'node_modules/node-ipc/node-ipc.cjs': line,
+      }, rootDir => {
+        const result = scanSupplyChainIocs({ rootDir });
+        const indicators = result.findings.map(finding => finding.indicator);
+        assert.ok(indicators.includes('/nt-'), `expected /nt- in: ${line}`);
+      });
+    }
+  })) passed++; else failed++;
+
   if (test('passes clean versions of watched packages', () => {
     withFixture({
       'package-lock.json': JSON.stringify({
