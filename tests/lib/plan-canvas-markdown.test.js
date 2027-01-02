@@ -80,6 +80,40 @@ function runTests() {
     })) passed++; else failed++;
   }
 
+  if (test('headings with up to three leading spaces start a new block', () => {
+    for (const indent of [' ', '  ', '   ']) {
+      assert.strictEqual(
+        renderMarkdown('Intro\n' + indent + '## Next'),
+        '<p>Intro</p>\n<h2 id="next">Next</h2>'
+      );
+    }
+    assert.ok(renderMarkdown('- Task\n # Done').endsWith('</ul>\n<h1 id="done">Done</h1>'));
+    assert.strictEqual(renderMarkdown('#  '), '<h1 id="section"> </h1>');
+    assert.ok(!renderMarkdown('    ## Example').includes('<h2'));
+  })) passed++; else failed++;
+
+  if (test('an indented heading at the content column stays inside its list item', () => {
+    assert.strictEqual(
+      renderMarkdown('- Task\n  ## Details\n  Continue\n- Next'),
+      '<ul>\n<li>Task\n## Details\nContinue</li>\n<li>Next</li>\n</ul>'
+    );
+    assert.strictEqual(
+      renderMarkdown('- Parent\n  - Child\n ## Top\n- Next'),
+      '<ul>\n<li>Parent\n<ul>\n<li>Child</li>\n</ul>\n</li>\n</ul>\n<h2 id="top">Top</h2>\n<ul>\n<li>Next</li>\n</ul>'
+    );
+  })) passed++; else failed++;
+
+  if (test('an indented heading with a long space run stays linear', () => {
+    for (const input of [
+      'Intro\n  # x' + ' '.repeat(64000) + '\u2028x',
+      'Intro\n  # ' + ' '.repeat(64000) + 'x\u2028x'
+    ]) {
+      const started = Date.now();
+      renderMarkdown(input);
+      assert.ok(Date.now() - started < 1000, `Took ${Date.now() - started} ms`);
+    }
+  })) passed++; else failed++;
+
   if (test('heading supports inline formatting, slug ignores markers', () => {
     assert.strictEqual(
       renderMarkdown('## Rollout **Plan**'),
@@ -275,6 +309,23 @@ function runTests() {
     assert.ok(out.includes('<li class="task"><input type="checkbox" disabled checked> review plan</li>'), `Checked task expected, got ${out}`);
   })) passed++; else failed++;
 
+  if (test('"+" bullets and "1)" numbers start list items', () => {
+    assert.strictEqual(renderMarkdown('+ a\n+ b'), '<ul>\n<li>a</li>\n<li>b</li>\n</ul>');
+    assert.strictEqual(renderMarkdown('3) a\n4) b'), '<ol start="3">\n<li>a</li>\n<li>b</li>\n</ol>');
+    assert.strictEqual(
+      renderMarkdown('1. first\n7) seventh\n8) eighth'),
+      '<ol>\n<li>first</li>\n</ol>\n<ol start="7">\n<li>seventh</li>\n<li>eighth</li>\n</ol>'
+    );
+  })) passed++; else failed++;
+
+  if (test('only a list that starts at 1 ends a paragraph', () => {
+    assert.strictEqual(renderMarkdown('Intro\n2) more'), '<p>Intro\n2) more</p>');
+    assert.strictEqual(renderMarkdown('Released in\n2026. More'), '<p>Released in\n2026. More</p>');
+    assert.strictEqual(renderMarkdown('Intro\n1) a'), '<p>Intro</p>\n<ol>\n<li>a</li>\n</ol>');
+    assert.strictEqual(renderMarkdown('Intro\n- a'), '<p>Intro</p>\n<ul>\n<li>a</li>\n</ul>');
+    assert.match(renderMarkdown('Intro\n2. a | b\n---|---\nc | d'), /^<p>Intro<\/p>\n<table>/);
+  })) passed++; else failed++;
+
   if (test('asterisk bullets work like hyphen bullets', () => {
     assert.strictEqual(renderMarkdown('* a\n* b'), '<ul>\n<li>a</li>\n<li>b</li>\n</ul>');
   })) passed++; else failed++;
@@ -353,6 +404,26 @@ function runTests() {
     assert.ok(out.includes('<th>A</th>'), 'Header without style');
     assert.ok(out.includes('<td>1</td>'), 'Cell without style');
     assert.ok(!out.includes('style='), 'No style attributes at all');
+  })) passed++; else failed++;
+
+  if (test('pads short table rows with empty cells that keep their alignment', () => {
+    const out = renderMarkdown('| Task | Hours |\n| --- | ---: |\n| Draft |');
+    assert.ok(out.includes('<tr><td>Draft</td><td style="text-align:right"></td></tr>'));
+  })) passed++; else failed++;
+
+  if (test('ignores table cells beyond the last header column', () => {
+    const out = renderMarkdown('| Task | Hours |\n| --- | --- |\n| Review | 2 | extra |');
+    assert.ok(out.includes('<tr><td>Review</td><td>2</td></tr>'));
+  })) passed++; else failed++;
+
+  if (test('limits padding per table without dropping later rows or showing extra cells', () => {
+    const header = '| H '.repeat(257) + '|';
+    const delimiter = '| --- '.repeat(257) + '|';
+    const rows = Array(256).fill('| x |'); // 256 missing cells per row
+    const out = renderMarkdown([header, delimiter, ...rows, '| last |', header + ' extra |'].join('\n'));
+    assert.strictEqual(out.split('<td></td>').length - 1, 65536);
+    assert.ok(out.includes('<tr><td>last</td></tr>'));
+    assert.ok(!out.includes('extra'));
   })) passed++; else failed++;
 
   // Code fence tests

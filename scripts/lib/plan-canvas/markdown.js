@@ -16,8 +16,11 @@ const TOKEN_CLOSE = '\uE001';
 const TOKEN_RE = new RegExp(TOKEN_OPEN + '(\\d+)' + TOKEN_CLOSE, 'g');
 const STRIP_RE = new RegExp('[' + TOKEN_OPEN + TOKEN_CLOSE + ']', 'g');
 
-const LIST_ITEM_RE = /^(\s*)([-*]|\d{1,9}\.)\s+(.*)$/;
+const HEADING_RE = /^ {0,3}(#{1,6})\s+(?=\S|\s$)(.*)$/;
+const LIST_ITEM_RE = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
 const FENCE_RE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
+// Use markdown-it's per-table limit on the number of empty cells we add.
+const MAX_TABLE_PADDING = 65536;
 
 function fenceOpening(line) {
   const match = line.match(FENCE_RE);
@@ -268,8 +271,9 @@ function buildListBlock(items) {
   const closeList = () => parts.push('</li>\n</' + stack.pop().tag + '>\n');
   for (const { indent, marker, content } of items) {
     const tag = listTag(marker);
+    const delimiter = tag === 'ol' ? marker.at(-1) : '';
     while (stack.length && stack.at(-1).indent > indent) closeList();
-    if (stack.at(-1)?.indent === indent && stack.at(-1).tag !== tag) closeList();
+    if (stack.at(-1)?.indent === indent && stack.at(-1).delimiter !== delimiter) closeList();
     if (stack.at(-1)?.indent === indent) {
       parts.push('</li>\n');
     } else {
@@ -279,7 +283,7 @@ function buildListBlock(items) {
       const first = tag === 'ol' ? Number.parseInt(marker, 10) : 1;
       const start = first === 1 ? '' : ' start="' + first + '"';
       parts.push('<' + tag + start + '>\n');
-      stack.push({ indent, tag });
+      stack.push({ indent, tag, delimiter });
     }
     parts.push(openListItem(content));
   }
@@ -289,20 +293,48 @@ function buildListBlock(items) {
 
 function startsBlock(line, nextLine) {
   return fenceOpening(line) !== null ||
-    /^#{1,6}\s/.test(line) ||
+    HEADING_RE.test(line) ||
     HR_RE.test(line) ||
     /^ {0,3}>/.test(line) ||
     LIST_ITEM_RE.test(line) ||
-    (line.includes('|') && isAlignmentRow(nextLine || ''));
+    startsTable(line, nextLine);
+}
+
+function startsTable(line, nextLine) {
+  return line.includes('|') && isAlignmentRow(nextLine || '');
+}
+
+// A numbered line is only a list right after a paragraph when it starts at 1,
+// so a wrapped "in\n2026. More" stays text.
+function endsParagraph(line, nextLine) {
+  const number = Number.parseInt(line.match(LIST_ITEM_RE)?.[2], 10);
+  return number >= 0 && number !== 1 ? startsTable(line, nextLine) : startsBlock(line, nextLine);
 }
 
 // Read the run of list items that begins at `start`. A wrapped line has no
 // marker of its own and goes on with the item above it.
 function readListItems(lines, start) {
   const isItem = (line) => LIST_ITEM_RE.test(line);
-  const isWrapped = (line, next) => line.trim() !== '' && !startsBlock(line, next);
-  let end = start + 1;
-  while (end < lines.length && (isItem(lines[end]) || isWrapped(lines[end], lines[end + 1]))) end += 1;
+  const openItems = [];
+  const noteItem = (line) => {
+    const match = line.match(LIST_ITEM_RE);
+    const indent = match[1].length;
+    while (openItems.length && openItems.at(-1).indent >= indent) openItems.pop();
+    openItems.push({ indent, contentColumn: match[0].length - match[3].length });
+  };
+  const isWrapped = (line, next) => {
+    if (!line.trim()) return false;
+    if (!startsBlock(line, next)) return true;
+    if (!HEADING_RE.test(line)) return false;
+    const indent = line.match(/^ */)[0].length;
+    return openItems.some(item => item.contentColumn <= indent);
+  };
+  let end = start;
+  while (end < lines.length) {
+    if (isItem(lines[end])) noteItem(lines[end]);
+    else if (end === start || !isWrapped(lines[end], lines[end + 1])) break;
+    end += 1;
+  }
 
   const run = lines.slice(start, end);
   const markers = run.flatMap((line, index) => (isItem(line) ? [index] : []));
@@ -371,11 +403,12 @@ function renderBlocks(text, ids) {
       continue;
     }
 
-    const heading = line.match(/^(#{1,6})\s+(.+?)\s*$/);
+    const heading = line.match(HEADING_RE);
     if (heading) {
       const level = heading[1].length;
-      out.push('<h' + level + ' id="' + headingId(heading[2], ids) + '">' +
-        renderInline(heading[2]) + '</h' + level + '>');
+      const headingText = heading[2].trim() ? heading[2].trimEnd() : heading[2];
+      out.push('<h' + level + ' id="' + headingId(headingText, ids) + '">' +
+        renderInline(headingText) + '</h' + level + '>');
       i += 1;
       continue;
     }
@@ -400,12 +433,21 @@ function renderBlocks(text, ids) {
 
     // Table: header row followed by an alignment row
     if (line.includes('|') && isAlignmentRow(lines[i + 1] || '')) {
+      const header = splitTableRow(line);
       const aligns = splitTableRow(lines[i + 1]).map(cellAlign);
-      const row = (tag, cells) => '<tr>' + cells.map((cell, idx) => {
-        const style = aligns[idx] ? ' style="text-align:' + aligns[idx] + '"' : '';
-        return '<' + tag + style + '>' + renderInline(cell) + '</' + tag + '>';
-      }).join('') + '</tr>';
-      const head = row('th', splitTableRow(line));
+      let paddingLeft = MAX_TABLE_PADDING;
+      const row = (tag, cells) => {
+        const missing = Math.max(0, header.length - cells.length);
+        const useHeader = header.length === aligns.length && missing <= paddingLeft;
+        if (useHeader) paddingLeft -= missing;
+        const columns = useHeader ? header : cells;
+        return '<tr>' + columns.map((_, idx) => {
+          const style = aligns[idx] ? ' style="text-align:' + aligns[idx] + '"' : '';
+          const content = cells[idx] ? renderInline(cells[idx]) : '';
+          return '<' + tag + style + '>' + content + '</' + tag + '>';
+        }).join('') + '</tr>';
+      };
+      const head = row('th', header);
       const body = [];
       i += 2;
       while (i < lines.length && lines[i].includes('|') && !startsBlock(lines[i], lines[i + 1])) {
@@ -430,7 +472,7 @@ function renderBlocks(text, ids) {
     // Paragraph: run of plain lines up to a blank line or block start
     const para = [line];
     i += 1;
-    while (i < lines.length && lines[i].trim() && !startsBlock(lines[i], lines[i + 1])) {
+    while (i < lines.length && lines[i].trim() && !endsParagraph(lines[i], lines[i + 1])) {
       para.push(lines[i]);
       i += 1;
     }
