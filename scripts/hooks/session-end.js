@@ -13,6 +13,7 @@ const path = require('path');
 const fs = require('fs');
 const { getSessionsDir, getDateString, getTimeString, getSessionIdShort, sanitizeSessionId, getProjectName, getRepoIdentity, ensureDir, readFile, writeFile, runCommand, stripAnsi, log } = require('../lib/utils');
 const { generateSessionSummary, getContextRemainingPct, getContextThreshold, isClassifierNotice } = require('../lib/llm-summary');
+const { NEXT_SESSION_FOOTER, SESSION_PLACEHOLDER, EMPTY_SESSION_BODY } = require('../lib/hook-session');
 
 const SUMMARY_START_MARKER = '<!-- ECC:SUMMARY:START -->';
 const SUMMARY_END_MARKER = '<!-- ECC:SUMMARY:END -->';
@@ -21,10 +22,8 @@ const LEGACY_SUMMARY_HEADINGS = new Set(['### Tasks', '### Files Modified', '###
 
 // Harness noise: local command echoes, caveats, system reminders.
 const HARNESS_NOISE = /^<(local-command-caveat|local-command-stdout|command-name|command-message|command-args|system-reminder|task-notification)/i;
+const LEADING_IDE_CONTEXT = /^(?:<(ide_opened_file|ide_selection)>.*?<\/\1>\s*)+/s;
 const TRANSCRIPT_UUID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
-const NEXT_SESSION_FOOTER = '\n\n### Notes for Next Session\n-\n\n### Context to Load\n```\n[relevant files]\n```';
-const SESSION_PLACEHOLDER = '[Session context goes here]';
-const EMPTY_SESSION_BODY = `## Current State\n\n${SESSION_PLACEHOLDER}\n\n### Completed\n- [ ]\n\n### In Progress\n- [ ]${NEXT_SESSION_FOOTER}`;
 
 /**
  * Text of a user turn, or '' when the entry is not a user ask worth keeping.
@@ -39,7 +38,7 @@ function userMessageText(entry) {
   // Skip tool_result carrier turns — they are not user asks.
   if (Array.isArray(rawContent) && rawContent.some(c => c && c.type === 'tool_result')) return '';
   const text = typeof rawContent === 'string' ? rawContent : Array.isArray(rawContent) ? rawContent.map(c => (c && c.text) || '').join(' ') : '';
-  const cleaned = stripAnsi(text).trim();
+  const cleaned = stripAnsi(text).trim().replace(LEADING_IDE_CONTEXT, '');
   // `isMeta` is also used for genuine channel- and plugin-originated
   // human prompts. Exclude known structured noise instead of
   // discarding every metadata-marked user turn.
@@ -262,8 +261,40 @@ function maybeGenerateLlmSummary(transcriptPath, summary) {
   return llmSummary;
 }
 
-function summaryBlockFor(summary, llmSummary) {
-  return llmSummary ? `${SUMMARY_START_MARKER}\n${llmSummary}\n${SUMMARY_END_MARKER}` : buildSummaryBlock(summary);
+/**
+ * The LLM summary already stored in the session file, if any. Pre-compact
+ * tags its summary `<!-- LLM_SUMMARY:pre-compact:HH:MM -->` and the periodic
+ * summary below is tagged the same way, so a later Stop that produces no new
+ * LLM summary can keep the stored text instead of replacing the whole block
+ * with the mechanical task list. Only the text above the tag is kept; the
+ * mechanical part below it is rebuilt on every Stop.
+ */
+function extractPreservedLlmSummary(content) {
+  const blockPattern = new RegExp(
+    `${escapeRegExp(SUMMARY_START_MARKER)}\\r?\\n([\\s\\S]*?)\\r?\\n${escapeRegExp(SUMMARY_END_MARKER)}`
+  );
+  const block = content.match(blockPattern);
+  if (!block) return null;
+  const match = block[1].match(/^([\s\S]*?)\r?\n(<!-- LLM_SUMMARY:[^>]*-->)(?:\r?\n|$)/);
+  if (!match) return null;
+  const text = match[1].trim();
+  return text ? { text, tag: match[2] } : null;
+}
+
+function summaryBlockFor(summary, llmSummary, preserved = null) {
+  const mechanical = summary ? buildSummarySection(summary).trim() : '';
+  if (llmSummary && llmSummary.trim()) {
+    const block = `${llmSummary.trim()}\n<!-- LLM_SUMMARY:session-end -->`;
+    const body = mechanical ? `${block}\n\n${mechanical}` : block;
+    return `${SUMMARY_START_MARKER}\n${body}\n${SUMMARY_END_MARKER}`;
+  }
+  if (preserved) {
+    const body = mechanical
+      ? `${preserved.text}\n${preserved.tag}\n\n${mechanical}`
+      : `${preserved.text}\n${preserved.tag}`;
+    return `${SUMMARY_START_MARKER}\n${body}\n${SUMMARY_END_MARKER}`;
+  }
+  return buildSummaryBlock(summary);
 }
 
 /**
@@ -317,7 +348,10 @@ function updateSessionFile(sessionFile, { today, currentTime, metadata, summary,
   }
 
   if (summary && updatedContent) {
-    updatedContent = replaceSummaryBlock(updatedContent, summaryBlockFor(summary, llmSummary));
+    // No new LLM summary this Stop: keep the stored one (pre-compact or
+    // periodic) and only refresh the mechanical part below its tag.
+    const preserved = llmSummary ? null : extractPreservedLlmSummary(updatedContent);
+    updatedContent = replaceSummaryBlock(updatedContent, summaryBlockFor(summary, llmSummary, preserved));
   }
 
   if (updatedContent) {

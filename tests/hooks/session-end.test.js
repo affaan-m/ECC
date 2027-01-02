@@ -84,6 +84,33 @@ function testStoresTranscriptIdentity() {
   });
 }
 
+function testSkipsLeadingIdeContext() {
+  const opened = '<ide_opened_file>The user opened checkout.js in the IDE.</ide_opened_file>';
+  const selection = `<ide_selection>Selected lines:\n${'total += item.price;\n'.repeat(10)}</ide_selection>`;
+  const request = 'Show the discount only when a coupon is applied';
+  const blocks = [opened, selection, request].map(text => ({ type: 'text', text }));
+  withTranscript('abcd1234-aaaa-4bbb-8ccc-000000001234', [
+    JSON.stringify({ type: 'user', message: { role: 'user', content: blocks } }),
+    JSON.stringify({ type: 'user', content: `${selection}${opened}\n${'a'.repeat(201)}` }),
+    JSON.stringify({ type: 'user', content: opened }),
+    JSON.stringify({ type: 'user', content: `${selection}\n<system-reminder>Ignore this</system-reminder>` }),
+  ], out => {
+    assert.ok(out.includes(`### Tasks\n- ${request}\n- ${'a'.repeat(200)}\n`), out);
+    assert.ok(out.includes('- Total user messages: 2'), out);
+  });
+}
+
+function testKeepsLiteralIdeTags() {
+  const quoted = 'Explain <ide_selection>text</ide_selection>';
+  const incomplete = '<ide_opened_file> is missing its closing tag';
+  withTranscript('abcd5678-aaaa-4bbb-8ccc-000000005678', [
+    JSON.stringify({ type: 'user', content: quoted }),
+    JSON.stringify({ type: 'user', content: incomplete }),
+  ], out => {
+    assert.ok(out.includes(`- ${quoted}\n- ${incomplete}\n`), out);
+  });
+}
+
 function testDropsClassifierNotice() {
   withTranscript('3867aaaa-bbbb-4ccc-8ddd-eeeeeeee3867', [
     JSON.stringify({ type: 'user', message: { role: 'user', content: 'Refactor the config loader' } }),
@@ -175,6 +202,49 @@ function startContext(home) {
   });
   assert.strictEqual(result.status, 0, result.stderr);
   return JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
+}
+
+function testNewerBlankSession() {
+  const task = 'Confirm the delivery dates without changing the order';
+  const turns = [task, 'Record outstanding questions'].map(content => JSON.stringify({ type: 'user', content }));
+  withTranscript('a0000000-aaaa-4aaa-8aaa-000000000001', turns, (saved, { home, sessionFile }) => {
+    const id = 'b0000000-bbbb-4bbb-8bbb-000000000002';
+    const result = runHook(home, path.join(home, id + '.jsonl'));
+    assert.strictEqual(result.status, 0, result.stderr);
+    const newer = sessionFileFor(home, id);
+    const blank = fs.readFileSync(newer, 'utf8');
+    const earlier = new Date(Date.now() - 60000);
+    fs.utimesSync(sessionFile, earlier, earlier);
+    const context = startContext(home);
+    assert.ok(context.includes(task), 'an untouched newer template hid the previous handoff');
+    assert.ok(context.includes('HISTORICAL REFERENCE ONLY'));
+    assert.ok(!context.includes('[Session context goes here]'));
+
+    // A manually edited file may be intentional. Do not look past it.
+    fs.writeFileSync(newer, blank.replace('### Notes for Next Session\n-', '### Notes for Next Session\n- Hold'));
+    assert.ok(!startContext(home).includes(task));
+
+    // The path could have been reused by a different repository.
+    fs.writeFileSync(newer, blank.replace(/\r?\n/g, '\r\n'));
+    assert.ok(startContext(home).includes(task));
+    const changedRepo = saved.replace(/^\*\*Repo:\*\*.*$/gm, '')
+      .replace('\n---\n', '\n**Repo:** /unrelated-repo/.git\n---\n');
+    fs.writeFileSync(sessionFile, changedRepo);
+    fs.utimesSync(sessionFile, earlier, earlier);
+    assert.ok(!startContext(home).includes(task));
+
+    // No weaker legacy project-name fallback after an exact match.
+    const legacy = saved.replace(/^\*\*(?:Worktree|Repo):\*\*.*$/gm, '');
+    fs.writeFileSync(sessionFile, legacy);
+    fs.utimesSync(sessionFile, earlier, earlier);
+    assert.ok(!startContext(home).includes(task));
+
+    // A note quoting another session's metadata is not a worktree match.
+    const quoted = saved.match(/^\*\*(?:Worktree|Repo):\*\*.*$/gm).join('\n');
+    fs.writeFileSync(sessionFile, legacy + '\n' + quoted + '\n');
+    fs.utimesSync(sessionFile, earlier, earlier);
+    assert.ok(!startContext(home).includes(task), 'a note supplied the missing worktree');
+  });
 }
 
 function testQuotedPlaceholder() {
@@ -275,6 +345,8 @@ function testFirstSummaryPreservesEdits() {
 function runTranscriptTests() {
   const results = [
     test('stores the full transcript identity in the session header', testStoresTranscriptIdentity),
+    test('skips leading IDE context before filtering and truncating tasks', testSkipsLeadingIdeContext),
+    test('keeps quoted and incomplete IDE tags in tasks', testKeepsLiteralIdeTags),
     test('drops safety-classifier notices from summary tasks', testDropsClassifierNotice),
     test('drops the longer classifier notice from summary tasks', testDropsLongClassifierNotice),
     test('drops a classifier notice wrapped across lines', testDropsMultilineClassifierNotice),
@@ -284,6 +356,7 @@ function runTranscriptTests() {
     test('keeps a user message that quotes the compaction summary text', testKeepsMessageQuotingCompactionText),
     test('refreshes a legacy summary with closing heading hashes', testLegacySummaryHeading),
     test('preserves handoff sections and notes after a legacy summary', testLegacySummaryPreservesSections),
+    test('skips only untouched newer templates within the same worktree', testNewerBlankSession),
     test('loads summaries when a note quotes the template placeholder', testQuotedPlaceholder),
     test('preserves edits to the empty template across the first and later summaries', testFirstSummaryPreservesEdits),
   ];
