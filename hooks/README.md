@@ -332,6 +332,13 @@ typecheck. With the variable unset or set to another value, the Stop response
 contains only the diagnostics. The agent handles edits and rechecking under its
 current permissions.
 
+When a `tsconfig.json` lists no files and only has `references`, as in the Vite,
+Angular and Vue templates, the hook checks the referenced configs that cover the
+folders of the edited files. It uses `vue-tsc` where a project has it. It
+skips a config where correct code can show errors, and says why on stderr: one in
+a Svelte project, which needs `svelte-check`, or one with `paths` into build
+output.
+
 The hook consumes its edit list before processing it. Claude Code sets
 `stop_hook_active` on a follow-up Stop, so the hook lets that Stop finish even
 if more edits were made or errors persist. A later turn that edits a file can
