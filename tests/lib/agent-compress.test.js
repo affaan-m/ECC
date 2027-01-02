@@ -100,6 +100,157 @@ function runTests() {
   else failed++;
 
   if (
+    test('parseFrontmatter strips single-quoted values', () => {
+      const content = "---\nname: 'quoted-name'\ndescription: 'A quoted description'\n---\n\nBody.";
+      const { frontmatter } = parseFrontmatter(content);
+      assert.strictEqual(frontmatter.name, 'quoted-name');
+      assert.strictEqual(frontmatter.description, 'A quoted description');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter keeps a JSON tools array of apostrophe strings', () => {
+      const plainArray = parseFrontmatter('---\ntools: ["Read", "don\'t"]\n---\nB.').frontmatter;
+      assert.deepStrictEqual(plainArray.tools, ['Read', "don't"]);
+
+      const quoteOnly = parseFrontmatter('---\ntools: ["\'", "\'"]\n---\nB.').frontmatter;
+      assert.deepStrictEqual(quoteOnly.tools, ["'", "'"]);
+
+      const quoteAround = parseFrontmatter('---\ntools: ["\'", "Read", "\'"]\n---\nB.').frontmatter;
+      assert.deepStrictEqual(quoteAround.tools, ["'", 'Read', "'"]);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter keeps a quoted item with a comma inside a single-quoted tools scalar', () => {
+      const { frontmatter } = parseFrontmatter("---\ntools: '\"custom,tool\", Read'\n---\nB.");
+      assert.deepStrictEqual(frontmatter.tools, ['custom,tool', 'Read']);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter decodes apostrophes only in a single-quoted tools scalar', () => {
+      const plain = parseFrontmatter("---\ntools: Read, mcp__x__y(text: don''t), Edit\n---\nB.").frontmatter;
+      assert.deepStrictEqual(plain.tools, ['Read', "mcp__x__y(text: don''t)", 'Edit']);
+
+      const doubleQuoted = parseFrontmatter('---\ntools: Read, mcp__x__y(text: "don\'\'t"), Edit\n---\nB.').frontmatter;
+      assert.deepStrictEqual(doubleQuoted.tools, ['Read', 'mcp__x__y(text: "don\'\'t")', 'Edit']);
+
+      const singleQuoted = parseFrontmatter("---\ntools: 'Read, mcp__x__y(text: don''t), Edit'\n---\nB.").frontmatter;
+      assert.deepStrictEqual(singleQuoted.tools, ['Read', "mcp__x__y(text: don't)", 'Edit']);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter keeps every tool after an apostrophe in an argument', () => {
+      const { frontmatter } = parseFrontmatter("---\ntools: Read, mcp__x__y(text: 'don''t'), Edit\n---\nB.");
+      // A plain scalar keeps the bytes it was written with; only a single-quoted
+      // scalar doubles its apostrophes as YAML escaping.
+      assert.deepStrictEqual(frontmatter.tools, ['Read', "mcp__x__y(text: 'don''t')", 'Edit']);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter ignores delimiters quoted inside an argument', () => {
+      const tools = list => parseFrontmatter(`---\ntools: ${list}\n---\nB.`).frontmatter.tools;
+
+      assert.deepStrictEqual(tools('Bash(printf "("), Edit'), ['Bash(printf "(")', 'Edit']);
+      assert.deepStrictEqual(tools('Bash(printf ")"), Edit'), ['Bash(printf ")")', 'Edit']);
+      assert.deepStrictEqual(tools("Bash(printf '['), Edit"), ["Bash(printf '[')", 'Edit']);
+      assert.deepStrictEqual(tools('Bash(grep "\\"("), Edit'), ['Bash(grep "\\"(")', 'Edit']);
+      assert.deepStrictEqual(tools('Bash(echo "), y("), Edit'), ['Bash(echo "), y(")', 'Edit']);
+      assert.deepStrictEqual(tools("Bash(grep 'f(a), b('), Edit"), ["Bash(grep 'f(a), b(')", 'Edit']);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter treats an unpaired apostrophe in an argument as text', () => {
+      const tools = list => parseFrontmatter(`---\ntools: ${list}\n---\nB.`).frontmatter.tools;
+
+      assert.deepStrictEqual(tools("Read, x(don't), Edit"), ['Read', "x(don't)", 'Edit']);
+      assert.deepStrictEqual(tools("x(echo 'tis), y(echo 'twas), Edit"), ["x(echo 'tis)", "y(echo 'twas)", 'Edit']);
+      assert.deepStrictEqual(tools("x('don't ('), Edit"), ["x('don't (')", 'Edit']);
+      assert.deepStrictEqual(tools("x(echo 'tis), y(echo 'hello'), Edit"), ["x(echo 'tis)", "y(echo 'hello')", 'Edit']);
+      assert.deepStrictEqual(tools("x(don't), Edit, y(can't)"), ["x(don't)", 'Edit', "y(can't)"]);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter decodes a doubled single quote', () => {
+      const { frontmatter } = parseFrontmatter("---\ndescription: 'Don''t edit files'\n---\nB.");
+      assert.strictEqual(frontmatter.description, "Don't edit files");
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter strips a quoted value that ends in a backslash', () => {
+      const { frontmatter } = parseFrontmatter("---\ndescription: 'C:\\dir\\'\n---\nB.");
+      assert.strictEqual(frontmatter.description, 'C:\\dir\\');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter keeps the whitespace inside a quoted value', () => {
+      const { frontmatter } = parseFrontmatter('---\ndescription: "  Keep this spacing  "\n---\nB.');
+      assert.strictEqual(frontmatter.description, '  Keep this spacing  ');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter keeps the quotes of separately quoted tool items', () => {
+      const single = parseFrontmatter("---\ntools: 'Read', 'Grep'\n---\nB.").frontmatter;
+      assert.deepStrictEqual(single.tools, ['Read', 'Grep']);
+      const double = parseFrontmatter('---\ntools: "Read", "Grep"\n---\nB.').frontmatter;
+      assert.deepStrictEqual(double.tools, ['Read', 'Grep']);
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter leaves a value that is not one quoted scalar alone', () => {
+      const { frontmatter } = parseFrontmatter('---\ndescription: "a" and "b"\n---\nB.');
+      assert.strictEqual(frontmatter.description, '"a" and "b"');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
+    test('parseFrontmatter reads a file that starts with a UTF-8 BOM', () => {
+      const content = '\uFEFF---\nname: bom-agent\ndescription: Saved with a BOM\nmodel: haiku\ntools: Read, Grep\n---\n\nBody.';
+      const { frontmatter, body } = parseFrontmatter(content);
+      assert.strictEqual(frontmatter.name, 'bom-agent');
+      assert.strictEqual(frontmatter.description, 'Saved with a BOM');
+      assert.strictEqual(frontmatter.model, 'haiku');
+      assert.deepStrictEqual(frontmatter.tools, ['Read', 'Grep']);
+      assert.strictEqual(body, '\nBody.');
+    })
+  )
+    passed++;
+  else failed++;
+
+  if (
     test('parseFrontmatter handles content ending right after closing ---', () => {
       const content = '---\nname: test\ndescription: No body\n---';
       const { frontmatter, body } = parseFrontmatter(content);
