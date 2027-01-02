@@ -177,6 +177,33 @@ function runTests() {
     }
   })) passed++; else failed++;
 
+  for (const [filename, content] of [
+    ['requirements.txt', 'Django( >=4.2,<5.0)\n  FastAPI[standard]>=0.115\nFlask()\n'],
+    ['pyproject.toml', '[project]\ndependencies = ["Django(>=4.2,<5.0)", "  FastAPI[standard]>=0.115", "Flask( )"]\n']
+  ]) {
+    if (test('recognizes parenthesized versions and leading spaces in ' + filename, () => {
+      const dir = createTempDir();
+      try {
+        writeTestFile(dir, filename, content);
+        assert.deepStrictEqual(getPythonDeps(dir), ['django', 'fastapi', 'flask']);
+        assert.deepStrictEqual(detectProjectType(dir).frameworks, ['django', 'fastapi', 'flask']);
+      } finally {
+        cleanupDir(dir);
+      }
+    })) passed++; else failed++;
+  }
+
+  if (test('does not treat arbitrary parentheses as Python version specifiers', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'requirements.txt', 'Django(local)\n');
+      writeTestFile(dir, 'pyproject.toml', '[project]\ndependencies = ["FastAPI("]\n');
+      assert.deepStrictEqual(detectProjectType(dir).frameworks, []);
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
   if (test('detects fastapi from ~= pin in pyproject.toml dependencies', () => {
     const dir = createTempDir();
     try {
