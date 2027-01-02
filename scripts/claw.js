@@ -163,7 +163,7 @@ function parseTurns(history) {
   // A reply can contain its own `---` line, so a separator ends a turn only
   // before the next turn header; the last turn ends at the last separator.
   const header = /### \[([^\]\n]+)\] ([^\n]+)\n/g;
-  const separator = /\n---\n(?=\s*### \[[^\]\n]+\] [^\n]+\n)/g;
+  const separator = /\n---\n(?=\s*### \[\d{4}-\d{2}-\d{2}T[^\]\n]+\] (?:User|Assistant)\n)/g;
   let match;
   while ((match = header.exec(safe)) !== null) {
     const start = header.lastIndex;
