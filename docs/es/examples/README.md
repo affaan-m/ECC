@@ -64,8 +64,17 @@ cp docs/es/examples/user-CLAUDE.md ~/.claude/CLAUDE.md
 
 ### Configuración de Status Line
 ```bash
-# Agregar a tu archivo settings.json
-cat docs/es/examples/statusline.json >> ~/.claude/settings.json
+# Combina el objeto statusLine con tu settings.json (requiere jq).
+# Los demás ajustes se conservan; un statusLine existente se reemplaza.
+# Antes, sustituye <plugin-root> en statusline.json por la ruta de instalación de ECC.
+mkdir -p ~/.claude
+[ -s ~/.claude/settings.json ] || echo '{}' > ~/.claude/settings.json
+(
+  umask 077
+  settings=$(readlink -f ~/.claude/settings.json)
+  jq --slurpfile example docs/es/examples/statusline.json '.statusLine = $example[0].statusLine' \
+    "$settings" > "$settings.tmp" && mv "$settings.tmp" "$settings"
+)
 ```
 
 ## Notas
