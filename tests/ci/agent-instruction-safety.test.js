@@ -11,6 +11,17 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 
 const guardrails = [
   {
+    path: 'AGENTS.md',
+    heading: '### Delegated Data Validation',
+    requiredPatterns: [
+      /allowed output fields/i,
+      /same limits.*handoff/i,
+      /summary.*counts.*field names.*error categories/i,
+      /stdout, stderr, and tool results/i,
+      /success and failure.*omit source values/i,
+    ],
+  },
+  {
     path: 'agents/rag-pipeline-reviewer.md',
     heading: '## Prompt Defense Baseline',
     requiredPatterns: [

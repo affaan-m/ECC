@@ -113,6 +113,12 @@ Use agents proactively without user prompt:
 
 Use parallel execution for independent operations — launch multiple agents simultaneously.
 
+### Delegated Data Validation
+
+List the allowed output fields before anyone inspects private records. Pass the same limits to readers, validators, reviewers, and fixers at every handoff. When a summary is enough, request only counts, field names, and error categories (e.g. `20 records checked, 2 with the wrong type for price`).
+
+Filter inside each tool before emitting stdout, stderr, and tool results. On success and failure, omit source values, record IDs, and raw exception messages from summaries. Use synthetic records to reproduce mismatches.
+
 ## Security Guidelines
 
 **Before ANY commit:**
