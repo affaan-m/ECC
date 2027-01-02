@@ -25,6 +25,12 @@ const DEFAULT_CONTEXT_THRESHOLD_STANDARD = 160000;
 const DEFAULT_CONTEXT_THRESHOLD_LARGE = 250000;
 const DEFAULT_CONTEXT_INTERVAL_TOKENS = 60000;
 const MAX_TOKEN_SETTING = 10000000;
+
+// A partial parse can turn "0.8" into an explicit opt-out or "160k" into 160 tokens.
+function parseTokenSetting(raw) {
+  const value = String(raw).trim();
+  return /^\d+$/.test(value) ? Number(value) : NaN;
+}
 const LARGE_WINDOW_MODEL_MARKER = '[1m]';
 
 // Known large-window model families whose ids carry no `[1m]` marker (#2461).
@@ -221,7 +227,7 @@ function isContextWindowInferred(tokens, model) {
 function resolveContextThreshold(env, windowTokens) {
   const raw = env && env.COMPACT_CONTEXT_THRESHOLD;
   if (raw !== undefined && raw !== null && raw !== '') {
-    const parsed = Number.parseInt(raw, 10);
+    const parsed = parseTokenSetting(raw);
     if (parsed === 0) {
       return 0;
     }
@@ -245,7 +251,7 @@ function resolveContextThreshold(env, windowTokens) {
  */
 function resolveContextInterval(env) {
   const raw = env && env.COMPACT_CONTEXT_INTERVAL;
-  const parsed = Number.parseInt(raw, 10);
+  const parsed = parseTokenSetting(raw);
   return Number.isInteger(parsed) && parsed > 0 && parsed <= MAX_TOKEN_SETTING ? parsed : DEFAULT_CONTEXT_INTERVAL_TOKENS;
 }
 

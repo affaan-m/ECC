@@ -230,7 +230,13 @@ function buildContextSuggestion(transcriptPath, bucketFile, env) {
     const interval = resolveContextInterval(env);
     const bucket = computeContextBucket(usage.tokens, threshold, interval);
     const state = readContextBucketState(bucketFile);
-    const lastBucket = state.bucket;
+    // Older versions accepted numeric prefixes like "2.5" as a two-token
+    // interval. Compare that reminder's token count under the corrected policy.
+    const partialSetting = [env.COMPACT_CONTEXT_THRESHOLD, env.COMPACT_CONTEXT_INTERVAL]
+      .some(value => value && /^[+]?\d/.test(value.trim()) && !/^\d+$/.test(value.trim()));
+    const lastBucket = partialSetting && state.lastTokens !== null && state.bucket >= 0
+      ? computeContextBucket(state.lastTokens, threshold, interval)
+      : state.bucket;
     const missingPriorDrop = !Number.isFinite(usage.previousTokens)
       && (state.lastTokens === null || usage.tokens < state.lastTokens);
     if (bucket < 0) {
