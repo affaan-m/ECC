@@ -97,6 +97,21 @@ function runTests() {
     assert.strictEqual(tabbed.has('[2001:db8::1]'), false);
   })) passed++; else failed++;
 
+  if (test('normalizes unbracketed IPv6 hosts in both bracketed and bare forms', () => {
+    const compressed = buildAllowedHostnames('2001:db8::1');
+    assert.ok(compressed.has('[2001:db8::1]'));
+    assert.ok(compressed.has('2001:db8::1'));
+    const expanded = buildAllowedHostnames('2001:0db8:0:0:0:0:0:1');
+    assert.ok(expanded.has('[2001:db8::1]'));
+    assert.ok(expanded.has('2001:db8::1'));
+  })) passed++; else failed++;
+
+  if (test('ignores whitespace-only configured hosts', () => {
+    const set = buildAllowedHostnames('   ');
+    assert.strictEqual(set.has('   '), false);
+    assert.strictEqual(set.has(''), false);
+  })) passed++; else failed++;
+
   console.log('\nisAllowedHostHeader:');
 
   const allowed = buildAllowedHostnames('127.0.0.1');
@@ -118,6 +133,13 @@ function runTests() {
 
   if (test('rejects missing host header', () => {
     assert.strictEqual(isAllowedHostHeader(undefined, allowed), false);
+  })) passed++; else failed++;
+
+  const ipv6Allowed = buildAllowedHostnames('2001:0db8:0:0:0:0:0:1');
+
+  if (test('accepts bracketed Host headers for unbracketed configured IPv6 hosts', () => {
+    assert.strictEqual(isAllowedHostHeader('[2001:db8::1]:4517', ipv6Allowed), true);
+    assert.strictEqual(isAllowedHostHeader('[2001:0db8:0:0:0:0:0:1]:4517', ipv6Allowed), true);
   })) passed++; else failed++;
 
   console.log('\nisAllowedOrigin:');
@@ -142,6 +164,11 @@ function runTests() {
 
   if (test('malformed origins are rejected', () => {
     assert.strictEqual(isAllowedOrigin('not a url', allowed), false);
+  })) passed++; else failed++;
+
+  if (test('accepts Origin headers for unbracketed configured IPv6 hosts', () => {
+    assert.strictEqual(isAllowedOrigin('http://[2001:db8::1]:4517', ipv6Allowed), true);
+    assert.strictEqual(isAllowedOrigin('http://[2001:0db8:0:0:0:0:0:1]:4517', ipv6Allowed), true);
   })) passed++; else failed++;
 
   console.log('\n' + '='.repeat(40));
