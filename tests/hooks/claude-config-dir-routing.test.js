@@ -59,6 +59,8 @@ function runHook(hookFile, { profile, home, stdin = '{}', args = [], env = {} })
       USERPROFILE: home,
       CLAUDE_CONFIG_DIR: profile,
       ECC_AGENT_DATA_HOME: undefined,
+      CURSOR_VERSION: undefined,
+      CURSOR_PROJECT_DIR: undefined,
       ECC_HOOKS_ENABLED: 'true',
       ECC_HOOK_PROFILE: 'standard',
       ECC_DISABLED_HOOKS: undefined,
