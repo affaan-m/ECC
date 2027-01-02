@@ -12,6 +12,10 @@
 
 set -e
 
+# Observations hold tool inputs and outputs: keep everything written here owner-only.
+CALLER_UMASK=$(umask)
+umask 077
+
 # Hook phase from CLI argument: "pre" (PreToolUse) or "post" (PostToolUse).
 # Manual settings.json installs call this script without the plugin wrapper's
 # positional phase argument. Claude Code sends the event as hook_event_name in
@@ -463,6 +467,7 @@ fi
 export PROJECT_ID_ENV="$PROJECT_ID"
 export PROJECT_NAME_ENV="$PROJECT_NAME"
 export OBSERVATION_CWD_ENV="$STDIN_CWD"
+export STORAGE_DIR_ENV="$CONFIG_DIR"
 
 _CLV2_WRITE_RC=0
 HOOK_PHASE="$HOOK_PHASE" HOOK_PHASE_FALLBACK="$HOOK_PHASE_FALLBACK" "$PYTHON_CMD" -c '
@@ -478,6 +483,13 @@ try:
 except Exception:
     pass
 import time
+
+# Close storage that an older version left open, including its logs and archives.
+# Done here because a chmod command would be one more process per tool call.
+try:
+    os.chmod(os.environ["STORAGE_DIR_ENV"], 0o700)
+except OSError:
+    pass
 
 try:
     data = json.loads(sys.stdin.read())
@@ -691,7 +703,7 @@ _START_OBSERVER_LOGGED() {
   if [ "${OBSERVER_DIED:-false}" = "true" ]; then
     _NOTE_OBSERVER_NOSURVIVE
   fi
-  "${SKILL_ROOT}/agents/start-observer.sh" start >> "$bootstrap_log" 2>&1 || true
+  (umask "$CALLER_UMASK" && exec "${SKILL_ROOT}/agents/start-observer.sh" start) >> "$bootstrap_log" 2>&1 || true
 }
 
 _CHECK_OBSERVER_RUNNING() {

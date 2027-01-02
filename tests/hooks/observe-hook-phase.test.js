@@ -128,5 +128,24 @@ test('with no argument, event field or env var the phase still defaults to post'
   assert.strictEqual(readObservations(homeDir)[0].event, 'tool_complete');
 });
 
+test('other users cannot reach a new observation log or one left open by an older version', homeDir => {
+  const storage = path.join(homeDir, 'homunculus');
+  const log = path.join(storage, 'observations.jsonl');
+  const modeOf = file => fs.statSync(file).mode & 0o777;
+  const previousUmask = process.umask(0o022);
+  try {
+    runObserve(homeDir, { event: 'PreToolUse' });
+    assert.strictEqual(modeOf(log), 0o600, 'a new log is owner-only');
+
+    // The run above also recorded today's housekeeping, which must not delay this.
+    fs.chmodSync(log, 0o644);
+    fs.chmodSync(storage, 0o755);
+    runObserve(homeDir, { event: 'PreToolUse' });
+    assert.strictEqual(modeOf(storage), 0o700, 'an open storage folder is closed on the next run');
+  } finally {
+    process.umask(previousUmask);
+  }
+});
+
 console.log(`\nResults: Passed: ${passed}, Failed: ${failed}`);
 process.exitCode = failed > 0 ? 1 : 0;
