@@ -75,8 +75,15 @@ function resolveSessionRecord(target, cwd) {
 
     const alias = sessionAliases.resolveAlias(explicitTarget);
     if (alias) {
+      const session = path.basename(alias.sessionPath) === alias.sessionPath
+        ? sessionManager.getSessionById(alias.sessionPath, true, { matchBy: 'filename' })
+        : hydrateSessionFromPath(alias.sessionPath);
+      if (!session) {
+        throw new Error(`Claude session not found: ${explicitTarget}`);
+      }
+
       return {
-        session: hydrateSessionFromPath(alias.sessionPath),
+        session,
         sourceTarget: {
           type: 'claude-alias',
           value: explicitTarget
