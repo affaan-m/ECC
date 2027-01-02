@@ -10,6 +10,11 @@ const { spawnSync } = require("node:child_process")
 const { pathToFileURL } = require("node:url")
 const { EventEmitter } = require("node:events")
 
+// The tests below move only the home folder. These two would send their runs to
+// the developer's real log instead.
+delete process.env.CLAUDE_CONFIG_DIR
+delete process.env.ECC_AGENT_DATA_HOME
+
 function runTest(name, fn) {
   return Promise.resolve()
     .then(fn)
