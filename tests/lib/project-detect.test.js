@@ -210,10 +210,37 @@ function runTests() {
     try {
       writeTestFile(dir, 'tsconfig.json', '{}');
       writeTestFile(dir, 'next.config.mjs', 'export default {}');
-      writeTestFile(dir, 'package.json', '{"dependencies":{"next":"14.0.0","react":"18.0.0"}}');
+      writeTestFile(dir, 'package.json', '{"dependencies":{"react":"18.0.0"}}');
       const result = detectProjectType(dir);
       assert.ok(result.frameworks.includes('nextjs'));
       assert.ok(result.frameworks.includes('react'));
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('keeps a Vite React app using next-themes classified as React', () => {
+    const dir = createTempDir();
+    try {
+      writeTestFile(dir, 'package.json', JSON.stringify({
+        dependencies: { react: '^18.3.1', 'next-themes': '^0.4.6' },
+        devDependencies: { vite: '^7.3.0' }
+      }));
+      const result = detectProjectType(dir);
+      assert.deepStrictEqual(result.frameworks, ['react']);
+      assert.strictEqual(result.primary, 'react');
+    } finally {
+      cleanupDir(dir);
+    }
+  })) passed++; else failed++;
+
+  if (test('detects nextjs without a config file from next or an npm alias for it', () => {
+    const dir = createTempDir();
+    try {
+      for (const dependencies of [{ next: '^15' }, { app: 'npm:next@^15' }]) {
+        writeTestFile(dir, 'package.json', JSON.stringify({ dependencies }));
+        assert.strictEqual(detectProjectType(dir).primary, 'nextjs');
+      }
     } finally {
       cleanupDir(dir);
     }
