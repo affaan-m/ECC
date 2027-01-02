@@ -21,6 +21,7 @@ const LEGACY_SUMMARY_HEADINGS = new Set(['### Tasks', '### Files Modified', '###
 
 // Harness noise: local command echoes, caveats, system reminders.
 const HARNESS_NOISE = /^<(local-command-caveat|local-command-stdout|command-name|command-message|command-args|system-reminder|task-notification)/i;
+const LEADING_IDE_CONTEXT = /^(?:<(ide_opened_file|ide_selection)>.*?<\/\1>\s*)+/s;
 const TRANSCRIPT_UUID = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i;
 const NEXT_SESSION_FOOTER = '\n\n### Notes for Next Session\n-\n\n### Context to Load\n```\n[relevant files]\n```';
 const SESSION_PLACEHOLDER = '[Session context goes here]';
@@ -39,7 +40,7 @@ function userMessageText(entry) {
   // Skip tool_result carrier turns — they are not user asks.
   if (Array.isArray(rawContent) && rawContent.some(c => c && c.type === 'tool_result')) return '';
   const text = typeof rawContent === 'string' ? rawContent : Array.isArray(rawContent) ? rawContent.map(c => (c && c.text) || '').join(' ') : '';
-  const cleaned = stripAnsi(text).trim();
+  const cleaned = stripAnsi(text).trim().replace(LEADING_IDE_CONTEXT, '');
   // `isMeta` is also used for genuine channel- and plugin-originated
   // human prompts. Exclude known structured noise instead of
   // discarding every metadata-marked user turn.
