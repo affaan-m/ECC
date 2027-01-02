@@ -395,7 +395,7 @@ function runTests() {
   if (test('compactSession keeps text after a horizontal rule in a reply', () => {
     const tmpDir = makeTmpDir();
     const filePath = path.join(tmpDir, 'rules.md');
-    const reply = 'Intro\n\n---\n\n## Step 1\nKeep this.\n\n---\n\nDone.';
+    const reply = 'Install Docker first.\n\n---\n\n## Setup\nBuild the image.\n\n---\n\n### [Optional] Smoke test\nRun npm test.';
     try {
       for (let i = 0; i < 3; i++) {
         appendTurn(filePath, 'User', `question-${i}`);
